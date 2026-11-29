@@ -151,6 +151,26 @@ fn padded_package(name: &str) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// `padded_package`, but its local header and its directory both claim the manifest unpacks to 100 bytes.
+fn lying_package(name: &str) -> Vec<u8> {
+    let mut zip = padded_package(name);
+    let mut patched = 0;
+    for at in 0..zip.len().saturating_sub(46) {
+        let signature = u32::from_le_bytes(zip[at..at + 4].try_into().unwrap());
+        let (size_at, name_at) = match signature {
+            0x04034b50 => (at + 22, at + 30),
+            0x02014b50 => (at + 24, at + 46),
+            _ => continue,
+        };
+        if zip[name_at..].starts_with(b"manifest.json") {
+            zip[size_at..size_at + 4].copy_from_slice(&100u32.to_le_bytes());
+            patched += 1;
+        }
+    }
+    assert_eq!(patched, 2, "both the local header and the directory name the manifest");
+    zip
+}
+
 fn zip_file(bytes: &[u8]) -> Value {
     json!({"name": "home-package.zip", "bytes": bytes})
 }
@@ -406,6 +426,22 @@ fn a_manifest_that_unpacks_to_over_1_mib_is_not_read_and_the_feature_names_the_p
     assert_eq!(page.evals("name"), "home", "{}", page.result);
     // The zip's end and its directory only: the manifest's own bytes are never unpacked.
     assert_eq!(page.evals("reads"), 2, "{}", page.result);
+}
+
+#[test]
+fn a_manifest_that_claims_to_be_small_but_unpacks_to_over_1_mib_is_stopped_as_it_inflates() {
+    let zip = lying_package("egiftit-home");
+    let steps = vec![
+        json!({"click": "[data-feature-add]"}),
+        json!({"type": "[data-field-name]", "value": "home"}),
+        json!({"click": "[data-editor-frontend]"}),
+        json!({"wait": "[data-package-name-from=feature]"}),
+        json!({"eval": "reads", "js": "return window.__blobReads || 0;"}),
+    ];
+    let Some(page) = open(1280, "/projects/demo/features", vec![], vec![], Some(zip_file(&zip)), steps) else { return };
+    assert_eq!(page.evals("name"), "home", "{}", page.result);
+    // The size claimed lets the entry be read (end, directory, local header, entry), and its inflating stops it.
+    assert_eq!(page.evals("reads"), 4, "{}", page.result);
 }
 
 #[test]
