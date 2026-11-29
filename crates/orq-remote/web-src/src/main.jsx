@@ -5446,7 +5446,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           <label className="field"><span className="field-label">Parallelizable</span><select data-field-parallelizable value={draft.parallelizable} onChange={set("parallelizable")}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select></label>
           {others.length > 0 ? <DependsPicker others={others} chosen={draft.depends_on} onToggle={toggle} /> : null}
           {offersFrontend ? (
-            <label className="settings-row settings-check" data-editor-frontend-row><input type="checkbox" role="switch" data-editor-frontend checked={frontend} onChange={(event) => setFrontend(event.target.checked)} /><span>Frontend</span></label>
+            <label className="settings-row settings-check" data-editor-frontend-row><input type="checkbox" role="switch" data-editor-frontend checked={frontend} onChange={(event) => { setFrontend(event.target.checked); if (!event.target.checked) setPkg(NO_PACKAGE); }} /><span>Frontend</span></label>
           ) : null}
           {offersFrontend && frontend ? <PackageField pkg={pkg} onChange={setPkg} featureName={fields.name} /> : null}
           {extra}

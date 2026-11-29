@@ -102,13 +102,21 @@ const FAKE: &str = r#"
   new MutationObserver(function () {
     var input = document.querySelector("input[type=file][data-package-file]");
     if (input === null || input.dataset.filled === "yes") return;
+    // With `toggle`, the zip is picked once only, and Frontend is turned off and on again at once, while
+    // its manifest is still being read.
+    if (spec !== null && spec.toggle && window.__picked) return;
     var file = chosen();
     if (file === null) return;
     input.dataset.filled = "yes";
+    window.__picked = true;
     var picked = new DataTransfer();
     picked.items.add(file);
     input.files = picked.files;
     input.dispatchEvent(new Event("change", {bubbles: true}));
+    if (spec.toggle) {
+      document.querySelector("[data-editor-frontend]").click();
+      document.querySelector("[data-editor-frontend]").click();
+    }
     // Whether saving was open the moment the zip was picked, before its manifest could be read.
     setTimeout(function () {
       var save = document.querySelector("[data-feature-save], [data-package-send]");
@@ -418,6 +426,21 @@ fn saving_waits_while_the_zips_manifest_is_read() {
         assert_eq!(page.evals("after"), &json!([false, false]), "{path}: {}", page.result);
         assert_eq!(page.evals("name"), "egiftit-home", "{path}");
     }
+}
+
+#[test]
+fn turning_frontend_off_while_the_manifest_is_read_drops_the_zip_and_leaves_saving_open() {
+    let mut zip = zip_file(&package(Some("egiftit-home")));
+    zip["toggle"] = json!(true);
+    let steps = vec![
+        json!({"click": "[data-feature-add]"}),
+        json!({"type": "[data-field-name]", "value": "home"}),
+        json!({"click": "[data-editor-frontend]"}),
+        json!({"wait": "[data-feature-save]:not([disabled])"}),
+        json!({"eval": "after", "js": "var input = document.querySelector('[data-package-file]'); return [document.querySelector('[data-package-reading]') !== null, input === null ? null : input.files.length];"}),
+    ];
+    let Some(page) = open(1280, "/projects/demo/features", vec![], vec![], Some(zip), steps) else { return };
+    assert_eq!(page.evals("after"), &json!([false, 0]), "the zip picked before Frontend went off is gone: {}", page.result);
 }
 
 #[test]
