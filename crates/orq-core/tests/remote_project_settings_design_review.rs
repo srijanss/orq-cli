@@ -16,6 +16,11 @@ struct Fake {
     before: Option<String>,
     answer: fn() -> Result<ProjectSettingsSave, String>,
     restored: RefCell<Vec<Option<String>>>,
+    restore_fails: bool,
+}
+
+fn fake(before: Option<String>, answer: fn() -> Result<ProjectSettingsSave, String>) -> Fake {
+    Fake { before, answer, restored: RefCell::new(Vec::new()), restore_fails: false }
 }
 
 impl ProjectsProvider for Fake {
@@ -33,7 +38,7 @@ impl ProjectsProvider for Fake {
 
     fn restore_design_review(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
         self.restored.borrow_mut().push(previous);
-        Ok(())
+        if self.restore_fails { Err("/home/someone/.git/orq/run.toml: denied".into()) } else { Ok(()) }
     }
 
     fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
@@ -61,18 +66,35 @@ fn save(roots: &StorageRoots, fake: &Fake) -> (u16, Value) {
 fn a_review_save_orq_db_refuses_puts_back_exactly_what_the_private_settings_were_and_a_taken_one_puts_back_nothing() {
     let roots = roots("put-back");
     for before in [None, Some("# mine\n[design]\nready_timeout_secs = 30\n".to_string())] {
-        let conflict = Fake { before: before.clone(), answer: || Ok(ProjectSettingsSave::Conflict), restored: RefCell::new(Vec::new()) };
+        let conflict = fake(before.clone(), || Ok(ProjectSettingsSave::Conflict));
         assert_eq!(save(&roots, &conflict).0, 409);
         assert_eq!(*conflict.restored.borrow(), vec![before.clone()]);
 
-        let failed = Fake { before: before.clone(), answer: || Err("disk".into()), restored: RefCell::new(Vec::new()) };
+        let failed = fake(before.clone(), || Err("disk".into()));
         assert_eq!(save(&roots, &failed).0, 500);
         assert_eq!(*failed.restored.borrow(), vec![before.clone()]);
     }
 
-    let taken = Fake { before: None, answer: || Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))), restored: RefCell::new(Vec::new()) };
+    let taken = fake(None, || Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
     let (status, body) = save(&roots, &taken);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["settings"]["design_review"], "session");
     assert!(taken.restored.borrow().is_empty());
+}
+
+#[test]
+fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited() {
+    let roots = roots("put-back-fails");
+    for answer in [(|| Ok(ProjectSettingsSave::Conflict)) as fn() -> _, || Err("disk".into())] {
+        let stuck = Fake { restore_fails: true, ..fake(None, answer) };
+        let (status, body) = save(&roots, &stuck);
+        assert_eq!(status, 500, "{body}");
+        assert_eq!(body["error"], "the design review could not be put back", "{body}");
+        assert!(!body.to_string().contains("/home/someone"), "{body}");
+        assert_eq!(stuck.restored.borrow().len(), 1);
+    }
+    let audit = orq_core::remote_audit::read(&roots, 10).unwrap();
+    assert_eq!(audit.len(), 2, "{audit:?}");
+    assert!(audit.iter().all(|line| line["outcome"] == "refused" && line["reason"].as_str().unwrap_or("").contains("the design review could not be put back")), "{audit:?}");
+    assert!(!format!("{audit:?}").contains("/home/someone"), "{audit:?}");
 }

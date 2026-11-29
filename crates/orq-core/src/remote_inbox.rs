@@ -3318,7 +3318,11 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
     let saved = provider.map(|provider| provider.save_project_settings(id, revision, &settings));
     if !matches!(saved, Some(Ok(ProjectSettingsSave::Saved(_)))) {
         if let (Some(previous), Some(provider)) = (previous_settings, provider) {
-            let _ = provider.restore_design_review(id, previous);
+            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
+            if provider.restore_design_review(id, previous).is_err() {
+                audit(Outcome::Refused, Some("the design review could not be put back"));
+                return error(500, "the design review could not be put back");
+            }
         }
     }
     match saved {
