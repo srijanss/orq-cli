@@ -135,8 +135,8 @@ function safeHttpsLink(value) {
   }
 }
 
-function PasskeyButton({ onSignedIn, enrolled = true, onAskToken }) {
-  const [failed, setFailed] = useState(false);
+// The failure note is drawn by the sign-in card, so it stays when the card turns to the token.
+function PasskeyButton({ onSignedIn, enrolled = true, onAskToken, setFailed }) {
   const go = async () => {
     if (!enrolled) {
       onAskToken();
@@ -158,7 +158,6 @@ function PasskeyButton({ onSignedIn, enrolled = true, onAskToken }) {
         <Icon name="passkey" size={20} />
         Sign in with a passkey
       </button>
-      {failed && <p role="alert">Could not sign in with a passkey.</p>}
     </div>
   );
 }
@@ -166,6 +165,7 @@ function PasskeyButton({ onSignedIn, enrolled = true, onAskToken }) {
 function TokenPrompt({ message, onToken, passkeys = false, known = false, onPasskey, blocker = null, unreachable = false, onRetry }) {
   const field = useRef(null);
   const [asking, setAsking] = useState(false);
+  const [passkeyFailed, setPasskeyFailed] = useState(false);
   const usable = known && blocker === null && passkeysAvailable();
   const submit = () => {
     const typed = field.current.value.trim();
@@ -184,7 +184,7 @@ function TokenPrompt({ message, onToken, passkeys = false, known = false, onPass
       <div className="signin-divider" role="separator" />
       {unreachable ? (
         <>
-          <p role="alert">Can't reach orq. Check that this device is connected to Tailscale, then try again.</p>
+          <p role="alert" className="error-text">Can't reach orq. Check that this device is connected to Tailscale, then try again.</p>
           <button type="button" className="primary-button"onClick={onRetry}>
             Retry
           </button>
@@ -192,7 +192,15 @@ function TokenPrompt({ message, onToken, passkeys = false, known = false, onPass
         </>
       ) : (
       <>
-      {usable && !asking && <PasskeyButton onSignedIn={onPasskey} enrolled={passkeys} onAskToken={() => setAsking(true)} />}
+      {usable && !asking && (
+        <>
+          <PasskeyButton onSignedIn={onPasskey} enrolled={passkeys} onAskToken={() => setAsking(true)} setFailed={setPasskeyFailed} />
+          <button type="button" className="secondary-button token-instead" onClick={() => setAsking(true)}>
+            Use the access token instead
+          </button>
+        </>
+      )}
+      {usable && passkeyFailed && <p role="alert" className="error-text">Could not sign in with a passkey.</p>}
       {blocker !== null && <p role="status">{blocker}</p>}
       {(!usable || asking) && (
         <>
@@ -206,7 +214,7 @@ function TokenPrompt({ message, onToken, passkeys = false, known = false, onPass
           </button>
         </>
       )}
-      <p role="alert">{message}</p>
+      <p role="alert" className="error-text">{message}</p>
       <div className="alternatives" />
       <ThemeToggle />
       </>
