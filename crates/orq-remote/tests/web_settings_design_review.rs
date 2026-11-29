@@ -74,6 +74,10 @@ fn the_design_review_is_saved_in_the_private_run_settings_read_back_and_an_unkno
     let settings = orq_orchestrator::load_run_settings(&alpha, &|_| None).unwrap();
     assert_eq!(settings.design.unwrap().review, orq_orchestrator::DesignReviewBy::Session);
 
+    // A stale save takes nothing, and the review it would have changed is put back.
+    assert_eq!(save(&s, json!({"design_review": "rounds", "revision": 0})).0, 409);
+    assert_eq!(read(&s)["design_review"], "session", "put back after the conflict");
+
     let refused = save(&s, json!({"design_review": "later", "revision": 1}));
     assert_eq!(refused, (422, json!({"error": "Design review must be session or rounds"})));
     assert_eq!(read(&s)["revision"], 1, "nothing saved");
@@ -83,6 +87,26 @@ fn the_design_review_is_saved_in_the_private_run_settings_read_back_and_an_unkno
     assert_eq!(read(&s)["design_review"], "session");
     assert_eq!(save(&s, json!({"design_review": "rounds", "revision": 2})).0, 200);
     assert_eq!(read(&s)["design_review"], "rounds");
+}
+
+#[test]
+fn a_design_review_that_cannot_be_written_saves_nothing_so_the_same_save_can_be_tried_again() {
+    let s = setup("design-review-unwritable");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::create_dir_all(alpha.join(".orq")).unwrap();
+    std::fs::write(alpha.join(".orq/run.toml"), "[design]\n").unwrap();
+    std::fs::create_dir_all(alpha.join(".git/orq")).unwrap();
+    std::fs::write(alpha.join(".git/orq/run.toml"), "not = [valid\n").unwrap();
+
+    let failed = save(&s, json!({"delivery": "merge_local", "design_review": "session"}));
+    assert_eq!(failed, (500, json!({"error": "the design review could not be saved"})));
+    let stored = orq_core::store::Store::open(&s.roots.database()).ok().map(|store| store.project_settings(&alpha).unwrap());
+    assert_eq!(stored.map_or(0, |stored| stored.revision), 0, "orq.db is unchanged");
+
+    std::fs::write(alpha.join(".git/orq/run.toml"), "").unwrap();
+    let (status, body) = save(&s, json!({"delivery": "merge_local", "design_review": "session"}));
+    assert_eq!(status, 200, "the same save, tried again, is taken: {body}");
+    assert_eq!(body["settings"]["design_review"], "session");
 }
 
 #[test]
