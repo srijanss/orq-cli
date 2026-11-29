@@ -1,4 +1,4 @@
-//! The Features page's archive: an "Archived (N)" filter lists the archived features read-only with a search, an
+//! The Features page's archive: an "Archived (N)" filter opens the archived features' read-only page with a search, an
 //! archived feature's page is read-only, and "Archive completed (M)" shows only with actions on and over 200
 //! completed features; it asks with the dry-run counts, then posts the real archive.
 
@@ -65,10 +65,11 @@ fn posts(out: &Value) -> Vec<Value> {
 
 #[test]
 fn the_archived_filter_lists_the_archived_features_read_only_and_searches_them() {
-    let responses = vec![ledger(2, true), projects(), archived()];
+    // The filter opens the archive's own page, which reads the archive again.
+    let responses = vec![ledger(2, true), projects(), archived(), archived()];
     let Some(out) = page("/projects/alpha/features", responses, vec![json!({"click": "[data-archived-toggle]"})]) else { return };
+    assert!(texts(&out["frames"][1]).iter().any(|t| t == "Archived (3)"), "{out}");
     let end = last(&out);
-    assert!(texts(end).iter().any(|t| t == "Archived (3)"), "{out}");
     assert_eq!(count(end, "[data-archived-row]"), 3, "{out}");
     assert_eq!(count(end, "[data-promote]") + count(end, "[data-start]"), 0, "archived features are read-only: {out}");
     assert_eq!(count(end, "[data-archive-completed]"), 0, "not over 200 completed: {out}");

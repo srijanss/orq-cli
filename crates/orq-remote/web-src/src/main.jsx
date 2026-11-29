@@ -5535,32 +5535,55 @@ function useArchived(token, projectId, reloads, onSignedOut) {
   return { list: state.list, failed: state.failed, retry: () => setAttempt(attempt + 1) };
 }
 
-// The archive filter: "Archived (N)" opens a searchable, read-only list of the archived features.
+function archivedHref(projectId) {
+  return "/projects/" + encodeURIComponent(projectId) + "/archived";
+}
+
+// The archive filter: "Archived (N)" opens the archive's own page, in the same tab.
 function ArchivedList({ archived, projectId }) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
   if (archived === null || archived.length === 0) return null;
-  const needle = query.trim().toLowerCase();
-  const shown = archived.filter((entry) => needle === "" || entry.name.toLowerCase().includes(needle) || (typeof entry.description === "string" && entry.description.toLowerCase().includes(needle)));
   return (
     <div className="archived-features card">
-      <button type="button" data-archived-toggle aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="archive" size={16} />{"Archived (" + archived.length + ")"}</button>
-      {open ? (
-        <>
-          <input type="search" data-archived-search aria-label="Search archived features" placeholder="Search archived features" autoComplete="off" spellCheck={false} value={query} onChange={(event) => setQuery(event.target.value)} />
-          {shown.length === 0 ? <p>No archived features match.</p> : (
-            <ul className="archived-rows">
-              {shown.map((entry) => (
-                <li key={entry.name} data-archived-row={entry.name}>
-                  <a className="feature-link" href={featureHref(projectId, entry.name)} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(projectId, entry.name)); } }}>{entry.name}</a>
-                  <FeatureState status={entry.status} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      ) : null}
+      <button type="button" data-archived-toggle onClick={() => navigate(archivedHref(projectId))}><Icon name="archive" size={16} />{"Archived (" + archived.length + ")"}</button>
     </div>
+  );
+}
+
+// The archive's own page: every archived feature, ten to a page with the shared pager, searched by name and
+// description. Each row opens the archived feature's read-only page; nothing here changes the ledger.
+function ArchivedPage({ token, projectId, reloads, onRefresh, onSignedOut }) {
+  const { list: archived, failed, retry } = useArchived(token, projectId, reloads, onSignedOut);
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(0);
+  const header = <PageHeader title="Archived" subtitle="The features moved out of the project's ledger, read-only" back={{ path: "/projects/" + encodeURIComponent(projectId) + "/features", label: "Back to the features" }} onRefresh={onRefresh} />;
+  if (failed) return <>{header}<p role="alert">The archived features could not be read. <button type="button" data-archived-retry onClick={retry}>Retry</button></p></>;
+  if (archived === null) return <>{header}<p>Loading the archived features…</p></>;
+  const needle = query.trim().toLowerCase();
+  const shown = needle === "" ? archived : archived.filter((entry) => entry.name.toLowerCase().includes(needle) || (typeof entry.description === "string" && entry.description.toLowerCase().includes(needle)));
+  const pages = Math.max(1, Math.ceil(shown.length / FEATURES_PER_PAGE));
+  const at = Math.min(page, pages - 1);
+  const visible = shown.slice(at * FEATURES_PER_PAGE, (at + 1) * FEATURES_PER_PAGE);
+  return (
+    <>
+      {header}
+      <div className="archived-page" data-archived-page>
+        <label className="search-box">
+          <Icon name="search" size={18} />
+          <input type="search" data-archived-search aria-label="Search archived features" placeholder="Search archived features" autoComplete="off" spellCheck={false} value={query} onChange={(event) => { setQuery(event.target.value); setPage(0); }} />
+        </label>
+        {shown.length === 0 ? <p>{archived.length === 0 ? "No features are archived." : "No archived features match."}</p> : (
+          <ul className="archived-rows">
+            {visible.map((entry) => (
+              <li key={entry.name} data-archived-row={entry.name}>
+                <a className="feature-link" href={featureHref(projectId, entry.name)} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(projectId, entry.name)); } }}>{entry.name}</a>
+                <FeatureState status={entry.status} />
+              </li>
+            ))}
+          </ul>
+        )}
+        <Pager at={at} pages={pages} onPage={setPage} />
+      </div>
+    </>
   );
 }
 
@@ -8404,6 +8427,8 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
 // What a project's address shows. Only the Reviews tab is built: its list and reports come from
 // the project's own endpoints and stay under the project's address.
 function ProjectPage({ token, onSignedOut, projectId, projects, path: address, reloads, onRefresh }) {
+  // Matched before the features: a feature named "archived" is at /features/archived, never here.
+  if (/^\/projects\/[^/]+\/archived$/.test(address)) return <ArchivedPage token={token} projectId={projectId} reloads={reloads} onRefresh={onRefresh} onSignedOut={onSignedOut} />;
   const features = /^\/projects\/[^/]+(?:\/features(?:\/([^/]+))?)?$/.exec(address);
   if (features !== null) {
     let name = null;
