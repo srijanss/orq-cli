@@ -321,9 +321,15 @@ const REVIEW_FILTERS = [
   ["freshness", "Freshness", rowFreshness],
 ];
 
-// A filter option says what its pill says ("High risk", not "high"); a value the pills do not know is shown as itself.
+// A filter option names its filter, then the value in words ("Status: Merged", "Risk: High"), so a picked
+// option still says what it filters; a value the pills do not know is itself in sentence case.
 const pillWord = (kind, value) => (Object.hasOwn(PILLS, kind) ? PILLS[kind].label : value);
-const FILTER_WORDS = { status: (value) => pillWord(value, value), risk: (value) => pillWord("risk-" + value.trim().toLowerCase(), value), freshness: (value) => pillWord(value, value) };
+const RISK_WORDS = { resolved: "Fixed" };
+const riskWord = (value) => {
+  const key = value.trim().toLowerCase();
+  return Object.hasOwn(RISK_WORDS, key) ? RISK_WORDS[key] : sentenceWord(key);
+};
+const FILTER_WORDS = { status: (value) => "Status: " + pillWord(value, sentenceWord(value)), risk: (value) => "Risk: " + riskWord(value), freshness: (value) => "Freshness: " + pillWord(value, sentenceWord(value)) };
 
 // Today's reviews or all of them, newest (or oldest) first, ten to a page; the filters only hide
 // rows, so a marker never leaves a row that is shown. A filter, range or sort change starts again
@@ -3345,7 +3351,13 @@ const FEATURE_GROUPS = ["draft", "pending", "in_progress", "awaiting_delivery", 
 
 // A feature built on a run's branch, waiting for the run to deliver it: its chip and its word in the state filter.
 const AWAITING_DELIVERY = { label: "Built, awaiting delivery", filter: "Awaiting delivery", icon: "check", tone: "status-waiting" };
-const featureStateWord = (status) => (status === "awaiting_delivery" ? AWAITING_DELIVERY.filter : pillWord(status, status));
+const featureStateWord = (status) => (status === "awaiting_delivery" ? AWAITING_DELIVERY.filter : pillWord(status, sentenceWord(status)));
+
+// A word the pills do not know, as a label: "on_hold" reads "On hold".
+function sentenceWord(word) {
+  const text = String(word).replace(/_/g, " ").trim();
+  return text === "" ? "Unknown" : text[0].toUpperCase() + text.slice(1);
+}
 
 // The work still to do comes first: in progress, then awaiting delivery, pending, then drafts; then completed,
 // abandoned, and any state the list does not know. Within a state the ledger's own order holds.
@@ -5090,7 +5102,7 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
     return (
       <>
         {adder}
-        <p>No features in this project's ledger.</p>
+        <p>{showProject ? "No features in any project yet." : "No features in this project's ledger."}</p>
       </>
     );
   }
@@ -5248,8 +5260,9 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                 <tr className={"feature" + (swiped === keyOf(feature) ? " swiped" : "") + (marked.includes(keyOf(feature)) ? " marked" : "")} data-feature-row={feature.name} onClick={tapRow(feature)} onClickCapture={swallowPressClick} {...(markable(feature) && !selecting ? rowTouch(feature) : { onTouchStart: forgetPress })}>
                   <td>
                     {markable(feature) ? <input type="checkbox" className="feature-mark" data-mark={feature.name} aria-label={"Mark " + feature.name} checked={marked.includes(keyOf(feature))} onChange={() => toggle(keyOf(feature))} /> : null}
-                    <a className="feature-link" href={featureHref(feature.projectId, feature.name)} data-feature-open={feature.name} title={showProject ? feature.projectName : undefined} onClick={(event) => { if (selecting && markable(feature)) return; if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(feature.projectId, feature.name)); } }}>{feature.name}</a>
+                    <a className="feature-link" href={featureHref(feature.projectId, feature.name)} data-feature-open={feature.name} onClick={(event) => { if (selecting && markable(feature)) return; if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(feature.projectId, feature.name)); } }}>{feature.name}</a>
                     <FrontendBadge kind={feature.kind} />
+                    {showProject ? <span className="feature-project"data-feature-project={feature.projectId}>{feature.projectName}</span> : null}
                   </td>
                   <td>
                     <span className="feature-state-cell">
@@ -5497,7 +5510,7 @@ function AllFeatures({ token, projects, reloads, onSignedOut, onRefresh, onRows 
   return (
     <>
       {state.unread > 0 ? <p className="banner error-banner" role="alert"><Icon name="alert" size={18} />{state.unread === 1 ? "One project could not be read." : state.unread + " projects could not be read."}</p> : null}
-      <FeatureList features={state.rows} showProject />
+      {state.read === 0 && state.unread > 0 ? null : <FeatureList features={state.rows} showProject />}
     </>
   );
 }
@@ -5722,7 +5735,7 @@ function parseOrchestrations(data) {
 }
 
 // The states a run is shown in, needs-attention first, as the state filter offers them.
-const STATE_ORDER = ["running", "accepting", "pause_requested", "paused", "needs_review", "blocked", "failed", "completed", "resumed"];
+const STATE_ORDER = ["running", "accepting", "pause_requested", "paused", "needs_review", "blocked", "design_files_needed", "failed", "completed", "resumed"];
 
 // The state a run is shown, filtered and grouped in. A run merged by hand finished like a completed
 // one, so it is Completed; how it was delivered is said beside the pill, never in it.
@@ -6764,9 +6777,11 @@ function AllOrchestrations({ token, projects, reloads, onSignedOut, onRefresh, o
   const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "runs" + runsFilter(), parse: parseOrchestrations, toRows });
   const when = (run) => whenOf(run.updated_at ?? null);
   const rows = useMemo(() => [...state.rows].sort((a, b) => when(b) - when(a)), [state.rows]);
+  // With no project read there is nothing to count or list: "0 running" and "No runs" would claim what nobody knows.
+  const unknown = state.read === 0 && state.unread > 0;
   useEffect(() => {
-    if (!state.loading) onRows(rows);
-  }, [state.loading, rows]);
+    if (!state.loading) onRows(unknown ? null : rows);
+  }, [state.loading, rows, unknown]);
   if (state.loading) {
     return (
       <div className="skeleton" role="status" aria-busy="true">
@@ -6779,7 +6794,7 @@ function AllOrchestrations({ token, projects, reloads, onSignedOut, onRefresh, o
   return (
     <>
       {state.unread > 0 ? <p className="banner error-banner" role="alert"><Icon name="alert" size={18} />{state.unread === 1 ? "One project could not be read." : state.unread + " projects could not be read."}</p> : null}
-      <OrchestrationList runs={rows} showProject />
+      {unknown ? null : <OrchestrationList runs={rows} showProject />}
     </>
   );
 }
@@ -7048,6 +7063,15 @@ function AllQueues({ token, projects, reloads, onSignedOut }) {
   return groups.map(({ project, queue }) => <QueueGroup key={project.id} project={project} queue={queue} />);
 }
 
+// The entries still waiting to start (next, queued, or waiting on another), as "2 queued"; with none waiting,
+// how many entries the group lists, so a running, failed or in-review entry is never counted as queued.
+const QUEUE_WAITING = ["next", "queued", "waiting"];
+function queueGroupCount(entries) {
+  const waiting = entries.filter((entry) => QUEUE_WAITING.includes(entry.state)).length;
+  if (waiting > 0) return waiting + " queued";
+  return entries.length === 1 ? "1 entry" : entries.length + " entries";
+}
+
 // One project's queue on the all-projects page, read-only; a null queue is one that could not be read.
 function QueueGroup({ project, queue }) {
   const href = "/projects/" + encodeURIComponent(project.id) + "/queue";
@@ -7059,7 +7083,7 @@ function QueueGroup({ project, queue }) {
           <span className="queue-group-title">{project.name}</span>
           <Icon name="chevronRight" />
         </a>
-        {queue !== null ? <span className="muted queue-group-count">{queue.entries.length + " queued"}</span> : null}
+        {queue !== null ? <span className="muted queue-group-count">{queueGroupCount(queue.entries)}</span> : null}
       </div>
       {queue === null ? <p className="error-text" data-queue-group-error>The queue could not be read.</p> : null}
       {queue !== null && queue.paused !== null ? <QueuePausedBanner reason={queue.paused} projectId={project.id} /> : null}

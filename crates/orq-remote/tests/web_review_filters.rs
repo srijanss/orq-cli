@@ -122,8 +122,8 @@ fn a_review_with_every_finding_fixed_shows_risks_fixed_naming_the_worst_and_sort
     assert!(texts(listed).contains("Risks fixed"), "{out}");
     let all: Vec<&str> = listed["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect();
     let at = all.iter().position(|t| *t == "Risk: All").unwrap();
-    // The options are in risk order and say what each pill says.
-    assert_eq!(all[at + 1..at + 5], ["High risk", "Medium risk", "Low risk", "Risks fixed"], "{out}");
+    // The options are in risk order and name their filter, then the risk in words.
+    assert_eq!(all[at + 1..at + 5], ["Risk: High", "Risk: Medium", "Risk: Low", "Risk: Fixed"], "{out}");
     let last = out["frames"].as_array().unwrap().last().unwrap();
     assert_eq!(rows(last), ["f-fixed"], "{out}");
 }

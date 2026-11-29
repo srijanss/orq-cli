@@ -131,7 +131,7 @@ fn the_all_projects_group_head_is_one_link_with_the_folder_icon_the_name_and_a_c
     assert_eq!(counts, vec![1, 1, 2, 1, 1, 1], "{HEAD} holds one link to the project's queue with the folder icon first and a chevron last, both hidden from screen readers: {out}");
     let named: Vec<String> = links(&out).iter().filter(|link| link["href"] == "/projects/alpha/queue").map(|link| link["text"].as_str().unwrap().to_string()).collect();
     assert!(named.iter().any(|text| text == "alpha"), "the link is named by the project, {HEAD_LINK}: {named:?}");
-    assert!(texts(&out).iter().any(|t| t == "6 queued"), "the count stays: {:?}", texts(&out));
+    assert!(texts(&out).iter().any(|t| t == "3 queued"), "the count stays, counting only the waiting, next and queued entries: {:?}", texts(&out));
 }
 
 /// Each entry of `every_state` with its position, its marker's state, its badge's words and its reason.

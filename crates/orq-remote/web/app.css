@@ -854,6 +854,8 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 /* The Run cell is a flex column, which would stretch the Frontend badge across it; it keeps the width of its text. */
 .run-table [data-frontend-badge], .run-table [data-run-plan] { align-self: flex-start; }
 .run-table .run-id { color: var(--text-muted); font-size: 0.8125rem; overflow-wrap: anywhere; }
+/* On the every-project Features list, a row's project under its name, muted as a run row's. */
+.feature-table .feature-project { display: block; color: var(--text-muted); font-size: 0.8125rem; overflow-wrap: anywhere; }
 .run-table .run-group { align-self: flex-start; font-size: 0.8125rem; }
 .run-table .run-feature-link { align-self: flex-start; color: var(--text-muted); font-size: 0.8125rem; }
 .run-table .run-feature-link:hover, .run-table .run-feature-link:focus-visible { color: var(--text); }
