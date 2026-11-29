@@ -3500,6 +3500,48 @@ async function sendActionOnce(method, path, token, body) {
   return fetch(path, { method: method, headers, body: JSON.stringify(body === undefined ? {} : body), cache: "no-store", referrerPolicy: "no-referrer" });
 }
 
+// Posts a Blob (a design package zip) as the body, signed in as an action is, and tells onProgress the part sent
+// (0 to 1) as it goes; XMLHttpRequest, because fetch cannot report an upload's progress. The answer is
+// {status, ok, body} with the reply's JSON (null when it has none); no answer at all rejects. A passkey session's
+// step-up is asked for and the upload sent once more, as sendAction does.
+async function uploadRequest(path, token, blob, onProgress) {
+  const once = async () => {
+    const headers = { "Content-Type": "application/zip" };
+    if (token === SESSION) {
+      const status = await authStatus();
+      if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
+    } else {
+      headers.Authorization = "Bearer " + token;
+    }
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("POST", path);
+      for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
+      request.upload.addEventListener("progress", (event) => {
+        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
+      });
+      request.addEventListener("load", () => {
+        let body = null;
+        try {
+          body = JSON.parse(request.responseText);
+        } catch (unreadable) {
+          body = null;
+        }
+        resolve({ status: request.status, ok: request.status >= 200 && request.status < 300, body });
+      });
+      request.addEventListener("error", () => reject(new Error("offline")));
+      request.addEventListener("abort", () => reject(new Error("aborted")));
+      request.send(blob);
+    });
+  };
+  const first = await once();
+  if (token !== SESSION || first.status !== 401) return first;
+  if (first.body === null || typeof first.body !== "object" || first.body.error !== "step_up_required") return first;
+  const refused = await stepUpWithPasskey();
+  if (refused !== null) return { status: 403, ok: false, body: { error: refused } };
+  return once();
+}
+
 // With a check, the button first reads that path and asks question(reply), which says the question or null
 // when the reply does not answer it; a refused check shows its reason and asks nothing. done(run, reply)
 // says what happened.
@@ -4873,6 +4915,350 @@ function DescriptionField({ value, onChange }) {
   );
 }
 
+// A design package upload: the most the server takes, the name rule `Design package:` takes, and the line itself.
+const PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
+const PACKAGE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+const PACKAGE_LINE = /^[ \t]*Design package:/m;
+// The most of a manifest.json the browser reads, packed or unpacked.
+const MANIFEST_MAX_BYTES = 1024 * 1024;
+// What orq_core::redact puts in place of a secret; a description shown with one is not written back.
+const REDACTED_MARK = "[REDACTED]";
+
+// The package name a feature's own name gives: anything a package name can't hold becomes '-'.
+function packageNameFor(featureName) {
+  return String(featureName).replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 64);
+}
+
+// The `name` of the zip's manifest.json (at the top, or in the one folder wrapping everything), when the browser
+// can read it and it is a plain package name; otherwise null. Only the zip's end and that one entry are read.
+// A part of a Blob, read as a Response through an object URL: a load the page waits on like any other (a headless
+// browser's virtual time runs ahead of a bare Blob read).
+async function blobPart(blob, from, to) {
+  const url = URL.createObjectURL(blob.slice(from, to));
+  try {
+    const response = await fetch(url);
+    return new Response(await response.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function manifestName(file) {
+  try {
+    const bytes = async (from, to) => new DataView(await (await blobPart(file, from, to)).arrayBuffer());
+    const tailStart = Math.max(0, file.size - 65557);
+    const tail = await bytes(tailStart, file.size);
+    let end = -1;
+    for (let at = tail.byteLength - 22; at >= 0; at -= 1) {
+      if (tail.getUint32(at, true) === 0x06054b50) {
+        end = at;
+        break;
+      }
+    }
+    if (end < 0) return null;
+    const count = tail.getUint16(end + 10, true);
+    const size = tail.getUint32(end + 12, true);
+    const offset = tail.getUint32(end + 16, true);
+    if (offset + size > file.size) return null;
+    const directory = await bytes(offset, offset + size);
+    const decoder = new TextDecoder();
+    let found = null;
+    for (let at = 0, seen = 0; seen < count && at + 46 <= directory.byteLength; seen += 1) {
+      if (directory.getUint32(at, true) !== 0x02014b50) return null;
+      const nameLength = directory.getUint16(at + 28, true);
+      const skip = nameLength + directory.getUint16(at + 30, true) + directory.getUint16(at + 32, true);
+      const entry = decoder.decode(new Uint8Array(directory.buffer, directory.byteOffset + at + 46, nameLength));
+      const top = entry === "manifest.json";
+      if (top || (found === null && /^[^/]+\/manifest\.json$/.test(entry))) {
+        found = { method: directory.getUint16(at + 10, true), packed: directory.getUint32(at + 20, true), local: directory.getUint32(at + 42, true) };
+        if (top) break;
+      }
+      at += 46 + skip;
+    }
+    if (found === null || found.packed > MANIFEST_MAX_BYTES) return null;
+    const header = await bytes(found.local, found.local + 30);
+    if (header.getUint32(0, true) !== 0x04034b50) return null;
+    const start = found.local + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+    const packed = await blobPart(file, start, start + found.packed);
+    let text;
+    if (found.method === 0) text = await packed.text();
+    else if (found.method === 8 && typeof DecompressionStream === "function") text = await new Response(packed.body.pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    else return null;
+    if (text.length > MANIFEST_MAX_BYTES) return null;
+    const manifest = JSON.parse(text);
+    return manifest !== null && typeof manifest === "object" && typeof manifest.name === "string" && PACKAGE_NAME.test(manifest.name) ? manifest.name : null;
+  } catch (unreadable) {
+    return null;
+  }
+}
+
+// What the Design package field holds: the zip chosen (null for none), the name typed or read from its manifest
+// (null until there is one, so the feature's name stands in), where the name came from, and why the file was refused.
+const NO_PACKAGE = { file: null, name: null, from: null, problem: null };
+
+// The package name the field holds, or the feature's own when none was read or typed.
+function packageName(pkg, featureName) {
+  return pkg.name === null ? packageNameFor(featureName) : pkg.name;
+}
+
+// What keeps the field's package from going out: a refused file, or a name the server would refuse.
+function packageProblem(pkg, featureName) {
+  if (pkg.problem !== null) return pkg.problem;
+  if (pkg.file !== null && !PACKAGE_NAME.test(packageName(pkg, featureName))) return "A package name is 1-64 letters, digits, - or _.";
+  return null;
+}
+
+// The Design package field: a picker for one .zip, refused here above PACKAGE_MAX_BYTES, and its package name,
+// prefilled from the zip's manifest.json when it can be read, else the feature's name, and editable.
+function PackageField({ pkg, onChange, featureName }) {
+  const reading = useRef(0);
+  const pick = async (event) => {
+    const file = event.target.files && event.target.files.length > 0 ? event.target.files[0] : null;
+    reading.current += 1;
+    const turn = reading.current;
+    const fromManifest = (now) => (now.from === "manifest" ? { name: null, from: null } : {});
+    if (file === null) {
+      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: null }));
+      return;
+    }
+    if (!/\.zip$/i.test(file.name)) {
+      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: file.name + " is not a .zip file." }));
+      return;
+    }
+    if (file.size > PACKAGE_MAX_BYTES) {
+      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: file.name + " is over the 64 MiB limit, so it is not sent." }));
+      return;
+    }
+    onChange((now) => ({ ...now, file, problem: null }));
+    const named = await manifestName(file);
+    if (turn !== reading.current) return;
+    onChange((now) => {
+      if (now.from === "typed") return now;
+      return named !== null ? { ...now, name: named, from: "manifest" } : { ...now, name: null, from: "feature" };
+    });
+  };
+  const shown = packageName(pkg, featureName);
+  const problem = packageProblem(pkg, featureName);
+  return (
+    <fieldset className="field field-wide package-field" data-package-field>
+      <legend className="field-label">Design package</legend>
+      <input type="file" accept=".zip,application/zip" data-package-file aria-describedby="package-limit" onChange={pick} />
+      <p id="package-limit" className="field-hint muted" data-package-limit>One .zip, up to 64 MiB.</p>      <label className="field">
+        <span className="field-label">Package name</span>
+        <input type="text" data-package-name value={shown} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" onChange={(event) => { const name = event.target.value; onChange((now) => ({ ...now, name, from: "typed" })); }} />
+        {pkg.from !== null ? <span className="field-hint muted" data-package-name-from={pkg.from}>{pkg.from === "manifest" ? "From the zip's manifest.json" : pkg.from === "feature" ? "The feature's name; the zip's manifest.json gave none" : "As typed"}</span> : null}
+      </label>
+      {problem !== null ? <span className="field-hint error-text" data-package-problem aria-live="polite">{problem}</span> : null}
+    </fieldset>
+  );
+}
+
+// Steps run in order, each showing its state: waiting, working (its text can say the progress), done, failed
+// (with Retry, which runs it and the ones after it again), asking (a question the step needs answered) or stopped.
+// A failed or stopped step stops the ones after it. Each step is {waiting, run(progress)}, where run answers the
+// state it ended in, or undefined when the sign-in was refused (the page signs out).
+function useSteps() {
+  const [order, setOrder] = useState([]);
+  const [states, setStates] = useState({});
+  const plan = useRef({ order: [], steps: {}, onSettled: () => {} });
+  const set = (key, state) => setStates((now) => ({ ...now, [key]: state }));
+  const runFrom = async (key) => {
+    const { order: keys, steps } = plan.current;
+    for (const step of keys.slice(keys.indexOf(key))) {
+      set(step, { status: "working", text: steps[step].working });
+      let result;
+      try {
+        result = await steps[step].run((text) => set(step, { status: "working", text }));
+      } catch (unreachable) {
+        result = { status: "failed", text: steps[step].failed + "the server could not be reached." };
+      }
+      if (result === undefined) return;
+      set(step, result);
+      if (result.status === "asking") return;
+      if (result.status !== "done") {
+        plan.current.onSettled(false);
+        return;
+      }
+    }
+    plan.current.onSettled(true);
+  };
+  // `done` holds the states of steps already over, such as the save that came before.
+  const start = (keys, steps, onSettled, done = {}) => {
+    plan.current = { order: keys, steps, onSettled };
+    setOrder(keys);
+    setStates(done);
+    const first = keys.find((key) => !(key in done));
+    if (first === undefined) onSettled(true);
+    else runFrom(first);
+  };
+  const working = Object.values(states).some((state) => state.status === "working");
+  const settled = order.length > 0 && !working && !Object.values(states).some((state) => state.status === "asking");
+  return { order, states, start, runFrom, set, working, settled, steps: plan.current.steps };
+}
+
+function StepList({ run }) {
+  return (
+    <ol className="save-steps" data-save-steps aria-live="polite">
+      {run.order.map((key) => {
+        const step = run.steps[key];
+        const state = run.states[key] || { status: "waiting", text: step.waiting };
+        if (state.status === "asking") {
+          return (
+            <li key={key} data-step={key} data-step-state="asking" className="save-step">
+              <div data-replace-package>
+                <Confirm question={state.text} answer="Replace" tone="danger" onConfirm={() => step.answer(true, run)} onCancel={() => step.answer(false, run)} />
+              </div>
+            </li>
+          );
+        }
+        const tone = state.status === "failed" ? " error-text" : state.status === "waiting" || state.status === "stopped" ? " muted" : "";
+        return (
+          <li key={key} data-step={key} data-step-state={state.status} className={"save-step" + tone}>
+            <span className="save-step-text">{state.text}</span>
+            {state.status === "failed" ? <button type="button" data-step-retry={key} onClick={() => run.runFrom(key)}>Retry</button> : null}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// The kind step: sets the saved feature's kind to frontend through the kind action.
+function kindStep(control, feature) {
+  const failed = "The kind wasn't set: ";
+  return {
+    waiting: "Kind not set yet.",
+    working: "Setting the kind…",
+    failed,
+    run: async () => {
+      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature) + "/kind"), control.token, control.onSignedOut, { kind: "frontend" }, "the kind could not be set.");
+      if (why === undefined) return undefined;
+      return why === null ? { status: "done", text: "Kind set to frontend." } : { status: "failed", text: failed + why };
+    },
+  };
+}
+
+// The upload step and the description step for `file` as designs/<name>/ of `feature`. A name taken asks to
+// replace it: Replace sends it again with replace=1, Cancel stops with the feature left without the package.
+function packageSteps(control, feature, file, name) {
+  let replace = false;
+  const failed = "The package wasn't uploaded: ";
+  const lineFailed = "The description wasn't updated: ";
+  const line = "Design package: " + name;
+  const upload = {
+    waiting: "Package not uploaded yet.",
+    working: "Uploading…",
+    failed,
+    answer: (yes, run) => {
+      if (yes) {
+        replace = true;
+        run.runFrom("upload");
+        return;
+      }
+      run.set("upload", { status: "stopped", text: "Not uploaded; " + feature + " stays saved without the package." });
+      run.steps.upload.stopped();
+    },
+    stopped: () => {},
+    run: async (progress) => {
+      const path = controlPath(control, "design-packages?name=" + encodeURIComponent(name) + (replace ? "&replace=1" : ""));
+      const reply = await uploadRequest(path, control.token, file, (part) => progress("Uploading… " + Math.round(part * 100) + "%"));
+      if (reply.status === 401) {
+        control.onSignedOut();
+        return undefined;
+      }
+      const body = reply.body !== null && typeof reply.body === "object" ? reply.body : {};
+      if (reply.ok) {
+        const files = Number.isInteger(body.files) ? body.files : null;
+        return { status: "done", text: "Installed designs/" + name + "/" + (files === null ? "." : " (" + files + (files === 1 ? " file)." : " files).")) };
+      }
+      if (reply.status === 409 && !replace) return { status: "asking", text: "designs/" + name + "/ already exists. Replace it?" };
+      const why = typeof body.error === "string" ? body.error : reply.status === 403 ? "Not allowed." : "the package could not be installed.";
+      return { status: "failed", text: failed + why };
+    },
+  };
+  const description = {
+    waiting: "Description not updated yet.",
+    working: "Updating the description…",
+    failed: lineFailed,
+    run: async () => {
+      const response = await get(controlPath(control, "features/" + encodeURIComponent(feature) + "/fields"), control.token);
+      if (response.status === 401) {
+        control.onSignedOut();
+        return undefined;
+      }
+      const body = await jsonOrNull(response);
+      if (!response.ok || body === null || body.fields === null || typeof body.fields !== "object" || typeof body.version !== "string") {
+        const why = response.status === 403 ? "Not allowed." : body !== null && typeof body.error === "string" ? body.error : "the feature could not be read.";
+        return { status: "failed", text: lineFailed + why };
+      }
+      const text = typeof body.fields.description === "string" ? body.fields.description : "";
+      if (PACKAGE_LINE.test(text)) return { status: "done", text: "The description already names a design package." };
+      if (text.includes(REDACTED_MARK)) return { status: "failed", text: lineFailed + "it holds hidden text, so add “" + line + "” to it by hand." };
+      const kept = text.replace(/\s+$/, "");
+      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature)), control.token, control.onSignedOut, { fields: { description: kept === "" ? line : kept + "\n\n" + line }, version: body.version }, "the description could not be saved.");
+      if (why === undefined) return undefined;
+      return why === null ? { status: "done", text: "Added “" + line + "” to the description." } : { status: "failed", text: lineFailed + why };
+    },
+  };
+  return { upload, line: description };
+}
+
+// Starts the steps after a save: the kind when asked, then the package's upload and line when a zip was chosen.
+function startPackageRun(run, control, feature, pkg, onSettled, { kind = false, saved = null } = {}) {
+  const keys = [];
+  const steps = {};
+  const done = {};
+  if (saved !== null) {
+    keys.push("saved");
+    steps.saved = { waiting: "", working: "", failed: "", run: async () => ({ status: "done", text: saved }) };
+    done.saved = { status: "done", text: saved };
+  }
+  if (kind) {
+    keys.push("kind");
+    steps.kind = kindStep(control, feature);
+  }
+  if (pkg.file !== null) {
+    const both = packageSteps(control, feature, pkg.file, packageName(pkg, feature));
+    both.upload.stopped = () => onSettled(false);
+    keys.push("upload", "line");
+    steps.upload = both.upload;
+    steps.line = both.line;
+  }
+  run.start(keys, steps, onSettled, done);
+}
+
+// Upload package beside an existing frontend feature's design package line: the same field, then the upload
+// and the description's line, each step with its state.
+function PackageUpload({ feature, control }) {
+  const [open, setOpen] = useState(false);
+  const [pkg, setPkg] = useState(NO_PACKAGE);
+  const run = useSteps();
+  const problem = packageProblem(pkg, feature.name);
+  const close = () => {
+    setOpen(false);
+    setPkg(NO_PACKAGE);
+    run.start([], {}, () => {});
+  };
+  if (!open) return <button type="button" className="secondary-button" data-package-upload onClick={() => setOpen(true)}><Icon name="plus" size={16} />Upload package</button>;
+  if (run.order.length > 0) {
+    return (
+      <div className="package-upload" data-package-upload-steps>
+        <StepList run={run} />
+        {run.settled ? <button type="button" data-steps-done onClick={close}>Done</button> : null}
+      </div>
+    );
+  }
+  return (
+    <div className="package-upload feature-editor-fields">
+      <PackageField pkg={pkg} onChange={setPkg} featureName={feature.name} />
+      <div className="feature-editor-actions">
+        <button type="button" className="primary-button" data-package-send disabled={pkg.file === null || problem !== null} onClick={() => startPackageRun(run, control, feature.name, pkg, (ok) => { if (ok) control.onDone(); })}><Icon name="check" size={16} />Upload</button>
+        <button type="button" data-cancel onClick={close}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function FeatureEditor({ name = null, features, control, embedded = false, initial = null, target = null, doneText = null, onFinished = null, onClose = null, onSending = null, blocked = null, extra = null }) {
   const adding = name === null;
   const [phase, setPhase] = useState(embedded ? "editing" : "idle");
@@ -4883,16 +5269,34 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   const [conflict, setConflict] = useState(false);
   // Save pressed with an empty name: only then does the empty box say a name is required.
   const [pressed, setPressed] = useState(false);
+  // Frontend at creation (not when moving a Todo item, whose target saves it elsewhere): after the save, the
+  // kind is set and the Design package field's zip, if any, is uploaded and named in the description.
+  const offersFrontend = adding && target === null;
+  const [frontend, setFrontend] = useState(false);
+  const [pkg, setPkg] = useState(NO_PACKAGE);
+  const run = useSteps();
   // Adding opens in a popup (on a phone the stylesheet lays it in the page); Close or Escape shuts it unsent.
-  const popup = adding && !embedded && (phase === "editing" || phase === "asking" || phase === "sending");
+  const popup = adding && !embedded && (phase === "editing" || phase === "asking" || phase === "sending" || phase === "steps");
   const close = () => {
     setNote("");
     setConflict(false);
     setPhase("idle");
     if (embedded) onClose();
   };
+  // The steps after a save are over (or given up on): the feature is saved either way.
+  const finishSteps = () => {
+    run.start([], {}, () => {});
+    setFrontend(false);
+    setPkg(NO_PACKAGE);
+    if (embedded) {
+      onFinished(doneText);
+      return;
+    }
+    setPhase("idle");
+    control.onDone();
+  };
   useEffect(() => {
-    if (!popup || phase === "sending") return undefined;
+    if (!popup || phase === "sending" || phase === "steps") return undefined;
     const onKeyDown = (event) => {
       if (event.key === "Escape") close();
     };
@@ -4901,13 +5305,15 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   }, [popup, phase]);
   // An embedded editor tells its popup while a save is out, so the popup holds still until it settles.
   useEffect(() => {
-    if (onSending !== null) onSending(phase === "sending");
-  }, [phase]);
+    if (onSending !== null) onSending(phase === "sending" || run.working);
+  }, [phase, run.working]);
   const open = async () => {
     setNote("");
     setConflict(false);
     if (adding) {
       setPressed(false);
+      setFrontend(false);
+      setPkg(NO_PACKAGE);
       setDraft(featureDraft({}));
       setVersion(null);
       setPhase("editing");
@@ -4954,6 +5360,12 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
         return;
       }
       const body = await jsonOrNull(response);
+      if (response.ok && offersFrontend && frontend) {
+        // Saved; the kind and the package follow, each step shown, the feature kept whatever they do.
+        setPhase("steps");
+        startPackageRun(run, control, fields.name, pkg, (ok) => { if (ok && !embedded) control.onDone(); }, { kind: true, saved: "Saved " + fields.name + "." });
+        return;
+      }
       if (response.ok && embedded) {
         onFinished(doneText);
         return;
@@ -4996,10 +5408,14 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           <label className="field"><span className="field-label">Target files</span><input type="text" data-field-target-files value={draft.target_files} autoComplete="off" spellCheck={false} placeholder="src/a.rs, src/b.rs" onChange={set("target_files")} /></label>
           <label className="field"><span className="field-label">Parallelizable</span><select data-field-parallelizable value={draft.parallelizable} onChange={set("parallelizable")}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select></label>
           {others.length > 0 ? <DependsPicker others={others} chosen={draft.depends_on} onToggle={toggle} /> : null}
+          {offersFrontend ? (
+            <label className="settings-row settings-check" data-editor-frontend-row><input type="checkbox" role="switch" data-editor-frontend checked={frontend} onChange={(event) => setFrontend(event.target.checked)} /><span>Frontend</span></label>
+          ) : null}
+          {offersFrontend && frontend ? <PackageField pkg={pkg} onChange={setPkg} featureName={fields.name} /> : null}
           {extra}
           {blocked !== null ? <p className="field-hint muted" data-add-blocked>{blocked}</p> : null}
           <div className="feature-editor-actions">
-            <button type="button" className="primary-button" data-feature-save disabled={nameProblem !== null || blocked !== null} onClick={() => { setNote(""); setConflict(false); if (adding && addedNameProblem(fields.name, features) !== null) { setPressed(true); return; } setPhase("asking"); }}><Icon name="check" size={16} />{adding ? "Add" : "Save"}</button>
+            <button type="button" className="primary-button" data-feature-save disabled={nameProblem !== null || blocked !== null || (offersFrontend && frontend && packageProblem(pkg, fields.name) !== null)} onClick={() => { setNote(""); setConflict(false); if (adding && addedNameProblem(fields.name, features) !== null) { setPressed(true); return; } setPhase("asking"); }}><Icon name="check" size={16} />{adding ? "Add" : "Save"}</button>
             <button type="button" data-cancel onClick={close}>Cancel</button>
           </div>
         </div>
@@ -5008,6 +5424,12 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
         <Confirm question={question} answer={adding ? "Yes, add" : "Yes, save"} tone="primary" onConfirm={send} onCancel={() => setPhase("editing")} />
       ) : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
+      {phase === "steps" ? (
+        <div className="package-upload" data-feature-steps>
+          <StepList run={run} />
+          {run.settled ? <button type="button" data-steps-done onClick={finishSteps}>Done</button> : null}
+        </div>
+      ) : null}
       {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
       {conflict ? <button type="button" data-feature-reload onClick={() => { setNote(""); setConflict(false); setPhase("idle"); control.onDone(); }}>Reload</button> : null}
     </>
@@ -5021,7 +5443,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           <div className="feature-modal-box" role="dialog" aria-modal="true" aria-labelledby="feature-modal-title">
             <div className="feature-modal-head">
               <h2 id="feature-modal-title">Add feature</h2>
-              <button type="button" className="icon-button" data-modal-close aria-label="Close" disabled={phase === "sending"} onClick={close}><Icon name="close" size={18} /></button>
+              <button type="button" className="icon-button" data-modal-close aria-label="Close" disabled={phase === "sending" || (phase === "steps" && !run.settled)} onClick={phase === "steps" ? finishSteps : close}><Icon name="close" size={18} /></button>
             </div>
             {parts}
           </div>
@@ -5487,6 +5909,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
         ) : kindOf(feature.kind) === "frontend" ? (
           <p className="muted" data-design-package>No design package found</p>
         ) : null}
+        {control !== null && kindOf(feature.kind) === "frontend" ? <PackageUpload key={feature.name} feature={feature} control={control} /> : null}
         {control !== null && improving ? <DraftWithOrqDialog draft={{ project: projectId, name: feature.name }} token={control.token} onSignedOut={control.onSignedOut} onClose={() => setImproving(false)} /> : null}
         {control !== null && feature.status === "draft" ? <QueueWish key={feature.name} feature={feature} control={control} /> : null}
         <div className="feature-tabs" role="tablist" aria-label="Feature details">
