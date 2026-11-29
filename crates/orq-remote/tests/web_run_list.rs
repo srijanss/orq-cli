@@ -45,7 +45,7 @@ fn each_run_shows_its_feature_and_status_in_the_order_given() {
     let first = shown.find("first-feature").expect(&shown);
     let second = shown.find("second-feature").expect(&shown);
     assert!(first < second, "{shown}");
-    assert!(shown.contains("approved") && shown.contains("needs changes"), "{shown}");
+    assert!(shown.contains("Approved") && shown.contains("Needs changes"), "{shown}");
 }
 
 #[test]
