@@ -29,11 +29,17 @@ const FAKE: &str = r#"
   window.__plan = PLAN;
   window.__sent = [];
   var spec = FILE;
+  // As a passkey session: no token kept, and a stand-in passkey that always answers.
+  if (AS_SESSION) {
+    try { sessionStorage.removeItem("orq.token"); } catch (e) {}
+    var bytes = function () { return new Uint8Array([1, 2, 3]).buffer; };
+    Object.defineProperty(navigator, "credentials", {configurable: true, value: {get: function () { return Promise.resolve({rawId: bytes(), response: {clientDataJSON: bytes(), authenticatorData: bytes(), signature: bytes()}}); }}});
+  }
   function take(method, url) {
     for (var i = 0; i < window.__plan.length; i++) {
       var p = window.__plan[i];
       var hit = p.url.slice(-1) === "*" ? url.indexOf(p.url.slice(0, -1)) === 0 : url === p.url;
-      if (p.method === method && hit) return window.__plan.splice(i, 1)[0];
+      if (p.method === method && hit) return p.keep ? p : window.__plan.splice(i, 1)[0];
     }
     return null;
   }
@@ -53,7 +59,7 @@ const FAKE: &str = r#"
     var method = options.method || "GET";
     if (String(url).indexOf("blob:") === 0) window.__blobReads = (window.__blobReads || 0) + 1;
     var hit = take(method, String(url));
-    if (hit !== null || method !== "GET") window.__sent.push({via: "fetch", method: method, url: String(url), body: described(options.body), auth: header(options.headers, "Authorization")});
+    if ((hit !== null && !hit.keep) || method !== "GET") window.__sent.push({via: "fetch", method: method, url: String(url), body: described(options.body), auth: header(options.headers, "Authorization"), csrf: header(options.headers, "X-CSRF-Token")});
     if (hit === null) return realFetch(url, options);
     return Promise.resolve(new Response(JSON.stringify(hit.json), {status: hit.status, headers: {"Content-Type": "application/json"}}));
   };
@@ -72,7 +78,7 @@ const FAKE: &str = r#"
   FakeXHR.prototype.abort = function () {};
   FakeXHR.prototype.send = function (body) {
     var self = this;
-    window.__sent.push({via: "xhr", method: self.method, url: self.url, body: described(body), auth: self.headers.Authorization || null, contentType: self.headers["Content-Type"] || null});
+    window.__sent.push({via: "xhr", method: self.method, url: self.url, body: described(body), auth: self.headers.Authorization || null, csrf: self.headers["X-CSRF-Token"] || null, contentType: self.headers["Content-Type"] || null});
     var hit = take(self.method, self.url);
     var size = body && body.size ? body.size : 0;
     setTimeout(function () {
@@ -181,9 +187,19 @@ impl Page {
     }
 }
 
-fn open(width: u32, path: &str, features: Vec<Value>, plan: Vec<Value>, file: Option<Value>, mut steps: Vec<Value>) -> Option<Page> {
+fn open(width: u32, path: &str, features: Vec<Value>, plan: Vec<Value>, file: Option<Value>, steps: Vec<Value>) -> Option<Page> {
+    open_as(false, width, path, features, plan, file, steps)
+}
+
+/// As `open`, signed in with a passkey session (its CSRF token `c-1`) rather than a token.
+fn open_session(path: &str, features: Vec<Value>, mut plan: Vec<Value>, file: Option<Value>, steps: Vec<Value>) -> Option<Page> {
+    plan.insert(0, json!({"method": "GET", "url": "/auth/status", "status": 200, "json": {"passkeys": true, "signed_in": true, "csrf": "c-1"}, "keep": true}));
+    open_as(true, 1280, path, features, plan, file, steps)
+}
+
+fn open_as(session: bool, width: u32, path: &str, features: Vec<Value>, plan: Vec<Value>, file: Option<Value>, mut steps: Vec<Value>) -> Option<Page> {
     let chromium = web_chromium::binary()?;
-    let init = FAKE.replace("PLAN", &Value::Array(plan).to_string()).replace("FILE", &file.unwrap_or(Value::Null).to_string());
+    let init = FAKE.replace("PLAN", &Value::Array(plan).to_string()).replace("FILE", &file.unwrap_or(Value::Null).to_string()).replace("AS_SESSION", if session { "true" } else { "false" });
     steps.push(json!({"eval": "sent", "js": "return window.__sent;"}));
     steps.push(json!({"eval": "name", "js": "var el = document.querySelector('[data-package-name]'); return el === null ? null : el.value;"}));
     let out = measure_with(&chromium, width, path, &replies(features), Value::Array(steps), &init);
@@ -402,6 +418,44 @@ fn saving_waits_while_the_zips_manifest_is_read() {
         assert_eq!(page.evals("after"), &json!([false, false]), "{path}: {}", page.result);
         assert_eq!(page.evals("name"), "egiftit-home", "{path}");
     }
+}
+
+#[test]
+fn a_passkey_sessions_upload_carries_its_csrf_token_and_a_step_up_is_done_once_before_it_is_sent_again() {
+    let zip = package(Some("egiftit-home"));
+    let home = || vec![feature("home", "frontend", None)];
+    let upload = |last: Value| vec![json!({"click": "[data-package-upload]"}), json!({"wait": "[data-package-name-from=manifest]"}), json!({"click": "[data-package-send]"}), last];
+    let step_up = || answer("POST", UPLOAD, 401, json!({"error": "step_up_required"}));
+    let begin = answer("POST", "/auth/confirm/begin", 200, json!({"challenge": "AAAA", "rpId": "127.0.0.1", "userVerification": "preferred", "timeout": 1000, "allowCredentials": []}));
+    let uploads = |page: &Page| page.sent().into_iter().filter(|s| s["url"].as_str().unwrap().contains("design-packages")).collect::<Vec<_>>();
+    let calls_to = |page: &Page, path: &str| page.calls().iter().filter(|c| c.ends_with(path)).count();
+
+    // A step-up asked for: the passkey is checked once, then the upload is sent once more.
+    let plan = vec![step_up(), begin.clone(), answer("POST", "/auth/step-up", 200, json!({})), installed(UPLOAD), fields("Build it."), answer("POST", EDIT, 200, json!({}))];
+    let Some(page) = open_session("/projects/demo/features/home", home(), plan, Some(zip_file(&zip)), upload(done("line"))) else { return };
+    let sent = uploads(&page);
+    assert_eq!(sent.len(), 2, "{}", page.result);
+    for each in &sent {
+        assert_eq!(each["csrf"], "c-1", "the session's CSRF token goes with each upload: {each}");
+        assert_eq!(each["auth"], Value::Null, "no bearer token: {each}");
+    }
+    assert_eq!(calls_to(&page, "/auth/step-up"), 1, "{:?}", page.calls());
+
+    // A step-up that does not go through: nothing is sent again, and the step says why.
+    let plan = vec![step_up(), answer("POST", "/auth/confirm/begin", 500, json!({}))];
+    let Some(page) = open_session("/projects/demo/features/home", home(), plan, Some(zip_file(&zip)), upload(json!({"wait": "[data-step=upload][data-step-state=failed]"}))) else { return };
+    assert_eq!(uploads(&page).len(), 1, "{}", page.result);
+    assert_eq!(calls_to(&page, "/auth/step-up"), 0, "{:?}", page.calls());
+    assert!(page.text().contains("The package wasn't uploaded: The passkey check could not start."), "{}", page.text());
+
+    // A 401 that is not a step-up (the session has ended: the status says so from then on) signs out rather
+    // than retrying.
+    let status = |signed_in: bool, keep: bool| json!({"method": "GET", "url": "/auth/status", "status": 200, "json": {"passkeys": true, "signed_in": signed_in, "csrf": "c-1"}, "keep": keep});
+    let plan = vec![status(true, false), status(true, false), answer("POST", UPLOAD, 401, json!({"error": "unauthorized"})), status(false, true)];
+    let Some(page) = open_as(true, 1280, "/projects/demo/features/home", home(), plan, Some(zip_file(&zip)), upload(json!({"wait": ".signin-page"}))) else { return };
+    assert_eq!(uploads(&page).len(), 1, "{}", page.result);
+    assert_eq!(calls_to(&page, "/auth/confirm/begin"), 0, "{:?}", page.calls());
+    assert!(!page.text().contains("Installed designs/"), "{}", page.text());
 }
 
 #[test]
