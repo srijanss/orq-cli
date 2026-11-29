@@ -76,6 +76,10 @@ pub fn install(
     }
 
     let designs = project_root.join("designs");
+    // A designs/ that is a symlink (or a file) would take the package outside the checkout.
+    if designs.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_dir()) {
+        return Err(refused("designs/ is not a folder in the project"));
+    }
     let target = designs.join(name);
     if target.symlink_metadata().is_ok() && !replace {
         return Err(UploadError::Exists(format!(

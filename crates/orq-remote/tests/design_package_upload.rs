@@ -343,6 +343,19 @@ fn an_existing_package_is_kept_without_replace_and_swapped_with_it() {
 }
 
 #[test]
+fn a_designs_folder_that_is_a_symlink_is_refused_and_nothing_is_written_through_it() {
+    let s = setup("design-upload-symlinked-designs");
+    let outside = s.repo.parent().unwrap().parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, s.repo.join("designs")).unwrap();
+    let zip = zip_of(&[("DESIGN.md", b"# Design\n")]);
+    let (status, body) = upload(&s, "name=home", &zip);
+    assert_eq!(status, 400, "{body}");
+    assert!(body["error"].as_str().unwrap_or_default().contains("designs/ is not a folder"), "{body}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was written outside the checkout");
+}
+
+#[test]
 fn the_upload_needs_a_passkey_session_and_remote_actions_on() {
     let s = setup("design-upload-auth");
     let zip = zip_of(&[("DESIGN.md", b"# Design\n")]);
