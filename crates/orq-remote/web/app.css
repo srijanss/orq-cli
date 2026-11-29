@@ -501,6 +501,8 @@ p[role=alert]:empty { display: none; }
 .stat-label { color: var(--text-muted); }
 .section-title { font-size: 1.125rem; margin: 0 0 0.75rem; }
 .todo { margin-bottom: 1.5rem; }
+/* The Todos page's Add feature sits straight in the page: it keeps clear of the Todos heading under it. */
+.content > [data-todos-add] { margin-bottom: 0.75rem; }
 .todo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
 /* A Todo item is a card like a project card: the same padding inside. */
 .todo-item { display: grid; gap: 0.375rem; padding: 1rem 1.25rem; }
@@ -678,6 +680,9 @@ select:hover { border-color: var(--text-muted); }
 .event { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; margin-bottom: 0.5rem; }
 
 .feature-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.75rem; }
+/* Archive completed (or its confirm) above the search box, its note beside it; the Archived card under the list. */
+.archive-completed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.archived-features { margin-top: 0.75rem; }
 .feature-editor > button { display: inline-flex; align-items: center; justify-content: center; gap: 0.375rem; }
 .feature-filters > .feature-editor { display: contents; }
 .feature-filters > .feature-editor > .feature-editor-fields, .feature-filters > .feature-editor > .confirm, .feature-filters > .feature-editor > .run-action-note, .feature-filters > .feature-editor > [role=status] { flex-basis: 100%; order: 10; }
@@ -837,7 +842,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .sidebar .project-switcher, .sidebar-foot button { color: var(--text); }
 
 /* Orchestrations: the runs table and the run card's steps. A run's state is a status pill. */
-.run-table td:first-child { display: flex; flex-direction: column; gap: 0.125rem; }
+.run-table td:first-child { display: flex; flex-direction: column; gap: 0.375rem; }
 .run-table .run-open { align-self: flex-start; min-height: 44px; padding: 0; border: 0; background: transparent; font: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 /* The Run cell is a flex column, which would stretch the Frontend badge across it; it keeps the width of its text. */
 .run-table [data-frontend-badge], .run-table [data-run-plan] { align-self: flex-start; }
@@ -1019,6 +1024,9 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 @media (max-width: 480px) { .segmented button { padding: 0 0.5rem; } }
 .feature-mark { width: 20px; height: 20px; margin: 0 10px 0 0; flex: none; vertical-align: middle; }
 .feature-table td:has(> .feature-mark) .feature-link { display: inline-flex; }
+/* A tag beside the feature link keeps clear of it, and tags side by side of each other. */
+.feature-table td:has(> .feature-mark) > .feature-link + .status-pill { margin-left: 0.5rem; }
+.feature-table:not(.run-table) td:first-child > .status-pill + .status-pill { margin-left: 0.375rem; }
 .marked-results { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; }
 .marked-results [data-open-run] { margin-left: 0.5rem; }
 
@@ -1095,6 +1103,12 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .unpushed-details .unpushed-subjects { color: var(--text); margin: 0.25rem 0 0.5rem; }
 .unpushed { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .unpushed > details { flex: 1 1 16rem; min-width: 0; }
+/* The push block keeps clear of what is above and below it: the pull warning, the queue head or paused banner,
+   the list, a card's stats, a run's notes. The pull warning keeps clear of it, its Retry under its text. */
+.unpushed:not(:first-child) { margin-top: 0.75rem; }
+.unpushed:not(:last-child) { margin-bottom: 0.75rem; }
+.queue-pull-warning { margin-bottom: 0.75rem; }
+.queue-pull-warning > p { margin: 0 0 0.5rem; }
 /* The push confirmation's commits scroll on their own, so the popup's head and Push / Cancel stay in view. */
 .push-confirm .push-commits { max-height: min(24rem, 50vh); overflow-y: auto; margin: 0.5rem 0; overflow-wrap: anywhere; }
 /* A frontend run's design review: per viewport the reference beside the capture, one above the other on a
