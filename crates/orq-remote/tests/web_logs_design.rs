@@ -101,6 +101,16 @@ fn each_line_shows_its_number_its_level_word_its_time_and_its_text() {
     }
 }
 
+#[test]
+fn a_timestamped_lines_own_indentation_stays_after_its_time() {
+    let lines = json!(["10:00:01 ERROR panicked", "10:00:01     at main.rs:4", "10:00:01 \tnested: deep"]);
+    let Some(out) = jsdom(FILE, opened(lines, Value::Null), &[]) else { return };
+    let raw: Vec<&str> = settled(&out)["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect();
+    for want in ["ERROR panicked", "    at main.rs:4", "\tnested: deep"] {
+        assert!(raw.contains(&want), "only the separator after the time goes, so {want:?} keeps its indentation: {raw:?}");
+    }
+}
+
 fn rgb(value: &Value) -> [f64; 3] {
     let parts = value.as_array().unwrap_or_else(|| panic!("not a colour: {value}"));
     [parts[0].as_f64().unwrap(), parts[1].as_f64().unwrap(), parts[2].as_f64().unwrap()]

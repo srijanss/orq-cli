@@ -8045,7 +8045,8 @@ const LOG_TIME = /^(\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+
 function LogLine({ line, number, marked = false }) {
   const time = LOG_TIME.exec(line);
   const level = lineLevel(line);
-  const text = time === null ? line : line.slice(time[1].length).replace(/^\s+/, "");
+  // Only the one separator LOG_TIME requires after the time goes; any further indentation is the line's own.
+  const text = time === null ? line : line.slice(time[1].length + 1);
   return (
     <div className="log-line" data-level={level} id={marked ? "log-mark" : undefined} data-log-mark={marked ? "" : undefined}>
       <span className="log-num" aria-hidden="true">{number}</span>
