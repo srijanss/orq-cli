@@ -271,6 +271,45 @@ fn starting_the_planning_run_alone_leaves_the_count() {
     assert_eq!(todo_reads(&out), 2, "the list was not read while the run drafted: {out}");
 }
 
+/// How often the run was read: once by its page, then by every ask of the watch.
+fn run_reads(out: &Value) -> usize {
+    out["requests"].as_array().unwrap().iter().filter(|r| r["url"] == "/api/projects/alpha/runs/plan-1-2-0").count()
+}
+
+#[test]
+fn a_failed_ask_is_tried_again_and_the_list_is_read_once_after_the_run_ends() {
+    let [one, _] = sidebar_reads(1);
+    let ticks = (0..5).map(|_| json!({"tick": PLAN_WATCH})).collect();
+    let replies = vec![json!({"status": 500, "json": {"error": "boom"}}), json!({"reject": true}), plan_run("completed")];
+    let Some(out) = draft_with_orq(replies, vec![todos(1)], ticks, vec![one.clone()]) else { return };
+    assert_eq!(count(last(&out), &one), 1, "{out}");
+    assert_eq!(run_reads(&out), 4, "the page's read and three asks, none after the run ended: {out}");
+    assert_eq!(todo_reads(&out), 2, "the list was read once more: {out}");
+}
+
+#[test]
+fn a_run_the_server_does_not_show_ends_the_watch() {
+    let [two, _] = sidebar_reads(2);
+    for status in [404, 403] {
+        let ticks = (0..3).map(|_| json!({"tick": PLAN_WATCH})).collect();
+        let replies = vec![json!({"status": status, "json": {"error": "no such run"}}), plan_run("completed")];
+        let Some(out) = draft_with_orq(replies, vec![todos(1)], ticks, vec![two.clone()]) else { return };
+        assert_eq!(run_reads(&out), 2, "{status}: one ask, then none: {out}");
+        assert_eq!(count(last(&out), &two), 1, "{status}: {out}");
+        assert_eq!(todo_reads(&out), 1, "{status}: the list was not read again: {out}");
+    }
+}
+
+#[test]
+fn a_refused_sign_in_signs_out_and_ends_the_watch() {
+    let ticks = (0..3).map(|_| json!({"tick": PLAN_WATCH})).collect();
+    let replies = vec![json!({"status": 401, "json": {"error": "unauthorized"}}), plan_run("completed")];
+    let Some(out) = draft_with_orq(replies, vec![todos(1)], ticks, vec![]) else { return };
+    assert_eq!(last(&out)["settled"]["shell"], false, "signed out: {out}");
+    assert_eq!(run_reads(&out), 2, "one ask, then none: {out}");
+    assert_eq!(todo_reads(&out), 1, "{out}");
+}
+
 #[test]
 fn the_todos_page_drops_the_drafted_item_when_its_planning_run_ends() {
     let [two, _] = sidebar_reads(2);
