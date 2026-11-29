@@ -3,7 +3,7 @@
 // ask again and closing the tab forgets it; it goes nowhere else (no address, no other storage).
 // Every string from the API is rendered as text.
 import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Shell, showChosenRow, usePageRefresh, usePhone } from "./shell.jsx";
 import { Badge, PILLS, StatusPill } from "./badge.jsx";
@@ -5311,6 +5311,12 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   const offersFrontend = adding && target === null;
   const [frontend, setFrontend] = useState(false);
   const [pkg, setPkg] = useState(NO_PACKAGE);
+  // Turning Frontend off drops the package choice. The switch renders each press at once (flushSync), as the
+  // checkbox it replaced did, so a quick off-and-on still closes the package field and drops its zip.
+  const turnFrontend = (on) => {
+    setFrontend(on);
+    if (!on) setPkg(NO_PACKAGE);
+  };
   const run = useSteps();
   // Adding opens in a popup (on a phone the stylesheet lays it in the page); Close or Escape shuts it unsent.
   const popup = adding && !embedded && (phase === "editing" || phase === "asking" || phase === "sending" || phase === "steps");
@@ -5323,8 +5329,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   // The steps after a save are over (or given up on): the feature is saved either way.
   const finishSteps = () => {
     run.start([], {}, () => {});
-    setFrontend(false);
-    setPkg(NO_PACKAGE);
+    turnFrontend(false);
     if (embedded) {
       onFinished(doneText);
       return;
@@ -5349,8 +5354,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     setConflict(false);
     if (adding) {
       setPressed(false);
-      setFrontend(false);
-      setPkg(NO_PACKAGE);
+      turnFrontend(false);
       setDraft(featureDraft({}));
       setVersion(null);
       setPhase("editing");
@@ -5446,7 +5450,12 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           <label className="field"><span className="field-label">Parallelizable</span><select data-field-parallelizable value={draft.parallelizable} onChange={set("parallelizable")}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select></label>
           {others.length > 0 ? <DependsPicker others={others} chosen={draft.depends_on} onToggle={toggle} /> : null}
           {offersFrontend ? (
-            <label className="settings-row settings-check" data-editor-frontend-row><input type="checkbox" role="switch" data-editor-frontend checked={frontend} onChange={(event) => { setFrontend(event.target.checked); if (!event.target.checked) setPkg(NO_PACKAGE); }} /><span>Frontend</span></label>
+            <div className="settings-row settings-check" data-editor-frontend-row>
+              <button type="button" role="switch" className="follow-switch" data-editor-frontend aria-checked={frontend ? "true" : "false"} onClick={() => flushSync(() => turnFrontend(!frontend))}>
+                <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+                <span>Frontend</span>
+              </button>
+            </div>
           ) : null}
           {offersFrontend && frontend ? <PackageField pkg={pkg} onChange={setPkg} featureName={fields.name} /> : null}
           {extra}
@@ -5884,10 +5893,10 @@ function FrontendSwitch({ feature, control }) {
   };
   return (
     <span className="frontend-switch">
-      <label>
-        <input type="checkbox" role="switch" data-frontend-switch checked={kind === "frontend"} disabled={busy} onChange={flip} />
-        Frontend
-      </label>
+      <button type="button" role="switch" className="follow-switch" data-frontend-switch aria-checked={kind === "frontend" ? "true" : "false"} disabled={busy} onClick={flip}>
+        <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+        <span>Frontend</span>
+      </button>
       {note !== "" ? <span role="status" className="run-action-note error-text">{note}</span> : null}
     </span>
   );

@@ -702,6 +702,8 @@ select:hover { border-color: var(--text-muted); }
 .feature-editor-depends { display: grid; gap: 0.5rem; margin: 0; padding: 0; border: 0; min-width: 0; }
 .feature-editor-depends legend { padding: 0; margin-bottom: 0.25rem; }
 [data-editor-frontend-row] { grid-column: 1 / -1; }
+/* A feature page's Frontend switch (a .follow-switch) with its refusal note beside it, on one inline row. */
+.frontend-switch { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
 .package-field { margin: 0; padding: 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; min-width: 0; }
 .package-field legend { padding: 0 0.25rem; }
 .package-field input[type="file"] { max-width: 100%; min-width: 0; }

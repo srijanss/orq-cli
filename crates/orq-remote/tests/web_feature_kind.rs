@@ -11,7 +11,7 @@ use web_chromium::{get, measure, Reply};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 7] = ["[data-frontend-badge]", "[data-feature-kind]", "[data-run-kind]", "[data-frontend-switch]", "[data-design-package]", "[data-feature-row]", ON];
-const ON: &str = "[data-frontend-switch]:checked";
+const ON: &str = "[data-frontend-switch][aria-checked=\"true\"]";
 
 fn on(frame: &Value) -> bool {
     count(frame, ON) == 1
