@@ -14,7 +14,7 @@ const ARROW_UP: &str = "M12 19V5m-6 6 6-6 6 6";
 const ARROW_DOWN: &str = "M12 5v14m-6-6 6 6 6-6";
 
 fn selectors() -> Vec<String> {
-    let mut all: Vec<String> = ["[data-queue-resume]", "[data-confirm]", "[data-cancel]", ".confirm", "[data-queue-section] > .confirm", "[data-queue-paused] .confirm", "[data-queue-entry=\"COM-01\"] .confirm", "[data-queue-entry=\"COM-01\"] [data-queue-remove]", "[data-queue-entry]"]
+    let mut all: Vec<String> = ["[data-queue-resume]", "[data-confirm]", "[data-cancel]", ".confirm", "[data-queue-section] > .confirm", "[data-queue-paused] .confirm", "[data-queue-paused]", "[data-queue-entry=\"COM-01\"] .confirm", "[data-queue-entry=\"COM-01\"] [data-queue-remove]", "[data-queue-entry]"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -116,6 +116,34 @@ fn resume_names_no_feature_when_none_is_next_to_start() {
     assert!(shows(asked, "Resume the queue? The server starts the next feature when the project's limits and queue hours allow."), "{:?}", texts(asked));
     for name in ["COM-01", "COM-02", "COM-03"] {
         assert!(!texts(asked).iter().any(|t| t.starts_with("Resume the queue?") && t.contains(name)), "{name} is not promised to start: {:?}", texts(asked));
+    }
+}
+
+#[test]
+fn a_resume_the_server_refuses_or_never_answers_keeps_the_queue_paused_and_asks_again_on_retry() {
+    let refused = json!({"status": 409, "json": {"error": "the project is at its run limit"}});
+    let offline = json!({"reject": true});
+    let resumed = reply(five(Value::Null));
+    for (failure, says) in [(refused, "the project is at its run limit"), (offline, "The server could not be reached.")] {
+        let paused = || reply(five(json!("paused from the web")));
+        let answer = vec![json!({"click": "[data-queue-resume]"}), json!({"click": "[data-confirm]"})];
+        let Some(out) = run(vec![paused(), projects(), failure.clone()], answer.clone()) else { return };
+        let failed = last(&out);
+        assert!(shows(failed, says), "{says}: {:?}", texts(failed));
+        assert_eq!((count(failed, "[data-queue-paused]"), count(failed, "[data-queue-resume]"), count(failed, ".confirm")), (1, 1, 0), "still paused, with Resume back: {out}");
+
+        let mut retry = answer.clone();
+        retry.push(json!({"click": "[data-queue-resume]"}));
+        let Some(out) = run(vec![paused(), projects(), failure.clone()], retry) else { return };
+        assert_eq!(count(last(&out), "[data-queue-paused] .confirm"), 1, "retrying asks again: {out}");
+        assert_eq!(posts(&out).len(), 1, "and sends nothing until answered: {out}");
+
+        let mut steps = answer.clone();
+        steps.extend(answer.clone());
+        let Some(out) = run(vec![paused(), projects(), failure, resumed.clone()], steps) else { return };
+        let resume = ("/api/projects/alpha/queue/resume".to_string(), json!({}));
+        assert_eq!(posts(&out), vec![resume.clone(), resume], "one POST per answer: {out}");
+        assert_eq!(count(last(&out), "[data-queue-paused]"), 0, "{out}");
     }
 }
 
