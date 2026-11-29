@@ -933,6 +933,12 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .log-time { flex: none; color: var(--log-time); }
 .log-time:empty { display: none; }
 .log-text { flex: 1; min-width: 0; }
+/* On a phone the number, level and time share a row and the text takes the full width under them,
+   so a long timestamp never squeezes it out. */
+@media (max-width: 767px) {
+  .log-line { flex-wrap: wrap; column-gap: 0.5rem; row-gap: 0; }
+  .log-text { flex: 1 1 100%; }
+}
 .log-line[data-level="info"] .log-level { color: var(--log-text); }
 .log-line[data-level="warn"] .log-level { color: var(--log-warn); }
 .log-line[data-level="error"] .log-level { color: var(--log-error); }

@@ -171,3 +171,35 @@ fn the_marked_failure_line_is_readable_on_the_log_background_in_both_themes() {
         assert!(ratio >= 4.5, "{theme}: the marked line's text {text:?} on {background:?} is {ratio:.2}:1");
     }
 }
+
+// The widths of the log box and of each line's text cell, and how far the box scrolls sideways.
+const WIDTHS: &str = r#"
+var box = document.querySelector(".log-lines");
+if (box === null) return {missing: true};
+return {box: box.clientWidth, scroll: box.scrollWidth, texts: Array.prototype.map.call(box.querySelectorAll(".log-text"), function (cell) { return cell.getBoundingClientRect().width; })};
+"#;
+
+#[test]
+fn on_a_small_phone_a_full_iso_time_leaves_the_text_room_without_scrolling_sideways() {
+    let Some(chromium) = web_chromium::binary() else { return };
+    let lines = json!(["2026-11-02T10:00:01.123456+05:30 ERROR could not compile the crate", "[2026-11-02 10:00:02,5Z] warning: slow"]);
+    let replies = vec![
+        web_chromium::get("/api/projects", projects()),
+        web_chromium::get("/api/projects/alpha/runs/run-1", run_page()),
+        web_chromium::get("/api/projects/alpha/runs/run-1/logs", files()),
+        web_chromium::get("/api/projects/alpha/runs/run-1/logs/implement.log", page(lines, Value::Null)),
+    ];
+    let steps = json!([{"wait": ".log-line .log-text"}, {"eval": "widths", "js": WIDTHS}]);
+    let measured = web_chromium::measure(&chromium, 360, FILE, &replies, steps);
+    let result = measured.result;
+    assert!(result.get("error").is_none(), "{result} (unanswered {:?})", measured.unanswered);
+    let widths = &result["evals"]["widths"];
+    let boxed = widths["box"].as_f64().unwrap_or_else(|| panic!("no log box: {result}"));
+    assert!(widths["scroll"].as_f64().unwrap() <= boxed, "the lines do not scroll sideways: {widths}");
+    let texts = widths["texts"].as_array().unwrap();
+    assert_eq!(texts.len(), 2, "{widths}");
+    for text in texts {
+        assert!(text.as_f64().unwrap() >= boxed * 0.6, "each line's text keeps most of the width: {widths}");
+    }
+    assert!(result["scrollWidth"].as_f64().unwrap() <= 360.0, "the page does not scroll sideways: {result}");
+}
