@@ -28,7 +28,37 @@ fn code_without_push() -> String {
         .replace("!!navigator.serviceWorker &&", "workerExists &&")
         .replace("navigator.serviceWorker.ready.then(", "workerReady.then(");
     assert!(!masked.contains("pushRequest(token, \""), "every push request names its method in one of the known forms");
-    ask_masked(&masked)
+    upload_masked(&ask_masked(&masked))
+}
+
+/// The code with the design package upload's own forms masked. `uploadRequest` alone uses XMLHttpRequest (fetch
+/// cannot report an upload's progress): it posts the zip to the path it is given, the token in an Authorization
+/// header (or a passkey session's CSRF header), never in the address. `blobPart` alone fetches an object URL, a
+/// part of the chosen zip that never leaves the browser.
+fn upload_masked(code: &str) -> String {
+    const XHR: &str = "const request = new XMLHttpRequest();";
+    const OPEN: &str = "request.open(\"POST\", path);";
+    const PART: &str = "const response = await fetch(url);";
+    for line in [XHR, OPEN, PART] {
+        assert_eq!(code.matches(line).count(), 1, "the design package upload's line appears once: {line}");
+    }
+    assert_eq!(code.matches("XMLHttpRequest").count(), 1, "only the upload uses XMLHttpRequest");
+    let upload = code.split("async function uploadRequest(").nth(1).expect("uploadRequest").split("\nfunction ").next().unwrap();
+    let upload = upload.split("\nasync function ").next().unwrap();
+    assert!(upload.contains(XHR) && upload.contains(OPEN), "the upload's request is uploadRequest's own");
+    assert!(upload.contains("headers.Authorization = \"Bearer \" + token;"), "the upload sends the token as a bearer header");
+    assert!(upload.contains("request.setRequestHeader(name, value);"), "the upload's headers are set as headers");
+    let part = code.split("async function blobPart(").nth(1).expect("blobPart").split("\nfunction ").next().unwrap();
+    let part = part.split("\nasync function ").next().unwrap();
+    assert!(part.contains("const url = URL.createObjectURL(blob.slice(from, to));") && part.contains(PART), "blobPart fetches only an object URL of the zip");
+    assert!(!part.to_lowercase().contains("token"), "blobPart never sees the token");
+    // A zip entry's compression method is a field read from the zip, not a request's method.
+    const ENTRY: &str = "found = { method: directory.getUint16(at + 10, true),";
+    assert_eq!(code.matches(ENTRY).count(), 1, "the zip entry's compression field appears once");
+    code.replace(XHR, "const request = uploadXhr;")
+        .replace(OPEN, "request.open(uploadPost, path);")
+        .replace(PART, "const response = await readPart(url);")
+        .replace(ENTRY, "found = { compression: directory.getUint16(at + 10, true),")
 }
 
 /// The code with Ask orq's own forms masked. Its address lines read and write only `?ask=<chat>`, away from the
@@ -168,7 +198,7 @@ fn a_401_clears_the_token_and_asks_again_with_one_message_that_blames_neither_si
     for blamed in ["wrong", "invalid", "incorrect", "expired", "network", "offline", "unreachable", "timeout"] {
         assert!(!lower.contains(blamed), "the message says {blamed}: {message}");
     }
-    assert_eq!(code.matches("onSignedOut()").count(), 55, "used for a 401 on a page, on the project list, on the sidebar dropdown's list, on the combined features read, on the live stream, on an action, on a resume check, on the model switch's profiles read and its switch, on the launch picker's profiles read and its start, on a start of the marked features and its profiles read, on a promote of the marked features, on a settings change, on a passkey challenge, on the options read, on an agent save, on the feature editor's read and save, on the storage cleanup's preview and prune, and on the project settings' machine read, options read and save, and on the kept worktrees card's read, its delete of one and its delete of the merged ones, on a review action, and on queueing features, on the queue view's changes, its target pull retry and its read, and on the server restart and its cancel, on the Todo list's read and its changes, and on the Add feature popup's read of a project's features, on Draft with orq's options read, its start and on its Replace or Discard, and on the push of a target's commits' check and its push, and on the archive read, and on the design review's live read and its image reads, and on the design run page's post of a person's issues, and on Ask orq's reads, its live stream and its chat start, message, stop, allow, delete and rule removal, never for a failed request");
+    assert_eq!(code.matches("onSignedOut()").count(), 57, "used for a 401 on a page, on the project list, on the sidebar dropdown's list, on the combined features read, on the live stream, on an action, on a resume check, on the model switch's profiles read and its switch, on the launch picker's profiles read and its start, on a start of the marked features and its profiles read, on a promote of the marked features, on a settings change, on a passkey challenge, on the options read, on an agent save, on the feature editor's read and save, on the storage cleanup's preview and prune, and on the project settings' machine read, options read and save, and on the kept worktrees card's read, its delete of one and its delete of the merged ones, on a review action, and on queueing features, on the queue view's changes, its target pull retry and its read, and on the server restart and its cancel, on the Todo list's read and its changes, and on the Add feature popup's read of a project's features, on Draft with orq's options read, its start and on its Replace or Discard, and on the push of a target's commits' check and its push, and on the archive read, and on the design review's live read and its image reads, and on the design run page's post of a person's issues, and on Ask orq's reads, its live stream and its chat start, message, stop, allow, delete and rule removal, and on the design package's upload and its description read, never for a failed request");
 }
 
 #[test]

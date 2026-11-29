@@ -127,7 +127,16 @@ fn the_page_has_only_the_start_start_with_promote_pause_resume_stop_discard_acce
     assert_eq!(todo_paths(todo_body), ["API_TODO + \"/\" + item.id + \"/delete\""]);
     assert_eq!(todo_paths(edit_body), ["API_TODO + \"/\" + item.id"]);
     // Adding to the Todo list, and a move out of it, post under the Todo list; a draft's queue wish posts to its own route.
-    assert_eq!(code.matches("todoSend(").count(), 6, "the helper, a Todo item's delete, its Edit popup's save, Todo's add, the wish's cancel and the Frontend switch");
+    assert_eq!(code.matches("todoSend(").count(), 8, "the helper, a Todo item's delete, its Edit popup's save, Todo's add, the wish's cancel, the Frontend switch, and the design package's kind and description steps");
+    // After a save, the design package's kind step posts only the frontend kind, and its description step only the
+    // description with the `Design package:` line, to the feature's own routes.
+    let kind_step = body_of("kindStep");
+    assert_eq!(todo_paths(kind_step), ["controlPath(control"]);
+    assert!(kind_step.contains("todoSend(controlPath(control, \"features/\" + encodeURIComponent(feature) + \"/kind\"), control.token, control.onSignedOut, { kind: \"frontend\" }"), "{kind_step}");
+    let package_steps = body_of("packageSteps");
+    assert_eq!(todo_paths(package_steps), ["controlPath(control"]);
+    assert!(package_steps.contains("todoSend(controlPath(control, \"features/\" + encodeURIComponent(feature)), control.token, control.onSignedOut, { fields: { description: "), "{package_steps}");
+    assert!(package_steps.contains("controlPath(control, \"design-packages?name=\" + encodeURIComponent(name)"), "the upload goes to the project's design-packages route");
     // The Frontend switch posts only the chosen kind to the feature's own kind route.
     assert_eq!(todo_paths(body_of("FrontendSwitch")), ["path"]);
     assert!(code.contains("encodeURIComponent(feature.name) + \"/kind\";"), "the kind route");
@@ -158,7 +167,7 @@ fn the_page_has_only_the_start_start_with_promote_pause_resume_stop_discard_acce
     let queue_body = code.split("function QueueView(").nth(1).unwrap().split("\nfunction ").next().unwrap();
     let tails: Vec<&str> = queue_body.split("change(\"").skip(1).map(|tail| tail.split('"').next().unwrap()).collect();
     assert_eq!(tails, ["reorder", "resume", "pause", "remove"]);
-    assert_eq!(code.matches("controlPath(control, ").count(), 27, "the definition, archive completed, the design files' Resume, the seven run actions with their own path, a merged run's clean up, the row's run path, queueing a run's action, the two checks, the profiles read, the model switch, add design issues, the launch picker, start marked, promote marked, the feature editor's read and save, queueing, the queue view's changes and its target pull retry are the only users");
+    assert_eq!(code.matches("controlPath(control, ").count(), 31, "the definition, archive completed, the design files' Resume, the seven run actions with their own path, a merged run's clean up, the row's run path, queueing a run's action, the two checks, the profiles read, the model switch, add design issues, the launch picker, start marked, promote marked, the feature editor's read and save, queueing, the queue view's changes and its target pull retry, and the design package's kind, upload, description read and description save are the only users");
     for banned in ["merge", "approve", "restart", "edit", "delete", "cancel"] {
         assert!(!rest.contains(&format!("\"/{banned}")) && !rest.contains(&format!("/{banned}\"")) && !rest.contains(&format!("/{banned}/")), "the page builds a {banned} request");
     }
