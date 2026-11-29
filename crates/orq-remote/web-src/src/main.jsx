@@ -7991,18 +7991,12 @@ function LogsPanel({ files, token, onSignedOut, reloads, base, wanted, cursor, m
   };
   const at = pages[pages.length - 1];
   const pagePath = name === null ? null : base + "/" + encodeURIComponent(name) + (at === null ? "" : "/after/" + encodeURIComponent(at));
-  const pager = { number: pages.length, onPrev: pages.length > 1 ? () => setPages(pages.slice(0, -1)) : null, onNext: (next) => setPages([...pages, next]) };
+  const pager = { number: pages.length, start: at === null ? 0 : Number(at), onPrev: pages.length > 1 ? () => setPages(pages.slice(0, -1)) : null, onNext: (next) => setPages([...pages, next]) };
   // The marked line's place in the page the address opened, which starts after `cursor` lines.
   const marked = mark !== null && wanted !== null && name === wanted && pages.length === 1 ? mark - 1 - (cursor === null ? 0 : Number(cursor)) : null;
   return (
     <div className="run-logs">
-      <div className="run-logs-head">
-        <h3>Logs</h3>
-        <button type="button" role="switch" className="follow-switch" data-log-follow aria-checked={follow ? "true" : "false"} onClick={() => setFollow(!follow)}>
-          <span>Follow</span>
-          <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
-        </button>
-      </div>
+      <h3 className="run-logs-title">Logs</h3>
       {openable.length > 1 ? (
         <select className="log-file-select" data-log-file aria-label="Log file" value={name} onChange={(event) => pick(event.target.value)}>
           {openable.map((file) => (
@@ -8025,10 +8019,10 @@ function lineLevel(line) {
   return name === "warning" ? "warn" : name;
 }
 
-// The lines holding the text (any case) and, unless the level is "all", of that level. Done in the page only.
-function filterLines(lines, text, level) {
-  const wanted = text.toLowerCase();
-  return lines.filter((line) => (wanted === "" || line.toLowerCase().includes(wanted)) && (level === "all" || lineLevel(line) === level));
+// Whether a line holds the already lowercased text and, unless the level is "all", is of that level.
+// Filtering is done in the page only.
+function lineMatches(line, wanted, level) {
+  return (wanted === "" || line.toLowerCase().includes(wanted)) && (level === "all" || lineLevel(line) === level);
 }
 
 // Hands the browser the shown lines as a plain-text file, then releases its temporary address.
@@ -8046,18 +8040,25 @@ const BOTTOM_SLACK = 24;
 // A time a line starts with, drawn apart from the rest of the line.
 const LOG_TIME = /^(\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?)(?=\s)/;
 
-function LogLine({ line, marked = false }) {
+// A line as the reference draws it: its number, its level as a short word in a column of its own
+// (blank when it has none), its time, then its text.
+function LogLine({ line, number, marked = false }) {
   const time = LOG_TIME.exec(line);
+  const level = lineLevel(line);
+  const text = time === null ? line : line.slice(time[1].length).replace(/^\s+/, "");
   return (
-    <div className="log-line" data-level={lineLevel(line)} id={marked ? "log-mark" : undefined} data-log-mark={marked ? "" : undefined}>
-      {time === null ? line : <><span className="log-time">{time[1]}</span>{line.slice(time[1].length)}</>}
+    <div className="log-line" data-level={level} id={marked ? "log-mark" : undefined} data-log-mark={marked ? "" : undefined}>
+      <span className="log-num" aria-hidden="true">{number}</span>
+      <span className="log-level">{level === "other" ? "" : level.toUpperCase()}</span>
+      <span className="log-time">{time === null ? "" : time[1]}</span>
+      <span className="log-text">{text}</span>
     </div>
   );
 }
 
 // The lines, which follow new ones while Follow is on. Scrolling up turns it off, and the lines that
 // arrived since are counted beside a control that jumps to the latest; reaching the bottom turns it on.
-function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = null }) {
+function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = null, numbers = null }) {
   const box = useRef(null);
   const atBottom = useRef(true);
   const first = useRef(true);
@@ -8117,7 +8118,7 @@ function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = n
     <>
       <pre className="log-lines" ref={box} onScroll={onScroll}>
         {shown.map((line, at) => (
-          <LogLine key={at} line={line} marked={at === marked} />
+          <LogLine key={at} line={line} number={numbers === null ? at + 1 : numbers[at]} marked={at === marked} />
         ))}
       </pre>
       {waiting > 0 && (
@@ -8130,34 +8131,44 @@ function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = n
   );
 }
 
-// One page of a log's already-redacted lines, drawn as plain text, with its filters above and its pager below.
-function LogPage({ page, filters: { text, setText, level, setLevel }, follow, onFollow, pager: { number, onPrev, onNext }, marked = null }) {
+// The level select's words: "Level: All", then each level by name.
+const LEVEL_WORDS = { error: "Error", warn: "Warn", info: "Info", debug: "Debug" };
+
+// One page of a log's already-redacted lines, drawn as plain text under one filter bar: search, level,
+// the pager, then Follow live and Download. Each line keeps its number in the file while filtered.
+function LogPage({ page, filters: { text, setText, level, setLevel }, follow, onFollow, pager: { number, start = 0, onPrev, onNext }, marked = null }) {
   const { lines, next_cursor: next, truncated } = page;
-  const shown = filterLines(lines, text, level);
+  const wanted = text.toLowerCase();
+  const kept = lines.map((line, at) => [line, start + at + 1]).filter(([line]) => lineMatches(line, wanted, level));
+  const shown = kept.map(([line]) => line);
   // A filtered list has other lines at each place, so the mark is only drawn on the whole page.
   const mark = marked !== null && text === "" && level === "all" && marked >= 0 && marked < lines.length ? marked : null;
   return (
     <>
-      <div className="log-tools">
+      <div className="log-filters">
         <label className="search-box">
-          <Icon name="search" size={16} />
+          <Icon name="search" size={18} />
           <input type="search" data-log-filter aria-label="Filter lines" placeholder="Filter logs (text)" autoComplete="off" spellCheck={false} value={text} onChange={(event) => setText(event.target.value)} />
         </label>
         <select data-log-level aria-label="Level" value={level} onChange={(event) => setLevel(event.target.value)}>
-          <option value="all">All levels</option>
+          <option value="all">Level: All</option>
           {LOG_LEVELS.map((name) => (
-            <option key={name} value={name}>{name}</option>
+            <option key={name} value={name}>{LEVEL_WORDS[name]}</option>
           ))}
         </select>
+        {onPrev !== null || next !== null ? <PagerBar label="Log pages" status={"Page " + number} prev={{ attrs: { "data-log-prev": "" }, onClick: onPrev }} next={{ attrs: { "data-more": "lines" }, onClick: next === null ? null : () => onNext(next) }} /> : null}
+        <span className="log-filters-end">
+          <button type="button" role="switch" className="follow-switch" data-log-follow aria-checked={follow ? "true" : "false"} onClick={() => onFollow(!follow)}>
+            <span>Follow live</span>
+            <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
+          </button>
+          <button type="button" className="secondary-button log-download" data-log-download disabled={shown.length === 0} onClick={() => saveLines(LOG_FILE.test(page.name) ? page.name : "log.log", shown)}><Icon name="download" size={16} />Download</button>
+        </span>
       </div>
       {lines.length === 0 ? <p>This log has no more lines.</p> : null}
       {lines.length > 0 && shown.length === 0 ? <p>No lines match the filter.</p> : null}
-      <LogLines shown={shown} total={lines.length} follow={follow} onFollow={onFollow} marked={mark} />
-      {onPrev !== null || next !== null ? <PagerBar label="Log pages" status={"Page " + number} prev={{ attrs: { "data-log-prev": "" }, onClick: onPrev }} next={{ attrs: { "data-more": "lines" }, onClick: next === null ? null : () => onNext(next) }} /> : null}
-      <div className="log-pager">
-        <span className="log-count">{shown.length + " of " + lines.length + " lines"}</span>
-        <button type="button" className="log-download" data-log-download disabled={shown.length === 0} onClick={() => saveLines(LOG_FILE.test(page.name) ? page.name : "log.log", shown)}><Icon name="download" size={16} />Download</button>
-      </div>
+      <LogLines shown={shown} total={lines.length} follow={follow} onFollow={onFollow} marked={mark} numbers={kept.map(([, at]) => at)} />
+      <p className="log-count">{shown.length + " of " + lines.length + " lines"}</p>
       {truncated && next === null ? <p>The log was cut short: only its first part is shown.</p> : null}
     </>
   );

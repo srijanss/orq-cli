@@ -262,7 +262,7 @@ fn no_rule_fixes_a_width_wider_than_the_smallest_phone() {
 #[test]
 fn rows_headers_and_log_tools_wrap_onto_more_lines() {
     let css = css();
-    for selector in [".page-header", ".log-tools", ".event"] {
+    for selector in [".page-header", ".log-filters", ".event"] {
         assert_eq!(effective(&css, selector, "flex-wrap"), "wrap", "{selector} wraps");
     }
     assert_eq!(effective(&css, ".feature", "overflow-wrap"), "anywhere");

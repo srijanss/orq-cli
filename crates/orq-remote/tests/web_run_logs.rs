@@ -61,7 +61,7 @@ fn the_logs_tab_lists_the_files_with_their_sizes_and_opens_the_first_without_lea
     assert_eq!(out["requests"][3]["headers"]["Authorization"], format!("Bearer {TOKEN}"));
     assert_eq!(out["requests"][4]["url"], "/api/projects/alpha/runs/run-1/logs/implement.log", "{out}");
     let t = texts(&out["frames"][2]);
-    for want in ["implement.log · 2048 bytes", "<b>x<b>.log · 5 bytes", "Logs", "Follow", "10:00:01", "Download"] {
+    for want in ["implement.log · 2048 bytes", "<b>x<b>.log · 5 bytes", "Logs", "Follow live", "10:00:01", "INFO start", "Download"] {
         assert!(t.iter().any(|x| x == want), "{want} missing: {t:?}");
     }
 
