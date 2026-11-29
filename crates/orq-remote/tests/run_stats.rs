@@ -797,7 +797,7 @@ fn on_a_phone_the_stats_cards_stack_and_the_charts_are_bars_with_their_figures()
     let css =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("web/app.css")).unwrap();
     let phone = css
-        .split("@media (max-width: 700px)")
+        .split("@media (max-width: 767px)")
         .skip(1)
         .collect::<String>();
     assert!(

@@ -85,7 +85,7 @@ fn the_top_bar_keeps_its_own_height_and_the_content_row_takes_the_rest() {
     let css = css();
     let shell = block(&css, ".shell {");
     assert!(shell.contains("grid-template-rows: auto 1fr"), "rows must not share the height equally: {shell}");
-    let phone = &css[css.find("@media (max-width: 700px)").unwrap()..];
+    let phone = &css[css.find("@media (max-width: 767px)").unwrap()..];
     assert!(phone.contains("grid-template-rows: auto 1fr"), "the phone layout too");
 }
 
@@ -141,7 +141,7 @@ fn the_sidebar_carries_the_brand_the_collapse_control_icons_and_the_theme_switch
 fn the_top_bar_is_only_for_phones() {
     let css = css();
     assert!(block(&css, ".topbar {").contains("display: none"), "no empty bar above the desktop layout");
-    let phone = &css[css.find("@media (max-width: 700px)").unwrap()..];
+    let phone = &css[css.find("@media (max-width: 767px)").unwrap()..];
     assert!(phone.contains(".topbar { display: grid"), "the phone keeps the bar for its menu button");
 }
 

@@ -209,7 +209,7 @@ fn a_change_of_state_filter_or_page_leaves_selection_mode() {
 #[test]
 fn the_css_hides_the_marks_outside_selection_and_keeps_the_bar_inside_the_safe_area() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let phone = &css[css.find("@media (max-width: 700px)").expect("a phone query")..];
+    let phone = &css[css.find("@media (max-width: 767px)").expect("a phone query")..];
     assert!(phone.contains("  .feature-mark, .marked-actions { display: none; }"), "a phone hides the marks unless selecting");
     assert!(css.lines().any(|line| line == ".select-mode { display: none; }"), "a wide screen has no Select button");
     let mark = phone.lines().find(|line| line.starts_with("  .selecting .feature-mark {")).expect("a selecting mark rule");
@@ -233,7 +233,7 @@ fn a_long_press_on_a_wide_screen_does_not_enter_selection_mode() {
 #[test]
 fn the_bar_wraps_its_buttons_and_scrolls_past_a_capped_height() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let phone = &css[css.find("@media (max-width: 700px) {\n  .feature-mark").expect("the selection query")..];
+    let phone = &css[css.find("@media (max-width: 767px) {\n  .feature-mark").expect("the selection query")..];
     let bar = phone.lines().find(|line| line.starts_with("  .selecting .marked-actions {")).expect("a selecting bar rule");
     assert!(bar.contains("flex-wrap: wrap;") && !bar.contains("nowrap"), "{bar}");
     assert!(bar.contains("max-height:") && bar.contains("overflow-y: auto"), "{bar}");
@@ -306,7 +306,7 @@ fn rule<'a>(css: &'a str, start: &str) -> &'a str {
 #[test]
 fn the_phone_selection_mode_marks_a_row_with_a_quote_bar_a_tint_and_a_bottom_sheet_bar() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let from = css.find("@media (max-width: 700px) {\n  .feature-mark").expect("the selection query");
+    let from = css.find("@media (max-width: 767px) {\n  .feature-mark").expect("the selection query");
     let phone = &css[from..from + css[from..].find("\n}\n").expect("the query's end")];
 
     let mark = rule(phone, "  .selecting .feature-mark {");
@@ -347,7 +347,7 @@ fn the_phone_selection_mode_marks_a_row_with_a_quote_bar_a_tint_and_a_bottom_she
     assert!(buttons.contains("width: 100%") && buttons.contains("justify-content: center"), "each button fills its share of the row: {buttons}");
     assert!(css.contains("@keyframes marked-actions-in"), "the bar slides up");
 
-    let calm = &css[css.find("@media (max-width: 700px) and (prefers-reduced-motion: reduce) {").expect("a reduced-motion rule")..];
+    let calm = &css[css.find("@media (max-width: 767px) and (prefers-reduced-motion: reduce) {").expect("a reduced-motion rule")..];
     let calm = &calm[..calm.find("\n}\n").unwrap()];
     assert!(calm.contains(".selecting .feature-table tr.feature > td:first-child") && calm.contains(".selecting .feature-table tr.feature,") && calm.contains(".selecting .marked-actions") && calm.contains("animation: none") && calm.contains("transition: none"), "{calm}");
 

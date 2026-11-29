@@ -15,7 +15,7 @@ fn the_refresh_icon_stays_top_right_and_the_status_lines_share_one_row_on_a_phon
     let css = css();
     // The phone block that lays out the header; the stylesheet has other phone blocks too.
     let phone = css
-        .match_indices("@media (max-width: 700px) {")
+        .match_indices("@media (max-width: 767px) {")
         .map(|(start, _)| &css[start..start + css[start..].find("\n}\n").unwrap()])
         .find(|block| block.contains(".page-header {"))
         .expect("no phone block lays out the page header");

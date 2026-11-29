@@ -73,7 +73,7 @@ fn the_popup_is_over_the_page_on_a_wide_screen_and_in_the_page_on_a_phone() {
     assert!(modal.contains("position: fixed") && modal.contains("inset: 0"), "{modal}");
     // On a phone only the Features page's own editor lies flat in its filters row; the Dashboard's popups keep
     // their box (web_todo_forms_consistency measures both in Chromium).
-    let phone = css.split("@media (max-width: 700px) {").skip(1).map(|block| &block[..block.find("\n}").unwrap()]).find(|block| block.contains(".feature-modal")).expect("a phone rule for the popup");
+    let phone = css.split("@media (max-width: 767px) {").skip(1).map(|block| &block[..block.find("\n}").unwrap()]).find(|block| block.contains(".feature-modal")).expect("a phone rule for the popup");
     assert!(phone.contains(".feature-filters > .feature-editor .feature-modal, .feature-filters > .feature-editor .feature-modal-box { display: contents; }"), "{phone}");
     assert!(phone.contains(".feature-filters > .feature-editor .feature-modal-head { display: none; }"), "{phone}");
     assert!(!phone.contains("\n  .feature-modal, .feature-modal-box { display: contents; }"), "{phone}");

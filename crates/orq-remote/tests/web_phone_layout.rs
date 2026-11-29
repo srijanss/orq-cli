@@ -4,8 +4,61 @@
 //! scrolling sideways and keep controls tap-sized, for widths from 320 to 430 pixels.
 
 mod web_cascade;
+mod web_chromium;
 
 use web_cascade::*;
+
+/// Which of the tab bar and the sidebar a real browser shows at `width`: each is
+/// `[in the page, laid out with a size]`.
+fn layout_at(chromium: &std::path::Path, width: u32, wait: &str) -> serde_json::Value {
+    let project = serde_json::json!({"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
+    let replies = [web_chromium::get("/api/projects", serde_json::json!({"projects": [project]}))];
+    let shown = "var shown = function (selector) { var el = document.querySelector(selector); if (el === null) return [false, false]; var box = el.getBoundingClientRect(); return [true, box.width > 0 && box.height > 0 && getComputedStyle(el).display !== 'none']; };";
+    let steps = serde_json::json!([{"wait": wait}, {"eval": "layout", "js": format!("{shown} return {{tabbar: shown('nav.tabbar'), sidebar: shown('aside.sidebar')}};")}]);
+    let out = web_chromium::measure(chromium, width, "/dashboard", &replies, steps);
+    assert!(out.result.get("error").is_none(), "{width}px: {} (unanswered {:?})", out.result, out.unanswered);
+    out.result["evals"]["layout"].clone()
+}
+
+/// `PHONE_MAX` from shell.jsx, after checking `PHONE_QUERY` is built from it.
+fn phone_max() -> u32 {
+    // Read as written: `read` lowercases, and the names are upper case.
+    let shell = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web-src/src/shell.jsx")).unwrap();
+    let line = shell.lines().find(|l| l.starts_with("const PHONE_MAX = ")).expect("shell.jsx defines PHONE_MAX");
+    let max: u32 = line.trim_start_matches("const PHONE_MAX = ").trim_end_matches(';').trim().parse().expect("PHONE_MAX is a number");
+    assert!(shell.contains("const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;"), "PHONE_QUERY uses PHONE_MAX");
+    max
+}
+
+#[test]
+fn the_stylesheet_phone_queries_use_the_same_number_as_the_script() {
+    let max = phone_max();
+    assert_eq!(max, 767, "the phone layout is below 768px");
+    let css = css();
+    // Each query's condition, without a one-line rule's declarations after it.
+    let media: Vec<&str> = css.lines().filter(|l| l.trim_start().starts_with("@media")).map(|l| l.split('{').next().unwrap()).collect();
+    for line in &media {
+        assert!(!line.contains("700px") && !line.contains("701px"), "an old breakpoint is left: {line}");
+        // A max-width query is the phone layout's, or a much narrower tweak inside it.
+        for part in line.split("max-width: ").skip(1) {
+            let px: u32 = part.split("px").next().unwrap().parse().unwrap();
+            assert!(px == max || px <= 480, "a phone query that is not PHONE_MAX: {line}");
+        }
+    }
+    assert!(media.iter().filter(|l| l.contains(&format!("(max-width: {max}px)"))).count() >= 10, "the phone queries use PHONE_MAX");
+    assert_eq!(media.iter().filter(|l| l.contains(&format!("(min-width: {}px)", max + 1))).count(), 3, "the wider queries start one past it");
+}
+
+#[test]
+fn the_phone_layout_applies_below_768_pixels_and_the_sidebar_from_768() {
+    let Some(chromium) = web_chromium::binary() else { return };
+    let narrow = layout_at(&chromium, 740, "nav.tabbar");
+    assert_eq!(narrow["tabbar"], serde_json::json!([true, true]), "740px shows the tab bar: {narrow}");
+    assert_eq!(narrow["sidebar"], serde_json::json!([false, false]), "740px has no sidebar: {narrow}");
+    let wide = layout_at(&chromium, 768, "aside.sidebar");
+    assert_eq!(wide["sidebar"], serde_json::json!([true, true]), "768px shows the sidebar: {wide}");
+    assert_eq!(wide["tabbar"], serde_json::json!([false, false]), "768px has no tab bar: {wide}");
+}
 
 #[test]
 fn the_cascade_is_resolved_by_width_specificity_importance_and_order() {
@@ -23,7 +76,7 @@ fn the_cascade_is_resolved_by_width_specificity_importance_and_order() {
     let compound = ".a { white-space: pre-wrap; }\n@media (min-width: 300px) and (max-width: 340px) { .a { white-space: pre; } }";
     assert_eq!((at(compound, ".a", 320.0), at(compound, ".a", 360.0)), ("pre".into(), "pre-wrap".into()));
     // A desktop-only rule is not a phone rule.
-    assert_eq!(at(".a { white-space: pre-wrap; }\n@media (min-width: 701px) { .a { white-space: pre; } }", ".a", 360.0), "pre-wrap");
+    assert_eq!(at(".a { white-space: pre-wrap; }\n@media (min-width: 768px) { .a { white-space: pre; } }", ".a", 360.0), "pre-wrap");
     // A value that differs between phone widths is reported rather than averaged away.
     assert!(std::panic::catch_unwind(|| effective(narrow, ".a", "white-space")).is_err());
 }
@@ -51,7 +104,7 @@ fn on_a_landscape_phone_or_tablet_the_sidebar_and_content_stay_clear_of_the_notc
     // viewport-fit=cover applies at every width, and a notched phone turned sideways or an iPad is wider
     // than the phone breakpoint, so the sidebar layout pads by the insets too.
     let css = css();
-    for width in [740.0, 932.0, 1024.0, 1366.0] {
+    for width in [768.0, 932.0, 1024.0, 1366.0] {
         for (selector, sides) in [(".sidebar", ["top", "left", "bottom"]), (".content", ["top", "right", "bottom"])] {
             for side in sides {
                 let value = effective_at(&css, selector, &format!("padding-{side}"), width);
@@ -82,7 +135,7 @@ fn the_sidebar_track_widens_by_the_left_inset_so_its_padding_never_squeezes_the_
             .last()
             .unwrap_or_else(|| panic!("no grid-template-columns for {selector} at {width}px"))
     };
-    for width in [740.0, 932.0, 1366.0] {
+    for width in [768.0, 932.0, 1366.0] {
         assert_eq!(columns(".shell", width), "calc(240px + env(safe-area-inset-left)) 1fr", "{width}px");
         assert_eq!(columns(".shell.collapsed", width), "calc(64px + env(safe-area-inset-left)) 1fr", "{width}px");
     }
@@ -295,7 +348,7 @@ fn on_a_phone_text_fields_are_at_least_16px_so_focusing_them_does_not_zoom() {
 
 #[test]
 fn a_later_more_specific_rule_that_shrinks_a_field_under_16px_is_caught() {
-    let shrunk = css() + "\n@media (max-width: 700px) { .search-box input:not([type=checkbox]):not([type=radio]) { font-size: 0.875rem; } }";
+    let shrunk = css() + "\n@media (max-width: 767px) { .search-box input:not([type=checkbox]):not([type=radio]) { font-size: 0.875rem; } }";
     let small = fields_under_16px(&shrunk);
     // Only the field it reaches is reported; other inputs, select and textarea keep their phone size.
     let reached: Vec<&str> = FIELDS.into_iter().filter(|f| small.iter().any(|s| s.starts_with(&format!("{f} at ")))).collect();
@@ -306,7 +359,7 @@ fn a_later_more_specific_rule_that_shrinks_a_field_under_16px_is_caught() {
 #[test]
 fn a_16px_rule_for_one_field_does_not_hide_a_smaller_one_on_another() {
     let fields = "input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px; }\n\
-        @media (max-width: 700px) {\n\
+        @media (max-width: 767px) {\n\
           .search-box input:not([type=checkbox]):not([type=radio]) { font-size: 16px !important; }\n\
           .signin input:not([type=checkbox]):not([type=radio]) { font-size: 0.875rem; }\n\
         }";

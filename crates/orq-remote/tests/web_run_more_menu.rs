@@ -83,7 +83,7 @@ fn the_menu_is_closed_until_opened_on_a_wide_screen_and_a_phone_hides_the_dots_a
     let css = css();
     assert!(css.contains(".run-more-menu { display: none;"), "closed until opened");
     assert!(css.contains(".run-more.open .run-more-menu { display: flex;"), "open shows it");
-    let phone = css.split("@media (max-width: 700px) {").skip(1).map(|block| &block[..block.find("\n}").unwrap()]).find(|block| block.contains(".run-more")).expect("a phone rule for the menu");
+    let phone = css.split("@media (max-width: 767px) {").skip(1).map(|block| &block[..block.find("\n}").unwrap()]).find(|block| block.contains(".run-more")).expect("a phone rule for the menu");
     assert!(phone.contains(".run-more-toggle { display: none; }"), "{phone}");
     assert!(phone.contains("display: contents"), "{phone}");
 }

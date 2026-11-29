@@ -329,7 +329,7 @@ fn the_update_prompt_floats_over_the_page_in_theme_colours() {
         "box-shadow: var(--shadow-dialog)", "animation: update-in 150ms"] {
         assert!(card.contains(part), "card {part}: {card}");
     }
-    let phone = css.find("@media (max-width: 700px) {\n  .update-card").map(|at| &css[at..]).expect("the phone card query");
+    let phone = css.find("@media (max-width: 767px) {\n  .update-card").map(|at| &css[at..]).expect("the phone card query");
     let phone_card = css_rule(phone, "  .update-card {");
     for part in ["bottom: calc(7rem + env(safe-area-inset-bottom) + 0.75rem)", "left: calc(16px + env(safe-area-inset-left))",
         "right: calc(16px + env(safe-area-inset-right))"] {

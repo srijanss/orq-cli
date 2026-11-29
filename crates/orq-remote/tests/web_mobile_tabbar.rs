@@ -15,7 +15,7 @@ fn css() -> String {
 }
 
 fn phone(css: &str) -> &str {
-    let start = css.find("@media (max-width: 700px) {").unwrap();
+    let start = css.find("@media (max-width: 767px) {").unwrap();
     &css[start..start + css[start..].find("\n}\n").unwrap()]
 }
 
@@ -268,7 +268,7 @@ fn a_desktop_has_the_sidebar_and_no_tab_bar_and_resizing_swaps_them() {
 #[test]
 fn the_tab_bar_is_fixed_to_the_bottom_on_a_phone_and_absent_elsewhere() {
     let css = css();
-    let desktop = &css[..css.find("@media (max-width: 700px) {").unwrap()];
+    let desktop = &css[..css.find("@media (max-width: 767px) {").unwrap()];
     assert!(rule(desktop, ".tabbar {").contains("display: none"), "hidden above phone width");
     let phone = phone(&css);
     let bar = rule(phone, ".tabbar {");
@@ -312,7 +312,7 @@ fn the_two_rows_use_a_five_column_grid() {
     let phone = phone(&css);
     let row = rule(phone, ".tabbar-row {");
     assert!(row.contains("display: grid") && row.contains("grid-template-columns: repeat(5, 1fr)") && row.contains("gap: 0.25rem"), "{row}");
-    assert!(!css.contains("@media (min-width: 600px) and (max-width: 700px)"), "one column template at every phone width");
+    assert!(!css.contains("@media (min-width: 600px) and (max-width: 767px)"), "one column template at every phone width");
     let grip = rule(phone, ".tabbar-handle::before {");
     assert!(grip.contains("width: 36px") && grip.contains("height: 4px"), "a short grip: {grip}");
     assert!(rule(phone, ".tabbar-more {").contains("overflow: hidden"), "the closed second row shows nothing");
