@@ -75,3 +75,43 @@ fn a_filter_a_range_or_a_sort_change_returns_to_the_first_page() {
     assert_eq!(rows(&frames[6])[0], "f-03", "{out}");
     assert_eq!(rows(&frames[8])[0], "f-23", "a range change starts on page 1: {out}");
 }
+
+/// 25 reviews, f-01 the newest; f-05, f-10, f-15 and f-20 still wait, the rest are merged.
+fn mostly_done() -> Value {
+    let rows: Vec<Value> = (1..=25)
+        .map(|n| {
+            let status = if n % 5 == 0 && n < 25 { "approved" } else { "merged" };
+            json!({"run_id": format!("run-{n}"), "feature": format!("f-{n:02}"), "status": status, "risk": "low", "stale": false, "freshness": "current", "generated_at": format!("2026-10-{:02}T10:00:00Z", 31 - n)})
+        })
+        .collect();
+    json!({"status": 200, "json": {"reviews": rows}})
+}
+
+#[test]
+fn the_list_starts_on_all_with_the_waiting_reviews_first() {
+    let Some(out) = run(json!([mostly_done()]), json!([{"submit": TOKEN}, {"nav": "[data-page-next]"}])) else { return };
+    let first = rows(&out["frames"][1]);
+    assert_eq!(first, ["f-05", "f-10", "f-15", "f-20", "f-01", "f-02", "f-03", "f-04", "f-06", "f-07"]);
+    assert!(texts(&out["frames"][1]).iter().any(|t| t == "Page 1 of 3"), "{:?}", texts(&out["frames"][1]));
+    let second = rows(&out["frames"][2]);
+    assert_eq!(second, ["f-08", "f-09", "f-11", "f-12", "f-13", "f-14", "f-16", "f-17", "f-18", "f-19"], "Next shows 11-20");
+}
+
+#[test]
+fn waiting_shows_only_the_waiting_reviews_and_no_pager() {
+    let steps = json!([{"submit": TOKEN}, {"set": "select[data-filter=status]", "value": "waiting"}]);
+    let Some(out) = run(json!([mostly_done()]), steps) else { return };
+    let last = out["frames"].as_array().unwrap().last().unwrap();
+    assert_eq!(rows(last), ["f-05", "f-10", "f-15", "f-20"]);
+    assert!(!texts(last).iter().any(|t| t.starts_with("Page ")), "{:?}", texts(last));
+}
+
+#[test]
+fn the_sort_keeps_the_waiting_reviews_first_and_a_filter_change_returns_to_page_one() {
+    let steps = json!([{"submit": TOKEN}, {"nav": "[data-review-sort]"}, {"nav": "[data-page-next]"}, {"set": "select[data-filter=risk]", "value": "low"}]);
+    let Some(out) = run(json!([mostly_done()]), steps) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    assert_eq!(rows(&frames[2]), ["f-20", "f-15", "f-10", "f-05", "f-25", "f-24", "f-23", "f-22", "f-21", "f-19"], "oldest first, waiting still first");
+    assert_eq!(rows(&frames[3])[0], "f-18");
+    assert_eq!(rows(&frames[4])[0], "f-20", "a filter change goes back to page 1");
+}

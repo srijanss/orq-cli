@@ -137,6 +137,39 @@ fn a_slow_answer_for_an_earlier_page_never_draws_over_the_current_one() {
     assert!(shown.contains("first-feature") && !shown.contains("adds the thing"), "{shown}");
 }
 
+fn linked(link: &str, allowed: bool, merged_locally: Value) -> Value {
+    let mut row = review("run-1", "linked-feature", "approved", false);
+    row["link"] = json!(link);
+    row["link_allowed"] = json!(allowed);
+    row["merged_locally"] = merged_locally;
+    json!({"status": 200, "json": {"reviews": [row]}})
+}
+
+#[test]
+fn a_row_with_a_gitlab_link_offers_open_mr_in_a_new_tab_without_opening_the_row() {
+    let href = "https://gitlab.example.com/g/r/-/merge_requests/9";
+    let Some(out) = run(json!([linked(href, true, Value::Null)]), json!([{"submit": TOKEN}, {"nav": "a[data-row-link]"}])) else { return };
+    let links = report_links(&out["frames"][1]);
+    assert_eq!(links.len(), 1, "{:?}", links);
+    assert_eq!((links[0]["text"].as_str(), links[0]["href"].as_str()), (Some("Open MR"), Some(href)));
+    assert_eq!((links[0]["target"].as_str(), links[0]["rel"].as_str()), (Some("_blank"), Some("noopener noreferrer")));
+    assert_eq!(out["frames"][2]["settled"]["path"], "/reviews", "tapping the link does not open the row");
+    assert_eq!(out["requests"].as_array().unwrap().len(), 1, "no report was asked for");
+}
+
+#[test]
+fn a_row_with_a_github_link_says_open_pr_and_a_row_without_a_usable_link_shows_none() {
+    let href = "https://github.com/o/r/pull/7";
+    let Some(out) = run(json!([linked(href, true, Value::Null)]), json!([{"submit": TOKEN}])) else { return };
+    let links = report_links(&out["frames"][1]);
+    assert_eq!((links.len(), links[0]["text"].as_str(), links[0]["href"].as_str()), (1, Some("Open PR"), Some(href)), "{:?}", links);
+    for (link, allowed, merged) in [(href, false, Value::Null), ("http://github.com/o/r/pull/7", true, Value::Null), (href, true, json!("abc1234"))] {
+        let Some(out) = run(json!([linked(link, allowed, merged.clone())]), json!([{"submit": TOKEN}])) else { return };
+        assert!(report_links(&out["frames"][1]).is_empty(), "{link} {allowed} {merged}");
+        assert!(page(&out, 1).contains("linked-feature"), "the row is still listed");
+    }
+}
+
 /// The links the report offers: every link on the page but the settings cog beside the project picker.
 fn report_links(frame: &Value) -> Vec<&Value> {
     frame["settled"]["links"].as_array().unwrap().iter().filter(|l| l["settings"] != true).collect()

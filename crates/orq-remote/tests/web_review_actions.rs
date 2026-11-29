@@ -88,10 +88,11 @@ fn a_run_merged_locally_names_its_commit_and_offers_no_provider_link_or_action()
 }
 
 #[test]
-fn the_list_shows_what_is_waiting_until_all_statuses_are_chosen() {
-    let Some(out) = run("/reviews", json!([list()]), json!([{"submit": TOKEN}, {"set": "select[data-filter=status]", "value": ""}])) else { return };
-    let waiting = shown(&out["frames"][1]);
-    assert!(waiting.contains("first-feature") && !waiting.contains("merged-feature") && !waiting.contains("resolved-feature"), "{waiting}");
-    let all = shown(&out["frames"][2]);
+fn the_list_shows_every_review_waiting_first_until_waiting_is_chosen() {
+    let Some(out) = run("/reviews", json!([list()]), json!([{"submit": TOKEN}, {"set": "select[data-filter=status]", "value": "waiting"}])) else { return };
+    let all = shown(&out["frames"][1]);
     assert!(all.contains("merged-feature") && all.contains("resolved-feature"), "{all}");
+    assert!(all.find("first-feature").unwrap() < all.find("merged-feature").unwrap() && all.find("first-feature").unwrap() < all.find("resolved-feature").unwrap(), "{all}");
+    let waiting = shown(&out["frames"][2]);
+    assert!(waiting.contains("first-feature") && !waiting.contains("merged-feature") && !waiting.contains("resolved-feature"), "{waiting}");
 }

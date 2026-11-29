@@ -268,6 +268,8 @@ function ReviewStatus({ status }) {
 function ReviewRow({ run, detailPrefix, selected = false, showProject = false }) {
   const open = typeof run.run_id === "string" && RUN_ID.test(run.run_id);
   const freshness = rowFreshness(run);
+  // The server allows a link only for a live MR/PR; one merged here has none.
+  const href = run.link_allowed === true && (run.merged_locally === undefined || run.merged_locally === null) ? safeHttpsLink(run.link) : null;
   const body = (
     <>
       <span className="review-row-title">{String(run.feature)}</span>
@@ -292,6 +294,12 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
       ) : (
         <div className="review-row-open">{body}</div>
       )}
+      {href !== null ? (
+        <a className="review-row-link" data-row-link href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+          {rowLinkLabel(href)}
+          <Icon name="external" size={14} />
+        </a>
+      ) : null}
     </li>
   );
 }
@@ -318,10 +326,14 @@ const riskRank = (value) => (RISK_ORDER.includes(value) ? RISK_ORDER.indexOf(val
 const byRisk = (a, b) => riskRank(a) - riskRank(b) || (a < b ? -1 : a > b ? 1 : 0);
 
 // A review still waits for a person until it is merged, dismissed (closed) or marked reviewed
-// (resolved); the list shows only those until Status: All is chosen.
+// (resolved); the list puts those first, and Status: Waiting shows only them.
 const REVIEW_DONE = ["merged", "closed", "resolved"];
 const reviewWaiting = (status) => !REVIEW_DONE.includes(String(status));
 const WAITING = "waiting";
+const waitingFirst = (a, b) => (reviewWaiting(a.status) ? 0 : 1) - (reviewWaiting(b.status) ? 0 : 1);
+
+// The list opens on all reviews, or on the waiting ones when the address asks (?status=waiting).
+const initialReviewFilters = () => (new URLSearchParams(window.location.search).get("status") === WAITING ? { status: WAITING } : {});
 
 const REVIEW_FILTERS = [
   ["status", "Status", (run) => String(run.status)],
@@ -345,7 +357,7 @@ const FILTER_WORDS = { status: (value) => "Status: " + pillWord(value, sentenceW
 const REVIEWS_PER_PAGE = 10;
 
 function ReviewList({ runs, detailPrefix = DETAIL_PREFIX, selected = null, onRows = null, showProject = false }) {
-  const [chosen, setChosen] = useState({ status: WAITING });
+  const [chosen, setChosen] = useState(initialReviewFilters);
   const [range, setRange] = useState("all");
   const [order, setOrder] = useState("desc");
   const [page, setPage] = useState(0);
@@ -360,7 +372,7 @@ function ReviewList({ runs, detailPrefix = DETAIL_PREFIX, selected = null, onRow
   const pool = range === "today" ? today : runs;
   const shown = pool
     .filter((run) => REVIEW_FILTERS.every(([key, , read]) => !chosen[key] || (key === "status" && chosen[key] === WAITING ? reviewWaiting(run.status) : read(run) === chosen[key])))
-    .sort((a, b) => (order === "desc" ? reviewTime(b) - reviewTime(a) : reviewTime(a) - reviewTime(b)));
+    .sort((a, b) => waitingFirst(a, b) || (order === "desc" ? reviewTime(b) - reviewTime(a) : reviewTime(a) - reviewTime(b)));
   const flip = order === "desc" ? "asc" : "desc";
   const pages = Math.max(1, Math.ceil(shown.length / REVIEWS_PER_PAGE));
   const at = Math.min(page, pages - 1);
@@ -444,12 +456,24 @@ const REPORT_SECTIONS = [
   ["Review rounds", "rounds"],
 ];
 
+// Who hosts a review link: GitHub, GitLab (gitlab.com or any merge-request path), else its host.
+function providerName(href) {
+  const url = new URL(href);
+  if (url.hostname === "github.com") return "GitHub";
+  if (url.hostname === "gitlab.com" || url.pathname.includes("/-/merge_requests/")) return "GitLab";
+  return url.hostname;
+}
+
 // What the report's link opens: the PR on GitHub, the MR on GitLab, else the review on its host.
 function reviewLinkLabel(href) {
-  const url = new URL(href);
-  if (url.hostname === "github.com") return "Open PR on GitHub";
-  if (url.hostname === "gitlab.com" || url.pathname.includes("/-/merge_requests/")) return "Open MR on GitLab";
-  return "Open review on " + url.hostname;
+  const name = providerName(href);
+  return name === "GitHub" ? "Open PR on GitHub" : name === "GitLab" ? "Open MR on GitLab" : "Open review on " + name;
+}
+
+// The short form on a list row: "Open PR", "Open MR" or "Open review".
+function rowLinkLabel(href) {
+  const name = providerName(href);
+  return name === "GitHub" ? "Open PR" : name === "GitLab" ? "Open MR" : "Open review";
 }
 
 // The structured risks, open ones first by severity, then the fixed ones; a stable sort keeps the
@@ -1130,7 +1154,7 @@ function ProjectCard({ project, selected = false, pinned = false, onPin = null, 
             ? <CardStat icon="play" value={project.active_runs + " of " + project.max_active_runs} label="runs active" to={base + "orchestrations"} id={project.id + "/runs"} />
             : <CardStat icon="play" value={project.active_runs} label="Active runs" to={base + "orchestrations"} id={project.id + "/runs"} />}
           {project.reviews_waiting > 0
-            ? <CardStat icon="doc" value={project.reviews_waiting} label="Reviews waiting" to={base + "reviews"} id={project.id + "/reviews"} />
+            ? <CardStat icon="doc" value={project.reviews_waiting} label="Reviews waiting" to={base + "reviews?status=" + WAITING} id={project.id + "/reviews"} />
             : <CardStat icon="clock" value={queuedCount(project.queue)} label="Queued" to={base + "queue"} id={project.id + "/queue"} />}
         </div>
       ) : (
@@ -1668,7 +1692,7 @@ function Dashboard({ projects, machine = null, token, onSignedOut, todo = null, 
       <div className="stats">
         <Stat icon="layers" tone="tone-accent" value={projects.length} label="Projects" />
         <Stat icon="play" tone="tone-accent" value={sum("active_runs")} label="Active runs" to="/orchestrations" link="runs" />
-        <Stat icon="doc" tone="tone-failed" value={sum("reviews_waiting")} label="Reviews waiting" to="/reviews" link="reviews" />
+        <Stat icon="doc" tone="tone-failed" value={sum("reviews_waiting")} label="Reviews waiting" to={"/reviews?status=" + WAITING} link="reviews" />
         <TodoStat todo={todo} onAdd={() => { setNotice(""); setAdding({ item: null }); }} />
       </div>
       {notice !== "" ? <p role="status" className="run-action-note" data-dashboard-notice>{notice}</p> : null}
