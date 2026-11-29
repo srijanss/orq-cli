@@ -1410,7 +1410,7 @@ function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedO
   } else if (project !== null) {
     const control = { token, projectId: project.id, onSignedOut, onDone: () => {} };
     const queueBox = moving ? (
-      <label className="depends-option" data-queue-option><input type="checkbox" data-queue-when-approved checked={queue} disabled={busy} onChange={(event) => setQueue(event.target.checked)} />Queue once approved</label>
+      <label className="settings-row settings-check" data-queue-option><input type="checkbox" data-queue-when-approved checked={queue} disabled={busy} onChange={(event) => setQueue(event.target.checked)} /><span>Queue once approved</span></label>
     ) : null;
     form = (
       <FeatureEditor
@@ -4743,7 +4743,7 @@ function DependsPicker({ others, chosen, onToggle }) {
       ) : null}
       <div className="depends-options">
         {[...picked, ...offered].map((feature) => (
-          <label key={feature.name} className="depends-option"><input type="checkbox" data-field-depends={feature.name} checked={chosen.includes(feature.name)} onChange={() => onToggle(feature.name)} />{feature.name}</label>
+          <label key={feature.name} className="settings-row settings-check"><input type="checkbox" data-field-depends={feature.name} checked={chosen.includes(feature.name)} onChange={() => onToggle(feature.name)} /><span>{feature.name}</span></label>
         ))}
       </div>
       {matching.length > offered.length ? <p className="field-hint muted">{"Showing " + offered.length + " of " + matching.length + " matches; search to narrow them."}</p> : null}
@@ -5375,7 +5375,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             {feature.status === "pending" ? <LaunchAction feature={feature} control={control} /> : null}
             {feature.status === "pending" ? <QueueAction feature={feature} control={control} /> : null}
             <FeatureEditor key={feature.name} name={feature.name} features={features} control={control} />
-            {feature.status === "draft" ? <button type="button" data-improve-draft onClick={() => setImproving(true)}><Icon name="doc" size={16} />Improve draft</button> : null}
+            {feature.status === "draft" ? <button type="button" className="primary-button" data-improve-draft onClick={() => setImproving(true)}><Icon name="doc" size={16} />Improve draft</button> : null}
             <FrontendSwitch key={feature.name + "/" + kindOf(feature.kind)} feature={feature} control={control} />
           </div>
         ) : null}
