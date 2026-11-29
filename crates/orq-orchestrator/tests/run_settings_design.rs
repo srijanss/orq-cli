@@ -413,3 +413,23 @@ fn saving_design_review_into_an_inline_design_table_keeps_its_other_keys_and_a_d
     assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
     assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "design = 3\n");
 }
+
+#[test]
+fn a_saved_design_review_can_be_put_back_to_exactly_the_file_it_replaced_or_to_no_file() {
+    use orq_orchestrator::{restore_private_settings, save_design_review_setting, DesignReviewBy};
+    let repo = GitFixture::new();
+    let path = repo.root().join(".git/orq/run.toml");
+
+    let previous = save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
+    assert_eq!(previous, None, "there was no private file");
+    restore_private_settings(repo.root(), previous.as_deref()).unwrap();
+    assert!(!path.exists());
+
+    let before = "# mine\nmodel = \"opus\"\n\n[design]\nready_timeout_secs = 30\n";
+    private(&repo, before);
+    let previous = save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
+    assert_eq!(previous.as_deref(), Some(before));
+    assert_eq!(design(&repo, &|_| None).review, DesignReviewBy::Session);
+    restore_private_settings(repo.root(), previous.as_deref()).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}

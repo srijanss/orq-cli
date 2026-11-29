@@ -380,12 +380,14 @@ pub fn save_mcp_servers_setting(repo: &Path, servers: &[String]) -> Result<(), S
         doc["mcp_servers"] = toml_edit::value(array);
         Ok(())
     })
+    .map(|_| ())
 }
 
 /// Saves who reviews a frontend run's design as `[design] review` in the private file of the
 /// repository at `repo`, keeping its other keys and comments, in a `[design]` table or an inline
-/// one. A file that is not valid TOML, or whose `design` is no table, is left untouched.
-pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result<(), String> {
+/// one. A file that is not valid TOML, or whose `design` is no table, is left untouched. Answers
+/// the file's text before the save, `None` when there was no file, for [`restore_private_settings`].
+pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result<Option<String>, String> {
     edit_private_settings(repo, |doc| {
         let design = doc.entry("design").or_insert_with(toml_edit::table);
         let Some(design) = design.as_table_like_mut() else {
@@ -396,33 +398,59 @@ pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result
     })
 }
 
+/// Puts the private settings file of the repository at `repo` back to `previous`, the text a save
+/// answered, removing the file when there was none.
+pub fn restore_private_settings(repo: &Path, previous: Option<&str>) -> Result<(), String> {
+    let dir = private_settings_dir(repo)?;
+    match previous {
+        Some(text) => write_private_settings(&dir, text),
+        None => match std::fs::remove_file(dir.join("run.toml")) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("{PRIVATE_LABEL}: {:?}", err.kind()))
+            }
+            _ => Ok(()),
+        },
+    }
+}
+
+fn private_settings_dir(repo: &Path) -> Result<std::path::PathBuf, String> {
+    Ok(git_dir(repo)
+        .ok_or_else(|| format!("{} is not in a git repository", repo.display()))?
+        .join("orq"))
+}
+
 /// Applies `edit` to the private settings file, written atomically; a new file is private. An
-/// edit that fails writes nothing.
+/// edit that fails writes nothing. Answers the file's text before the edit, `None` when there was
+/// no file.
 fn edit_private_settings(
     repo: &Path,
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
-) -> Result<(), String> {
-    let dir = git_dir(repo)
-        .ok_or_else(|| format!("{} is not in a git repository", repo.display()))?
-        .join("orq");
-    let path = dir.join("run.toml");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+) -> Result<Option<String>, String> {
+    let dir = private_settings_dir(repo)?;
+    let previous = match std::fs::read_to_string(dir.join("run.toml")) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(format!("{PRIVATE_LABEL}: {:?}", err.kind())),
     };
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| {
+    let mut doc: toml_edit::DocumentMut = previous.as_deref().unwrap_or("").parse().map_err(|err| {
         format!("{PRIVATE_LABEL} is not valid TOML and was left untouched: {err}")
     })?;
     edit(&mut doc)?;
-    std::fs::create_dir_all(&dir).map_err(|err| format!("{PRIVATE_LABEL}: {:?}", err.kind()))?;
+    write_private_settings(&dir, &doc.to_string())?;
+    Ok(previous)
+}
+
+/// Writes `text` as the private settings file in `dir`, atomically; a new file is private.
+fn write_private_settings(dir: &Path, text: &str) -> Result<(), String> {
+    let path = dir.join("run.toml");
+    std::fs::create_dir_all(dir).map_err(|err| format!("{PRIVATE_LABEL}: {:?}", err.kind()))?;
     // A new file is private; a file that exists keeps the permissions it has.
     let mode = std::fs::metadata(&path)
         .map(|meta| std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777)
         .unwrap_or(0o600);
     let fail = |err: std::io::Error| format!("{PRIVATE_LABEL}: {:?}", err.kind());
-    let (temp, mut file) = create_temp(&dir, mode).map_err(fail)?;
-    let written = std::io::Write::write_all(&mut file, doc.to_string().as_bytes())
+    let (temp, mut file) = create_temp(dir, mode).map_err(fail)?;
+    let written = std::io::Write::write_all(&mut file, text.as_bytes())
         .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&temp, &path));
     if written.is_err() {

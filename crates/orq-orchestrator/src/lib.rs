@@ -214,7 +214,7 @@ pub use run_list::{
     RunListing, UNATTENDED_EVENT,
 };
 pub use run_settings::{
-    load_run_settings, model as checked_model, save_design_review_setting, save_mcp_servers_setting, DesignMode,
+    load_run_settings, model as checked_model, restore_private_settings, save_design_review_setting, save_mcp_servers_setting, DesignMode,
     DesignReviewBy, DesignSettings, RunSettings, SettingsError, Viewport,
 };
 pub use run_status::{

@@ -427,9 +427,15 @@ pub trait ProjectsProvider {
     }
 
     /// Saves who reviews project `id`'s frontend design, `session` or `rounds`, in its private run settings.
-    /// A provider that cannot says why.
-    fn save_design_review(&self, _id: &str, _review: &str) -> Result<(), String> {
+    /// Answers the private settings' text before the save, `None` when there was none, for
+    /// [`ProjectsProvider::restore_design_review`]. A provider that cannot says why.
+    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
         Err("this server cannot save the design review".to_string())
+    }
+
+    /// Puts project `id`'s private run settings back to `previous`, what a design review save answered.
+    fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        Err("this server cannot put the design review back".to_string())
     }
 
     /// The editable fields of `feature` of project `id`, as `{fields, version}`, for the web's editor; the
@@ -3298,22 +3304,21 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
     let (design_preparer, design_reviewer, design_verifier) = (keep(0, design_preparer, stored_preparer), keep(1, design_reviewer, stored_reviewer), keep(2, design_verifier, stored_verifier));
     let settings = ProjectSettings { implementer, reviewer, delivery, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, design_preparer, design_reviewer, design_verifier };
     // The design review is written first, so one that cannot be leaves orq.db, and its revision, as they were;
-    // if orq.db then takes nothing, the review it had is put back.
-    let previous_review = match (&design_review, provider) {
-        (Some(review), Some(provider)) => {
-            let previous = provider.project_settings(id).ok().flatten().and_then(|current| current["design_review"].as_str().map(str::to_string));
-            if provider.save_design_review(id, review).is_err() {
+    // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.
+    let previous_settings = match (&design_review, provider) {
+        (Some(review), Some(provider)) => match provider.save_design_review(id, review) {
+            Ok(previous) => Some(previous),
+            Err(_) => {
                 audit(Outcome::Refused, Some("the design review could not be saved"));
                 return error(500, "the design review could not be saved");
             }
-            previous
-        }
+        },
         _ => None,
     };
     let saved = provider.map(|provider| provider.save_project_settings(id, revision, &settings));
     if !matches!(saved, Some(Ok(ProjectSettingsSave::Saved(_)))) {
-        if let (Some(previous), Some(provider)) = (&previous_review, provider) {
-            let _ = provider.save_design_review(id, previous);
+        if let (Some(previous), Some(provider)) = (previous_settings, provider) {
+            let _ = provider.restore_design_review(id, previous);
         }
     }
     match saved {

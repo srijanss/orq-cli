@@ -2255,9 +2255,14 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
 
     /// Saves who reviews the project's frontend design as `[design] review` in its main checkout's private
     /// run settings, which every run of the project reads.
-    fn save_design_review(&self, id: &str, review: &str) -> Result<(), String> {
+    fn save_design_review(&self, id: &str, review: &str) -> Result<Option<String>, String> {
         let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
         orq_orchestrator::save_design_review_setting(&root, orq_orchestrator::DesignReviewBy::parse(review)?)
+    }
+
+    fn restore_design_review(&self, id: &str, previous: Option<String>) -> Result<(), String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        orq_orchestrator::restore_private_settings(&root, previous.as_deref())
     }
 
     /// The popup's editor fields of one feature, and the version of the ledger they were read from.

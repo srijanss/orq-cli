@@ -110,6 +110,24 @@ fn a_design_review_that_cannot_be_written_saves_nothing_so_the_same_save_can_be_
 }
 
 #[test]
+fn a_stale_save_leaves_the_private_run_settings_exactly_as_they_were_even_with_no_review_or_no_file() {
+    let s = setup("design-review-put-back");
+    let alpha = git_repo(&s.scan, "alpha");
+    assert_eq!(save(&s, json!({})).0, 200, "the record is at revision 1");
+    let private = alpha.join(".git/orq/run.toml");
+
+    // No private file: a stale save does not leave one behind.
+    assert_eq!(save(&s, json!({"design_review": "session", "revision": 0})).0, 409);
+    assert!(!private.exists(), "{:?}", std::fs::read_to_string(&private));
+
+    // A private file without a review keeps none, and keeps its every byte.
+    let before = "# mine\nmodel = \"opus\"\n\n[design]\nready_timeout_secs = 30\n";
+    std::fs::write(&private, before).unwrap();
+    assert_eq!(save(&s, json!({"design_review": "session", "revision": 0})).0, 409);
+    assert_eq!(std::fs::read_to_string(&private).unwrap(), before);
+}
+
+#[test]
 fn a_project_without_a_design_table_is_answered_no_design_review() {
     let s = setup("design-review-no-table");
     git_repo(&s.scan, "alpha");
