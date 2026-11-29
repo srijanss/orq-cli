@@ -266,6 +266,51 @@ fn an_oversized_entry_is_refused_even_when_its_header_lies() {
     assert!(!s.repo.join("designs").exists());
 }
 
+/// Sets every entry's uncompressed size, in its local header and its central record.
+fn lie_about_every_size(zip: &mut [u8], size: u32) {
+    let at = |zip: &[u8], signature: &[u8; 4]| -> Vec<usize> {
+        zip.windows(4)
+            .enumerate()
+            .filter(|(_, window)| window == signature)
+            .map(|(offset, _)| offset)
+            .collect()
+    };
+    for local in at(zip, b"PK\x03\x04") {
+        zip[local + 22..local + 26].copy_from_slice(&size.to_le_bytes());
+    }
+    for central in at(zip, b"PK\x01\x02") {
+        zip[central + 24..central + 28].copy_from_slice(&size.to_le_bytes());
+    }
+}
+
+#[test]
+fn more_than_two_hundred_mib_in_total_is_refused_even_when_the_headers_lie() {
+    let s = setup("design-upload-total");
+    let part = vec![0u8; 41 * 1024 * 1024];
+    let honest = zip_of(&[
+        ("DESIGN.md", b"# Design\n"),
+        ("a.png", &part),
+        ("b.png", &part),
+        ("c.png", &part),
+        ("d.png", &part),
+        ("e.png", &part),
+    ]);
+    assert_refused(
+        &s,
+        "name=home",
+        &honest,
+        "the zip is over 200 MiB uncompressed",
+    );
+    let mut lying = honest.clone();
+    lie_about_every_size(&mut lying, 10);
+    assert_refused(
+        &s,
+        "name=home",
+        &lying,
+        "the zip is over 200 MiB uncompressed",
+    );
+}
+
 #[test]
 fn names_that_repeat_or_differ_only_by_case_are_refused() {
     let s = setup("design-upload-case");
