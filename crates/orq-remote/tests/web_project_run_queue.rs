@@ -140,6 +140,7 @@ fn reorder_pause_resume_and_remove_send_their_changes_and_show_the_queue_the_ser
         json!({"click": "[data-queue-down]", "index": 0}),
         json!({"click": "[data-queue-pause]"}),
         json!({"click": "[data-queue-resume]"}),
+        json!({"click": "[data-confirm]"}),
         json!({"click": "[data-queue-remove]", "index": 0}),
         json!({"click": "[data-confirm]"}),
     ];

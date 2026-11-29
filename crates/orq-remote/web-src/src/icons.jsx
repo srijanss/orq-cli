@@ -42,6 +42,7 @@ const PATHS = {
   archive: "M3 4h18v4H3Zm2 4v12h14V8m-9 4h4",
   rotate: "M4 12a8 8 0 1 0 2.300-5.700M4 4v4h4",
   arrowUp: "M12 19V5m-6 6 6-6 6 6",
+  arrowDown: "M12 5v14m-6-6 6 6 6-6",
   pencil: "M4 20h4L19 9l-4-4L4 16v4Zm9-13 4 4",
   plus: "M12 5v14M5 12h14",
   chat: "M21 12a8 8 0 0 1-11.600 7.100L4 20l1-4.600A8 8 0 1 1 21 12Z",

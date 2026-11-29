@@ -4501,13 +4501,21 @@ function moved(order, from, to) {
   return next;
 }
 
+// What Resume asks on a paused queue: the feature the server starts next (the entry marked next, or the
+// first one), or that nothing is queued.
+function resumeQuestion(entries) {
+  const next = entries.find((entry) => entry.state === "next") ?? entries[0] ?? null;
+  return next === null ? "Resume the queue? Nothing is queued yet." : "Resume the queue? The server starts " + queueName(next) + " now.";
+}
+
 // A project's run queue in the order it starts: each entry's state, why it waits, and its run. With
-// remote actions on it pauses and resumes, removes after asking, and reorders by drag or by ↑/↓; each
+// remote actions on it pauses, resumes and removes after asking, and reorders by drag or by ↑/↓; each
 // change shows the queue the server answers with.
 function QueueView({ data, control, projectId, push = null }) {
   const [queue, setQueue] = useState(data.queue);
   const [phase, setPhase] = useState("idle");
   const [removing, setRemoving] = useState(null);
+  const [resuming, setResuming] = useState(false);
   const [note, setNote] = useState("");
   const [dragged, setDragged] = useState(null);
   const [over, setOver] = useState(null);
@@ -4582,7 +4590,11 @@ function QueueView({ data, control, projectId, push = null }) {
       <Unpushed unpushed={queue.unpushed ?? null} subjects push={push} />
       {queue.paused !== null ? (
         <QueuePausedBanner reason={queue.paused} projectId={projectId}>
-          {control !== null ? <button type="button" className="primary-button" data-queue-resume disabled={busy} onClick={() => change("resume", {})}><Icon name="play" size={16} />Resume</button> : null}
+          {control === null ? null : resuming ? (
+            <Confirm question={resumeQuestion(queue.entries)} answer="Resume" tone="primary" busy={busy} onConfirm={() => { setResuming(false); change("resume", {}); }} onCancel={() => setResuming(false)} />
+          ) : (
+            <button type="button" className="primary-button" data-queue-resume disabled={busy} onClick={() => { setNote(""); setResuming(true); }}><Icon name="play" size={16} />Resume</button>
+          )}
         </QueuePausedBanner>
       ) : (
         <div className="queue-head">
@@ -4600,22 +4612,23 @@ function QueueView({ data, control, projectId, push = null }) {
                 onDragOver={(event) => { if (dragged !== null) { event.preventDefault(); if (over !== index) setOver(index); } }}
                 onDrop={(event) => { event.preventDefault(); if (dragged !== null) reorder(dragged, index); endDrag(); }}
                 onDragEnd={endDrag}>
-                <QueueEntryRow entry={entry} position={index + 1} projectId={projectId} rail={rails[index]} controls={control !== null ? (
+                <QueueEntryRow entry={entry} position={index + 1} projectId={projectId} rail={rails[index]} controls={control === null ? null : removing !== null && removing.feature === entry.feature ? (
+                  <div className="queue-controls queue-confirm">
+                    <Confirm question={"Remove " + queueName(entry) + " from the queue?"} detail="A run it already started goes on." answer="Yes, remove" tone="danger" busy={busy} onConfirm={() => { setRemoving(null); change("remove", { feature: entry.feature }); }} onCancel={() => setRemoving(null)} />
+                  </div>
+                ) : (
                   <span className="queue-controls">
                     <button type="button" className="icon-button" data-queue-up aria-label={"Move " + queueName(entry) + " up"} disabled={busy || index === 0} onClick={() => reorder(index, index - 1)}><Icon name="arrowUp" size={16} /></button>
-                    <button type="button" className="icon-button" data-queue-down aria-label={"Move " + queueName(entry) + " down"} disabled={busy || index === names.length - 1} onClick={() => reorder(index, index + 1)}><Icon name="chevronDown" size={16} /></button>
+                    <button type="button" className="icon-button" data-queue-down aria-label={"Move " + queueName(entry) + " down"} disabled={busy || index === names.length - 1} onClick={() => reorder(index, index + 1)}><Icon name="arrowDown" size={16} /></button>
                     <button type="button" className="icon-button" data-queue-remove aria-label={"Remove " + queueName(entry)} disabled={busy} onClick={() => { setNote(""); setRemoving(entry); }}><Icon name="trash" size={16} /></button>
                   </span>
-                ) : null} />
+                )} />
                 {/* Dragged down, the entry lands after the one it is over; dragged up, before it. */}
                 {dropping ? <span className="queue-drop" data-queue-drop={index < dragged ? "before" : "after"} aria-hidden="true" /> : null}
               </li>
             );
           })}
         </ol>
-      ) : null}
-      {removing !== null ? (
-        <Confirm question={"Remove " + queueName(removing) + " from the queue?"} detail="A run it already started goes on." answer="Yes, remove" tone="danger" onConfirm={() => { const name = removing.feature; setRemoving(null); change("remove", { feature: name }); }} onCancel={() => setRemoving(null)} />
       ) : null}
       {busy ? <span role="status">Sending…</span> : null}
       {note !== "" ? <p role="status" className="run-action-note error-text">{note}</p> : null}
