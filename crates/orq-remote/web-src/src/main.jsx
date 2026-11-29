@@ -8178,7 +8178,7 @@ function sentRole(choice) {
 // A role while editing: the harness, whose first entry is the machine default, then the model and effort
 // of the harness picked, and a reset back to the machine default.
 // A design role (`unset` and `reset` name what it is without one) reuses it with no machine default.
-function RoleFields({ title, role, entry, options, choice, disabled, onChoose, unset, reset = "Use machine default", className = "settings-block project-role-fields" }) {
+function RoleFields({ title, role, entry, options, choice, disabled, onChoose, unset, reset = "Use machine default" }) {
   const current = choice === null ? null : options.find((option) => option.harness === choice.harness);
   const levels = effortsOf(current);
   const harnesses = options.map((option) => option.harness);
@@ -8188,14 +8188,14 @@ function RoleFields({ title, role, entry, options, choice, disabled, onChoose, u
   };
   const machine = unset !== undefined ? unset : entry.fallback === null ? "Machine default" : "Machine default (" + agentLine(entry.fallback) + ")";
   return (
-    <div className={className}>
+    <div className="settings-block project-role-fields">
       <select data-role-harness={role} aria-label={title + " harness"} value={choice === null ? "" : choice.harness} disabled={disabled} onChange={(event) => pickHarness(event.target.value)}>
         <option value="">{machine}</option>
         {(choice === null ? harnesses.map((harness) => [harness, harness]) : withCurrent(harnesses, choice.harness)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       {choice !== null ? <select data-role-model={role} aria-label={title + " model"} value={choice.model} disabled={disabled} onChange={(event) => onChoose({ ...choice, model: event.target.value })}>{withCurrent(current ? current.models : [], choice.model).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : null}
       {current && levels.length > 0 ? <select data-role-effort={role} aria-label={title + " effort"} value={choice.effort} disabled={disabled} onChange={(event) => onChoose({ ...choice, effort: event.target.value })}><option value="">Not set</option>{(choice.effort === "" ? levels.map((level) => [level, level]) : withCurrent(levels, choice.effort)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : null}
-      <button type="button" data-role-reset={role} disabled={disabled || choice === null} onClick={() => onChoose(null)}>{reset}</button>
+      <button type="button" className="secondary-button" data-role-reset={role} disabled={disabled || choice === null} onClick={() => onChoose(null)}>{reset}</button>
     </div>
   );
 }
@@ -8242,13 +8242,13 @@ function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoos
       <SettingsHead icon="cpu">Frontend design</SettingsHead>
       <p className="settings-hint muted" data-design-help>{DESIGN_HELP}</p>
       {DESIGN_ROLES.map(([title, role, unset, suggestion]) => editing ? (
-        <div key={role} className="settings-row" data-setting-row data-design-role={role}>
+        <label key={role} className="settings-row settings-field" data-setting-row data-design-role={role}>
           <span className="settings-label" data-setting-label>{title}</span>
           <span className="settings-field-control">
-            <RoleFields title={title} role={role} entry={{ fallback: null }} options={offered} choice={draft[role]} disabled={disabled} onChoose={(choice) => onChoose(role, choice)} unset={unset} reset="Unset" className="project-role-fields" />
-            {draft[role] === null ? <span className="muted" data-design-suggestion>{"Suggested: " + suggestion}</span> : null}
+            <RoleFields title={title} role={role} entry={{ fallback: null }} options={offered} choice={draft[role]} disabled={disabled} onChoose={(choice) => onChoose(role, choice)} unset={unset} reset="Unset" />
+            {draft[role] === null ? <span className="settings-hint muted" data-design-suggestion>{"Suggested: " + suggestion}</span> : null}
           </span>
-        </div>
+        </label>
       ) : (
         <SettingsRow key={role} label={title} editing={false} value={<span data-project-design-role={role}>{settings[role] === null ? unset : agentLine(settings[role])}</span>} />
       ))}

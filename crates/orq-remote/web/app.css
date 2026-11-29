@@ -980,6 +980,8 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .settings-check > span { min-width: 0; overflow-wrap: anywhere; }
 .settings-block { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
 .settings-card > .settings-hint { margin: 0; padding: 0 1rem 0.75rem; font-size: 0.875rem; }
+/* A note under a setting's controls, such as a design role's suggestion. */
+.settings-field-control > .settings-hint { font-size: 0.875rem; overflow-wrap: anywhere; }
 .settings-actions, .settings-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .settings-block .storage-preview, .settings-block .storage-result { margin: 0; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .confirm-detail { display: block; margin-top: 0.25rem; font-size: 0.875rem; }
