@@ -4501,11 +4501,12 @@ function moved(order, from, to) {
   return next;
 }
 
-// What Resume asks on a paused queue: the feature the server starts next (the entry marked next, or the
-// first one), or that nothing is queued.
+// What Resume asks on a paused queue: the feature the server starts next (the entry it marks next), that
+// nothing is queued, or, when no entry is next (each is running, failed or waiting), no promise of a start.
 function resumeQuestion(entries) {
-  const next = entries.find((entry) => entry.state === "next") ?? entries[0] ?? null;
-  return next === null ? "Resume the queue? Nothing is queued yet." : "Resume the queue? The server starts " + queueName(next) + " now.";
+  if (entries.length === 0) return "Resume the queue? Nothing is queued yet.";
+  const next = entries.find((entry) => entry.state === "next");
+  return next === undefined ? "Resume the queue? The server starts the next feature when the project's limits and queue hours allow." : "Resume the queue? The server starts " + queueName(next) + " now.";
 }
 
 // A project's run queue in the order it starts: each entry's state, why it waits, and its run. With

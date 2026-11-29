@@ -109,6 +109,17 @@ fn resume_asks_first_naming_the_next_feature_and_sends_one_post_once_answered() 
 }
 
 #[test]
+fn resume_names_no_feature_when_none_is_next_to_start() {
+    let held = queue(vec![entry("COM-01", "running"), entry("COM-02", "failed"), entry("COM-03", "waiting")], json!("paused from the web"));
+    let Some(out) = run(vec![reply(held), projects()], vec![json!({"click": "[data-queue-resume]"})]) else { return };
+    let asked = last(&out);
+    assert!(shows(asked, "Resume the queue? The server starts the next feature when the project's limits and queue hours allow."), "{:?}", texts(asked));
+    for name in ["COM-01", "COM-02", "COM-03"] {
+        assert!(!texts(asked).iter().any(|t| t.starts_with("Resume the queue?") && t.contains(name)), "{name} is not promised to start: {:?}", texts(asked));
+    }
+}
+
+#[test]
 fn remove_on_the_first_of_five_entries_asks_inside_that_entry_in_place_of_its_controls() {
     let steps = vec![json!({"click": "[data-queue-remove]", "index": 0})];
     let Some(out) = run(vec![reply(five(Value::Null)), projects()], steps) else { return };
