@@ -205,6 +205,33 @@ fn an_answer_without_the_package_line_is_saved_with_it_added_back() {
     );
 }
 
+/// Plans frontend draft `home` with the planner answering `description`, then Replaces it, and returns the
+/// proposal's description and the saved one.
+fn proposed_and_saved(label: &str, description: &str) -> (String, String) {
+    let (s, alpha) = setup(label, &answer("home", description));
+    set_frontend(&s, "home");
+    let (run, plan) = improve(&s, "home");
+    assert_eq!(plan["state"], "completed", "{plan}");
+    let proposed = plan["proposal"]["description"].as_str().unwrap().to_string();
+    let (status, body) = post(&s, &format!("/api/projects/alpha/runs/{run}/plan-replace"), json!({}));
+    assert_eq!(status, 200, "{body}");
+    (proposed, ledger(&alpha)[0]["description"].as_str().unwrap().to_string())
+}
+
+/// The package lines of `description`.
+fn package_lines(description: &str) -> Vec<&str> {
+    description.lines().map(str::trim).filter(|line| line.starts_with("Design package:")).collect()
+}
+
+#[test]
+fn an_answer_naming_another_package_is_saved_with_the_runs_package() {
+    let (proposed, saved) = proposed_and_saved("plan-design-other-package", "The brief.\n\nDesign package: other-package\n");
+    for text in [&proposed, &saved] {
+        assert_eq!(package_lines(text), ["Design package: egift-home"], "{text}");
+        assert!(text.starts_with("The brief."), "the answer is kept: {text}");
+    }
+}
+
 #[test]
 fn a_standard_draft_or_a_frontend_one_without_its_package_is_planned_as_before() {
     let (s, alpha) = setup(

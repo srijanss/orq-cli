@@ -130,13 +130,17 @@ fn draft_design_package(roots: &orq_core::storage::StorageRoots, root: &Path, en
     Ok(super::design_package_of(root, &entry.feature_name, entry.description.as_deref()))
 }
 
-/// `marker` of a planning run whose request is `requested`, with the `Design package: <name>` line the run
-/// drafted from added back to its description when the answer dropped it.
+/// `marker` of a planning run whose request is `requested`, whose description names exactly the package the run
+/// drafted from in one `Design package: <name>` line: kept when it does, else every package line the answer
+/// has (another package, an empty or a repeated one) is dropped and the run's line added at the end.
 fn keeping_package_line(mut marker: PlanMarker, requested: &Value) -> PlanMarker {
+    const LINE: &str = "Design package:";
     let Some(package) = requested["design_package"].as_str() else { return marker };
-    if !marker.description.lines().any(|line| line.trim_start().starts_with("Design package:")) {
-        let description = marker.description.trim_end();
-        marker.description = format!("{description}\n\nDesign package: {package}\n");
+    let named: Vec<&str> = marker.description.lines().filter_map(|line| line.trim().strip_prefix(LINE)).map(str::trim).collect();
+    if named != [package] {
+        let kept: Vec<&str> = marker.description.lines().filter(|line| !line.trim().starts_with(LINE)).collect();
+        let description = kept.join("\n");
+        marker.description = format!("{}\n\n{LINE} {package}\n", description.trim_end());
     }
     marker
 }
