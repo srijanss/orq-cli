@@ -27,6 +27,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>) -> ImplementRequest<'a> {
         undeclared_files: &[],
         reopened_findings: &[],
         frontend: false,
+        design_in_session: false,
         feature_specs: &[],
     }
 }

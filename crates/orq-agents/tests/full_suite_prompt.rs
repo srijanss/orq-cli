@@ -29,6 +29,7 @@ fn request(implementer: &str, leave_full_suite_to_gate: bool) -> ImplementReques
         undeclared_files: &[],
         reopened_findings: &[],
         frontend: false,
+        design_in_session: false,
         feature_specs: &[],
     }
 }

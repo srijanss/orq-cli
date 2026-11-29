@@ -99,6 +99,8 @@ pub struct DesignSettings {
     /// An issue still open after this many rounds goes to the verifier.
     pub verify_after_rounds: u8,
     pub mode: DesignMode,
+    /// Who reviews a frontend run's design: the person in its session, or orq's automated rounds.
+    pub review: DesignReviewBy,
     /// Reference name to viewport: the built-in `desktop`, `tablet` and `mobile`, plus any added.
     pub viewports: BTreeMap<String, Viewport>,
 }
@@ -107,6 +109,34 @@ pub struct DesignSettings {
 pub enum DesignMode {
     Prepared,
     Infer,
+}
+
+/// `[design] review`: who reviews a frontend run's design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesignReviewBy {
+    /// The person, in an attended run's implement session; an unattended run keeps the rounds.
+    Session,
+    /// orq's automated design review and correction rounds (the default).
+    Rounds,
+}
+
+impl DesignReviewBy {
+    /// The value as `[design] review` spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DesignReviewBy::Session => "session",
+            DesignReviewBy::Rounds => "rounds",
+        }
+    }
+
+    /// `session` or `rounds`; anything else is refused with the allowed values.
+    pub fn parse(value: &str) -> Result<DesignReviewBy, String> {
+        match value {
+            "session" => Ok(DesignReviewBy::Session),
+            "rounds" => Ok(DesignReviewBy::Rounds),
+            _ => Err("must be session or rounds".to_string()),
+        }
+    }
 }
 
 /// A viewport size in CSS pixels.
@@ -147,6 +177,7 @@ struct DesignLayer {
     max_correction_rounds: Option<u8>,
     verify_after_rounds: Option<u8>,
     mode: Option<DesignMode>,
+    review: Option<DesignReviewBy>,
     viewports: BTreeMap<String, Viewport>,
 }
 
@@ -162,6 +193,7 @@ impl DesignLayer {
             max_correction_rounds: self.max_correction_rounds.or(lower.max_correction_rounds),
             verify_after_rounds: self.verify_after_rounds.or(lower.verify_after_rounds),
             mode: self.mode.or(lower.mode),
+            review: self.review.or(lower.review),
             viewports,
         }
     }
@@ -186,6 +218,7 @@ impl DesignLayer {
             max_correction_rounds: self.max_correction_rounds.unwrap_or(3),
             verify_after_rounds: self.verify_after_rounds.unwrap_or(2),
             mode: self.mode.unwrap_or(DesignMode::Prepared),
+            review: self.review.unwrap_or(DesignReviewBy::Rounds),
             viewports,
         })
     }
@@ -339,6 +372,32 @@ pub fn load_run_settings(
 /// Saves `servers` as the `mcp_servers` setting in the private file of the repository at `repo`,
 /// keeping its other keys and comments. A file that is not valid TOML is left untouched.
 pub fn save_mcp_servers_setting(repo: &Path, servers: &[String]) -> Result<(), String> {
+    edit_private_settings(repo, |doc| {
+        let mut array = toml_edit::Array::new();
+        for server in servers {
+            array.push(server.as_str());
+        }
+        doc["mcp_servers"] = toml_edit::value(array);
+    })
+}
+
+/// Saves who reviews a frontend run's design as `[design] review` in the private file of the
+/// repository at `repo`, keeping its other keys and comments. A file that is not valid TOML is
+/// left untouched.
+pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result<(), String> {
+    edit_private_settings(repo, |doc| {
+        if !doc.contains_table("design") {
+            doc["design"] = toml_edit::table();
+        }
+        doc["design"]["review"] = toml_edit::value(review.as_str());
+    })
+}
+
+/// Applies `edit` to the private settings file, written atomically; a new file is private.
+fn edit_private_settings(
+    repo: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut),
+) -> Result<(), String> {
     let dir = git_dir(repo)
         .ok_or_else(|| format!("{} is not in a git repository", repo.display()))?
         .join("orq");
@@ -351,11 +410,7 @@ pub fn save_mcp_servers_setting(repo: &Path, servers: &[String]) -> Result<(), S
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| {
         format!("{PRIVATE_LABEL} is not valid TOML and was left untouched: {err}")
     })?;
-    let mut array = toml_edit::Array::new();
-    for server in servers {
-        array.push(server.as_str());
-    }
-    doc["mcp_servers"] = toml_edit::value(array);
+    edit(&mut doc);
     std::fs::create_dir_all(&dir).map_err(|err| format!("{PRIVATE_LABEL}: {:?}", err.kind()))?;
     // A new file is private; a file that exists keeps the permissions it has.
     let mode = std::fs::metadata(&path)
@@ -739,6 +794,9 @@ fn read_design_table(
                 design.verify_after_rounds = Some(rounds(number()?).map_err(|r| bad(&r))?)
             }
             "mode" => design.mode = Some(design_mode(string()?).map_err(|r| bad(&r))?),
+            "review" => {
+                design.review = Some(DesignReviewBy::parse(string()?).map_err(|r| bad(&r))?)
+            }
             _ => return Err(bad("is not a setting")),
         }
     }

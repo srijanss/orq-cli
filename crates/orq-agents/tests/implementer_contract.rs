@@ -29,6 +29,7 @@ fn request<'a>(harness: &str, model: &str, features: &'a [&'a str]) -> Implement
         undeclared_files: &[],
         reopened_findings: &[],
         frontend: false,
+        design_in_session: false,
         feature_specs: &[],
     }
 }

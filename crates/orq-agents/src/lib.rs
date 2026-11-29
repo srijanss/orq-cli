@@ -97,6 +97,10 @@ pub struct ImplementRequest<'a> {
     /// The feature is a frontend one (marked `kind: frontend`, with a design package): the session is told
     /// its tests cover logic and behaviour a screenshot cannot show, not how the page looks.
     pub frontend: bool,
+    /// The frontend run's design is reviewed in this session with the person rather than in orq's
+    /// automated rounds: the session is told where the package is and how to review it with them.
+    /// Said only when `frontend` is set.
+    pub design_in_session: bool,
 }
 
 /// The most of a person's answer a resumed session is given.
@@ -678,6 +682,14 @@ pub const FRONTEND_TESTS: &str = "Tests for this frontend feature cover logic an
 - Don't test: layout, spacing, sizes, colours, fonts, breakpoints or markup structure (class names, nesting, element order). The design review checks these from captures.\n\
 - Browser tests only when nothing else can check it: keyboard and focus, JS behaviour. Prefer Django test-client or template-render tests.";
 
+/// What a frontend run whose design is reviewed in the session (`[design] review = "session"`) tells its
+/// implement session: orq runs no automated design rounds after it, so the person reviews the design here.
+pub const DESIGN_REVIEW_IN_SESSION: &str = "Design review: the person reviews this feature's design with you in this session; orq runs no automated design review after it.\n\
+- The design package is at .orq-design/. Its DESIGN.md, UX.md and RESPONSIVE.md bind.\n\
+- Build the first component, then show the person the first component at desktop, tablet and mobile, and wait for their word before building the rest.\n\
+- Ask the person the package's open copy questions rather than choosing the copy yourself.\n\
+- Finish with HTML semantics and accessibility checks, put their findings to the person and apply only what they choose.";
+
 /// The refusal rule; `{report}` is where the session names a file it changed outside the features.
 const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in {report}. Never edit around a refusal silently.";
 
@@ -865,6 +877,10 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
     if request.frontend {
         prompt.push_str("\n\n");
         prompt.push_str(FRONTEND_TESTS);
+        if request.design_in_session {
+            prompt.push_str("\n\n");
+            prompt.push_str(DESIGN_REVIEW_IN_SESSION);
+        }
     }
     prompt.push_str(&feature_specs_wording(request.feature_specs)?);
     let report = if request.exit_marker.is_some() { REPORT_IN_MARKER } else { REPORT_IN_MESSAGE };

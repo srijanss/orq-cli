@@ -27,6 +27,7 @@ fn request(implementer: &str, unattended: bool) -> ImplementRequest<'static> {
         undeclared_files: &[],
         reopened_findings: &[],
         frontend: false,
+        design_in_session: false,
         feature_specs: &[],
     }
 }

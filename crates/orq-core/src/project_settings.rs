@@ -397,6 +397,19 @@ pub fn design_agents(settings: &ProjectSettings, levels_of: fn(&str) -> &'static
     Ok(DesignAgents { preparer, reviewer, verifier })
 }
 
+/// The design preparer of a frontend run whose design is reviewed in the session, which runs no design
+/// review and needs no design reviewer: the preparer set, else the design reviewer, else none (the
+/// package is frozen as supplied). The one it uses is checked as `design_agents` checks it.
+pub fn session_design_preparer(settings: &ProjectSettings, levels_of: fn(&str) -> &'static [&'static str], pi_models: Option<&str>) -> std::result::Result<Option<ProjectAgent>, String> {
+    let Some(preparer) = settings.design_preparer.clone().or_else(|| settings.design_reviewer.clone()) else {
+        return Ok(None);
+    };
+    match design_agent_refusal("Design preparer", &preparer, levels_of(&preparer.harness), pi_models) {
+        Some(refusal) => Err(refusal),
+        None => Ok(Some(preparer)),
+    }
+}
+
 fn check_value(role: &str, field: &str, value: &str) -> Result<()> {
     if value.trim().is_empty() || value.trim() != value || value.chars().any(char::is_control) {
         return Err(Error::new(ErrorKind::InvalidInput, format!("{role} {field} must be a single non-blank line without surrounding spaces, got {value:?}")));

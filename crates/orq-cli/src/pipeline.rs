@@ -893,6 +893,9 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
             add_note(&mut report, note);
         }
     }
+    if let Some(note) = design_review_note(options, &settings, &report.ending) {
+        add_note(&mut report, note);
+    }
     // Delivered, the run's features, and those its sessions started, are finished. Completed while the run
     // still holds the locks, like the reopening below.
     if matches!(report.ending, Ending::Merged | Ending::ReviewReady) {
@@ -1917,6 +1920,35 @@ fn short_log(worktree: &Path, base: &str) -> String {
 }
 
 /// Add `note` to what the report says about its ending.
+/// The project's design settings ask for the design to be reviewed in the session (`[design] review = "session"`).
+fn session_review_asked(settings: &orq_orchestrator::RunSettings) -> bool {
+    settings.design.as_ref().is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session)
+}
+
+/// A frontend run's design is reviewed in its implement session with the person, not in the automated
+/// rounds: asked for in the settings, and the run is attended. An unattended (queue) run has nobody to
+/// talk to, so it keeps the rounds whatever the setting.
+fn design_in_session(options: &Options<'_>, settings: &orq_orchestrator::RunSettings) -> bool {
+    session_review_asked(settings) && !options.unattended
+}
+
+/// The report's note on how a frontend run's design was reviewed, when the settings ask for the session:
+/// a delivered attended run says it was reviewed there, an unattended one that it kept the rounds.
+fn design_review_note(options: &Options<'_>, settings: &orq_orchestrator::RunSettings, ending: &Ending) -> Option<String> {
+    if options.publish || !session_review_asked(settings) {
+        return None;
+    }
+    let frontend = frontend_features(options).ok()?;
+    if !options.features.iter().any(|feature| frontend.contains(feature)) {
+        return None;
+    }
+    if options.unattended {
+        Some("Design reviewed in automated rounds: an unattended run keeps them whatever the design review setting".to_string())
+    } else {
+        matches!(ending, Ending::Merged | Ending::ReviewReady).then(|| "Design reviewed in the session".to_string())
+    }
+}
+
 fn add_note(report: &mut Report, note: String) {
     report.detail = Some(match report.detail.take() {
         Some(detail) => format!("{detail}; {note}"),
@@ -2347,6 +2379,8 @@ fn stages(
     // gets its own session, the gate and, a frontend member, its own design loop.
     let group_members = design_group_members(&orq_features::ledger_path(options.project), options.features, &frontend).map_err(StoreError::Corrupt)?;
     let design_group = options.features.len() > 1 && group_members.iter().any(|m| m.frontend);
+    // The person reviews the design in the implement session: the automated design rounds are skipped.
+    let design_in_session = design_in_session(options, settings);
     // What the sessions before built waits on this run now, and is not started again.
     if !options.publish && (resumed_from.is_some() || options.features.len() > 1) {
         take_over_built_features(store, record, &orq_features::ledger_path(options.project), options.features);
@@ -2497,6 +2531,7 @@ fn stages(
                     reopened_findings: &reopened_findings,
                     // A frontend run's session, or a design group's frontend member's.
                     frontend: !members.is_empty() && members.iter().all(|m| frontend.contains(m)),
+                    design_in_session,
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
             let session = ImplementSession {
@@ -2754,6 +2789,9 @@ fn stages(
     // rounds kept in `design_logs`.
     let design_for = |feature: &str, at: Option<&orq_orchestrator::MemberAt<'_>>, design_logs: &Path| -> Result<Option<Report>, StoreError> {
         let needs_review = |reason: String| stopped(Ending::NeedsReview, reason).map(Some);
+        if design_in_session {
+            return Ok(None);
+        }
         let Some(design_settings) = settings.design.as_ref() else {
             return needs_review("this frontend feature's project has no design settings: add a [design] table to .orq/run.toml".to_string());
         };
@@ -3295,11 +3333,22 @@ fn design_package(
     match orq_orchestrator::resume_design_package_scoped(&run, scope.as_ref()) {
         orq_orchestrator::DesignPackageOutcome::Frozen(manifest) => {
             // Infer mode: the design preparer writes what the package lacks before the implementer.
-            if design.mode == orq_orchestrator::DesignMode::Infer {
-                let preparer_agent = match design_agents(options.project) {
-                    Ok((_, _, preparer)) => preparer,
+            // A run reviewed in the session needs no design reviewer: with no preparer either, the package is
+            // frozen as supplied.
+            let preparer_agent = if design.mode != orq_orchestrator::DesignMode::Infer {
+                None
+            } else if design_in_session(options, settings) {
+                match session_design_preparer(options.project) {
+                    Ok(preparer) => preparer,
                     Err(reason) => return stopped(Ending::NeedsReview, format!("the design preparer cannot run: {reason}")).map(Some),
-                };
+                }
+            } else {
+                match design_agents(options.project) {
+                    Ok((_, _, preparer)) => Some(preparer),
+                    Err(reason) => return stopped(Ending::NeedsReview, format!("the design preparer cannot run: {reason}")).map(Some),
+                }
+            };
+            if let Some(preparer_agent) = preparer_agent {
                 let skill = orq_agents::design_skill("design-prepare").unwrap_or_default();
                 let mut preparer = orq_orchestrator::AgentPreparer {
                     agent: &preparer_agent,
@@ -3338,13 +3387,27 @@ fn design_agents(
         .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
     let listing = if uses_pi { find_program("pi").and_then(|program| crate::pi_model_listing(&program, Duration::from_secs(5))) } else { None };
     let agents = orq_core::project_settings::design_agents(&settings, orq_agents::effort_levels, listing.as_deref())?;
-    let agent = |agent: &orq_core::project_settings::ProjectAgent| orq_orchestrator::DesignAgent {
+    Ok((design_agent(&agents.reviewer), design_agent(&agents.verifier), design_agent(&agents.preparer)))
+}
+
+/// The design preparer of a run reviewed in the session: the one the settings name, else none.
+fn session_design_preparer(project: &orq_git::Project) -> Result<Option<orq_orchestrator::DesignAgent>, String> {
+    let settings = crate::project_settings(project)?;
+    let uses_pi = [&settings.design_preparer, &settings.design_reviewer]
+        .iter()
+        .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
+    let listing = if uses_pi { find_program("pi").and_then(|program| crate::pi_model_listing(&program, Duration::from_secs(5))) } else { None };
+    let preparer = orq_core::project_settings::session_design_preparer(&settings, orq_agents::effort_levels, listing.as_deref())?;
+    Ok(preparer.as_ref().map(design_agent))
+}
+
+fn design_agent(agent: &orq_core::project_settings::ProjectAgent) -> orq_orchestrator::DesignAgent {
+    orq_orchestrator::DesignAgent {
         program: PathBuf::from(&agent.harness),
         harness: agent.harness.clone(),
         model: agent.model.clone(),
         thinking: agent.effort.clone(),
-    };
-    Ok((agent(&agents.reviewer), agent(&agents.verifier), agent(&agents.preparer)))
+    }
 }
 
 // A correction part's task must pass the implementer's context check.
@@ -3765,6 +3828,7 @@ mod tests {
             max_correction_rounds: 3,
             verify_after_rounds: 2,
             mode: DesignMode::Prepared,
+            review: orq_orchestrator::DesignReviewBy::Rounds,
             viewports: Default::default(),
         };
         let run = DesignPackageRun { main_checkout: checkout.path(), feature: "landing-page", settings: &settings, run_logs: logs.path(), worktree: worktree.path(), limits: Default::default() };

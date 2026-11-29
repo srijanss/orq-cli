@@ -51,6 +51,7 @@ fn prompt(reopened: &[&str]) -> String {
         answer: None,
         reopened_findings: reopened,
         frontend: false,
+        design_in_session: false,
     };
     adapter_for("claude").unwrap().implement_argv(&request).unwrap().join("\n")
 }

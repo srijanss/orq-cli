@@ -490,7 +490,9 @@ fn refuse(resuming: Option<&str>, message: &str, code: u8) -> ExitCode {
 /// Why a run of `features` may not start when one of them is frontend (marked in orq.db) and the project cannot
 /// run its design steps: no `[design]` table (`has_design_table` false), or design agents the project settings do
 /// not accept. Names the first frontend feature. `Ok(None)` when it may start, and always when none is frontend.
-fn frontend_design_refusal(project: &orq_git::Project, features: &[String], has_design_table: bool) -> Result<Option<String>, String> {
+/// A run whose design is reviewed in the session (`needs_design_agents` false) runs no design review, so its
+/// agents are not checked.
+fn frontend_design_refusal(project: &orq_git::Project, features: &[String], has_design_table: bool, needs_design_agents: bool) -> Result<Option<String>, String> {
     let Ok(roots) = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) else {
         return Ok(None);
     };
@@ -500,8 +502,10 @@ fn frontend_design_refusal(project: &orq_git::Project, features: &[String], has_
     };
     let reason = if !has_design_table {
         Some("this frontend feature's project has no design settings: add a [design] table to .orq/run.toml".to_string())
-    } else {
+    } else if needs_design_agents {
         checked_design_agents(&project_settings(project)?).err()
+    } else {
+        None
     };
     Ok(reason.map(|reason| format!("feature {} may not start a run: {}", printable(feature), printable(&reason))))
 }
@@ -645,7 +649,10 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     // A frontend run whose design steps cannot run is refused before it is recorded; a resume (run again once
     // the agents are set) and a publish keep what the run itself does.
     if !parsed.resume && !parsed.publish {
-        match frontend_design_refusal(&project, &features, run_settings.design.is_some()) {
+        // An attended run reviewed in the session needs no design reviewer; an unattended one keeps the rounds.
+        let in_session = !parsed.unattended
+            && run_settings.design.as_ref().is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session);
+        match frontend_design_refusal(&project, &features, run_settings.design.is_some(), !in_session) {
             Ok(None) => {}
             Ok(Some(message)) => return refuse(resuming, &message, EXIT_INELIGIBLE),
             Err(message) => return fail(message),

@@ -111,6 +111,7 @@ fn settings() -> DesignSettings {
         max_correction_rounds: 3,
         verify_after_rounds: 2,
         mode: DesignMode::Infer,
+        review: orq_orchestrator::DesignReviewBy::Rounds,
         viewports,
     }
 }

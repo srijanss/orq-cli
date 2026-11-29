@@ -426,6 +426,12 @@ pub trait ProjectsProvider {
         Ok(ProjectSettingsSave::Unknown)
     }
 
+    /// Saves who reviews project `id`'s frontend design, `session` or `rounds`, in its private run settings.
+    /// A provider that cannot says why.
+    fn save_design_review(&self, _id: &str, _review: &str) -> Result<(), String> {
+        Err("this server cannot save the design review".to_string())
+    }
+
     /// The editable fields of `feature` of project `id`, as `{fields, version}`, for the web's editor; the
     /// version names the ledger as it was read. `None` when there is no such project or feature.
     fn feature_fields(&self, _id: &str, _feature: &str) -> Result<Option<Value>, String> {
@@ -3121,7 +3127,7 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 14] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "revision"];
+    const KEYS: [&str; 15] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "design_review", "revision"];
     if let Some(refusal) = body_refusal(body, &KEYS) {
         audit(Outcome::Refused, Some("bad request body"));
         return refusal;
@@ -3278,12 +3284,28 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
             return error(403, "Cleaning up on its own after a merge needs a passkey sign-in");
         }
     }
+    // Who reviews a frontend run's design is kept in the project's run settings, not orq.db; left out, it is kept.
+    let design_review = match fields.get("design_review") {
+        None => None,
+        Some(Value::String(review)) if review == "session" || review == "rounds" => Some(review.clone()),
+        Some(_) => {
+            audit(Outcome::Refused, Some("design review not understood"));
+            return error(422, "Design review must be session or rounds");
+        }
+    };
     let [stored_preparer, stored_reviewer, stored_verifier] = stored_design;
     let keep = |index: usize, sent: Option<ProjectAgent>, stored: Option<ProjectAgent>| if left_out[index] { stored } else { sent };
     let (design_preparer, design_reviewer, design_verifier) = (keep(0, design_preparer, stored_preparer), keep(1, design_reviewer, stored_reviewer), keep(2, design_verifier, stored_verifier));
     let settings = ProjectSettings { implementer, reviewer, delivery, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, design_preparer, design_reviewer, design_verifier };
     match provider.map(|provider| provider.save_project_settings(id, revision, &settings)) {
-        Some(Ok(ProjectSettingsSave::Saved(settings))) => {
+        Some(Ok(ProjectSettingsSave::Saved(mut settings))) => {
+            if let Some(review) = design_review {
+                if let Some(Err(_)) = provider.map(|provider| provider.save_design_review(id, &review)) {
+                    audit(Outcome::Refused, Some("the design review could not be saved"));
+                    return error(500, "the design review could not be saved");
+                }
+                settings["design_review"] = json!(review);
+            }
             audit(Outcome::Allowed, None);
             reply(200, json!({ "settings": settings }))
         }

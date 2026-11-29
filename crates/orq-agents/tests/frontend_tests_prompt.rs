@@ -35,6 +35,7 @@ fn request(implementer: &str, frontend: bool) -> ImplementRequest<'static> {
         reopened_findings: &[],
         feature_specs: &[],
         frontend,
+        design_in_session: false,
     }
 }
 

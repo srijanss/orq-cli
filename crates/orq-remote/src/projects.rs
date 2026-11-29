@@ -1595,7 +1595,7 @@ impl StoreProjects {
             let fallback = fallback.map(|(model, source)| serde_json::json!({ "harness": name(&model.harness), "model": name(&model.model), "effort": effort(model.thinking.as_ref()), "source": source.as_str() }));
             serde_json::json!({ "project": chosen_agent(chosen), "fallback": fallback })
         };
-        serde_json::json!({
+        let mut answer = serde_json::json!({
             "implementer": role(&stored.settings.implementer, AgentRole::Implementer),
             "reviewer": role(&stored.settings.reviewer, AgentRole::Reviewer),
             "design_preparer": chosen_agent(&stored.settings.design_preparer),
@@ -1611,7 +1611,13 @@ impl StoreProjects {
             "after_merge": stored.settings.after_merge.as_str(),
             "target_branch": queue::project_target(&git.root),
             "revision": stored.revision,
-        })
+        });
+        // Who reviews a frontend run's design, for a project whose run settings have a [design] table.
+        let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
+        if let Some(design) = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.design) {
+            answer["design_review"] = design.review.as_str().into();
+        }
+        answer
     }
 
     /// Lets the web choose the implementer's and reviewer's harness and model from what `source`
@@ -2245,6 +2251,13 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 Ok(ProjectSettingsSave::Saved(self.settings_answer(&git, &saved)))
             }
         }
+    }
+
+    /// Saves who reviews the project's frontend design as `[design] review` in its main checkout's private
+    /// run settings, which every run of the project reads.
+    fn save_design_review(&self, id: &str, review: &str) -> Result<(), String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        orq_orchestrator::save_design_review_setting(&root, orq_orchestrator::DesignReviewBy::parse(review)?)
     }
 
     /// The popup's editor fields of one feature, and the version of the ledger they were read from.

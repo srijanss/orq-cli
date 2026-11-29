@@ -27,6 +27,7 @@ fn request<'a>(implementer: &str, review_again: Option<ReviewAgain<'a>>) -> Impl
         undeclared_files: &[],
         reopened_findings: &[],
         frontend: false,
+        design_in_session: false,
         feature_specs: &[],
     }
 }

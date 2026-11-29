@@ -350,3 +350,48 @@ fn other_bad_design_values_are_refused_by_name() {
     let error = env_refusal("[design]\n", "ORQ_DESIGN_MODE", "guess");
     assert!(error.contains("ORQ_DESIGN_MODE"), "{error}");
 }
+
+#[test]
+fn design_review_parses_session_and_rounds_defaults_to_rounds_and_refuses_others() {
+    use orq_orchestrator::DesignReviewBy;
+    let repo = GitFixture::new();
+    shared(&repo, "[design]\n");
+    assert_eq!(design(&repo, &|_| None).review, DesignReviewBy::Rounds);
+    for (text, want) in [("session", DesignReviewBy::Session), ("rounds", DesignReviewBy::Rounds)] {
+        let repo = GitFixture::new();
+        shared(&repo, &format!("[design]\nreview = \"{text}\"\n"));
+        assert_eq!(design(&repo, &|_| None).review, want, "{text}");
+    }
+    for bad in ["\"Session\"", "\"person\"", "\"\"", "1"] {
+        let error = refusal(&format!("[design]\nreview = {bad}\n"));
+        assert!(error.contains("design.review"), "{bad}: {error}");
+        if bad != "1" {
+            assert!(error.contains("session") && error.contains("rounds"), "the allowed values are named: {error}");
+        }
+    }
+}
+
+#[test]
+fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_keys_and_wins_over_the_shared_file() {
+    use orq_orchestrator::{save_design_review_setting, DesignReviewBy};
+    let repo = GitFixture::new();
+    shared(&repo, "[design]\nreview = \"rounds\"\nready_path = \"/health\"\n");
+    private(&repo, "# mine\nmodel = \"opus\"\n\n[design]\nready_timeout_secs = 30\n");
+
+    save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
+
+    let got = design(&repo, &|_| None);
+    assert_eq!(got.review, DesignReviewBy::Session);
+    assert_eq!(got.ready_path, "/health");
+    assert_eq!(got.ready_timeout, Duration::from_secs(30));
+    let text = fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap();
+    assert!(text.contains("# mine") && text.contains("model = \"opus\""), "{text}");
+
+    save_design_review_setting(repo.root(), DesignReviewBy::Rounds).unwrap();
+    assert_eq!(design(&repo, &|_| None).review, DesignReviewBy::Rounds);
+
+    // A private file that is not TOML is left as it is.
+    private(&repo, "not = [toml\n");
+    assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
+    assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "not = [toml\n");
+}

@@ -26,6 +26,7 @@ fn settings(start_command: Vec<String>, ready_timeout: Duration) -> DesignSettin
         max_correction_rounds: 3,
         verify_after_rounds: 2,
         mode: DesignMode::Prepared,
+        review: orq_orchestrator::DesignReviewBy::Rounds,
         viewports: Default::default(),
     }
 }

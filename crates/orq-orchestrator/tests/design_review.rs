@@ -99,6 +99,7 @@ fn settings(verify_after_rounds: u8) -> DesignSettings {
         max_correction_rounds: 3,
         verify_after_rounds,
         mode: DesignMode::Infer,
+        review: orq_orchestrator::DesignReviewBy::Rounds,
         viewports,
     }
 }

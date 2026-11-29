@@ -8693,7 +8693,8 @@ function parseProjectSettings(data) {
     && (settings.pull_target_before_runs === undefined || typeof settings.pull_target_before_runs === "boolean")
     && (settings.after_merge === undefined || settings.after_merge === "ask" || settings.after_merge === "auto")
     && (settings.target_branch === undefined || typeof settings.target_branch === "string")
-    && DESIGN_ROLES.every(([, role]) => settings[role] === undefined || settings[role] === null || isPicked(settings[role]));
+    && DESIGN_ROLES.every(([, role]) => settings[role] === undefined || settings[role] === null || isPicked(settings[role]))
+    && (settings.design_review === undefined || DESIGN_REVIEWS.some(([value]) => value === settings.design_review));
   // Waiting for each run's review, and pulling the target, are on unless the server says they are off, as their defaults are.
   const target = typeof settings?.target_branch === "string" && settings.target_branch !== "" ? settings.target_branch : "the target";
   return ok ? { ...settings, max_active_runs: settings.max_active_runs ?? null, min_free_disk_gb: settings.min_free_disk_gb ?? null, queue_hours: settings.queue_hours ?? null, queue_stop_on_failure: settings.queue_stop_on_failure === true, queue_wait_for_review: settings.queue_wait_for_review !== false, pull_target_before_runs: settings.pull_target_before_runs !== false, after_merge: settings.after_merge === "auto" ? "auto" : "ask", target_branch: target } : null;
@@ -8823,15 +8824,37 @@ const DESIGN_ROLES = [
 // The harnesses Orq runs read-only for review, the only ones a design role may use.
 const DESIGN_HARNESSES = ["pi", "claude"];
 const DESIGN_HELP = "Used only by frontend features. The implementer and reviewer above build and review the code.";
+// Who reviews a frontend run's design, as `[design] review` spells it, and how the page names it.
+const DESIGN_REVIEWS = [["session", "In the session (you)"], ["rounds", "Automated rounds"]];
+
+// Who reviews the design: its value, or while editing a choice of the two.
+function DesignReviewRow({ review, editing, choice, disabled, onReview }) {
+  if (!editing) {
+    const shown = DESIGN_REVIEWS.find(([value]) => value === review);
+    return <div data-design-review-row><SettingsRow label="Design review" editing={false} value={<span data-project-design-review>{shown ? shown[1] : review}</span>} /></div>;
+  }
+  return (
+    <div className="settings-row settings-field" data-setting-row data-design-review-row role="radiogroup" aria-label="Design review">
+      <span className="settings-label" data-setting-label>Design review</span>
+      <span className="settings-field-control">
+        {DESIGN_REVIEWS.map(([value, label]) => (
+          <label key={value} className="settings-check"><input type="radio" name="design-review" value={value} data-design-review={value} checked={choice === value} disabled={disabled} onChange={() => onReview(value)} /><span>{label}</span></label>
+        ))}
+      </span>
+    </div>
+  );
+}
 
 // The design roles as a settings card: a row per role, its agent or what it is while unset; while editing, the
-// role's harness (pi or claude), model and effort, with a suggestion under a role left unset.
-function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoose }) {
+// role's harness (pi or claude), model and effort, with a suggestion under a role left unset. Who reviews the
+// design follows, for a server that says.
+function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoose, onReview }) {
   const offered = options.filter((option) => DESIGN_HARNESSES.includes(option.harness));
   return (
     <section className="card settings-card" data-design-agents>
       <SettingsHead icon="cpu">Frontend design</SettingsHead>
       <p className="settings-hint muted" data-design-help>{DESIGN_HELP}</p>
+      {settings.design_review !== undefined ? <DesignReviewRow review={settings.design_review} editing={editing} choice={editing ? draft.designReview : null} disabled={disabled} onReview={onReview} /> : null}
       {DESIGN_ROLES.map(([title, role, unset, suggestion]) => editing ? (
         <label key={role} className="settings-row settings-field" data-setting-row data-design-role={role}>
           <span className="settings-label" data-setting-label>{title}</span>
@@ -8887,7 +8910,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
       }
       setOptions(listed);
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, startingRole(settings[role])])) : {};
-      setDraft({ ...design, implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
+      setDraft({ ...design, designReview: settings.design_review, implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -8901,6 +8924,8 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
     let text = "The change could not be made.";
     try {
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, sentRole(draft[role])])) : {};
+      // A server that does not say who reviews the design is not sent it, so it keeps what it has.
+      if (draft.designReview !== undefined) design.design_review = draft.designReview;
       const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, revision: draft.revision });
       if (response.status === 401) {
         onSignedOut();
@@ -8934,7 +8959,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
           )}
         </section>
       ))}
-      {hasDesign ? <DesignAgentsCard settings={settings} editing={editing} draft={draft} options={options} disabled={phase !== "editing"} onChoose={(role, choice) => setDraft({ ...draft, [role]: choice })} /> : null}
+      {hasDesign ? <DesignAgentsCard settings={settings} editing={editing} draft={draft} options={options} disabled={phase !== "editing"} onChoose={(role, choice) => setDraft({ ...draft, [role]: choice })} onReview={(review) => setDraft({ ...draft, designReview: review })} /> : null}
       <section className="card settings-card">
         <SettingsHead icon="flag">When a run finishes</SettingsHead>
         <div className="settings-block">

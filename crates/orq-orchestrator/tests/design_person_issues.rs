@@ -525,6 +525,7 @@ impl Reviewing {
                 max_correction_rounds: 1,
                 verify_after_rounds: 0,
                 mode: DesignMode::Infer,
+                review: orq_orchestrator::DesignReviewBy::Rounds,
                 viewports,
             },
         }

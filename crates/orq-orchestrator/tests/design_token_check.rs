@@ -287,6 +287,7 @@ fn a_violated_token_rule_joins_the_review_as_its_tokens_issue() {
         max_correction_rounds: 3,
         verify_after_rounds: 2,
         mode: DesignMode::Infer,
+        review: orq_orchestrator::DesignReviewBy::Rounds,
         viewports: [(
             "desktop".to_string(),
             Viewport {

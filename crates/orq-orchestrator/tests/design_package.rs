@@ -179,6 +179,7 @@ fn settings(mode: DesignMode) -> DesignSettings {
         max_correction_rounds: 3,
         verify_after_rounds: 2,
         mode,
+        review: orq_orchestrator::DesignReviewBy::Rounds,
         viewports,
     }
 }
