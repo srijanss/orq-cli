@@ -233,6 +233,22 @@ fn an_answer_naming_another_package_is_saved_with_the_runs_package() {
 }
 
 #[test]
+fn an_empty_or_repeated_package_line_is_saved_as_the_runs_one_line() {
+    for (label, description) in [
+        ("plan-design-empty-line", "The brief.\nDesign package:\nMore brief."),
+        ("plan-design-repeated-line", "The brief.\nDesign package: egift-home\nDesign package: other-package\nMore brief."),
+        ("plan-design-twice-same", "The brief.\nDesign package: egift-home\nMore brief.\nDesign package: egift-home"),
+    ] {
+        let (proposed, saved) = proposed_and_saved(label, description);
+        for text in [&proposed, &saved] {
+            assert_eq!(package_lines(text), ["Design package: egift-home"], "{label}: {text}");
+            assert!(text.starts_with("The brief.\n") && text.contains("More brief."), "{label}: the answer is kept: {text}");
+            assert_eq!(orq_orchestrator::design_scope("home", Some(text)).unwrap().unwrap().package, "egift-home", "{label}: {text}");
+        }
+    }
+}
+
+#[test]
 fn a_standard_draft_or_a_frontend_one_without_its_package_is_planned_as_before() {
     let (s, alpha) = setup(
         "plan-design-other",
