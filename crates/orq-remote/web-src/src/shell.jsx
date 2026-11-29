@@ -7,8 +7,10 @@ import { Icon } from "./icons.jsx";
 import { ThemeToggle } from "./theme.jsx";
 import { currentPath, isPlainLeftClick, navigate, subscribeToLocation } from "./router.js";
 
-// The same breakpoint the stylesheet uses for the phone layout.
-const PHONE_QUERY = "(max-width: 700px)";
+// The widest screen that gets the phone layout. app.css's phone queries use this number and its
+// wider queries the next one (a test checks they agree).
+const PHONE_MAX = 767;
+const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;
 
 // An opened dropdown list scrolls itself, not the page, so its chosen row is fully in view.
 export function showChosenRow(list) {

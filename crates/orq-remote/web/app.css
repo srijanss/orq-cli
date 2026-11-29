@@ -362,7 +362,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .ask-projects button { min-height: 40px; }
 .tabbar { display: none; }
 .topbar, .tabbar { --text: var(--sidebar-text); --text-muted: var(--sidebar-muted); --border: var(--sidebar-border); --surface: var(--sidebar-surface); color: var(--sidebar-text); background: var(--sidebar); }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .shell, .shell.collapsed { grid-template-columns: 1fr; grid-template-areas: "bar" "main"; grid-template-rows: auto 1fr; }
   /* Installed full screen the page draws under the status bar; an opaque strip fixed to the top edge, above the page's sheets and dialogs, keeps iOS from blurring that area. */
   .shell::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: var(--sidebar); z-index: var(--z-fab); pointer-events: none; }
@@ -396,7 +396,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
   .run-filters .sort-toggle { flex: none; }
   .sidebar nav a, .sign-out, .project-switcher, .sidebar .project-list button, .project-picker .project-list button,   .sidebar .theme-toggle { min-height: 44px; min-width: 44px; }
 }
-@media (min-width: 701px) {
+@media (min-width: 768px) {
   /* viewport-fit=cover reaches this layout too (a phone on its side, an iPad), so it pads by the insets as well. */
   /* The sidebar track grows by the left inset its padding takes, so the collapsed rail keeps its 64px inside. */
   .shell { grid-template-columns: calc(240px + env(safe-area-inset-left)) 1fr; }
@@ -451,7 +451,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .update-fab { position: fixed; z-index: var(--z-fab); right: 1.5rem; bottom: 1.5rem; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); box-shadow: var(--shadow-dialog); cursor: pointer; animation: update-in 150ms ease-out; }
 .update-dot { position: absolute; top: 8px; right: 8px; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
 @keyframes update-in { from { opacity: 0; } to { opacity: 1; } }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .update-card { left: calc(16px + env(safe-area-inset-left)); right: calc(16px + env(safe-area-inset-right)); bottom: calc(7rem + env(safe-area-inset-bottom) + 0.75rem); width: auto; max-width: none; transform: none; }
   .update-fab { right: calc(16px + env(safe-area-inset-right)); bottom: calc(7rem + env(safe-area-inset-bottom) + 0.75rem); }
 }
@@ -515,7 +515,7 @@ p[role=alert]:empty { display: none; }
 .queue-wish { margin: 0.75rem 0 0; }
 .todo-show-all { margin-top: 0.5rem; }
 .todo textarea, .feature-modal textarea { width: 100%; }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .feature-table-wrap:has(.run-table) { overflow-x: visible; }
   .run-table thead { display: none; }
   .run-table, .run-table tbody { display: block; }
@@ -559,14 +559,14 @@ p[role=alert]:empty { display: none; }
 .run-action-float { position: fixed; z-index: var(--z-menu); top: 0; left: 0; width: max-content; max-width: min(28rem, calc(100vw - 1rem)); }
 .run-action-float .confirm { min-width: 16rem; box-shadow: var(--shadow-menu); }
 .run-table .run-actions { display: flex; flex-wrap: nowrap; justify-content: flex-end; }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .run-more { display: contents; }
   .run-more-toggle { display: none; }
   .run-more-menu, .run-more.open .run-more-menu { display: contents; }
   .run-table .run-actions { flex-wrap: wrap; justify-content: flex-start; }
 }
 @keyframes marked-actions-in { from { transform: translateY(100%); } to { transform: none; } }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .feature-mark, .marked-actions { display: none; }
   /* Selection mode: a text-style Select/Done at the end of the filters row; the mark is kept only for assistive technology and the keyboard (the whole row, at least 44px tall, is the tap target); a marked row reads like a quote, with an accent bar down its left edge and a tint, and a markable row shows a faint bar; and a bottom sheet fixed above the tab bar, inside the safe area, that wraps its buttons and scrolls past 60vh. */
   .select-mode { display: inline-flex; align-items: center; min-height: 44px; margin-left: auto; padding: 0 0.5rem; border: 0; background: transparent; color: var(--accent); font-weight: 600; }
@@ -599,14 +599,14 @@ p[role=alert]:empty { display: none; }
   .feature-filters > .feature-editor .feature-modal-box .feature-editor-fields { max-width: 48rem; padding: 1rem; border: 1px solid var(--border); background: var(--surface); }
   .feature-filters > .feature-editor .feature-modal-box > * { flex-basis: 100%; order: 10; }
 }
-@media (max-width: 700px) and (prefers-reduced-motion: reduce) {
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
   .selecting .feature-table tr.feature, .selecting .feature-table tr.feature > td:first-child, .selecting .marked-actions { animation: none; transition: none; }
 }
 .connection { display: flex; align-items: center; gap: 0.5rem; margin: 0; color: var(--text-muted); }
 .connection.offline .dot { background: var(--status-failed); }
 .header-status { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; margin-left: auto; color: var(--text-muted); }
 .last-updated { white-space: nowrap; }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .content .page-header { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem 1rem; }
   .content .page-header .header-status { display: contents; }
   .content .page-header [data-refresh] { grid-column: 2; grid-row: 1; justify-self: end; }
@@ -650,7 +650,7 @@ p[role=alert]:empty { display: none; }
 .sign-out { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 40px; padding: 0 1rem; font-size: 0.9375rem; border-radius: 0.5rem; background: transparent; border: 0; color: var(--text); }
 .sidebar-foot .theme-toggle { align-self: flex-start; margin-left: 0.5rem; }
 .shell.collapsed .sign-out .label { display: none; }
-@media (min-width: 701px) {
+@media (min-width: 768px) {
   .shell.collapsed .sidebar nav a, .shell.collapsed .sidebar nav .nav-toggle { justify-content: center; padding: 0; }
   /* Every button is at least 44px wide, more than the rail's 39px row; the toggle fills the row like the links. */
   .shell.collapsed .sidebar nav .nav-toggle { min-width: 0; }
@@ -671,7 +671,7 @@ select { background: var(--surface); color: var(--text); border: 1px solid var(-
   background-position: right 1.125rem center, right 0.8125rem center; background-size: 0.3125rem 0.3125rem; background-repeat: no-repeat; }
 select:hover { border-color: var(--text-muted); }
 /* iOS zooms into a focused field whose text is under 16px, so on a phone every text field is at least that. */
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: max(1rem, 16px); }
 }
 .log-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
@@ -718,7 +718,7 @@ select:hover { border-color: var(--text-muted); }
 .project-picker .project-chooser { display: flex; position: relative; flex: 0 1 18rem; min-width: 0; }
 .project-picker .project-switcher { flex: 1; padding: 0 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--surface); }
 /* On a phone the list starts after the label, so it keeps to the chooser's width and long names end in an ellipsis. */
-@media (max-width: 700px) { .project-picker .dropdown-list { width: 100%; max-width: 100%; } }
+@media (max-width: 767px) { .project-picker .dropdown-list { width: 100%; max-width: 100%; } }
 .project-settings-link { display: inline-flex; align-items: center; flex: none; padding: 0.25rem; color: var(--text-muted); }
 .project-settings-link:hover { color: var(--text); }
 .pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 0.75rem; margin-top: 0.75rem; }
@@ -860,7 +860,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .run-table .run-feature-link { align-self: flex-start; color: var(--text-muted); font-size: 0.8125rem; }
 .run-table .run-feature-link:hover, .run-table .run-feature-link:focus-visible { color: var(--text); }
 .run-ending, .run-resume-links { overflow-wrap: anywhere; }
-@media (min-width: 701px) { .run-table .run-ending { width: max-content; max-width: 20rem; white-space: normal; } }
+@media (min-width: 768px) { .run-table .run-ending { width: max-content; max-width: 20rem; white-space: normal; } }
 .run-table td { vertical-align: middle; }
 .run-detail-sub span + span::before { content: "·"; margin: 0 0.375rem; }
 .attempt-head { display: flex; align-items: center; gap: 0.5rem; }
@@ -975,7 +975,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .settings-row-value { font-weight: 600; text-align: right; overflow-wrap: anywhere; min-width: 0; }
 .settings-field-control { display: flex; flex-direction: column; gap: 0.25rem; flex: 0 1 14rem; min-width: 0; }
 .settings-field-control > select, .settings-field-control > input { width: 100%; box-sizing: border-box; }
-@media (max-width: 700px) { .settings-field-control { flex-basis: 100%; } }
+@media (max-width: 767px) { .settings-field-control { flex-basis: 100%; } }
 /* A checkbox setting: the box and its text on one line, inset like the other rows, the whole line clickable. */
 .settings-check { justify-content: flex-start; flex-wrap: nowrap; gap: 0.5rem; cursor: pointer; }
 .settings-check > input { flex: none; margin: 0; }
@@ -1063,7 +1063,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .queue-group-name > .icon:first-child { color: var(--accent); }
 .queue-group-name > .icon:last-child { color: var(--text-muted); }
 .queue-group-title { min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .queue-group-name { flex: 1 1 100%; }
 }
 
@@ -1105,7 +1105,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .queue-drop { position: absolute; z-index: 1; left: calc(var(--queue-marker) + 0.75rem); right: 0; height: 3px; border-radius: 2px; background: var(--accent); pointer-events: none; }
 .queue-drop[data-queue-drop="before"] { top: calc(var(--queue-gap) / -2 - 1.5px); }
 .queue-drop[data-queue-drop="after"] { bottom: calc(var(--queue-gap) / -2 - 1.5px); }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .queue-paused-text { flex-basis: calc(100% - 2rem); }
   .queue-paused > button { margin-left: 0; }
   .queue-controls { grid-column: 2 / -1; grid-row: 2; justify-self: start; }
@@ -1161,7 +1161,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .design-zoom { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: 1rem; background: var(--bg); overflow: auto; cursor: zoom-out; }
 .design-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .design-zoom-close { position: absolute; top: 0.5rem; right: 0.5rem; min-width: 44px; min-height: 44px; }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .design-pair { grid-template-columns: minmax(0, 1fr); }
   .design-issue-detail { grid-template-columns: minmax(0, 1fr); }
 }
@@ -1186,7 +1186,7 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .stat-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .stat-token-figures { display: flex; flex-direction: column; align-items: flex-end; gap: 0.125rem; }
 .runs-filter-note a { color: var(--accent); }
-@media (max-width: 700px) {
+@media (max-width: 767px) {
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .stat-bar-row { grid-template-columns: minmax(0, 1fr) max-content; }
   .stat-bar-row .stat-bar { grid-column: 1 / -1; grid-row: 2; }
