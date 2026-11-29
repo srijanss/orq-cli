@@ -5019,8 +5019,14 @@ async function manifestName(file) {
 }
 
 // What the Design package field holds: the zip chosen (null for none), the name typed or read from its manifest
-// (null until there is one, so the feature's name stands in), where the name came from, and why the file was refused.
-const NO_PACKAGE = { file: null, name: null, from: null, problem: null };
+// (null until there is one, so the feature's name stands in), where the name came from, why the file was refused,
+// and whether its manifest is still being read (nothing is sent until it is, so the name sent is the zip's own).
+const NO_PACKAGE = { file: null, name: null, from: null, problem: null, reading: false };
+
+// Whether the field's package can go out: a zip chosen, its manifest read, and nothing refused.
+function packageReady(pkg, featureName) {
+  return pkg.file !== null && !pkg.reading && packageProblem(pkg, featureName) === null;
+}
 
 // The package name the field holds, or the feature's own when none was read or typed.
 function packageName(pkg, featureName) {
@@ -5038,29 +5044,34 @@ function packageProblem(pkg, featureName) {
 // prefilled from the zip's manifest.json when it can be read, else the feature's name, and editable.
 function PackageField({ pkg, onChange, featureName }) {
   const reading = useRef(0);
+  // A read still out when the field closes is dropped.
+  useEffect(() => () => {
+    reading.current += 1;
+  }, []);
   const pick = async (event) => {
     const file = event.target.files && event.target.files.length > 0 ? event.target.files[0] : null;
     reading.current += 1;
     const turn = reading.current;
-    const fromManifest = (now) => (now.from === "manifest" ? { name: null, from: null } : {});
+    // A name the last zip's manifest gave is not kept for another zip; a typed one is.
+    const unread = (now) => (now.from === "typed" ? {} : { name: null, from: null });
     if (file === null) {
-      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: null }));
+      onChange((now) => ({ ...now, ...unread(now), file: null, problem: null, reading: false }));
       return;
     }
     if (!/\.zip$/i.test(file.name)) {
-      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: file.name + " is not a .zip file." }));
+      onChange((now) => ({ ...now, ...unread(now), file: null, problem: file.name + " is not a .zip file.", reading: false }));
       return;
     }
     if (file.size > PACKAGE_MAX_BYTES) {
-      onChange((now) => ({ ...now, ...fromManifest(now), file: null, problem: file.name + " is over the 64 MiB limit, so it is not sent." }));
+      onChange((now) => ({ ...now, ...unread(now), file: null, problem: file.name + " is over the 64 MiB limit, so it is not sent.", reading: false }));
       return;
     }
-    onChange((now) => ({ ...now, file, problem: null }));
+    onChange((now) => ({ ...now, ...unread(now), file, problem: null, reading: true }));
     const named = await manifestName(file);
     if (turn !== reading.current) return;
     onChange((now) => {
-      if (now.from === "typed") return now;
-      return named !== null ? { ...now, name: named, from: "manifest" } : { ...now, name: null, from: "feature" };
+      if (now.from === "typed") return { ...now, reading: false };
+      return named !== null ? { ...now, name: named, from: "manifest", reading: false } : { ...now, name: null, from: "feature", reading: false };
     });
   };
   const shown = packageName(pkg, featureName);
@@ -5074,6 +5085,7 @@ function PackageField({ pkg, onChange, featureName }) {
         <input type="text" data-package-name value={shown} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" onChange={(event) => { const name = event.target.value; onChange((now) => ({ ...now, name, from: "typed" })); }} />
         {pkg.from !== null ? <span className="field-hint muted" data-package-name-from={pkg.from}>{pkg.from === "manifest" ? "From the zip's manifest.json" : pkg.from === "feature" ? "The feature's name; the zip's manifest.json gave none" : "As typed"}</span> : null}
       </label>
+      {pkg.reading ? <span className="field-hint muted" data-package-reading aria-live="polite">Reading the zip's manifest…</span> : null}
       {problem !== null ? <span className="field-hint error-text" data-package-problem aria-live="polite">{problem}</span> : null}
     </fieldset>
   );
@@ -5259,7 +5271,6 @@ function PackageUpload({ feature, control }) {
   const [open, setOpen] = useState(false);
   const [pkg, setPkg] = useState(NO_PACKAGE);
   const run = useSteps();
-  const problem = packageProblem(pkg, feature.name);
   const close = () => {
     setOpen(false);
     setPkg(NO_PACKAGE);
@@ -5278,7 +5289,7 @@ function PackageUpload({ feature, control }) {
     <div className="package-upload feature-editor-fields">
       <PackageField pkg={pkg} onChange={setPkg} featureName={feature.name} />
       <div className="feature-editor-actions">
-        <button type="button" className="primary-button" data-package-send disabled={pkg.file === null || problem !== null} onClick={() => startPackageRun(run, control, feature.name, pkg, (ok) => { if (ok) control.onDone(); })}><Icon name="check" size={16} />Upload</button>
+        <button type="button" className="primary-button" data-package-send disabled={!packageReady(pkg, feature.name)} onClick={() => startPackageRun(run, control, feature.name, pkg, (ok) => { if (ok) control.onDone(); })}><Icon name="check" size={16} />Upload</button>
         <button type="button" data-cancel onClick={close}>Cancel</button>
       </div>
     </div>
@@ -5441,7 +5452,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           {extra}
           {blocked !== null ? <p className="field-hint muted" data-add-blocked>{blocked}</p> : null}
           <div className="feature-editor-actions">
-            <button type="button" className="primary-button" data-feature-save disabled={nameProblem !== null || blocked !== null || (offersFrontend && frontend && packageProblem(pkg, fields.name) !== null)} onClick={() => { setNote(""); setConflict(false); if (adding && addedNameProblem(fields.name, features) !== null) { setPressed(true); return; } setPhase("asking"); }}><Icon name="check" size={16} />{adding ? "Add" : "Save"}</button>
+            <button type="button" className="primary-button" data-feature-save disabled={nameProblem !== null || blocked !== null || (offersFrontend && frontend && (pkg.reading || packageProblem(pkg, fields.name) !== null))} onClick={() => { setNote(""); setConflict(false); if (adding && addedNameProblem(fields.name, features) !== null) { setPressed(true); return; } setPhase("asking"); }}><Icon name="check" size={16} />{adding ? "Add" : "Save"}</button>
             <button type="button" data-cancel onClick={close}>Cancel</button>
           </div>
         </div>

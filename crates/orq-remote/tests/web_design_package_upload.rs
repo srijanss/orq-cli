@@ -103,6 +103,11 @@ const FAKE: &str = r#"
     picked.items.add(file);
     input.files = picked.files;
     input.dispatchEvent(new Event("change", {bubbles: true}));
+    // Whether saving was open the moment the zip was picked, before its manifest could be read.
+    setTimeout(function () {
+      var save = document.querySelector("[data-feature-save], [data-package-send]");
+      window.__whilePicked = {disabled: save === null ? null : save.disabled, reading: document.querySelector("[data-package-reading]") !== null};
+    }, 0);
   }).observe(document, {childList: true, subtree: true});
 })();
 "#;
@@ -377,6 +382,26 @@ fn a_manifest_that_unpacks_to_over_1_mib_is_not_read_and_the_feature_names_the_p
     assert_eq!(page.evals("name"), "home", "{}", page.result);
     // The zip's end and its directory only: the manifest's own bytes are never unpacked.
     assert_eq!(page.evals("reads"), 2, "{}", page.result);
+}
+
+#[test]
+fn saving_waits_while_the_zips_manifest_is_read() {
+    let zip = package(Some("egiftit-home"));
+    for path in ["/projects/demo/features", "/projects/demo/features/home"] {
+        let mut steps = if path.ends_with("/home") {
+            vec![json!({"click": "[data-package-upload]"})]
+        } else {
+            vec![json!({"click": "[data-feature-add]"}), json!({"type": "[data-field-name]", "value": "home"}), json!({"click": "[data-editor-frontend]"})]
+        };
+        steps.push(json!({"wait": "[data-package-name-from=manifest]"}));
+        steps.push(json!({"eval": "picked", "js": "return window.__whilePicked || null;"}));
+        steps.push(json!({"eval": "after", "js": "var s = document.querySelector('[data-feature-save], [data-package-send]'); return [s.disabled, document.querySelector('[data-package-reading]') !== null];"}));
+        let features = if path.ends_with("/home") { vec![feature("home", "frontend", None)] } else { vec![] };
+        let Some(page) = open(1280, path, features, vec![], Some(zip_file(&zip)), steps) else { return };
+        assert_eq!(page.evals("picked"), &json!({"disabled": true, "reading": true}), "{path}: {}", page.result);
+        assert_eq!(page.evals("after"), &json!([false, false]), "{path}: {}", page.result);
+        assert_eq!(page.evals("name"), "egiftit-home", "{path}");
+    }
 }
 
 #[test]
