@@ -378,25 +378,29 @@ pub fn save_mcp_servers_setting(repo: &Path, servers: &[String]) -> Result<(), S
             array.push(server.as_str());
         }
         doc["mcp_servers"] = toml_edit::value(array);
+        Ok(())
     })
 }
 
 /// Saves who reviews a frontend run's design as `[design] review` in the private file of the
-/// repository at `repo`, keeping its other keys and comments. A file that is not valid TOML is
-/// left untouched.
+/// repository at `repo`, keeping its other keys and comments, in a `[design]` table or an inline
+/// one. A file that is not valid TOML, or whose `design` is no table, is left untouched.
 pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result<(), String> {
     edit_private_settings(repo, |doc| {
-        if !doc.contains_table("design") {
-            doc["design"] = toml_edit::table();
-        }
-        doc["design"]["review"] = toml_edit::value(review.as_str());
+        let design = doc.entry("design").or_insert_with(toml_edit::table);
+        let Some(design) = design.as_table_like_mut() else {
+            return Err(format!("{PRIVATE_LABEL}: design is not a table, so it was left untouched"));
+        };
+        design.insert("review", toml_edit::value(review.as_str()));
+        Ok(())
     })
 }
 
-/// Applies `edit` to the private settings file, written atomically; a new file is private.
+/// Applies `edit` to the private settings file, written atomically; a new file is private. An
+/// edit that fails writes nothing.
 fn edit_private_settings(
     repo: &Path,
-    edit: impl FnOnce(&mut toml_edit::DocumentMut),
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
 ) -> Result<(), String> {
     let dir = git_dir(repo)
         .ok_or_else(|| format!("{} is not in a git repository", repo.display()))?
@@ -410,7 +414,7 @@ fn edit_private_settings(
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| {
         format!("{PRIVATE_LABEL} is not valid TOML and was left untouched: {err}")
     })?;
-    edit(&mut doc);
+    edit(&mut doc)?;
     std::fs::create_dir_all(&dir).map_err(|err| format!("{PRIVATE_LABEL}: {:?}", err.kind()))?;
     // A new file is private; a file that exists keeps the permissions it has.
     let mode = std::fs::metadata(&path)

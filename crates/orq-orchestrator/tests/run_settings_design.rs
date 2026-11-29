@@ -395,3 +395,21 @@ fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_
     assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
     assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "not = [toml\n");
 }
+
+#[test]
+fn saving_design_review_into_an_inline_design_table_keeps_its_other_keys_and_a_design_that_is_no_table_is_refused() {
+    use orq_orchestrator::{save_design_review_setting, DesignReviewBy};
+    let repo = GitFixture::new();
+    private(&repo, "design = { ready_path = \"/health\", ready_timeout_secs = 30 }\n");
+
+    save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
+
+    let got = design(&repo, &|_| None);
+    assert_eq!(got.review, DesignReviewBy::Session);
+    assert_eq!(got.ready_path, "/health");
+    assert_eq!(got.ready_timeout, Duration::from_secs(30));
+
+    private(&repo, "design = 3\n");
+    assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
+    assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "design = 3\n");
+}
