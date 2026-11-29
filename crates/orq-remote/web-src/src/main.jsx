@@ -1507,10 +1507,66 @@ function planModel(option) {
   return option.harness === "claude" && option.models.includes(PLAN_MODEL) ? PLAN_MODEL : option.models[0];
 }
 
+// How often a planning run that drafts a Todo idea is asked whether it has ended.
+const PLAN_WATCH_MS = 5000;
+// The planning runs being watched, by their address, each with what stops its watch.
+const planWatches = new Map();
+
+// Asks planning run `run` of `project` every few seconds whether it has ended, whatever page is open, and calls
+// `onEnded` once when it has: its draft is saved by then, so its Todo item has left the list. A run the server no
+// longer knows (or will not show) ends the watch quietly, a refused sign-in signs out, and a read that fails is
+// tried again next time. A run already watched is not watched twice.
+function watchPlanRun(project, run, token, onSignedOut, onEnded) {
+  const path = API_PROJECTS + "/" + encodeURIComponent(project) + "/runs/" + encodeURIComponent(run);
+  if (planWatches.has(path)) return;
+  let asking = false;
+  let timer = null;
+  const stop = () => {
+    clearInterval(timer);
+    planWatches.delete(path);
+  };
+  const ask = async () => {
+    if (asking) return;
+    asking = true;
+    try {
+      const response = await get(path, token, undefined);
+      if (!planWatches.has(path)) return;
+      if (response.status === 401) {
+        stop();
+        onSignedOut();
+        return;
+      }
+      if (response.status === 404 || response.status === 403) {
+        stop();
+        return;
+      }
+      const body = response.ok ? await jsonOrNull(response) : null;
+      const shown = body !== null && typeof body === "object" && body.run !== null && typeof body.run === "object" ? body.run : null;
+      const plan = shown !== null && shown.plan !== null && typeof shown.plan === "object" ? shown.plan : null;
+      const state = plan !== null ? plan.state : shown !== null ? shown.state : null;
+      if (planWatches.has(path) && typeof state === "string" && state !== "running") {
+        stop();
+        onEnded();
+      }
+    } catch (unreachable) {
+      // Asked again next time.
+    } finally {
+      asking = false;
+    }
+  };
+  timer = setInterval(ask, PLAN_WATCH_MS);
+  planWatches.set(path, stop);
+}
+
+// Stops every planning run watch, as signing out does.
+function stopPlanWatches() {
+  [...planWatches.values()].forEach((stop) => stop());
+}
+
 // Draft with orq, as a popup: a Todo item's idea (with a project to choose) or a draft feature to improve (its
 // project fixed), the harness and model that draft it, plus optional notes. Start begins a planning run and
-// opens its page.
-function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, onSignedOut, onClose }) {
+// opens its page. A Todo idea's run is watched until it ends, then `onTodoChanged` reads the list again.
+function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, onSignedOut, onClose, onTodoChanged = null }) {
   const improving = draft !== null;
   const [target, setTarget] = useState(improving ? draft.project : "");
   const [notes, setNotes] = useState("");
@@ -1572,6 +1628,7 @@ function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, o
       }
       const reply = await jsonOrNull(response);
       if (response.ok && reply !== null && typeof reply.run === "string") {
+        if (!improving && onTodoChanged !== null) watchPlanRun(target, reply.run, token, onSignedOut, onTodoChanged);
         onClose();
         navigate(runHref(target, reply.run));
         return;
@@ -1746,7 +1803,7 @@ function TodosPage({ projects, token, onSignedOut, todo = null, onTodoChanged = 
       {notice !== "" ? <p role="status" className="run-action-note" data-dashboard-notice>{notice}</p> : null}
       <button type="button" className="primary-button" data-todos-add onClick={() => { setNotice(""); setAdding({ item: null }); }}><Icon name="plus" size={16} />Add feature</button>
       <TodoList todo={todo} token={token} onSignedOut={onSignedOut} onChanged={reread} onMove={(item) => { setNotice(""); setAdding({ item }); }} onDraft={(item) => { setNotice(""); setDrafting(item); }} />
-      {drafting !== null ? <DraftWithOrqDialog projects={projects} item={drafting} token={token} onSignedOut={onSignedOut} onClose={() => setDrafting(null)} /> : null}
+      {drafting !== null ? <DraftWithOrqDialog projects={projects} item={drafting} token={token} onSignedOut={onSignedOut} onClose={() => setDrafting(null)} onTodoChanged={reread} /> : null}
       {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onSignedOut={onSignedOut} onClose={() => setAdding(null)} onFinished={finished} /> : null}
     </>
   );
@@ -9311,7 +9368,9 @@ function Scoped({ token, onSignedOut, onSignOut }) {
     if (known) lastProject = named;
   }, [known, named]);
   // The Todo list, read once for the sidebar's count and the Dashboard and Todos pages; read again after an add,
-  // move or delete, and on coming to one of those pages, as each page used to read it on its own.
+  // move or delete, when a planning run that drafted a Todo idea ends (see watchPlanRun), and on coming to one of
+  // those pages, as each page used to read it on its own. Signing out stops the planning run watches.
+  useEffect(() => stopPlanWatches, []);
   const [todoReads, setTodoReads] = useState(0);
   const [seenPath, setSeenPath] = useState(path);
   if (seenPath !== path) {
