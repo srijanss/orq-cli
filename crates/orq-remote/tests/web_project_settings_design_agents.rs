@@ -422,7 +422,7 @@ const GROUP: &str = "[data-design-agents]";
 const ROWS: &str = "[data-design-agents] [data-setting-row]";
 const LABELS: &str = "[data-design-agents] [data-setting-label]";
 const HARNESSES: &str = "[data-design-agents] [data-role-harness]";
-const HELP: &str = "Used only by frontend features. The implementer and code reviewer above build and review the code.";
+const HELP: &str = "Used only by frontend features. The implementer and reviewer above build and review the code.";
 
 fn page_settings(design_reviewer: Value) -> Value {
     json!({"settings": {
@@ -522,7 +522,7 @@ fn the_frontend_design_group_shows_each_role_or_what_it_falls_back_to_and_save_s
         "Design reviewer",
         "pi openai/gpt-6.1-terra, effort medium",
         "Design verifier",
-        "Uses the design reviewer at thinking high",
+        "Uses the design reviewer at effort high",
     ] {
         assert!(
             viewing.iter().any(|t| t == expected),

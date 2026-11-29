@@ -33,7 +33,7 @@ fn page_time(frame: &Value) -> &Value {
 }
 
 fn generated(frame: &Value) -> usize {
-    texts(frame).iter().filter(|t| t.starts_with("Reviewed at")).count()
+    frame["settled"]["times"].as_array().unwrap().iter().filter(|t| t["label"] == "Reviewed").count()
 }
 
 #[test]

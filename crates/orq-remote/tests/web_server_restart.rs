@@ -1,15 +1,16 @@
 //! Settings shows the running orq and the installed one, and says "A newer orq is installed" when they
 //! differ. Signed in with a passkey and remote actions on, "Restart when idle" asks first, then sends POST
 //! /api/server/restart; while a restart waits, Settings says "Restart pending: waiting for N runs" with a
-//! Cancel that sends POST /api/server/restart/cancel. With the token alone it is not offered. A Start while
-//! a restart is pending asks "orq will restart after this run; start anyway?".
+//! Cancel restart that sends POST /api/server/restart/cancel. With the token alone its button is disabled. A
+//! Start while a restart is pending asks "orq will restart after this run; start anyway?".
 
 mod web_deps;
 
 use serde_json::{json, Value};
 use std::process::Command;
 
-const SELECTORS: [&str; 3] = ["[data-restart-server]", "[data-restart-cancel]", "[data-confirm]"];
+const OFFERED: &str = "[data-restart-server]:enabled";
+const SELECTORS: [&str; 4] = ["[data-restart-server]", "[data-restart-cancel]", "[data-confirm]", OFFERED];
 const QUESTION: &str = "Restart orq once no run is active? It restarts into the installed orq.";
 const START_QUESTION: &str = "orq will restart after this run; start anyway?";
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
@@ -66,7 +67,7 @@ fn settings_shows_both_builds_and_says_when_a_newer_one_is_installed() {
     assert!(says(frame, "orq 0.1.0 (aaaaaaa 2026-01-01T00:00:00Z)"), "{out}");
     assert!(says(frame, "orq 0.2.0 (bbbbbbb 2026-02-01T00:00:00Z)"), "{out}");
     assert!(says(frame, "A newer orq is installed"), "{out}");
-    assert_eq!(count(frame, "[data-restart-server]"), 0, "not offered with remote actions off: {out}");
+    assert_eq!(count(frame, OFFERED), 0, "not offered with remote actions off: {out}");
 }
 
 #[test]
@@ -131,7 +132,7 @@ fn with_the_token_alone_restart_is_not_offered() {
         "url": "/settings", "token": "tok", "session": {"orq.token": "tok"}, "auth": {"passkeys": true, "signed_in": false},
         "responses": [settings(true, false, 0)], "steps": [], "selectors": SELECTORS
     })) else { return };
-    assert_eq!(count(last(&out), "[data-restart-server]"), 0, "{out}");
+    assert_eq!(count(last(&out), OFFERED), 0, "{out}");
     assert!(says(last(&out), "A newer orq is installed"), "{out}");
 }
 

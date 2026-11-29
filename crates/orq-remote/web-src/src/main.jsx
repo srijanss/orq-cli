@@ -99,7 +99,7 @@ function Generated({ at }) {
   if (validTime(at) === null) return null;
   return (
     <span className="generated">
-      Reviewed at <Moment at={at} />
+      Reviewed <Moment at={at} />
     </span>
   );
 }
@@ -444,9 +444,12 @@ const REPORT_SECTIONS = [
   ["Review rounds", "rounds"],
 ];
 
-function providerName(href) {
-  const host = new URL(href).hostname;
-  return host === "github.com" ? "GitHub" : host === "gitlab.com" ? "GitLab" : host;
+// What the report's link opens: the PR on GitHub, the MR on GitLab, else the review on its host.
+function reviewLinkLabel(href) {
+  const url = new URL(href);
+  if (url.hostname === "github.com") return "Open PR on GitHub";
+  if (url.hostname === "gitlab.com" || url.pathname.includes("/-/merge_requests/")) return "Open MR on GitLab";
+  return "Open review on " + url.hostname;
 }
 
 // The structured risks, open ones first by severity, then the fixed ones; a stable sort keeps the
@@ -508,6 +511,12 @@ function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
           {row !== null ? <RiskBadge risk={row.risk} fixed={row.fixed_risk} /> : null}
           {row !== null ? <ReviewStatus status={row.status} /> : null}
         </span>
+        {href !== null && (
+          <a className="review-provider" href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+            {reviewLinkLabel(href)}
+            <Icon name="external" size={16} />
+          </a>
+        )}
       </div>
       <p className="review-report-sub">
         {commit === "none" ? null : <code title={commit}>{commit.slice(0, 7)}</code>}
@@ -544,15 +553,6 @@ function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
           )}
         </details>
       ))}
-      {href !== null && (
-        <p className="review-provider">
-          <span className="muted">Provider:</span>
-          <a href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-            {providerName(href)}
-            <Icon name="external" size={16} />
-          </a>
-        </p>
-      )}
     </article>
   );
 }
@@ -893,7 +893,7 @@ function waitingCleanups(list) {
 
 // The commits on a project's target its remote does not have: how many, and the newest subjects. Given
 // `push` ({token, projectId, onSignedOut}), a GitHub project's line offers Push <target>; any other
-// provider's says to deliver by MR review instead. Once the push is done the line gives way to what it did,
+// project's says to deliver by MR review instead, and one with neither forge to push from the machine. Once the push is done the line gives way to what it did,
 // until a refresh brings other commits not pushed (another target tip): then those, with their own Push,
 // come back. A refresh with nothing waiting ends the note.
 function Unpushed({ unpushed, subjects = false, push = null }) {
@@ -917,7 +917,8 @@ function Unpushed({ unpushed, subjects = false, push = null }) {
       ) : <p className="unpushed-warning"><Icon name="alert" size={16} /><span>{unpushed.message}</span></p>}
       {push === null || target === null ? null : unpushed.provider === "github"
         ? <PushTarget key={shown} target={target} push={push} onPushed={(text) => setPushed({ text, of: shown })} />
-        : <p className="muted" data-push-gitlab>GitLab: deliver by MR review</p>}
+        : unpushed.provider === "gitlab" ? <p className="muted" data-push-gitlab>GitLab: deliver by MR review</p>
+        : <p className="muted" data-push-elsewhere>No GitHub or GitLab remote: push from the machine</p>}
     </div>
   );
 }
@@ -1799,8 +1800,9 @@ function parseServer(server) {
 }
 
 // The server's builds on Settings, and its restart. Restart when idle needs remote actions on and a passkey
-// session, and asks first; the server restarts into the installed orq once no run is active. While a restart
-// waits, it says for how many runs, and Cancel drops it.
+// session, and asks first; without them its button stays, disabled, with the reason. The server restarts into
+// the installed orq once no run is active. While a restart waits, it says for how many runs, and Cancel restart
+// drops it.
 function ServerCard({ server, on, token, onSignedOut, onChanged }) {
   const [asking, setAsking] = useState(false);
   const [sending, setSending] = useState(false);
@@ -1842,12 +1844,17 @@ function ServerCard({ server, on, token, onSignedOut, onChanged }) {
         <div className="settings-row"><dt>Installed</dt><dd>{server.installed ?? <span className="muted">No installed orq found</span>}</dd></div>
         {server.supervision !== null ? <div className="settings-row" data-supervision><dt>Restarts</dt><dd>{server.supervision}</dd></div> : null}
       </dl>
-      {server.harnessWarnings.map((warning) => <p key={warning} className="settings-block" role="status" data-harness-warning>{warning}</p>)}
+      {server.harnessWarnings.map((warning) => (
+        <p key={warning} className="settings-block harness-warning" role="status" data-harness-warning>
+          <Icon name="alert" size={16} />
+          <span>{warning}</span>
+        </p>
+      ))}
       {server.newer ? <p className="settings-block" role="status" data-newer-installed>A newer orq is installed</p> : null}
       {server.pending ? (
         <div className="settings-row" data-restart-pending>
           <span role="status">{"Restart pending: waiting for " + waitingFor}</span>
-          <button type="button" data-restart-cancel disabled={sending} onClick={() => send(API_SERVER_RESTART + "/cancel")}>Cancel</button>
+          <button type="button" data-restart-cancel disabled={sending} onClick={() => send(API_SERVER_RESTART + "/cancel")}>Cancel restart</button>
         </div>
       ) : on && token === SESSION ? (
         <div className="settings-row">
@@ -1858,7 +1865,15 @@ function ServerCard({ server, on, token, onSignedOut, onChanged }) {
             <button type="button" className="primary-button" data-restart-server onClick={() => { setNote(""); setAsking(true); }}>Restart when idle</button>
           )}
         </div>
-      ) : null}
+      ) : (
+        <div className="settings-row">
+          <span>
+            Restart when idle
+            <span className="muted settings-hint" data-restart-reason>{on ? "Restarting needs a passkey sign-in." : "Turn remote actions on in Settings to restart the server."}</span>
+          </span>
+          <button type="button" className="primary-button" data-restart-server disabled>Restart when idle</button>
+        </div>
+      )}
       {note !== "" && <p role="alert">{note}</p>}
     </section>
   );
@@ -3007,7 +3022,7 @@ function StorageCleanup({ token, onSignedOut }) {
     setPhase("idle");
   };
   const something = preview !== null && preview.files + preview.metadata > 0;
-  const question = preview === null ? "" : "Clean up " + preview.files + " file(s), " + preview.size + " across " + preview.runs + " run(s)" + (preview.metadata > 0 ? ", and the metadata of " + preview.metadata + " run(s)" : "") + "?";
+  const question = preview === null ? "" : "Clean up " + plural(preview.files, "file", "files") + ", " + preview.size + " across " + plural(preview.runs, "run", "runs") + (preview.metadata > 0 ? ", and the metadata of " + plural(preview.metadata, "run", "runs") : "") + "?";
   // An empty preview still says so, whether or not the server worded it.
   const listed = preview === null ? [] : something || preview.lines.length > 0 ? preview.lines : ["Nothing to prune."];
   return (
@@ -3307,6 +3322,9 @@ function KeptWorktrees({ token, onSignedOut }) {
   );
 }
 
+// Under an agent card that cannot be edited while remote actions are off: why, and how to edit it.
+const ACTIONS_OFF_AGENT_HINT = <p className="settings-hint muted" data-actions-off-hint>Turn remote actions on in Settings to change this agent.</p>;
+
 function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
   const on = settings.remote_actions === true;
   return (
@@ -3325,6 +3343,7 @@ function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
           <>
             <SettingsHead icon="cpu">Ask orq agent</SettingsHead>
             <AgentFields agent={settings.ask_orq_agent ?? null} />
+            {ACTIONS_OFF_AGENT_HINT}
           </>
         )}
       </section>
@@ -3340,6 +3359,7 @@ function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
             <>
               <SettingsHead icon="cpu">{title}</SettingsHead>
               <AgentFields agent={settings[role]} />
+              {ACTIONS_OFF_AGENT_HINT}
             </>
           )}
         </section>
@@ -3879,7 +3899,8 @@ function DesignIssuesAction({ run, control, primary = false }) {
 const PROJECT_DEFAULT = "";
 
 // The launch picker's two choices, the implementer and the reviewer, each from the offered profiles, and
-// Project default when the server offers it. Each is a labelled field, as in the feature editor.
+// Project default when the server offers it, with a hint that it applies to both roles. Each is a labelled
+// field, as in the feature editor.
 function LaunchPickers({ profiles, projectDefault, implementer, reviewer, onImplementer, onReviewer }) {
   const options = [
     ...(projectDefault ? [<option key={PROJECT_DEFAULT} value={PROJECT_DEFAULT}>Project default</option>] : []),
@@ -3895,6 +3916,7 @@ function LaunchPickers({ profiles, projectDefault, implementer, reviewer, onImpl
         <span className="field-label">Reviewer</span>
         <select data-launch-reviewer="" value={reviewer} onChange={(event) => onReviewer(event.target.value)}>{options}</select>
       </label>
+      {projectDefault ? <p className="settings-hint muted" data-launch-hint>Project default applies to both roles.</p> : null}
     </>
   );
 }
@@ -5299,9 +5321,11 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
 // for it, and the action to start one when it is pending or to promote it when it is a draft.
 const FEATURE_TABS = [["description", "Description"], ["test", "Test file"], ["dependencies", "Dependencies"], ["runs", "Runs"]];
 
-// A draft moved from Todo with "Queue once approved" says so, with a Cancel that drops the wish.
+// A draft moved from Todo with "Queue once approved" says so, with a Don't queue that drops the wish and
+// then says it won't be queued.
 function QueueWish({ feature, control }) {
   const [wished, setWished] = useState(false);
+  const [dropped, setDropped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const path = API_PROJECTS + "/" + encodeURIComponent(control.projectId) + "/features/" + encodeURIComponent(feature.name) + "/queue-wish";
@@ -5318,6 +5342,13 @@ function QueueWish({ feature, control }) {
     })();
     return () => controller.abort();
   }, [path]);
+  if (dropped) {
+    return (
+      <div className="queue-wish" data-queue-wish>
+        <span role="status">Won't be queued.</span>
+      </div>
+    );
+  }
   if (!wished) return null;
   const drop = async () => {
     setBusy(true);
@@ -5325,13 +5356,13 @@ function QueueWish({ feature, control }) {
     const why = await todoSend(path, control.token, control.onSignedOut, { queue_when_approved: false }, "The wish could not be dropped.");
     if (why === undefined) return;
     setBusy(false);
-    if (why === null) setWished(false);
+    if (why === null) setDropped(true);
     else setNote(why);
   };
   return (
     <div className="queue-wish" data-queue-wish>
       <span>Will be queued when approved</span>
-      <button type="button" data-queue-wish-cancel disabled={busy} onClick={drop}>Cancel</button>
+      <button type="button" data-queue-wish-cancel disabled={busy} onClick={drop}>Don't queue</button>
       {note !== "" ? <span role="status" className="run-action-note error-text">{note}</span> : null}
     </div>
   );
@@ -6436,7 +6467,7 @@ function DesignIssue({ issue }) {
         {typeof issue.needs_file === "string" ? (
           <>
             <dt>Needs</dt>
-            <dd>{"needs a file: " + issue.needs_file}</dd>
+            <dd><code>{issue.needs_file}</code></dd>
           </>
         ) : (
           <>
@@ -6535,7 +6566,8 @@ function DesignReview({ design, source }) {
 }
 
 // A run that stopped for want of design files: each one, where it goes, why it is needed and, for a reference, the
-// viewport size; Resume rechecks the folder and the page then shows what is still missing.
+// viewport size; Resume rechecks the folder and the page then shows what is still missing. Without remote
+// actions it names the terminal command that resumes the run instead.
 function DesignFilesNeeded({ run, control }) {
   const needed = run.design_files_needed;
   if (needed === null || typeof needed !== "object") return null;
@@ -6547,7 +6579,11 @@ function DesignFilesNeeded({ run, control }) {
   return (
     <section className="design-files-needed" aria-label="Design files needed" data-design-files-needed>
       <h3>Design files needed</h3>
-      <p>{"Add these to designs/" + pkg + "/, then resume."}</p>
+      {resume !== null ? (
+        <p>{"Add these to designs/" + pkg + "/, then resume."}</p>
+      ) : (
+        <p>{"Add these to designs/" + pkg + "/, then resume from the terminal: "}<code>{"orq run resume " + run.run_id}</code></p>
+      )}
       <ul className="design-needed-files">
         {files.map((file) => {
           const viewport = file.viewport !== null && typeof file.viewport === "object" ? sizeOf(file.viewport.width, file.viewport.height) : null;
@@ -7701,6 +7737,8 @@ function PlanProposal({ plan, projectId, apiRun, control }) {
           <button type="button" className="primary-button" data-plan-replace disabled={busy} onClick={() => decide("plan-replace")}><Icon name="check" size={16} />Replace</button>
           <button type="button" data-plan-discard disabled={busy} onClick={() => decide("plan-discard")}><Icon name="close" size={16} />Discard</button>
         </div>
+      ) : control === null ? (
+        <p className="muted" data-actions-off-hint>Turn remote actions on in Settings to replace or discard this draft.</p>
       ) : null}
       {note !== "" ? <p role="status" className="run-action-note error-text">{note}</p> : null}
     </div>
@@ -8271,16 +8309,16 @@ const PROJECT_ROLES = [["Implementer", "implementer"], ["Reviewer", "reviewer"]]
 // The frontend design roles: each one's title, key, what it is while unset, and a model to suggest, which is
 // only ever shown as a hint and never chosen for the project.
 const DESIGN_ROLES = [
-  ["Design preparer", "design_preparer", "Uses the design reviewer", "pi openai/gpt-6.1-sol, thinking medium"],
-  ["Design reviewer", "design_reviewer", "Not set: a frontend run needs one", "pi openai/gpt-6.1-terra, thinking medium"],
-  ["Design verifier", "design_verifier", "Uses the design reviewer at thinking high", "pi openai/gpt-6.1-sol, thinking high"],
+  ["Design preparer", "design_preparer", "Uses the design reviewer", "pi openai/gpt-6.1-sol, effort medium"],
+  ["Design reviewer", "design_reviewer", "Not set: a frontend run needs one", "pi openai/gpt-6.1-terra, effort medium"],
+  ["Design verifier", "design_verifier", "Uses the design reviewer at effort high", "pi openai/gpt-6.1-sol, effort high"],
 ];
 // The harnesses Orq runs read-only for review, the only ones a design role may use.
 const DESIGN_HARNESSES = ["pi", "claude"];
-const DESIGN_HELP = "Used only by frontend features. The implementer and code reviewer above build and review the code.";
+const DESIGN_HELP = "Used only by frontend features. The implementer and reviewer above build and review the code.";
 
 // The design roles as a settings card: a row per role, its agent or what it is while unset; while editing, the
-// role's harness (pi or claude), model and thinking, with a suggestion under a role left unset.
+// role's harness (pi or claude), model and effort, with a suggestion under a role left unset.
 function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoose }) {
   const offered = options.filter((option) => DESIGN_HARNESSES.includes(option.harness));
   return (

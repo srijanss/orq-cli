@@ -799,7 +799,7 @@ fn an_issue_that_needs_a_file_shows_the_file_instead_of_a_fix_direction() {
         return;
     };
     let shown = texts(last(&out));
-    position(&shown, "needs a file: assets/signatures.svg");
+    position(&shown, "assets/signatures.svg");
     position(&shown, "button-colour fix");
     assert!(
         !shown.iter().any(|t| t == "signatures fix"),
@@ -1236,9 +1236,11 @@ fn a_run_of_a_feature_in_a_shared_package_waiting_for_files_says_to_add_them_to_
     };
 
     let shown = texts(last(&out));
-    position(
-        &shown,
-        "Add these to designs/egiftit-homepage/, then resume.",
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.starts_with("Add these to designs/egiftit-homepage/, then resume")),
+        "{out}"
     );
     assert!(
         !shown

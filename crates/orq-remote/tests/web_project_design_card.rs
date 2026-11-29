@@ -124,7 +124,7 @@ fn an_unset_design_roles_suggestion_is_a_settings_hint_under_its_controls() {
     assert_eq!(count(&editing, &selectors[2]), 1, "the unset verifier's hint follows its controls: {editing}");
     assert_eq!(count(&editing, &selectors[3]), 0, "every suggestion is a settings hint: {editing}");
     let texts = texts(&editing);
-    assert!(texts.iter().any(|t| t == "Suggested: pi openai/gpt-6.1-sol, thinking medium"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Suggested: pi openai/gpt-6.1-sol, effort medium"), "{texts:?}");
 }
 
 #[derive(Clone, Copy, Debug)]

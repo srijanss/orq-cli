@@ -73,7 +73,7 @@ fn preview_lists_the_set_and_clean_up_asks_with_its_totals_then_sends_its_hash()
     assert_eq!(count(previewed, "[data-storage-line]"), 2, "{out}");
     assert!(shown(previewed).iter().any(|t| t == "3 file(s), 2.5 KiB across 2 run(s):"), "{out}");
     let asked = &out["frames"][3];
-    assert!(shown(asked).iter().any(|t| t == "Clean up 3 file(s), 2.5 KiB across 2 run(s), and the metadata of 1 run(s)?"), "{out}");
+    assert!(shown(asked).iter().any(|t| t == "Clean up 3 files, 2.5 KiB across 2 runs, and the metadata of 1 run?"), "{out}");
     assert!(shown(asked).iter().any(|t| t == "Yes, clean up"), "{out}");
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
