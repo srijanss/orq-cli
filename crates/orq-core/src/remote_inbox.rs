@@ -465,6 +465,13 @@ pub trait ProjectsProvider {
         Ok(TargetPushResult::Unknown)
     }
 
+    /// Checks the design package `zip` whole and installs it as `designs/<name>/` in project `id`'s main
+    /// checkout; with `replace`, an existing package is swapped for it. A provider that cannot does not know
+    /// the project.
+    fn upload_design_package(&self, _id: &str, _name: &str, _replace: bool, _zip: &[u8]) -> Result<DesignUpload, String> {
+        Ok(DesignUpload::Unknown)
+    }
+
     /// What a storage cleanup would remove now, as `{lines, files, bytes, size, runs, metadata, hash}`; the
     /// hash names that set. `None` when this provider cannot clean up.
     fn storage_preview(&self) -> Result<Option<Value>, String> {
@@ -663,6 +670,19 @@ pub enum RunCleanup {
     Unknown,
 }
 
+/// How a design package upload ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DesignUpload {
+    /// `designs/<package>/` now holds the upload's `files`, `bytes` in all.
+    Installed { package: String, files: u64, bytes: u64 },
+    /// The name or the archive failed a check, with the first reason; nothing was written.
+    Refused(String),
+    /// The package exists and replacing it was not asked for; nothing changed.
+    Exists(String),
+    /// There is no such project.
+    Unknown,
+}
+
 /// How a push of a project's target ended.
 pub enum TargetPushResult {
     /// Origin's `target` moved from `from` to `to` with `count` commits, carrying the commits of `runs`.
@@ -834,9 +854,28 @@ pub fn handle_with_confirm(roots: &StorageRoots, config: &RemoteConfig, project_
     answer(roots, config, project_id, project_name, request, body, Some(provider), confirm)
 }
 
+/// The most a design package upload's zip may hold.
+pub const MAX_DESIGN_PACKAGE_BODY: usize = 64 * 1024 * 1024;
+
+/// How long an action's small body may take to arrive before the request is refused.
+pub const ACTION_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long a design package's zip may take to arrive.
+pub const DESIGN_PACKAGE_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How long the body of an action on `path` may take to arrive.
+pub fn action_body_deadline(path: &str) -> std::time::Duration {
+    if project_target(path, DESIGN_PACKAGES_LEAF).is_some() {
+        DESIGN_PACKAGE_BODY_DEADLINE
+    } else {
+        ACTION_BODY_DEADLINE
+    }
+}
+
 /// The most bytes an action on `path` takes in its body.
 pub fn action_body_cap(path: &str) -> usize {
-    if path == "/api/storage/worktrees/delete-merged" {
+    if project_target(path, DESIGN_PACKAGES_LEAF).is_some() {
+        MAX_DESIGN_PACKAGE_BODY
+    } else if path == "/api/storage/worktrees/delete-merged" {
         MAX_MERGED_BODY
     } else if path == "/api/todo" || path.starts_with("/api/todo/") {
         MAX_TODO_BODY
@@ -2699,6 +2738,66 @@ fn push_project_target(roots: &StorageRoots, provider: Option<&dyn ProjectsProvi
     }
 }
 
+/// The leaf of `/api/projects/{id}/design-packages`.
+const DESIGN_PACKAGES_LEAF: &str = "design-packages";
+
+/// Installs the zip in `body` as the project's `designs/<name>/` (`?name=<name>[&replace=1]`), as the web's
+/// design package upload asks: only with actions on and from a passkey session (`passkey`). The provider
+/// checks the name and the archive. Every attempt is audited as `design_package.upload`.
+fn upload_design_package(roots: &StorageRoots, provider: Option<&dyn ProjectsProvider>, id: &str, query: &str, body: &[u8], passkey: bool) -> Response {
+    use crate::remote_audit::{record, Attempt, Outcome};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let audit = |outcome, reason: &str| {
+        let _ = record(roots, &Attempt { identity: "web", action: "design_package.upload", project: id, run: None, outcome, reason: Some(reason) }, now);
+    };
+    if !remote_actions_on(roots) {
+        audit(Outcome::Refused, "remote actions are off");
+        return error(404, "not found");
+    }
+    if body.len() > MAX_DESIGN_PACKAGE_BODY {
+        audit(Outcome::Refused, "the zip is over 64 MiB");
+        return error(413, "the request body is too large");
+    }
+    if !passkey {
+        audit(Outcome::Refused, "no passkey session");
+        return error(403, "uploading a design package needs a passkey sign-in");
+    }
+    let (mut name, mut replace) = (String::new(), false);
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = query_decode(value).unwrap_or_default();
+        match key {
+            "name" => name = value,
+            "replace" => replace = matches!(value.as_str(), "1" | "true"),
+            _ => {}
+        }
+    }
+    match provider.map(|provider| provider.upload_design_package(id, &name, replace, body)) {
+        Some(Ok(DesignUpload::Installed { package, files, bytes })) => {
+            let noun = if files == 1 { "file" } else { "files" };
+            audit(Outcome::Allowed, &format!("installed designs/{package}/, {files} {noun}{}", if replace { ", replacing" } else { "" }));
+            reply(200, json!({ "package": package, "files": files, "bytes": bytes }))
+        }
+        Some(Ok(DesignUpload::Refused(why))) => {
+            audit(Outcome::Refused, &why);
+            error(400, &why)
+        }
+        Some(Ok(DesignUpload::Exists(why))) => {
+            audit(Outcome::Refused, &why);
+            error(409, &why)
+        }
+        // The reason can name a path on this machine, so the caller is only told it failed.
+        Some(Err(why)) => {
+            audit(Outcome::Refused, &why);
+            error(500, "the design package could not be installed")
+        }
+        _ => {
+            audit(Outcome::Refused, "no such project");
+            error(404, "not found")
+        }
+    }
+}
+
 /// Adds to, removes from, reorders, pauses or resumes a project's run queue: only with actions on,
 /// and every attempt audited as `queue.<action>`.
 fn change_queue(roots: &StorageRoots, provider: Option<&dyn ProjectsProvider>, id: &str, leaf: &str, body: &[u8]) -> Response {
@@ -3311,6 +3410,9 @@ fn route(roots: &StorageRoots, config: &RemoteConfig, project_id: &str, project_
     }
     if let Some(id) = (request.method == "POST").then(|| project_target(path, "push-target")).flatten() {
         return push_project_target(roots, provider, id, body, confirm.is_some());
+    }
+    if let Some(id) = (request.method == "POST").then(|| project_target(path, DESIGN_PACKAGES_LEAF)).flatten() {
+        return upload_design_package(roots, provider, id, query, body, confirm.is_some());
     }
     if let Some(item) = (request.method == "POST").then(|| todo_plan_target(path)).flatten() {
         return plan_from_todo(roots, provider, item, body);

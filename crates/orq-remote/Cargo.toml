@@ -19,6 +19,8 @@ sha2 = "0.10"
 aes-gcm = "0.10"
 hkdf = "0.12"
 p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
+# Design package uploads: reading (and, in tests, writing) zips with deflate only.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 orq-test-support = { path = "../orq-test-support" }

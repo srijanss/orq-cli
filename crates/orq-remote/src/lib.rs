@@ -6,6 +6,7 @@
 //! action (capped, and judged by the handler), never routes by itself and never
 //! answers anything the handler did not.
 
+pub mod design_upload;
 pub mod discard;
 pub mod projects;
 pub mod review_refresh;
@@ -23,8 +24,6 @@ use orq_core::remote_inbox::{self, ProjectsProvider, RemoteConfig};
 use orq_core::storage::StorageRoots;
 
 /// How long a stop waits for requests in flight before cutting connections.
-/// How long an action's small body may take to arrive before the request is refused.
-const ACTION_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Everything a request needs besides the request itself.
@@ -204,11 +203,12 @@ async fn answer(State(shared): State<Arc<Shared>>, ConnectInfo(peer): ConnectInf
     // An action's body is read up to the cap. One over it is handed on as too long rather than refused
     // here, so the handler still checks the token and answers 404 while actions are off.
     // Only a POST is an action, so no other request waits on a body; a push setting is also changed by a PUT.
+    // The body goes on as raw bytes: most actions take JSON, a design package upload takes a zip.
     let takes_body = method == "POST" || (method == "PUT" && path.starts_with("/api/push/"));
     let body = if !takes_body || !path.starts_with("/api/") {
         Vec::new()
     } else {
-        match tokio::time::timeout(ACTION_BODY_DEADLINE, read_action_body(body, remote_inbox::action_body_cap(&path))).await {
+        match tokio::time::timeout(remote_inbox::action_body_deadline(&path), read_action_body(body, remote_inbox::action_body_cap(&path))).await {
             Ok(Some(bytes)) => bytes,
             // A body that broke off, or is still arriving at the deadline, is not one any action takes.
             Ok(None) | Err(_) => b"\0".to_vec(),

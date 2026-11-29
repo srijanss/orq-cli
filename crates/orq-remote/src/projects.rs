@@ -2062,6 +2062,18 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.push_target_of(id, sha)
     }
 
+    fn upload_design_package(&self, id: &str, name: &str, replace: bool, zip: &[u8]) -> Result<orq_core::remote_inbox::DesignUpload, String> {
+        use crate::design_upload::{install, UploadError};
+        use orq_core::remote_inbox::DesignUpload;
+        let Some((_, root)) = self.settings_key(id)? else { return Ok(DesignUpload::Unknown) };
+        match install(zip, &root, name, replace) {
+            Ok(installed) => Ok(DesignUpload::Installed { package: installed.package, files: installed.files, bytes: installed.bytes }),
+            Err(UploadError::Refused(why)) => Ok(DesignUpload::Refused(why)),
+            Err(UploadError::Exists(why)) => Ok(DesignUpload::Exists(why)),
+            Err(UploadError::Failed(why)) => Err(why),
+        }
+    }
+
     fn queue_wish(&self, id: &str, feature: &str) -> Result<Option<bool>, String> {
         self.queue_wish_of(id, feature)
     }
