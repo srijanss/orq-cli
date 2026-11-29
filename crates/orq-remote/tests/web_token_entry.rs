@@ -100,9 +100,24 @@ fn stats_masked(code: &str) -> String {
     code.replace(DAYS, "const asked = Number(daysInAddress);").replace(RUNS, "const asked = runsInAddress;")
 }
 
+/// The code with the review list's own address lines masked: `askedWaiting` reads only `?status=`,
+/// and opening a review or going back to the list keeps the address query (which never holds the
+/// token) by appending it to a fixed page path.
+fn review_status_masked(code: &str) -> String {
+    const READ: &str = "const askedWaiting = () => new URLSearchParams(window.location.search).get(\"status\") === WAITING;";
+    const OPEN: &str = "navigate(detailPrefix + run.run_id + window.location.search)";
+    const BACK: &str = "navigate(listPath + window.location.search)";
+    for line in [READ, OPEN, BACK] {
+        assert_eq!(code.matches(line).count(), 1, "the review list's address line appears once: {line}");
+        let at = code.lines().find(|l| l.contains(line)).unwrap();
+        assert!(!at.to_lowercase().contains("token") && !at.contains("history."), "the review list's address line never sees the token or writes the address: {at}");
+    }
+    code.replace(READ, "const askedWaiting = () => statusInAddress === WAITING;").replace(OPEN, "navigate(detailPrefix + run.run_id + addressQuery)").replace(BACK, "navigate(listPath + addressQuery)")
+}
+
 #[test]
 fn the_token_never_reaches_a_url_a_log_or_the_history() {
-    let code = stats_masked(&kind_filter_masked(&code_without_push()));
+    let code = review_status_masked(&stats_masked(&kind_filter_masked(&code_without_push())));
     for banned in ["location.search", "location.href", "URLSearchParams", "history.", "console.", "alert(", "window.name", "postMessage", "sendBeacon", "WebSocket", "EventSource", "XMLHttpRequest", "document.write", "innerHTML", "eval(", "new Function"] {
         assert!(!code.contains(banned), "the source uses {banned}");
     }

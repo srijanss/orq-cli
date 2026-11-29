@@ -52,7 +52,7 @@ fn with_reviews_waiting_and_a_queue_the_third_item_is_reviews_waiting() {
     assert_eq!(frame["matches"]["[data-card-queue]"], 0, "{frame}");
     assert_eq!(stat_texts(&frame)[4..6], ["2", "Reviews waiting"], "{:?}", texts(&frame));
     let Some(opened) = dashboard(project, vec![json!({"click": "[data-card-stat=\"alpha/reviews\"]"})], &[]) else { return };
-    assert_eq!(opened["path"], "/projects/alpha/reviews");
+    assert_eq!(opened["path"], "/projects/alpha/reviews?status=waiting");
 }
 
 #[test]
