@@ -4943,6 +4943,31 @@ async function blobPart(blob, from, to) {
   }
 }
 
+// A stream's bytes as text, or null as soon as they pass `limit` (the rest is never unpacked): a zip's sizes
+// are its own say-so, so an entry that claims to be small is still counted as it inflates.
+async function boundedText(stream, limit) {
+  const reader = stream.getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const whole = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    whole.set(part, at);
+    at += part.byteLength;
+  }
+  return new TextDecoder().decode(whole);
+}
+
 async function manifestName(file) {
   try {
     const bytes = async (from, to) => new DataView(await (await blobPart(file, from, to)).arrayBuffer());
@@ -4970,21 +4995,22 @@ async function manifestName(file) {
       const entry = decoder.decode(new Uint8Array(directory.buffer, directory.byteOffset + at + 46, nameLength));
       const top = entry === "manifest.json";
       if (top || (found === null && /^[^/]+\/manifest\.json$/.test(entry))) {
-        found = { method: directory.getUint16(at + 10, true), packed: directory.getUint32(at + 20, true), local: directory.getUint32(at + 42, true) };
+        found = { method: directory.getUint16(at + 10, true), packed: directory.getUint32(at + 20, true), unpacked: directory.getUint32(at + 24, true), local: directory.getUint32(at + 42, true) };
         if (top) break;
       }
       at += 46 + skip;
     }
-    if (found === null || found.packed > MANIFEST_MAX_BYTES) return null;
+    if (found === null || found.packed > MANIFEST_MAX_BYTES || found.unpacked > MANIFEST_MAX_BYTES) return null;
     const header = await bytes(found.local, found.local + 30);
     if (header.getUint32(0, true) !== 0x04034b50) return null;
     const start = found.local + 30 + header.getUint16(26, true) + header.getUint16(28, true);
     const packed = await blobPart(file, start, start + found.packed);
-    let text;
-    if (found.method === 0) text = await packed.text();
-    else if (found.method === 8 && typeof DecompressionStream === "function") text = await new Response(packed.body.pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    let stream;
+    if (found.method === 0) stream = packed.body;
+    else if (found.method === 8 && typeof DecompressionStream === "function") stream = packed.body.pipeThrough(new DecompressionStream("deflate-raw"));
     else return null;
-    if (text.length > MANIFEST_MAX_BYTES) return null;
+    const text = await boundedText(stream, MANIFEST_MAX_BYTES);
+    if (text === null) return null;
     const manifest = JSON.parse(text);
     return manifest !== null && typeof manifest === "object" && typeof manifest.name === "string" && PACKAGE_NAME.test(manifest.name) ? manifest.name : null;
   } catch (unreadable) {

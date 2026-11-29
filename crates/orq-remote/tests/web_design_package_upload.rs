@@ -51,6 +51,7 @@ const FAKE: &str = r#"
   window.fetch = function (url, options) {
     options = options || {};
     var method = options.method || "GET";
+    if (String(url).indexOf("blob:") === 0) window.__blobReads = (window.__blobReads || 0) + 1;
     var hit = take(method, String(url));
     if (hit !== null || method !== "GET") window.__sent.push({via: "fetch", method: method, url: String(url), body: described(options.body), auth: header(options.headers, "Authorization")});
     if (hit === null) return realFetch(url, options);
@@ -117,6 +118,17 @@ fn package(name: Option<&str>) -> Vec<u8> {
     }
     writer.start_file("DESIGN.md", deflated).unwrap();
     writer.write_all(b"# The home page\n\nA wide hero, then three cards.\n").unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// A zip whose manifest names `name` but unpacks to over 1 MiB: valid JSON padded with spaces.
+fn padded_package(name: &str) -> Vec<u8> {
+    use zip::write::SimpleFileOptions;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let deflated = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    writer.start_file("manifest.json", deflated).unwrap();
+    writer.write_all(json!({"name": name, "files": []}).to_string().as_bytes()).unwrap();
+    writer.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
     writer.finish().unwrap().into_inner()
 }
 
@@ -349,6 +361,22 @@ fn a_file_over_64_mib_is_refused_in_the_browser_without_a_request() {
     let Some(page) = open(1280, "/projects/demo/features", vec![], vec![], Some(big), steps) else { return };
     assert!(page.text().contains("huge.zip is over the 64 MiB limit"), "{}", page.text());
     assert_eq!(page.calls(), Vec::<String>::new(), "nothing is sent: {}", page.result);
+}
+
+#[test]
+fn a_manifest_that_unpacks_to_over_1_mib_is_not_read_and_the_feature_names_the_package() {
+    let zip = padded_package("egiftit-home");
+    let steps = vec![
+        json!({"click": "[data-feature-add]"}),
+        json!({"type": "[data-field-name]", "value": "home"}),
+        json!({"click": "[data-editor-frontend]"}),
+        json!({"wait": "[data-package-name-from=feature]"}),
+        json!({"eval": "reads", "js": "return window.__blobReads || 0;"}),
+    ];
+    let Some(page) = open(1280, "/projects/demo/features", vec![], vec![], Some(zip_file(&zip)), steps) else { return };
+    assert_eq!(page.evals("name"), "home", "{}", page.result);
+    // The zip's end and its directory only: the manifest's own bytes are never unpacked.
+    assert_eq!(page.evals("reads"), 2, "{}", page.result);
 }
 
 #[test]
