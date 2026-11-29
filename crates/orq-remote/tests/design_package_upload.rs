@@ -422,6 +422,17 @@ fn a_package_path_that_is_a_file_or_a_symlink_is_not_replaced() {
 }
 
 #[test]
+fn an_existing_package_answers_409_before_the_zip_is_inflated() {
+    let s = setup("design-upload-conflict-first");
+    std::fs::create_dir_all(s.repo.join("designs/home")).unwrap();
+    let big = vec![0u8; 51 * 1024 * 1024];
+    let mut lying = zip_of(&[("big.png", &big), ("DESIGN.md", b"# Design\n")]);
+    lie_about_first_size(&mut lying, 10);
+    let (status, body) = upload(&s, "name=home", &lying);
+    assert_eq!(status, 409, "{body}");
+}
+
+#[test]
 fn a_replaced_package_with_a_read_only_folder_is_still_removed() {
     use std::os::unix::fs::PermissionsExt;
     let s = setup("design-upload-replace-locked");

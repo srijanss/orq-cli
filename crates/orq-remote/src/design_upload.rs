@@ -69,12 +69,9 @@ pub fn install(
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip))
         .map_err(|_| refused("the upload is not a zip archive"))?;
     let planned = plan(&mut archive)?;
-    // Inflated without keeping anything, so a lying header is caught before a byte is written.
-    let mut total = 0;
-    for file in &planned {
-        total += inflate(&mut archive, file, &mut std::io::sink(), total)?;
-    }
 
+    // Where it goes is checked before any inflating, so a refusal there costs no work;
+    // put_in_place checks again for a package that appears meanwhile.
     let designs = project_root.join("designs");
     // A designs/ that is a symlink (or a file) would take the package outside the checkout.
     if designs.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_dir()) {
@@ -89,6 +86,12 @@ pub fn install(
         return Err(UploadError::Exists(format!(
             "designs/{name}/ already exists"
         )));
+    }
+
+    // Inflated without keeping anything, so a lying header is caught before a byte is written.
+    let mut total = 0;
+    for file in &planned {
+        total += inflate(&mut archive, file, &mut std::io::sink(), total)?;
     }
     std::fs::create_dir_all(&designs)
         .map_err(|error| failed("designs/ could not be made", &error))?;
