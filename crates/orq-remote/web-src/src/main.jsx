@@ -288,7 +288,7 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
   return (
     <li className={freshness === "stale" ? "review-row stale" : "review-row"} data-selected={selected ? run.run_id : undefined}>
       {open ? (
-        <button type="button" className="review-row-open" data-open-run={run.run_id} aria-current={selected ? "true" : undefined} onClick={() => navigate(detailPrefix + run.run_id)}>
+        <button type="button" className="review-row-open" data-open-run={run.run_id} aria-current={selected ? "true" : undefined} onClick={() => navigate(detailPrefix + run.run_id + window.location.search)}>
           {body}
         </button>
       ) : (
@@ -333,7 +333,8 @@ const WAITING = "waiting";
 const waitingFirst = (a, b) => (reviewWaiting(a.status) ? 0 : 1) - (reviewWaiting(b.status) ? 0 : 1);
 
 // The list opens on all reviews, or on the waiting ones when the address asks (?status=waiting).
-const initialReviewFilters = () => (new URLSearchParams(window.location.search).get("status") === WAITING ? { status: WAITING } : {});
+const askedWaiting = () => new URLSearchParams(window.location.search).get("status") === WAITING;
+const initialReviewFilters = () => (askedWaiting() ? { status: WAITING } : {});
 
 const REVIEW_FILTERS = [
   ["status", "Status", (run) => String(run.status)],
@@ -361,6 +362,16 @@ function ReviewList({ runs, detailPrefix = DETAIL_PREFIX, selected = null, onRow
   const [range, setRange] = useState("all");
   const [order, setOrder] = useState("desc");
   const [page, setPage] = useState(0);
+  // While the list itself is shown, a change of address between ?status=waiting and none (a link,
+  // Back or Forward) sets the Status filter to match; opening a review changes nothing.
+  const waitingAsked = useSyncExternalStore(subscribeToLocation, askedWaiting);
+  const asked = useRef(waitingAsked);
+  useEffect(() => {
+    if (selected !== null || asked.current === waitingAsked) return;
+    asked.current = waitingAsked;
+    setChosen((now) => ({ ...now, status: waitingAsked ? WAITING : "" }));
+    setPage(0);
+  }, [waitingAsked, selected]);
   useEffect(() => {
     if (onRows !== null) onRows(runs);
   }, [runs]);
@@ -525,7 +536,7 @@ function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
   return (
     <article className="review-report card">
       <div className="review-report-head">
-        <button type="button" className="back-arrow back-to-list" data-back="list" onClick={() => navigate(listPath)}>
+        <button type="button" className="back-arrow back-to-list" data-back="list" onClick={() => navigate(listPath + window.location.search)}>
           <Icon name="arrowLeft" size={22} />
           <span className="sr-only">Back to the list</span>
         </button>

@@ -98,6 +98,44 @@ fn clearing_a_filter_brings_back_its_rows_while_another_filter_stays() {
     assert_eq!(rows(&frames[n - 1]), ["f-newest", "f-middle", "f-old", "f-undated"], "all back, newest first: {out}");
 }
 
+fn some_done() -> Value {
+    json!({"status": 200, "json": {"reviews": [
+        {"run_id": "run-1", "feature": "f-waiting", "status": "approved", "risk": "low", "stale": false, "freshness": "current", "generated_at": "2026-11-01T10:00:00Z"},
+        {"run_id": "run-2", "feature": "f-merged", "status": "merged", "risk": "low", "stale": false, "freshness": "current", "generated_at": "2026-11-05T10:00:00Z"}
+    ]}})
+}
+
+fn run_at(url: &str, responses: Value, steps: Value) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let scenario = json!({"url": url, "responses": responses, "steps": steps});
+    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+#[test]
+fn the_status_filter_follows_the_address_while_the_list_stays_open() {
+    let steps = json!([{"submit": TOKEN}, {"go": "/reviews"}, {"back": true}]);
+    let Some(out) = run_at("/reviews?status=waiting", json!([some_done()]), steps) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    assert_eq!(rows(&frames[1]), ["f-waiting"], "the waiting link shows only what waits");
+    assert_eq!(rows(&frames[2]), ["f-waiting", "f-merged"], "the plain address shows every review");
+    assert_eq!(rows(&frames[3]), ["f-waiting"], "Back returns to the waiting ones");
+}
+
+#[test]
+fn opening_a_waiting_review_and_going_back_to_the_list_keeps_it_on_waiting() {
+    let detail = json!({"status": 200, "json": {"stale": false, "freshness": "current", "link_allowed": false, "link": null, "summary": ["adds the thing"], "risks": [], "files": [], "tests": [], "rounds": []}});
+    let steps = json!([{"submit": TOKEN}, {"click": "button[data-open-run]", "index": 0}, {"nav": "[data-back=list]"}]);
+    let Some(out) = run_at("/reviews?status=waiting", json!([some_done(), detail, some_done()]), steps) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    assert_eq!(frames[3]["settled"]["path"], "/reviews?status=waiting");
+    assert_eq!(rows(&frames[3]), ["f-waiting"], "the list is still on Waiting");
+}
+
 #[test]
 fn a_review_with_every_finding_fixed_shows_risks_fixed_naming_the_worst_and_sorts_after_low() {
     let label = "Risks fixed (highest was high)";
