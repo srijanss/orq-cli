@@ -422,6 +422,26 @@ fn a_package_path_that_is_a_file_or_a_symlink_is_not_replaced() {
 }
 
 #[test]
+fn a_replaced_package_with_a_read_only_folder_is_still_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = setup("design-upload-replace-locked");
+    let old = s.repo.join("designs/home");
+    std::fs::create_dir_all(old.join("locked")).unwrap();
+    std::fs::write(old.join("DESIGN.md"), "# Old\n").unwrap();
+    std::fs::write(old.join("locked/notes.md"), "old notes").unwrap();
+    std::fs::set_permissions(old.join("locked"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let zip = zip_of(&[("DESIGN.md", b"# New\n")]);
+    let (status, body) = upload(&s, "name=home&replace=1", &zip);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(std::fs::read_to_string(old.join("DESIGN.md")).unwrap(), "# New\n");
+    let left: Vec<String> = std::fs::read_dir(s.repo.join("designs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(left, ["home"], "the old package is not left behind");
+}
+
+#[test]
 fn the_upload_needs_a_passkey_session_and_remote_actions_on() {
     let s = setup("design-upload-auth");
     let zip = zip_of(&[("DESIGN.md", b"# Design\n")]);

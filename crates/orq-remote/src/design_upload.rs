@@ -352,9 +352,42 @@ fn put_in_place(
         });
     }
     if let Some(aside) = aside {
-        let _ = std::fs::remove_dir_all(aside);
+        remove_aside(&aside);
     }
     Ok(())
+}
+
+/// Removes the replaced package moved aside. It is ours alone, so a read-only folder in it is
+/// made writable and the removal tried again; one that still stays is named in the log.
+fn remove_aside(aside: &Path) {
+    if std::fs::remove_dir_all(aside).is_ok() {
+        return;
+    }
+    make_writable(aside);
+    if let Err(error) = std::fs::remove_dir_all(aside) {
+        eprintln!(
+            "design package upload: the replaced package {} could not be removed: {error}",
+            aside.display()
+        );
+    }
+}
+
+/// Gives the owner write and search rights on `dir` and every real folder under it.
+fn make_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = dir.symlink_metadata() else {
+        return;
+    };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode() | 0o700;
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            make_writable(&entry.path());
+        }
+    }
 }
 
 /// A path in `dir` starting with `stem` that nothing has yet.
