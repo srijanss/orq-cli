@@ -82,6 +82,56 @@ fn a_review_save_orq_db_refuses_puts_back_exactly_what_the_private_settings_were
     assert!(taken.restored.borrow().is_empty());
 }
 
+/// Counts the saves between their review write and their orq.db write, keeping the most seen at once.
+struct Overlap {
+    inside: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl ProjectsProvider for Overlap {
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+
+    fn design_agents(&self, _id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+        Ok(Some([None, None, None]))
+    }
+
+    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.inside.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        Ok(None)
+    }
+
+    fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        self.inside.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
+        Ok(ProjectSettingsSave::Conflict)
+    }
+}
+
+#[test]
+fn review_saves_sent_at_once_are_made_one_after_another_so_a_put_back_never_overwrites_another() {
+    let roots = roots("one-at-a-time");
+    let overlap = Overlap { inside: 0.into(), most: 0.into() };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "revision": 0});
+                let request = Request { method: "POST", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+                let reply = handle_with_body(&roots, &RemoteConfig { token: "tok".into() }, "p", "p", &request, body.to_string().as_bytes(), &overlap);
+                assert_eq!(reply.status, 409, "{}", reply.body);
+            });
+        }
+    });
+    assert_eq!(overlap.most.load(std::sync::atomic::Ordering::SeqCst), 1, "a save began before another was put back");
+}
+
 #[test]
 fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited() {
     let roots = roots("put-back-fails");

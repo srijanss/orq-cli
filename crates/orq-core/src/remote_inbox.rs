@@ -3305,6 +3305,9 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
     let settings = ProjectSettings { implementer, reviewer, delivery, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, design_preparer, design_reviewer, design_verifier };
     // The design review is written first, so one that cannot be leaves orq.db, and its revision, as they were;
     // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.
+    // Saves with a review are made one at a time, so a put back never overwrites another save's review.
+    static REVIEW_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = design_review.as_ref().map(|_| REVIEW_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     let previous_settings = match (&design_review, provider) {
         (Some(review), Some(provider)) => match provider.save_design_review(id, review) {
             Ok(previous) => Some(previous),
