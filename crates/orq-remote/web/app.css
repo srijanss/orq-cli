@@ -1007,6 +1007,20 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .settings-check > input { flex: none; margin: 0; }
 .settings-check > span { min-width: 0; overflow-wrap: anywhere; }
 .settings-block { padding: 0.75rem 1rem; border-top: 1px solid var(--border); }
+/* A checkbox as a row's control: the box and its text on one line, the text clickable. */
+.settings-toggle { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; min-width: 0; }
+.settings-toggle > input { flex: none; margin: 0; }
+.settings-toggle > span { min-width: 0; overflow-wrap: anywhere; }
+/* An edit's Save and Cancel at the bottom of its last card; on a phone they stay in view above the tab bar. */
+.settings-save-bar { padding: 0.75rem 1rem; border-top: 1px solid var(--border); background: var(--surface); }
+@media (max-width: 767px) {
+  .settings-save-bar { position: sticky; bottom: calc(var(--tabbar-height, 8.5rem + env(safe-area-inset-bottom)) - 1px); z-index: 1; border-radius: 0 0 0.75rem 0.75rem; }
+}
+/* A page's own actions in its header, such as project settings' Edit. */
+.page-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.page-header-actions:empty { display: none; }
+.settings-page > .page-header-actions { justify-content: flex-end; }
+@media (max-width: 767px) { .content .page-header .page-header-actions { grid-column: 1 / -1; } }
 .settings-card > .settings-hint { margin: 0; padding: 0 1rem 0.75rem; font-size: 0.875rem; }
 /* A note under a setting's controls, such as a design role's suggestion. */
 .settings-field-control > .settings-hint { font-size: 0.875rem; overflow-wrap: anywhere; }

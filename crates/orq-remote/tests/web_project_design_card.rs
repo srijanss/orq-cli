@@ -102,16 +102,23 @@ fn each_design_roles_harness_select_sits_in_a_settings_block() {
 }
 
 #[test]
-fn a_reset_is_a_secondary_button_reading_unset_for_a_design_role_and_use_machine_default_for_the_implementer() {
+fn a_reset_is_a_secondary_button_reading_unset_for_a_design_role_and_the_implementer_picks_the_machine_default_first() {
     let reset = |role: &str| format!("button.secondary-button[data-role-reset=\"{role}\"]");
-    let selectors = vec![reset("design_preparer"), reset("implementer"), "[data-role-reset]".to_string(), "[data-role-reset]:not(.secondary-button)".to_string()];
+    let selectors = vec![
+        reset("design_preparer"),
+        "[data-role-reset=\"implementer\"]".to_string(),
+        "[data-role-reset]".to_string(),
+        "[data-role-reset]:not(.secondary-button)".to_string(),
+        "select[data-role-harness=\"implementer\"] > option:first-child[value=\"\"]".to_string(),
+    ];
     let Some((_, editing)) = edit_page(&selectors) else { return };
     assert_eq!(count(&editing, &selectors[0]), 1, "the design preparer's reset is a secondary button: {editing}");
-    assert_eq!(count(&editing, &selectors[1]), 1, "the implementer's reset is the same button: {editing}");
+    assert_eq!(count(&editing, &selectors[1]), 0, "the implementer has no reset button: {editing}");
     assert_eq!(count(&editing, &selectors[3]), 0, "every reset is styled: {editing}");
+    assert_eq!(count(&editing, &selectors[4]), 1, "the implementer's first harness choice is the machine default: {editing}");
     let buttons: Vec<&str> = editing["buttons"].as_array().unwrap().iter().filter_map(|b| b.as_str()).collect();
     assert!(buttons.iter().filter(|b| b.trim() == "Unset").count() == 3, "a design role resets to Unset: {buttons:?}");
-    assert!(buttons.iter().filter(|b| b.trim() == "Use machine default").count() == 2, "the implementer and reviewer reset to the machine default: {buttons:?}");
+    assert!(!buttons.iter().any(|b| b.trim() == "Use machine default"), "the implementer and reviewer pick the machine default in their selects: {buttons:?}");
 }
 
 #[test]

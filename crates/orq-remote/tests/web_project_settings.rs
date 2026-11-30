@@ -1,8 +1,8 @@
 //! A project's Settings page, at /projects/{id}/settings: its implementer and reviewer (harness, model,
 //! effort), each "Machine default (...)" while the project leaves it unset, and "When a run finishes"
 //! (Open review / Merge locally; a record saved before push was removed says so, with nothing chosen).
-//! Edit, while remote actions are on, offers the machine's options with a reset to the machine default
-//! per role, and Save asks, then sends the whole record with the revision it was read at; a stale revision shows the server's reason and offers Reload.
+//! Edit, while remote actions are on, offers the machine's options with the machine default as each
+//! role's first choice, and Save asks, then sends the whole record with the revision it was read at; a stale revision shows the server's reason and offers Reload.
 
 mod web_deps;
 
@@ -15,7 +15,7 @@ const SELECTORS: [&str; 12] = [
     "[data-project-settings-edit]",
     "[data-role-harness]",
     "[data-role-model]",
-    "[data-role-reset]",
+    "[data-role-harness] option:first-child[value=\"\"]",
     "[data-delivery]",
     "[data-project-settings-save]",
     "[data-confirm]",
@@ -70,7 +70,7 @@ fn a_projects_settings_page_shows_its_agents_the_machine_default_for_an_unset_ro
     let Some(out) = run(json!([project_settings("merge_local", 3), projects()]), json!([])) else { return };
     assert_eq!(out["requests"][0]["url"], "/api/projects/alpha/settings", "{out}");
     let texts = shown(last(&out));
-    for expected in ["Implementer", "claude sonnet, effort medium", "Reviewer", "Machine default (pi kimi)", "When a run finishes", "Merge locally"] {
+    for expected in ["Implementer", "claude", "sonnet", "medium", "Reviewer", "Machine default (pi)", "Machine default (kimi)", "Machine default (not set)", "When a run finishes", "Merge locally"] {
         assert!(texts.iter().any(|t| t == expected), "{expected}: {texts:?}");
     }
     assert!(!texts.iter().any(|t| t.contains("not available yet")), "{texts:?}");
@@ -105,7 +105,7 @@ fn edit_resets_a_role_to_the_machine_default_picks_another_and_save_asks_then_se
     let ok = json!({"status": 200, "json": {"settings": {}}});
     let steps = json!([
         {"click": "[data-project-settings-edit]"},
-        {"click": "[data-role-reset=\"implementer\"]"},
+        {"set": "[data-role-harness=\"implementer\"]", "value": ""},
         {"set": "[data-role-harness=\"reviewer\"]", "value": "pi"},
         {"set": "[data-delivery]", "value": "review"},
         {"click": "[data-project-settings-save]"},
@@ -116,9 +116,8 @@ fn edit_resets_a_role_to_the_machine_default_picks_another_and_save_asks_then_se
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[1], "[data-project-settings-edit]"), 1, "{out}");
     assert_eq!(count(&frames[2], "[data-role-harness]"), 2, "each role offers a harness: {out}");
-    assert_eq!(count(&frames[2], "[data-role-model]"), 1, "only the role the project sets has a model: {out}");
-    assert_eq!(count(&frames[3], "[data-role-model]"), 0, "the reset leaves the implementer to the machine: {out}");
-    assert_eq!(count(&frames[4], "[data-role-model]"), 1, "the reviewer now has a model: {out}");
+    assert_eq!(count(&frames[2], "[data-role-model]"), 2, "each role offers a model: {out}");
+    assert_eq!(count(&frames[2], "[data-role-harness] option:first-child[value=\"\"]"), 2, "each role's first choice is the machine default: {out}");
     assert!(shown(&frames[6]).iter().any(|t| t == "Save this project's settings?"), "Save asks first: {out}");
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
@@ -170,13 +169,13 @@ fn with_remote_actions_off_edit_says_so_and_offers_nothing_to_send() {
 fn cancel_closes_the_editor_and_sends_nothing() {
     let steps = json!([
         {"click": "[data-project-settings-edit]"},
-        {"click": "[data-role-reset=\"implementer\"]"},
+        {"set": "[data-role-harness=\"implementer\"]", "value": ""},
         {"click": "[data-cancel]"},
     ]);
     let Some(out) = run(json!([project_settings("review", 1), projects(), machine_settings(true), options()]), steps) else { return };
     let frame = last(&out);
     assert_eq!(count(frame, "[data-role-harness]"), 0, "{out}");
-    assert!(shown(frame).iter().any(|t| t == "claude sonnet, effort medium"), "the project's own agent is shown again: {out}");
+    assert!(shown(frame).iter().any(|t| t == "sonnet"), "the project's own agent is shown again: {out}");
     assert!(posts(&out).is_empty(), "{out}");
 }
 

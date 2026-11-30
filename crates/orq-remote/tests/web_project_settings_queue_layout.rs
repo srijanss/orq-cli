@@ -109,6 +109,7 @@ const INPUT: &str = "[data-queue-settings] [data-queue-hours]";
 const MESSAGE: &str = "[data-queue-settings] [data-queue-hours-invalid]";
 const CHECKBOX: &str = "[data-queue-settings] [data-queue-stop-on-failure]";
 const CHECKBOX_TEXT: &str = "[data-queue-settings] label:has(> [data-queue-stop-on-failure]) > span";
+const HOURS_LABEL: &str = "[data-queue-settings] [data-setting-row=\"Hours the queue starts runs\"] [data-setting-label]";
 
 fn editing(typed: Option<&str>) -> Vec<Value> {
     let mut steps = vec![json!({"click": "[data-project-settings-edit]"}), json!({"wait": INPUT})];
@@ -123,9 +124,9 @@ fn editing(typed: Option<&str>) -> Vec<Value> {
 fn while_editing_the_hours_input_and_the_checkbox_sit_inside_the_card_apart_from_their_labels() {
     let Some(chromium) = web_chromium::binary() else { return };
     for width in [1280, 390] {
-        let result = load(&chromium, width, &replies(json!("22:00-07:00"), true), editing(None), &[CARD, LABELS, INPUT, CHECKBOX, CHECKBOX_TEXT]);
+        let result = load(&chromium, width, &replies(json!("22:00-07:00"), true), editing(None), &[CARD, HOURS_LABEL, INPUT, CHECKBOX, CHECKBOX_TEXT]);
         let card = rects(&result, CARD)[0];
-        let (labels, input, checkbox, text) = (rects(&result, LABELS), rects(&result, INPUT)[0], rects(&result, CHECKBOX)[0], rects(&result, CHECKBOX_TEXT));
+        let (labels, input, checkbox, text) = (rects(&result, HOURS_LABEL), rects(&result, INPUT)[0], rects(&result, CHECKBOX)[0], rects(&result, CHECKBOX_TEXT));
         assert_eq!((labels.len(), text.len()), (1, 1), "{width} px: the hours label, and the checkbox's text beside it: {result}");
         let (label, text) = (labels[0], text[0]);
         for each in [input, checkbox, text, label] {

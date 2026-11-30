@@ -1843,8 +1843,9 @@ function ConnectionStatus() {
   );
 }
 
-// On a phone the page's Refresh sits in the top bar instead of here.
-function PageHeader({ title, subtitle, onRefresh, badge = null, back = null }) {
+// On a phone the page's Refresh sits in the top bar instead of here. With `actions`, the header keeps an
+// empty place for the page's own actions, such as project settings' Edit, which the page draws into.
+function PageHeader({ title, subtitle, onRefresh, badge = null, back = null, actions = false }) {
   const phone = usePhone();
   usePageRefresh(phone ? onRefresh : null);
   return (
@@ -1862,6 +1863,7 @@ function PageHeader({ title, subtitle, onRefresh, badge = null, back = null }) {
       <div className="header-status">
         <ConnectionStatus />
         {phone ? null : refreshButton(onRefresh)}
+        {actions ? <div className="page-header-actions" data-page-actions /> : null}
       </div>
     </header>
   );
@@ -1937,7 +1939,7 @@ function ServerCard({ server, on, token, onSignedOut, onChanged }) {
   const waitingFor = [server.waiting > 0 || server.releases === 0 ? runs(server.waiting) : null, server.releases > 0 ? releases(server.releases) : null].filter((part) => part !== null).join(", ");
   return (
     <section className="card settings-card" data-server>
-      <SettingsHead icon="cpu">Server</SettingsHead>
+      <SettingsHead icon="server">Server</SettingsHead>
       <dl className="settings-fields">
         <div className="settings-row"><dt>Running</dt><dd>{server.running}</dd></div>
         <div className="settings-row"><dt>Installed</dt><dd>{server.installed ?? <span className="muted">No installed orq found</span>}</dd></div>
@@ -2039,10 +2041,12 @@ function PasskeyRow({ passkey, onChanged, onSignOut }) {
           <Confirm question={question} answer="Yes, remove" tone="danger" busy={sending} onConfirm={remove} onCancel={close} />
         ) : (
           <>
-            <button type="button" data-passkey-rename={passkey.id} onClick={() => { setNote(""); setLabel(passkey.label); }}>
+            <button type="button" className="secondary-button" data-passkey-rename={passkey.id} onClick={() => { setNote(""); setLabel(passkey.label); }}>
+              <Icon name="pencil" size={16} />
               Rename
             </button>
             <button type="button" className="danger-button" data-passkey-remove={passkey.id} onClick={() => { setNote(""); setRemoving(true); }}>
+              <Icon name="trash" size={16} />
               Remove
             </button>
           </>
@@ -2053,13 +2057,15 @@ function PasskeyRow({ passkey, onChanged, onSignOut }) {
   }
   return (
     <li className="settings-row passkey-rename">
-      <label>
-        Name <input type="text" data-passkey-label maxLength={40} value={label} disabled={sending} onChange={(event) => setLabel(event.target.value)} />
+      <label className="field">
+        <span className="field-label">Name</span>
+        <input type="text" data-passkey-label maxLength={40} value={label} disabled={sending} onChange={(event) => setLabel(event.target.value)} />
       </label>
-      <button type="button" data-passkey-save disabled={sending || label.trim() === ""} onClick={save}>
+      <button type="button" className="primary-button" data-passkey-save disabled={sending || label.trim() === ""} onClick={save}>
+        <Icon name="check" size={16} />
         Save
       </button>
-      <button type="button" data-cancel disabled={sending} onClick={close}>
+      <button type="button" className="secondary-button" data-cancel disabled={sending} onClick={close}>
         Cancel
       </button>
       {note !== "" && <p role="alert">{note}</p>}
@@ -2783,6 +2789,11 @@ function AuditView({ lines }) {
   );
 }
 
+// The icon of an agent's settings card: the implementer writes code, the reviewer looks it over.
+function roleIcon(role) {
+  return role === "implementer" ? "code" : role === "reviewer" ? "eye" : "cpu";
+}
+
 // A settings card's title row: a line icon beside a bold title.
 function SettingsHead({ icon, children, action = null }) {
   if (action !== null) {
@@ -2941,7 +2952,7 @@ function sentChoice(options, choice) {
 
 // Edit under an Implementer or Reviewer card: reads the options, offers a harness and a model from
 // them, and Save asks before it sends the choice with the version the settings were read at.
-function AgentEditor({ title, role, agent, version, token, onSignedOut, onChanged, harnesses = null, name = role }) {
+function AgentEditor({ title, role, agent, version, token, onSignedOut, onChanged, harnesses = null, name = role, icon = roleIcon(role) }) {
   const [phase, setPhase] = useState("idle");
   const [options, setOptions] = useState([]);
   const [choice, setChoice] = useState(null);
@@ -2950,7 +2961,7 @@ function AgentEditor({ title, role, agent, version, token, onSignedOut, onChange
   if (typeof version !== "string") {
     return (
       <>
-        <SettingsHead icon="cpu">{title}</SettingsHead>
+        <SettingsHead icon={icon}>{title}</SettingsHead>
         <AgentFields agent={agent} />
       </>
     );
@@ -3025,7 +3036,7 @@ function AgentEditor({ title, role, agent, version, token, onSignedOut, onChange
   const action = phase === "idle" ? <button type="button" data-agent-edit={role} onClick={edit}><Icon name="pencil" size={16} />Edit</button> : phase === "loading" ? <span role="status" className="muted">Loading the options…</span> : null;
   return (
     <>
-      <SettingsHead icon="cpu" action={action}>{title}</SettingsHead>
+      <SettingsHead icon={icon} action={action}>{title}</SettingsHead>
       <AgentFields agent={agent} edit={fields} />
       {phase === "editing" ? (
         <div className="settings-block settings-actions">
@@ -3389,8 +3400,8 @@ function KeptWorktrees({ token, onSignedOut }) {
                       <li className="kept-confirm">
                         <Confirm question={deleteQuestion(worktree)} answer="Yes, delete" tone="danger" busy={sending} blocked={worktree.safe !== true && typed !== worktree.branch} onConfirm={() => deleteOne(asking)} onCancel={() => setAsking(null)}>
                           {worktree.safe !== true ? (
-                            <label>
-                              {"Type " + worktree.branch + " to confirm"}
+                            <label className="field">
+                              <span className="field-label">{"Type " + worktree.branch + " to confirm"}</span>
                               <input type="text" autoComplete="off" spellCheck="false" data-kept-branch-typed value={typed} onChange={(event) => setTyped(event.target.value)} />
                             </label>
                           ) : null}
@@ -3456,7 +3467,7 @@ function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
             <AgentEditor key={settings.version} title={title} role={role} agent={settings[role]} version={settings.version} token={token} onSignedOut={onSignedOut} onChanged={onChanged} />
           ) : (
             <>
-              <SettingsHead icon="cpu">{title}</SettingsHead>
+              <SettingsHead icon={roleIcon(role)}>{title}</SettingsHead>
               <AgentFields agent={settings[role]} />
               {ACTIONS_OFF_AGENT_HINT}
             </>
@@ -8809,12 +8820,6 @@ function agentLine(agent) {
   return agent.harness + " " + agent.model + (typeof agent.effort === "string" ? ", effort " + agent.effort : "");
 }
 
-// What a role runs with: the project's own agent, or the machine's default it falls back to.
-function roleLine(entry) {
-  if (entry.project !== null) return agentLine(entry.project);
-  return entry.fallback === null ? "Machine default" : "Machine default (" + agentLine(entry.fallback) + ")";
-}
-
 function deliveryLabel(delivery) {
   const offered = DELIVERIES.find(([value]) => value === delivery);
   return offered === undefined ? PUSH_REMOVED : offered[1];
@@ -8867,21 +8872,100 @@ function RoleFields({ title, role, entry, options, choice, disabled, onChoose, u
 
 // One setting of a project settings card ("Starting runs", "Queue") as a settings row: its label on the left and its value on the
 // right, wrapping under the label on a phone; while editing, the label wraps the control (its accessible
-// name) and the control with its message stacks under or beside it.
-function SettingsRow({ label, editing, value, children }) {
+// name) and the control with its message stacks under or beside it. A `group` row holds a control with its
+// own label (a checkbox and its text), so the row is a named group instead of a label around it.
+// The row carries its label as `data-setting-row`, the same while reading and while editing.
+function SettingsRow({ label, editing, value, children, group = false }) {
+  const name = typeof label === "string" ? label : "";
   if (!editing) {
     return (
-      <div className="settings-row" data-setting-row>
+      <div className="settings-row" data-setting-row={name}>
         <span className="settings-label" data-setting-label>{label}</span>
         <span className="settings-row-value" data-setting-value>{value}</span>
       </div>
     );
   }
+  if (group) {
+    return (
+      <div className="settings-row settings-field" data-setting-row={name} role="group" aria-label={name}>
+        <span className="settings-label" data-setting-label>{label}</span>
+        <span className="settings-field-control">{children}</span>
+      </div>
+    );
+  }
   return (
-    <label className="settings-row settings-field" data-setting-row>
+    <label className="settings-row settings-field" data-setting-row={name}>
       <span className="settings-label" data-setting-label>{label}</span>
       <span className="settings-field-control">{children}</span>
     </label>
+  );
+}
+
+// A checkbox with its text, the control of a group settings row.
+function SettingsToggle({ checked, disabled, onChange, text, ...data }) {
+  return (
+    <label className="settings-toggle">
+      <input type="checkbox" {...data} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <span>{text}</span>
+    </label>
+  );
+}
+
+// What a role's field is while the project leaves the role to the machine: "Machine default (opus)".
+function machineDefault(fallback, key) {
+  if (fallback === null) return "Machine default";
+  return "Machine default (" + (typeof fallback[key] === "string" ? fallback[key] : "not set") + ")";
+}
+
+// The effort entry that means "no effort", apart from "" (the machine default).
+const NO_EFFORT = "(not set)";
+
+// A project's implementer or reviewer as the machine defaults show theirs: a Harness, a Model and an Effort
+// row. Each reads the project's own value, or the machine default it falls back to; while editing each is a
+// select whose first entry is that machine default, and picking it leaves the whole role to the machine.
+// Picking a model or an effort while the role is on the machine default starts from the default's agent.
+function ProjectRoleRows({ role, entry, options, choice, editing, disabled, onChoose }) {
+  const fallback = entry.fallback;
+  if (!editing) {
+    const own = entry.project;
+    const shown = (key) => (own === null ? machineDefault(fallback, key) : typeof own[key] === "string" ? own[key] : "Not set");
+    return SETTING_FIELDS.map(([label, key]) => <SettingsRow key={key} label={label} editing={false} value={<span data-project-role-value={key}>{shown(key)}</span>} />);
+  }
+  const fallbackOption = fallback === null ? undefined : options.find((option) => option.harness === fallback.harness);
+  // The agent a model or effort change starts from: the role's own, or the machine default's when offered.
+  const base = choice !== null ? choice : fallbackOption ? { harness: fallback.harness, model: fallback.model, effort: keptEffort(fallbackOption, fallback.effort) } : null;
+  const current = base === null ? undefined : options.find((option) => option.harness === base.harness);
+  const levels = effortsOf(current);
+  const harnesses = options.map((option) => option.harness);
+  const pickHarness = (harness) => {
+    if (harness === "") return onChoose(null);
+    const option = options.find((each) => each.harness === harness);
+    onChoose(option ? { harness, model: option.models[0], effort: keptEffort(option, choice && choice.effort) } : null);
+  };
+  const models = choice !== null ? withCurrent(current ? current.models : [], choice.model) : base !== null ? current.models.map((model) => [model, model]) : [];
+  const efforts = base === null ? [] : [[NO_EFFORT, "Not set"], ...(choice === null || choice.effort === "" ? levels.map((level) => [level, level]) : withCurrent(levels, choice.effort))];
+  const entries = (list) => list.map(([value, label]) => <option key={value} value={value}>{label}</option>);
+  return (
+    <>
+      <SettingsRow label="Harness" editing>
+        <select data-role-harness={role} value={choice === null ? "" : choice.harness} disabled={disabled} onChange={(event) => pickHarness(event.target.value)}>
+          <option value="">{machineDefault(fallback, "harness")}</option>
+          {entries(choice === null ? harnesses.map((harness) => [harness, harness]) : withCurrent(harnesses, choice.harness))}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Model" editing>
+        <select data-role-model={role} value={choice === null ? "" : choice.model} disabled={disabled} onChange={(event) => onChoose(event.target.value === "" ? null : { ...base, model: event.target.value })}>
+          <option value="">{machineDefault(fallback, "model")}</option>
+          {entries(models)}
+        </select>
+      </SettingsRow>
+      <SettingsRow label="Effort" editing>
+        <select data-role-effort={role} value={choice === null ? "" : choice.effort === "" ? NO_EFFORT : choice.effort} disabled={disabled} onChange={(event) => onChoose(event.target.value === "" ? null : { ...base, effort: event.target.value === NO_EFFORT ? "" : event.target.value })}>
+          <option value="">{machineDefault(fallback, "effort")}</option>
+          {entries(efforts)}
+        </select>
+      </SettingsRow>
+    </>
   );
 }
 
@@ -9019,32 +9103,32 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
     setPhase("editing");
   };
   const editing = phase === "editing" || phase === "asking" || phase === "sending";
-  const action = phase === "idle" ? <button type="button" data-project-settings-edit onClick={edit}><Icon name="pencil" size={16} />Edit</button> : phase === "loading" ? <span role="status" className="muted">Loading the options…</span> : null;
+  const action = phase === "idle" ? <button type="button" className="secondary-button" data-project-settings-edit onClick={edit}><Icon name="pencil" size={16} />Edit</button> : phase === "loading" ? <span role="status" className="muted">Loading the options…</span> : null;
+  // Edit goes in the page header, which the page draws before this view; without one it heads the view.
+  const [slot, setSlot] = useState(null);
+  useLayoutEffect(() => {
+    setSlot(document.querySelector("[data-page-actions]"));
+  }, []);
   return (
     <div className="settings-page project-settings">
-      {PROJECT_ROLES.map(([title, role], index) => (
+      {slot !== null ? createPortal(action, slot) : <div className="page-header-actions">{action}</div>}
+      {PROJECT_ROLES.map(([title, role]) => (
         <section key={role} className="card settings-card" data-project-role={role}>
-          <SettingsHead icon="cpu" action={index === 0 ? action : null}>{title}</SettingsHead>
-          {editing ? (
-            <RoleFields title={title} role={role} entry={settings[role]} options={options} choice={draft[role]} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
-          ) : (
-            <div className="settings-block"><span>{roleLine(settings[role])}</span></div>
-          )}
+          <SettingsHead icon={roleIcon(role)}>{title}</SettingsHead>
+          <ProjectRoleRows role={role} entry={settings[role]} options={options} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
         </section>
       ))}
       {hasDesign ? <DesignAgentsCard settings={settings} editing={editing} draft={draft} options={options} disabled={phase !== "editing"} onChoose={(role, choice) => setDraft({ ...draft, [role]: choice })} onReview={(review) => setDraft({ ...draft, designReview: review })} /> : null}
-      <section className="card settings-card">
+      <section className="card settings-card" data-delivery-settings>
         <SettingsHead icon="flag">When a run finishes</SettingsHead>
-        <div className="settings-block">
+        <SettingsRow label="Delivery" editing={editing} value={<span data-project-delivery>{deliveryLabel(settings.delivery)}</span>}>
           {editing ? (
-            <select data-delivery aria-label="When a run finishes" value={draft.delivery} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, delivery: event.target.value })}>
+            <select data-delivery value={draft.delivery} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, delivery: event.target.value })}>
               {isOfferedDelivery(draft.delivery) ? null : <option value="" disabled>Choose one</option>}
               {DELIVERIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
-          ) : (
-            <span data-project-delivery>{deliveryLabel(settings.delivery)}</span>
-          )}
-        </div>
+          ) : null}
+        </SettingsRow>
       </section>
       <section className="card settings-card" data-starting-runs>
         <SettingsHead icon="play">Starting runs</SettingsHead>
@@ -9065,50 +9149,34 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
           {editing ? <input type="text" data-queue-hours aria-label="Hours the queue starts runs" placeholder="Any time, or 22:00-07:00" value={draft.queueHours} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, queueHours: event.target.value })} /> : null}
           {editing && typedHours(draft.queueHours) === undefined ? <span className="error-text" data-queue-hours-invalid>Leave it empty for any time, or give a window like 22:00-07:00.</span> : null}
         </SettingsRow>
-        {editing ? (
-          <label className="settings-row settings-check">
-            <input type="checkbox" data-queue-stop-on-failure checked={draft.stopOnFailure} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, stopOnFailure: event.target.checked })} />
-            <span>A failed run pauses the queue</span>
-          </label>
-        ) : (
-          <SettingsRow label="When a run fails" editing={false} value={<span data-project-queue-stop>{settings.queue_stop_on_failure ? "Pauses the queue" : "Keeps going; only its dependents wait"}</span>} />
-        )}
-        {editing ? (
-          <label className="settings-row settings-check">
-            <input type="checkbox" data-queue-wait-for-review checked={draft.waitForReview} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, waitForReview: event.target.checked })} />
-            <span>Wait for each run's review (and MR) before the next</span>
-          </label>
-        ) : (
-          <SettingsRow label="Wait for each run's review (and MR) before the next" editing={false} value={<span data-project-queue-wait>{settings.queue_wait_for_review ? "Waits until it is merged, accepted or discarded" : "Starts the next as the run limit allows"}</span>} />
-        )}
-        {editing ? (
-          <label className="settings-row settings-check">
-            <input type="checkbox" data-pull-target-before-runs checked={draft.pullTarget} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, pullTarget: event.target.checked })} />
-            <span>{"Pull " + settings.target_branch + " after an MR merges and before each run"}</span>
-          </label>
-        ) : (
-          <SettingsRow label={"Pull " + settings.target_branch + " after an MR merges and before each run"} editing={false} value={<span data-project-pull-target>{settings.pull_target_before_runs ? "Fast-forwards " + settings.target_branch + " first" : "Leaves " + settings.target_branch + " as it is"}</span>} />
-        )}
-        {editing ? (
-          <label className="settings-row settings-check">
-            <input type="checkbox" data-after-merge checked={draft.afterMerge === "auto"} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, afterMerge: event.target.checked ? "auto" : "ask" })} />
-            <span>After an MR merges, clean up on its own (mark the feature completed, delete the worktree and branch, fast-forward {settings.target_branch})</span>
-          </label>
-        ) : (
-          <SettingsRow label="After an MR merges" editing={false} value={<span data-project-after-merge>{settings.after_merge === "auto" ? "Cleans up on its own and tells you" : "Offers Clean up on the run"}</span>} />
-        )}
+        {/* Each queue setting keeps its label while editing; its checkbox says what turning it on does. */}
+        <SettingsRow label="When a run fails" editing={editing} group value={<span data-project-queue-stop>{settings.queue_stop_on_failure ? "Pauses the queue" : "Keeps going; only its dependents wait"}</span>}>
+          {editing ? <SettingsToggle data-queue-stop-on-failure checked={draft.stopOnFailure} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, stopOnFailure: on })} text="A failed run pauses the queue" /> : null}
+        </SettingsRow>
+        <SettingsRow label="Wait for each run's review (and MR) before the next" editing={editing} group value={<span data-project-queue-wait>{settings.queue_wait_for_review ? "Waits until it is merged, accepted or discarded" : "Starts the next as the run limit allows"}</span>}>
+          {editing ? <SettingsToggle data-queue-wait-for-review checked={draft.waitForReview} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, waitForReview: on })} text="Wait before the next" /> : null}
+        </SettingsRow>
+        <SettingsRow label={"Pull " + settings.target_branch + " after an MR merges and before each run"} editing={editing} group value={<span data-project-pull-target>{settings.pull_target_before_runs ? "Fast-forwards " + settings.target_branch + " first" : "Leaves " + settings.target_branch + " as it is"}</span>}>
+          {editing ? <SettingsToggle data-pull-target-before-runs checked={draft.pullTarget} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, pullTarget: on })} text={"Fast-forward " + settings.target_branch + " first"} /> : null}
+        </SettingsRow>
+        <SettingsRow label="After an MR merges" editing={editing} group value={<span data-project-after-merge>{settings.after_merge === "auto" ? "Cleans up on its own and tells you" : "Offers Clean up on the run"}</span>}>
+          {editing ? <SettingsToggle data-after-merge checked={draft.afterMerge === "auto"} disabled={phase !== "editing"} onChange={(on) => setDraft({ ...draft, afterMerge: on ? "auto" : "ask" })} text={"Clean up on its own (mark the feature completed, delete the worktree and branch, fast-forward " + settings.target_branch + ")"} /> : null}
+        </SettingsRow>
+        {/* The edit's Save and Cancel close the last card it changes, sticky at the bottom on a phone. */}
+        {phase === "editing" ? (
+          <div className="settings-actions settings-save-bar" data-project-settings-actions>
+            <button type="button" className="primary-button" data-project-settings-save disabled={!isOfferedDelivery(draft.delivery) || typedFloor(draft.minFreeDisk) === undefined || typedHours(draft.queueHours) === undefined} onClick={() => setPhase("asking")}><Icon name="check" size={16} />Save</button>
+            <button type="button" className="secondary-button" data-cancel onClick={() => { setPhase("idle"); setNote(""); setConflict(false); }}>Cancel</button>
+          </div>
+        ) : null}
+        {phase === "asking" ? (
+          <div className="settings-save-bar">
+            <Confirm question="Save this project's settings?" detail="Runs already going keep their agents and delivery, and are not stopped by a new limit." answer="Yes, save" tone="primary" onConfirm={send} onCancel={() => setPhase("editing")} />
+          </div>
+        ) : null}
+        <SettingsNotes sending={phase === "sending"} note={note} conflict={conflict} onReload={() => { setNote(""); setConflict(false); setPhase("idle"); onChanged(); }} />
       </section>
       <ProjectNotificationsCard token={token} projectId={projectId} />
-      {phase === "editing" ? (
-        <div className="settings-block settings-actions">
-          <button type="button" className="primary-button" data-project-settings-save disabled={!isOfferedDelivery(draft.delivery) || typedFloor(draft.minFreeDisk) === undefined || typedHours(draft.queueHours) === undefined} onClick={() => setPhase("asking")}><Icon name="check" size={16} />Save</button>
-          <button type="button" data-cancel onClick={() => { setPhase("idle"); setNote(""); setConflict(false); }}>Cancel</button>
-        </div>
-      ) : null}
-      {phase === "asking" ? (
-        <Confirm question="Save this project's settings?" detail="Runs already going keep their agents and delivery, and are not stopped by a new limit." answer="Yes, save" tone="primary" onConfirm={send} onCancel={() => setPhase("editing")} />
-      ) : null}
-      <SettingsNotes sending={phase === "sending"} note={note} conflict={conflict} onReload={() => { setNote(""); setConflict(false); setPhase("idle"); onChanged(); }} />
     </div>
   );
 }
@@ -9133,7 +9201,7 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
     return (
       <Loaded key={settingsPath} reloads={reloads} header={() => (
         <>
-          <PageHeader title="Project settings" subtitle="How this project's runs work, over the machine defaults" onRefresh={onRefresh} />
+          <PageHeader title="Project settings" subtitle="How this project's runs work, over the machine defaults" onRefresh={onRefresh} actions />
           <ProjectSelect projects={projects} projectId={projectId} section="settings" />
         </>
       )} token={token} path={settingsPath} loading="Loading the project's settings…" parse={parseProjectSettings} draw={(settings) => <ProjectSettingsView settings={settings} path={settingsPath} token={token} projectId={projectId} onSignedOut={onSignedOut} onChanged={onRefresh} />} onSignedOut={onSignedOut} />
@@ -9264,7 +9332,7 @@ function SignedIn({ token, onSignedOut, onSignOut = null, projectId = null, proj
               <SettingsHead icon="logout">Account</SettingsHead>
               <div className="settings-row">
                 <span>Sign out of this browser</span>
-                <button type="button" className="danger-button" data-sign-out onClick={onSignOut}>
+                <button type="button" className="secondary-button" data-sign-out onClick={onSignOut}>
                   <Icon name="logout" size={16} />
                   Sign out
                 </button>

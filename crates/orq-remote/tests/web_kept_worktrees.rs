@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 11] = [
+const SELECTORS: [&str; 12] = [
+    "label.field > span.field-label + input[data-kept-branch-typed]",
     "[data-kept-worktrees]",
     "[data-kept-worktree]",
     "[data-kept-delete]",
@@ -188,6 +189,7 @@ fn deleting_unmerged_work_names_it_and_waits_for_the_branch_typed_back_then_forc
         shown(asked)
     );
     assert_eq!(count(asked, "[data-confirm]:disabled"), 1, "{out}");
+    assert_eq!(count(asked, "label.field > span.field-label + input[data-kept-branch-typed]"), 1, "the typed branch is a field with its label: {out}");
     assert_eq!(count(&out["frames"][3], "[data-confirm]:disabled"), 1, "a partial name does not unlock it: {out}");
     assert_eq!(count(&out["frames"][5], "[data-confirm]:disabled"), 0, "{out}");
     let sent = storage_posts(&out);

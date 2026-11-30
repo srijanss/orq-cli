@@ -49,11 +49,14 @@ const PATHS = {
   sparkle: "m12 3 2 5 5 2-5 2-2 5-2-5-5-2 5-2 2-5ZM19 3v4m-2-2h4M5 17v4m-2-2h4",
   dots: "M5 12h.010M12 12h.010M19 12h.010",
   pin: "M12 17v5M9 10.760a2 2 0 0 1-1.110 1.790l-1.780.900A2 2 0 0 0 5 15.240V17h14v-1.760a2 2 0 0 0-1.110-1.790l-1.780-.900A2 2 0 0 1 15 10.760V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1Z",
+  server: "M4 4h16v6H4ZM4 14h16v6H4ZM8 7h.010M8 17h.010",
+  code: "m16 18 6-6-6-6M8 6l-6 6 6 6",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
 };
 
 export function Icon({ name, size = 20 }) {
   return (
-    <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <svg className="icon" data-icon={name} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       <path d={PATHS[name]} />
     </svg>
   );
