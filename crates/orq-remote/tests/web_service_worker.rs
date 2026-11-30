@@ -303,11 +303,12 @@ fn later_escape_or_the_scrim_fold_the_card_into_a_floating_button_that_opens_it_
 // The card holds the focus: Tab from its last button wraps to its first, Shift+Tab from its first to its last.
 #[test]
 fn tab_and_shift_tab_keep_the_focus_inside_the_update_card() {
-    let steps = vec![json!({"keydown": "Tab"}), json!({"keydown": "Tab", "shift": true})];
+    // Reload comes first and has the focus; Later is last.
+    let steps = vec![json!({"keydown": "Tab", "shift": true}), json!({"keydown": "Tab"})];
     let Some(out) = page(json!({"responses": [], "steps": steps, "selectors": ["[data-update-reload]", "[data-update-later]"],
         "service_worker": {"secure": true, "waiting": true}})) else { return };
-    assert_eq!(out["frames"][1]["settled"]["focusMatches"]["[data-update-later]"], json!(true), "Tab wraps to Later: {out}");
-    assert_eq!(out["frames"][2]["settled"]["focusMatches"]["[data-update-reload]"], json!(true), "Shift+Tab wraps to Reload: {out}");
+    assert_eq!(out["frames"][1]["settled"]["focusMatches"]["[data-update-later]"], json!(true), "Shift+Tab wraps to Later: {out}");
+    assert_eq!(out["frames"][2]["settled"]["focusMatches"]["[data-update-reload]"], json!(true), "Tab wraps to Reload: {out}");
 }
 
 fn css_rule<'a>(css: &'a str, start: &str) -> &'a str {

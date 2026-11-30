@@ -2,10 +2,10 @@
 // header on each request. A copy is kept in this tab's sessionStorage only, so a refresh does not
 // ask again and closing the tab forgets it; it goes nowhere else (no address, no other storage).
 // Every string from the API is rendered as text.
-import { Fragment, cloneElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, cloneElement, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Shell, showChosenRow, usePageRefresh, usePhone } from "./shell.jsx";
+import { Shell, showChosenRow, typedChoice, usePageRefresh, usePhone } from "./shell.jsx";
 import { Badge, PILLS, StatusPill } from "./badge.jsx";
 import { Icon } from "./icons.jsx";
 import { Markdown } from "./markdown.jsx";
@@ -2895,10 +2895,8 @@ function RemoteActionsSwitch({ on, version, token, onSignedOut, onChanged }) {
         </div>
       </dl>
       {hint !== null ? <p className="settings-hint muted">{hint}</p> : null}
-      {phase === "asking" ? (
-        <div className="settings-block">
-          <Confirm question={on ? ACTIONS_OFF_QUESTION : ACTIONS_ON_QUESTION} answer={on ? "Yes, turn off" : "Yes, turn on"} tone="primary" onConfirm={send} onCancel={() => setPhase("idle")} />
-        </div>
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={on ? ACTIONS_OFF_QUESTION : ACTIONS_ON_QUESTION} answer={on ? "Yes, turn off" : "Yes, turn on"} tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")} />
       ) : null}
       <SettingsNotes sending={phase === "sending"} note={note} conflict={conflict} onReload={reload} />
     </>
@@ -3044,10 +3042,8 @@ function AgentEditor({ title, role, agent, version, token, onSignedOut, onChange
           <button type="button" data-cancel onClick={() => setPhase("idle")}>Cancel</button>
         </div>
       ) : null}
-      {phase === "asking" ? (
-        <div className="settings-block">
-          <Confirm question={question} detail="Runs already going keep their model." answer="Yes, save" tone="primary" onConfirm={send} onCancel={() => setPhase("editing")} />
-        </div>
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={question} detail="Runs already going keep their model." answer="Yes, save" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("editing")} />
       ) : null}
       <SettingsNotes sending={phase === "sending"} note={note} conflict={conflict} onReload={() => { setNote(""); setConflict(false); onChanged(); }} />
     </>
@@ -3156,13 +3152,11 @@ function StorageCleanup({ token, onSignedOut }) {
       {phase === "previewed" ? (
         <div className="settings-block settings-actions" role="group" aria-label="Storage cleanup">
           {something ? <button type="button" className="danger-button" data-storage-prune onClick={() => setPhase("asking")}><Icon name="trash" size={16} />Clean up</button> : null}
-          <button type="button" data-cancel onClick={() => { setPreview(null); setPhase("idle"); }}>Close</button>
+          <button type="button" data-cancel onClick={() => { setPreview(null); setPhase("idle"); }}>Cancel</button>
         </div>
       ) : null}
-      {phase === "asking" ? (
-        <div className="settings-block">
-          <Confirm question={question} answer="Yes, clean up" tone="danger" onConfirm={send} onCancel={() => setPhase("previewed")} />
-        </div>
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={question} answer="Yes, clean up" tone="danger" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("previewed")} />
       ) : null}
       {lines.length > 0 ? <div className="settings-block"><ul role="status" className="storage-result">{lines.map((line, index) => <li key={index}>{line}</li>)}</ul></div> : null}
       <SettingsNotes sending={phase === "sending"} sendingText="Cleaning up…" note={note} conflict={false} />
@@ -3397,7 +3391,7 @@ function KeptWorktrees({ token, onSignedOut }) {
                   <Fragment key={worktree.branch}>
                     <KeptWorktree projectId={project.id} worktree={worktree} onDelete={() => ask({ project: project.id, worktree })} />
                     {asking !== null && asking.worktree === worktree ? (
-                      <li className="kept-confirm">
+                      <li>
                         <Confirm question={deleteQuestion(worktree)} answer="Yes, delete" tone="danger" busy={sending} blocked={worktree.safe !== true && typed !== worktree.branch} onConfirm={() => deleteOne(asking)} onCancel={() => setAsking(null)}>
                           {worktree.safe !== true ? (
                             <label className="field">
@@ -3420,11 +3414,9 @@ function KeptWorktrees({ token, onSignedOut }) {
         </div>
       ) : null}
       {asking !== null && asking.merged !== undefined ? (
-        <div className="settings-block">
-          <Confirm question={"Delete " + asking.merged.length + " merged worktrees and their branches?"} answer="Yes, delete all" tone="danger" busy={sending} onConfirm={() => deleteMerged(asking.merged)} onCancel={() => setAsking(null)}>
-            <ul className="kept-files">{asking.merged.map((w) => <li key={w.project + "/" + w.branch}>{w.branch}</li>)}</ul>
-          </Confirm>
-        </div>
+        <Confirm question={"Delete " + asking.merged.length + " merged worktrees and their branches?"} answer="Yes, delete all" tone="danger" busy={sending} onConfirm={() => deleteMerged(asking.merged)} onCancel={() => setAsking(null)}>
+          <ul className="kept-files">{asking.merged.map((w) => <li key={w.project + "/" + w.branch}>{w.branch}</li>)}</ul>
+        </Confirm>
       ) : null}
       {lines.length > 0 ? <div className="settings-block"><ul role="status" className="storage-result">{lines.map((line, index) => <li key={index}>{line}</li>)}</ul></div> : null}
       <SettingsNotes sending={sending} sendingText="Deleting…" note={note} conflict={false} />
@@ -3634,15 +3626,27 @@ function toneClass(tone) {
   return tone === "primary" ? "primary-button" : tone === "danger" ? "danger-button" : undefined;
 }
 
+// Set inside an open-able ⋯ menu (a wide screen): { anchor } is its ⋯ button, which a question one of its items
+// asks floats at. Null anywhere else, a phone's row included.
+const MenuContext = createContext(null);
+
+// A ⋯ menu's item: a plain row, its label in the danger text colour for an action that ends or throws work
+// away; elsewhere the button in its tone.
+function itemProps(inMenu, tone) {
+  if (inMenu === null) return { className: toneClass(tone) };
+  return { role: "menuitem", className: "menu-item" + (tone === "danger" ? " menu-item-danger" : "") };
+}
+
 // A question as its own block: any choices, the sentence, then the answer in the action's tone and Cancel beside it.
-// blocked holds back only the answer, such as until a name is typed back, while Cancel stays open.
+// blocked holds back only the answer, such as until a name is typed back, while Cancel stays open. While busy
+// (its request is out) both are disabled and the answer says it is busy, so it cannot be sent twice.
 function Confirm({ question, detail = null, answer, tone, busy = false, blocked = false, onConfirm, onCancel, children }) {
   return (
     <div className="confirm" role="group" aria-label={question}>
       {children ? <div className="confirm-fields">{children}</div> : null}
       <p className="confirm-question">{question}{detail !== null ? <span className="confirm-detail muted">{detail}</span> : null}</p>
       <div className="confirm-actions">
-        <button type="button" className={toneClass(tone === "danger" ? "danger" : "primary")} data-confirm disabled={busy || blocked} onClick={onConfirm}>{answer}</button>
+        <button type="button" className={toneClass(tone === "danger" ? "danger" : "primary")} data-confirm disabled={busy || blocked} aria-busy={busy ? "true" : undefined} onClick={onConfirm}>{answer}</button>
         <button type="button" data-cancel disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -3684,8 +3688,11 @@ const REASK_DECISION = "Resume without answering? The session will stop at the s
 
 function RunAction({ kind, label, question, path, check, token, onSignedOut, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
-  const floating = float && !usePhone();
+  const inMenu = useContext(MenuContext);
+  const floating = (float || inMenu !== null) && !usePhone();
   const button = useRef(null);
+  // In a ⋯ menu the question floats at the ⋯ button, as the menu closes when it opens.
+  const anchor = inMenu !== null ? inMenu.anchor : button;
   // A floating question closed by another one opening while its answer is being sent: only hidden, so the
   // action stays sending (its button disabled) until the answer arrives.
   const [hidden, setHidden] = useState(false);
@@ -3776,12 +3783,12 @@ function RunAction({ kind, label, question, path, check, token, onSignedOut, onD
     const open = phase === "asking" || phase === "sending";
     return (
       <div className="run-action">
-        {phase !== "done" ? <button type="button" ref={button} className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null || phase === "checking" || phase === "sending"} aria-expanded={open ? "true" : "false"} title={blocked ?? undefined} onClick={open ? cancel : ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
+        {phase !== "done" ? <button type="button" ref={button} {...itemProps(inMenu, tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null || phase === "checking" || phase === "sending"} aria-expanded={open ? "true" : "false"} title={blocked ?? undefined} onClick={open ? cancel : ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
         {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
         {phase === "checking" ? <span role="status" className="sr-only">Checking…</span> : null}
         {phase === "sending" ? <span role="status" className="sr-only">Sending…</span> : null}
         {open && !hidden ? (
-          <FloatingQuestion anchor={button} busy={phase === "sending"} onClose={phase === "sending" ? () => setHidden(true) : cancel}>
+          <FloatingQuestion anchor={anchor} busy={phase === "sending"} onClose={phase === "sending" ? () => setHidden(true) : cancel}>
             <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm>
           </FloatingQuestion>
         ) : null}
@@ -3795,7 +3802,7 @@ function RunAction({ kind, label, question, path, check, token, onSignedOut, onD
       {phase === "idle" ? <button type="button" className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
       {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" ? <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
+      {phase === "asking" || phase === "sending" ? <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
       {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
       {phase === "done" && opensIn !== null ? <OpenRun projectId={opensIn} run={run} /> : null}
@@ -3887,12 +3894,10 @@ function ModelAction({ run, control }) {
     setPhase("idle");
   };
   const asked = "Switch the " + role + " of " + run.run_id + " to " + profile + "? It takes effect when the run resumes.";
-  return (
-    <div className="run-action">
-      {phase === "idle" ? <button type="button" data-model="" onClick={ask}><Icon name="cpu" size={16} />Switch model</button> : null}
-      {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" ? (
-        <Confirm question={asked} answer="Yes, switch model" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")}>
+  const inMenu = useContext(MenuContext);
+  const floating = inMenu !== null && !usePhone();
+  const question = phase !== "asking" && phase !== "sending" ? null : (
+        <Confirm question={asked} answer="Yes, switch model" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
           <label>
             Role{" "}
             <select data-model-role="" value={role} onChange={(event) => pickRole(event.target.value)}>
@@ -3906,7 +3911,12 @@ function ModelAction({ run, control }) {
             </select>
           </label>
         </Confirm>
-      ) : null}
+  );
+  return (
+    <div className="run-action">
+      {phase === "idle" ? <button type="button" {...itemProps(floating ? inMenu : null)} data-model="" onClick={ask}><Icon name="cpu" size={16} />Switch model</button> : null}
+      {phase === "checking" ? <span role="status">Checking…</span> : null}
+      {question !== null && floating ? <FloatingQuestion anchor={inMenu.anchor} busy={phase === "sending"} onClose={() => { if (phase !== "sending") setPhase("idle"); }}>{question}</FloatingQuestion> : question}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
       {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
     </div>
@@ -4168,8 +4178,8 @@ function LaunchAction({ feature, control }) {
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="secondary-button" data-start-with="" disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}><Icon name="sliders" size={16} />Start with…</button> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" ? (
-        <Confirm question={asked} answer="Yes, start" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")}>
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={asked} answer="Yes, start" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
           {choice.pickers}
         </Confirm>
       ) : null}
@@ -4303,6 +4313,12 @@ function ProjectChooser({ choices, value, onChoose, label = "Project", placehold
       choose(choices[active]);
     } else if (event.key === "Tab") {
       close();
+    } else {
+      const next = typedChoice(choices.map((choice) => choice.name), active < 0 ? chosen : active, event);
+      if (next >= 0) {
+        event.preventDefault();
+        setActive(next);
+      }
     }
   };
   // Space clicks a button when it is let go; the keydown above already acted on it.
@@ -4421,8 +4437,8 @@ function PromoteMarked({ names, control, onFinished, place = null }) {
   return (
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="secondary-button" data-promote-marked onClick={() => setPhase("asking")}><Icon name="arrowUp" size={16} />{label}</button> : null}
-      {phase === "asking" ? (
-        <Confirm question={"Promote " + featuresPhrase(names, place) + "?"} answer="Yes, promote" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")} />
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={"Promote " + featuresPhrase(names, place) + "?"} answer="Yes, promote" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")} />
       ) : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
     </div>
@@ -4506,8 +4522,8 @@ function StartMarked({ names, control, onFinished, place = null }) {
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="primary-button" data-start-marked disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}><Icon name="play" size={16} />{label}</button> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" ? (
-        <Confirm question={asked} answer="Yes, start" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")}>
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={asked} answer="Yes, start" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
           {choice.pickers}
         </Confirm>
       ) : null}
@@ -4549,8 +4565,8 @@ function QueueAction({ feature, control }) {
   return (
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="secondary-button" data-queue-feature onClick={() => { setNote(null); setPhase("asking"); }}><Icon name="clock" size={16} />Queue</button> : null}
-      {phase === "asking" ? (
-        <Confirm question={"Queue " + feature.name + "?"} detail="The server starts it when the project's limits and queue hours allow." answer="Yes, queue" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")} />
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={"Queue " + feature.name + "?"} detail="The server starts it when the project's limits and queue hours allow." answer="Yes, queue" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")} />
       ) : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
       {note !== null ? <span role="status" className={note.ok ? "run-action-note" : "run-action-note error-text"}>{note.text}</span> : null}
@@ -4574,8 +4590,8 @@ function QueueMarked({ names, control, onFinished, place = null }) {
   return (
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="secondary-button" data-queue-marked onClick={() => setPhase("asking")}><Icon name="clock" size={16} />{"Queue " + names.length + placeSuffix(place)}</button> : null}
-      {phase === "asking" ? (
-        <Confirm question={"Queue " + featuresPhrase(names, place) + "?"} detail="The server starts each when the project's limits and queue hours allow." answer="Yes, queue" tone="primary" onConfirm={send} onCancel={() => setPhase("idle")} />
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={"Queue " + featuresPhrase(names, place) + "?"} detail="The server starts each when the project's limits and queue hours allow." answer="Yes, queue" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")} />
       ) : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
     </div>
@@ -5219,7 +5235,7 @@ function StepList({ run }) {
           return (
             <li key={key} data-step={key} data-step-state="asking" className="save-step">
               <div data-replace-package>
-                <Confirm question={state.text} answer="Replace" tone="danger" onConfirm={() => step.answer(true, run)} onCancel={() => step.answer(false, run)} />
+                <Confirm question={state.text} answer="Replace" tone="danger" busy={run.working} onConfirm={() => step.answer(true, run)} onCancel={() => step.answer(false, run)} />
               </div>
             </li>
           );
@@ -5393,13 +5409,24 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     if (!on) setPkg(NO_PACKAGE);
   };
   const run = useSteps();
-  // Adding opens in a popup (on a phone the stylesheet lays it in the page); Close or Escape shuts it unsent.
-  const popup = adding && !embedded && (phase === "editing" || phase === "asking" || phase === "sending" || phase === "steps");
+  // Add and Edit open in a dialog (a full-height sheet on a phone). Close and Cancel shut it unsent; Escape and
+  // a press on the backdrop do too, asking first ("leaving") when something was changed.
+  const popup = !embedded && (phase === "editing" || phase === "asking" || phase === "sending" || phase === "steps" || phase === "leaving");
+  const opener = useRef(null);
+  const box = useRef(null);
   const close = () => {
     setNote("");
     setConflict(false);
     setPhase("idle");
     if (embedded) onClose();
+  };
+  const changed = draft !== null && (JSON.stringify(draft) !== JSON.stringify(adding ? featureDraft({}) : opened) || frontend);
+  const dismiss = () => {
+    if (phase === "leaving") setPhase("editing");
+    else if (phase === "editing" || phase === "asking") {
+      if (changed) setPhase("leaving");
+      else close();
+    }
   };
   // The steps after a save are over (or given up on): the feature is saved either way.
   const finishSteps = () => {
@@ -5415,11 +5442,39 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   useEffect(() => {
     if (!popup || phase === "sending" || phase === "steps") return undefined;
     const onKeyDown = (event) => {
-      if (event.key === "Escape") close();
+      if (event.key === "Escape") dismiss();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [popup, phase]);
+  }, [popup, phase, changed]);
+  // While open, focus starts in the first field and the page behind holds still; once shut, focus goes back
+  // to the button that opened it.
+  useEffect(() => {
+    if (!popup) return undefined;
+    const first = box.current === null ? null : box.current.querySelector("input, textarea, select");
+    if (first !== null) first.focus();
+    const was = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = was;
+      if (opener.current !== null && opener.current.isConnected) opener.current.focus();
+    };
+  }, [popup]);
+  // Tab and Shift+Tab go round the dialog's own controls.
+  const trapTab = (event) => {
+    if (event.key !== "Tab" || box.current === null) return;
+    const all = [...box.current.querySelectorAll("button, input, select, textarea, a[href], [tabindex]")].filter((node) => !node.disabled && node.tabIndex >= 0);
+    if (all.length === 0) return;
+    const first = all[0];
+    const last = all[all.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !box.current.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !box.current.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   // An embedded editor tells its popup while a save is out, so the popup holds still until it settles.
   useEffect(() => {
     if (onSending !== null) onSending(phase === "sending" || run.working);
@@ -5541,8 +5596,11 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           </div>
         </div>
       ) : null}
-      {phase === "asking" ? (
-        <Confirm question={question} answer={adding ? "Yes, add" : "Yes, save"} tone="primary" onConfirm={send} onCancel={() => setPhase("editing")} />
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={question} answer={adding ? "Yes, add" : "Yes, save"} tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("editing")} />
+      ) : null}
+      {phase === "leaving" ? (
+        <Confirm question="Close without saving your changes?" answer="Yes, close" tone="danger" onConfirm={close} onCancel={() => setPhase("editing")} />
       ) : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
       {phase === "steps" ? (
@@ -5557,13 +5615,13 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   );
   return (
     <div className="feature-editor">
-      {phase === "idle" ? (adding ? <button type="button" className="primary-button" data-feature-add onClick={open}><Icon name="plus" size={16} />Add feature</button> : <button type="button" className="secondary-button" data-feature-edit onClick={open}><Icon name="pencil" size={16} />Edit</button>) : null}
+      {phase === "idle" ? (adding ? <button type="button" ref={opener} className="primary-button" data-feature-add onClick={open}><Icon name="plus" size={16} />Add feature</button> : <button type="button" ref={opener} className="secondary-button" data-feature-edit onClick={open}><Icon name="pencil" size={16} />Edit</button>) : null}
       {phase === "loading" ? <span role="status">Loading the feature…</span> : null}
       {popup ? (
-        <div className="feature-modal" data-feature-modal>
-          <div className="feature-modal-box" role="dialog" aria-modal="true" aria-labelledby="feature-modal-title">
+        <div className="feature-modal" data-feature-modal onClick={(event) => { if (event.target === event.currentTarget) dismiss(); }}>
+          <div className="feature-modal-box" ref={box} role="dialog" aria-modal="true" aria-labelledby="feature-modal-title" onKeyDown={trapTab}>
             <div className="feature-modal-head">
-              <h2 id="feature-modal-title">Add feature</h2>
+              <h2 id="feature-modal-title">{adding ? "Add feature" : "Edit " + name}</h2>
               <button type="button" className="icon-button" data-modal-close aria-label="Close" disabled={phase === "sending" || (phase === "steps" && !run.settled)} onClick={phase === "steps" ? finishSteps : close}><Icon name="close" size={18} /></button>
             </div>
             {parts}
@@ -5880,8 +5938,8 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                   </td>
                 </tr>
                 {asking === keyOf(feature) ? (
-                  <tr className="swipe-confirm">
-                    <td colSpan={2}><FeatureAction feature={feature} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
+                  <tr>
+                    <td colSpan={2} className="row-question"><FeatureAction feature={feature} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
                   </tr>
                 ) : null}
                 </Fragment>
@@ -7243,19 +7301,29 @@ function RowActions({ run, control, menu = false }) {
 }
 
 // A ⋯ button that opens its actions next to it, placed against the window (see placeMenu) so the run table's
-// sideways scroll cannot cut them or a question they ask off; Escape or a press elsewhere closes it. The actions stay mounted
-// while it is closed, so a question one of them asked is still there when it opens again.
+// sideways scroll cannot cut them or a question they ask off. It is a menu of plain rows: focus moves to the first
+// on opening, Up/Down move (round the ends), Home/End jump, and Escape, Tab or a press elsewhere close it, the keys
+// putting focus back on ⋯. A question an item asks floats at ⋯ (MenuContext). On a phone the stylesheet lays the
+// actions in the row instead, as buttons. The actions stay mounted while it is closed.
 function MoreMenu({ label, children }) {
   const [open, setOpen] = useState(false);
+  const phone = usePhone();
   const box = useRef(null);
   const toggle = useRef(null);
   const menu = useRef(null);
+  const items = () => (menu.current === null ? [] : [...menu.current.querySelectorAll("[role=menuitem]:not([disabled])")]);
+  const shut = () => {
+    setOpen(false);
+    if (toggle.current !== null) toggle.current.focus();
+  };
   useOnlyOpen(open, () => setOpen(false));
   useAnchored(open, toggle, menu);
   useEffect(() => {
     if (!open) return undefined;
+    const first = items()[0];
+    if (first !== undefined) first.focus();
     const onKeyDown = (event) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") shut();
     };
     const onPress = (event) => {
       if (box.current && !box.current.contains(event.target)) setOpen(false);
@@ -7267,10 +7335,30 @@ function MoreMenu({ label, children }) {
       document.removeEventListener("pointerdown", onPress);
     };
   }, [open]);
+  const onMenuKeyDown = (event) => {
+    if (event.key === "Tab") {
+      event.preventDefault();
+      shut();
+      return;
+    }
+    const all = items();
+    if (all.length === 0) return;
+    const at = all.indexOf(document.activeElement);
+    let next = null;
+    if (event.key === "ArrowDown") next = all[(at + 1) % all.length];
+    else if (event.key === "ArrowUp") next = all[at <= 0 ? all.length - 1 : at - 1];
+    else if (event.key === "Home") next = all[0];
+    else if (event.key === "End") next = all[all.length - 1];
+    if (next === null) return;
+    event.preventDefault();
+    next.focus();
+  };
   return (
     <span className={"run-more" + (open ? " open" : "")} ref={box}>
       <button type="button" ref={toggle} className="run-more-toggle" data-run-more aria-label={label} title="More actions" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} onClick={() => setOpen(!open)}><Icon name="dots" size={18} /></button>
-      <span className="run-more-menu" ref={menu}>{children}</span>
+      <span className="run-more-menu" ref={menu} role={phone ? undefined : "menu"} aria-label={phone ? undefined : label} onKeyDown={phone ? undefined : onMenuKeyDown}>
+        <MenuContext.Provider value={phone ? null : { anchor: toggle }}>{children}</MenuContext.Provider>
+      </span>
     </span>
   );
 }
@@ -10485,8 +10573,8 @@ function UpdateBanner() {
           <span className="muted">A new version of orq is ready.</span>
         </div>
         <div className="update-buttons">
-          <button type="button" className="update-later" data-update-later onClick={() => setOpen(false)}>Later</button>
           <button type="button" className="primary-button" ref={reload} data-update-reload onClick={() => applyUpdate(window, waiting)}>Reload</button>
+          <button type="button" className="update-later" data-update-later onClick={() => setOpen(false)}>Later</button>
         </div>
       </div>
     </>

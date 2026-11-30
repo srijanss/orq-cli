@@ -15,7 +15,7 @@ const SELECTORS: [&str; 7] = [
     "tr[data-feature-row=\"p1\"].swiped > td > .feature-state-cell > button[data-swipe-start=\"p1\"]",
     "[data-swipe-promote], [data-swipe-start]",
     "tr.feature.swiped",
-    "tr.swipe-confirm .confirm [data-confirm]",
+    "td.row-question .confirm [data-confirm]",
     "td.swipe-cell, th.swipe-cell",
     "tr.feature.swiped > td > .feature-state-cell > .status-pill[data-feature-state]",
 ];

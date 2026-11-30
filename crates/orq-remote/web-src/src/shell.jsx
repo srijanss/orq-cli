@@ -119,6 +119,18 @@ export function usePhone() {
   return useSyncExternalStore(subscribeToPhone, isPhone, () => false);
 }
 
+// A picker's type-ahead: the index of the next name after `from` (round the end) starting with the letter the
+// key typed, or -1 when the key typed none or no name starts with it.
+export function typedChoice(names, from, event) {
+  if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.metaKey || event.altKey) return -1;
+  const letter = event.key.toLowerCase();
+  for (let step = 1; step <= names.length; step += 1) {
+    const at = (((from + step) % names.length) + names.length) % names.length;
+    if (String(names[at]).toLowerCase().startsWith(letter)) return at;
+  }
+  return -1;
+}
+
 // The open page's Refresh, which a phone's top bar shows (the page header then has none). A page
 // registers it while it is shown; the bar always calls the page's latest one.
 let pageRefresh = null;
@@ -376,11 +388,20 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
   const [collapsed, setCollapsed] = useState(false);
 
   const [listOpen, setListOpen] = useState(false);
+  // The option the keyboard is on, -1 when none.
+  const [active, setActive] = useState(-1);
   const switchBox = useRef(null);
+  const switchButton = useRef(null);
   const switchList = useRef(null);
   useEffect(() => {
     if (listOpen) showChosenRow(switchList.current);
+    else setActive(-1);
   }, [listOpen]);
+  useEffect(() => {
+    if (!listOpen || active < 0 || switchList.current === null) return;
+    const option = switchList.current.querySelectorAll("[role=option]")[active];
+    if (option) option.focus();
+  }, [listOpen, active]);
   const choices = [{ value: "", label: "All projects" }];
   if (projectId !== null && !(projects ?? []).some((project) => project.id === projectId)) choices.push({ value: projectId, label: projectId });
   for (const project of projects ?? []) choices.push({ value: project.id, label: project.name });
@@ -393,12 +414,50 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
     else navigate("/projects/" + encodeURIComponent(chosen) + "/" + (projectId !== null ? section || "reviews" : SECTIONS[section] !== undefined ? section : "reviews"));
     setListOpen(false);
   };
+  const chosenIndex = choices.findIndex((choice) => choice.value === (projectId ?? ""));
 
-  // Escape or a press outside the chooser closes the open list.
+  // From the keyboard: Down, Enter or Space on the button opens the list at the chosen project; Up/Down move,
+  // Enter picks, a letter jumps to the next project starting with it, Tab closes it.
+  const onSwitchKeyDown = (event) => {
+    if (!listOpen) {
+      if (event.target === switchButton.current && (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        onOpenSwitcher?.();
+        setListOpen(true);
+        setActive(Math.max(chosenIndex, 0));
+      }
+      return;
+    }
+    const from = active < 0 ? chosenIndex : active;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive(event.key === "ArrowDown" ? Math.min(from + 1, choices.length - 1) : Math.max(from - 1, 0));
+    } else if ((event.key === "Enter" || event.key === " ") && choices[active] !== undefined) {
+      event.preventDefault();
+      choose(choices[active].value);
+      if (switchButton.current) switchButton.current.focus();
+    } else if (event.key === "Tab") {
+      setListOpen(false);
+    } else {
+      const next = typedChoice(choices.map((choice) => choice.label), from, event);
+      if (next >= 0) {
+        event.preventDefault();
+        setActive(next);
+      }
+    }
+  };
+  // Space clicks a button when it is let go; the keydown above already acted on it.
+  const onSwitchKeyUp = (event) => {
+    if (event.key === " ") event.preventDefault();
+  };
+
+  // Escape or a press outside the chooser closes the open list; Escape puts focus back on its button.
   useEffect(() => {
     if (!listOpen) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === "Escape") setListOpen(false);
+      if (event.key !== "Escape") return;
+      setListOpen(false);
+      if (switchButton.current) switchButton.current.focus();
     };
     const onPress = (event) => {
       if (switchBox.current && !switchBox.current.contains(event.target)) setListOpen(false);
@@ -430,9 +489,9 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
               {/* The icon rail has no room for a count. */}
               <SidebarLink entry={entry} path={path} badge={collapsed ? null : todoBadge(entry, todoCount)} />
               {entry.href === "/dashboard" ? (
-                <div className="project-switch" ref={switchBox}>
+                <div className="project-switch" ref={switchBox} onKeyDown={onSwitchKeyDown} onKeyUp={onSwitchKeyUp}>
                   <span className="project-switch-prefix">Project:</span>
-                  <button type="button" className="project-switcher" data-project-switcher data-value={projectId ?? ""} aria-label="Project" aria-haspopup="listbox" aria-expanded={listOpen ? "true" : "false"} onClick={() => {
+                  <button type="button" ref={switchButton} className="project-switcher" data-project-switcher data-value={projectId ?? ""} aria-label="Project" aria-haspopup="listbox" aria-expanded={listOpen ? "true" : "false"} onClick={() => {
                       if (!listOpen) onOpenSwitcher?.();
                       setListOpen(!listOpen);
                     }}>

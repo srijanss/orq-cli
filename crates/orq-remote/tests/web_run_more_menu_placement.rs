@@ -43,15 +43,21 @@ fn failed_row(rects: Vec<Value>, extra: Vec<Value>, steps: Vec<Value>) -> Option
     responses.extend(extra);
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
-    run(json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": all, "viewport": {"width": 1280, "height": 800}, "rects": rects, "styles": [MENU], "selectors": [".run-more-menu .confirm"]}))
+    run(json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": all, "viewport": {"width": 1280, "height": 800}, "rects": rects, "styles": [MENU, FLOAT], "selectors": [".run-more-menu .confirm", "[data-run-action-float] .confirm"]}))
 }
+
+const FLOAT: &str = "[data-run-action-float]";
 
 fn last(out: &Value) -> &Value {
     out["frames"].as_array().unwrap().last().unwrap()
 }
 
 fn style(frame: &Value) -> String {
-    frame["settled"]["styles"][MENU].as_str().unwrap_or("").to_string()
+    style_of(frame, MENU)
+}
+
+fn style_of(frame: &Value, selector: &str) -> String {
+    frame["settled"]["styles"][selector].as_str().unwrap_or("").to_string()
 }
 
 #[test]
@@ -73,16 +79,17 @@ fn an_open_menu_without_room_below_sits_above_the_dots_button() {
 }
 
 #[test]
-fn the_discard_question_growing_the_menu_past_the_bottom_moves_it_above_the_button() {
-    let rects = vec![rect(TOGGLE, 560, 960, 36, 36), rect(".run-more-menu:has(.confirm)", 0, 0, 256, 200), rect(MENU, 0, 0, 256, 120)];
+fn the_discard_question_from_the_menu_floats_at_the_dots_and_goes_above_when_it_does_not_fit_below() {
+    let rects = vec![rect(TOGGLE, 560, 960, 36, 36), rect(FLOAT, 0, 0, 256, 200), rect(MENU, 0, 0, 256, 120)];
     let warning = json!({"status": 200, "json": {"run": "r-fail", "warning": ""}});
     let Some(out) = failed_row(rects, vec![warning], vec![json!({"click": TOGGLE}), json!({"click": "[data-discard]"})]) else { return };
     let frames = out["frames"].as_array().unwrap();
-    assert!(style(&frames[2]).contains("top: 600px"), "the closed-up menu fits below: {out}");
+    assert!(style(&frames[2]).contains("top: 600px"), "the menu fits below: {out}");
     let end = last(&out);
-    assert_eq!(end["settled"]["matches"][".run-more-menu .confirm"], 1, "{out}");
-    let placed = style(end);
-    assert!(placed.contains("top: 356px"), "the question no longer fits below, so it goes above: {placed:?} {out}");
+    assert_eq!(end["settled"]["matches"][".run-more-menu .confirm"], 0, "not inside the menu: {out}");
+    assert_eq!(end["settled"]["matches"]["[data-run-action-float] .confirm"], 1, "{out}");
+    let placed = style_of(end, FLOAT);
+    assert!(placed.contains("top: 356px"), "the question does not fit below ⋯, so it goes above: {placed:?} {out}");
 }
 
 #[test]

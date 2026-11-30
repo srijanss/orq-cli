@@ -14,7 +14,7 @@ const SELECTORS: [&str; 7] = [
     ".run-actions > .run-action [data-pause]",
     ".run-more > .run-more-menu [data-stop]",
     ".run-more.open > button[data-run-more][aria-expanded=true]",
-    ".run-more-menu .confirm [data-confirm]",
+    "[data-run-action-float] .confirm [data-confirm]",
     ".run-actions > .run-action [data-stop]",
     "[data-run-more]",
 ];
@@ -68,7 +68,7 @@ fn a_running_row_shows_pause_and_keeps_stop_behind_a_dots_button_that_opens_it_a
     let Some(out) = runs_page(&[("r-run", "running")], vec![json!({"click": "[data-run-more]"}), json!({"click": "[data-stop]"})]) else { return };
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[2], SELECTORS[3]), 1, "the button says the menu is open: {out}");
-    assert_eq!(count(last(&out), SELECTORS[4]), 1, "stop asks first, within the menu: {out}");
+    assert_eq!(count(last(&out), SELECTORS[4]), 1, "stop asks first, in the floating question at ⋯: {out}");
 }
 
 #[test]

@@ -301,7 +301,7 @@ fn at_390_wide_add_draft_and_edit_are_popup_boxes_over_a_backdrop_without_sidewa
         let backdrop = &result["boxes"][dialog][0];
         assert_eq!((backdrop["left"].as_i64(), backdrop["right"].as_i64()), (Some(0), Some(390)), "{open}: the backdrop covers the screen: {result}");
         let shown = &result["boxes"][&shell][0];
-        assert_eq!((shown["left"].as_i64(), shown["right"].as_i64()), (Some(12), Some(378)), "{open}: the box less 0.75rem each side: {result}");
+        assert_eq!((shown["left"].as_i64(), shown["right"].as_i64()), (Some(0), Some(390)), "{open}: a full-width sheet: {result}");
         for part in [&head, &close] {
             let b = &result["boxes"][part.as_str()][0];
             assert!(b["bottom"].as_i64().unwrap_or(0) > b["top"].as_i64().unwrap_or(0), "{open}: {part} shows: {result}");
@@ -333,7 +333,7 @@ fn at_1024_wide_the_project_picker_lines_up_with_name_and_the_box_is_the_only_ca
 }
 
 #[test]
-fn a_failed_save_shows_its_status_half_a_rem_under_the_actions_and_the_features_page_editor_still_lies_flat() {
+fn a_failed_save_shows_its_status_half_a_rem_under_the_actions_and_the_features_page_editor_is_a_sheet() {
     let Some(chromium) = web_chromium::binary() else { return };
     let refused = web_chromium::Reply { method: "POST", path: "/api/todo/7".to_string(), status: 409, body: json!({"error": "The item changed since it was read."}) };
     let replies = [
@@ -361,10 +361,11 @@ fn a_failed_save_shows_its_status_half_a_rem_under_the_actions_and_the_features_
     let out = web_chromium::measure(&chromium, 390, "/projects/alpha/features", &replies, steps);
     let result = &out.result;
     assert!(result.get("error").is_none(), "{result}\nunanswered: {:?}", out.unanswered);
-    assert_eq!(result["styles"][INLINE][0]["display"], "contents", "{result}");
-    assert_eq!(result["styles"][".feature-filters .feature-modal-head"][0]["display"], "none", "{result}");
+    // A full-height sheet with its head, the fields lying on it with no card of their own.
+    assert_eq!(result["styles"][INLINE][0]["display"], "grid", "{result}");
+    assert_eq!(result["styles"][".feature-filters .feature-modal-head"][0]["display"], "flex", "{result}");
     let fields = &result["styles"][".feature-filters .feature-editor-fields"][0];
-    assert_eq!((fields["border-top-width"].as_str(), fields["padding-left"].as_str()), (Some("1px"), Some("16px")), "the inline editor keeps its card: {result}");
+    assert_eq!((fields["border-top-width"].as_str(), fields["padding-left"].as_str()), (Some("0px"), Some("0px")), "no card inside the sheet: {result}");
 }
 
 const PADDING: [&str; 4] = ["padding-top", "padding-right", "padding-bottom", "padding-left"];
