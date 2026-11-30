@@ -291,6 +291,25 @@ fn discard_from_the_menu_asks_in_the_floating_question_at_the_dots() {
     assert!(focused(last(&out), MENU[5]), "focus is back on ⋯: {out}");
 }
 
+#[test]
+fn the_runs_page_keeps_its_menus_when_the_screen_turns_between_phone_and_wide() {
+    // A tablet turned, or a window dragged across the phone width: the actions in a ⋯ menu (Discard, Switch model)
+    // keep rendering both ways round.
+    let selectors = ["[data-run-more]", "[data-discard]", "[data-model]"];
+    let body = json!({"runs": [one("r-fail", "failed"), one("r-paused", "paused")], "next_cursor": null, "total": 2, "running": 0, "remote_actions": true});
+    let steps = with_token(vec![json!({"phone": false}), json!({"phone": true}), json!({"phone": false})]);
+    // The other shell loads the page's runs again.
+    let runs = json!({"status": 200, "json": body});
+    let responses = json!([runs, projects(), runs, runs, runs, runs]);
+    let Some(out) = run(json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": steps, "selectors": selectors, "phone_switch": true})) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    for frame in &frames[1..] {
+        assert_eq!(count(frame, selectors[0]), 2, "{out}");
+        assert_eq!(count(frame, selectors[1]), 2, "{out}");
+        assert_eq!(count(frame, selectors[2]), 1, "{out}");
+    }
+}
+
 const PICKER: [&str; 4] = ["[data-project-list][role=listbox]:not([hidden])", "[data-project-switcher]", "[data-project-select]", ".project-chooser [role=listbox]:not([hidden])"];
 
 #[test]

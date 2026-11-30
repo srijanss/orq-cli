@@ -3689,7 +3689,9 @@ const REASK_DECISION = "Resume without answering? The session will stop at the s
 function RunAction({ kind, label, question, path, check, token, onSignedOut, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
   const inMenu = useContext(MenuContext);
-  const floating = (float || inMenu !== null) && !usePhone();
+  // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
+  const phone = usePhone();
+  const floating = (float || inMenu !== null) && !phone;
   const button = useRef(null);
   // In a ⋯ menu the question floats at the ⋯ button, as the menu closes when it opens.
   const anchor = inMenu !== null ? inMenu.anchor : button;
@@ -3895,7 +3897,8 @@ function ModelAction({ run, control }) {
   };
   const asked = "Switch the " + role + " of " + run.run_id + " to " + profile + "? It takes effect when the run resumes.";
   const inMenu = useContext(MenuContext);
-  const floating = inMenu !== null && !usePhone();
+  const phone = usePhone();
+  const floating = inMenu !== null && !phone;
   const question = phase !== "asking" && phase !== "sending" ? null : (
         <Confirm question={asked} answer="Yes, switch model" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
           <label>

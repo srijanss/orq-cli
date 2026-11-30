@@ -51,6 +51,20 @@ if (scenario.resize_observer === true) {
 }
 const watchedCount = () => [...watchers].reduce((sum, watcher) => sum + watcher.watched.size, 0);
 if (scenario.phone === true) window.matchMedia = (query) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+// A screen that turns between phone and wide when the scenario asks for one: it starts as `phone_switch` says, and
+// a step {phone: true|false} turns it and tells every listener, as rotating a tablet or resizing a window does.
+let phoneNow = scenario.phone_switch === true;
+const phoneListeners = new Set();
+if (scenario.phone_switch !== undefined) {
+  window.matchMedia = (query) => ({
+    get matches() { return phoneNow; },
+    media: query,
+    addEventListener(_kind, listener) { phoneListeners.add(listener); },
+    removeEventListener(_kind, listener) { phoneListeners.delete(listener); },
+    addListener(listener) { phoneListeners.add(listener); },
+    removeListener(listener) { phoneListeners.delete(listener); },
+  });
+}
 
 // Intervals are faked so a test can fire them: {id, delay, active, run}. Only setInterval is faked;
 // React schedules its own work with other timers.
@@ -424,6 +438,9 @@ const all = (tag) => [...page().querySelectorAll(tag)];
       if (step.viewport) resize(step.viewport);
       const target = step.on ? root.querySelector(step.on) : window;
       target.dispatchEvent(new window.Event(step.event));
+    } else if (step.phone !== undefined) {
+      phoneNow = step.phone === true;
+      for (const listener of [...phoneListeners]) listener(new window.Event("change"));
     } else if (step.resize !== undefined) {
       scenario.rects = step.resize;
       for (const watcher of [...watchers]) watcher.run([...watcher.watched].map((target) => ({ target })), watcher);
