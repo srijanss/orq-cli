@@ -435,6 +435,38 @@ fn improved(s: &Setup) -> (PathBuf, String) {
 }
 
 #[test]
+fn improve_draft_replaces_a_pending_features_text() {
+    let s = setup("plan-improve-pending");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::write(alpha.join(".tdd-features.json"), r#"[{"featureName":"dark-mode","description":"old text","status":"pending"}]"#).unwrap();
+    answer_with(&s, &json!({"name": "dark-mode", "description": "new text", "test_file": "tests/dark.rs", "target_files": ["src/theme.rs"], "depends_on": []}).to_string());
+    let (run, plan) = improve(&s, "dark-mode");
+    assert_eq!(plan["state"], "completed", "{plan}");
+    assert_eq!(plan["source"], "draft", "{plan}");
+    assert_eq!(plan["current"]["description"], "old text", "{plan}");
+    let (status, body) = post(&s, &format!("/api/projects/alpha/runs/{run}/plan-replace"), json!({}));
+    assert_eq!(status, 200, "{body}");
+    let saved = &ledger(&alpha)[0];
+    assert_eq!(
+        (&saved["description"], &saved["testFile"], &saved["targetFiles"], &saved["status"]),
+        (&json!("new text"), &json!("tests/dark.rs"), &json!(["src/theme.rs"]), &json!("pending")),
+        "Replace saves the proposal and keeps the feature's status: {saved}"
+    );
+}
+
+#[test]
+fn improve_draft_replace_refuses_when_the_text_changed() {
+    let s = setup("plan-improve-changed");
+    let (alpha, run) = improved(&s);
+    let changed = r#"[{"featureName":"dark-mode","description":"edited meanwhile","status":"pending"}]"#;
+    std::fs::write(alpha.join(".tdd-features.json"), changed).unwrap();
+    let (status, body) = post(&s, &format!("/api/projects/alpha/runs/{run}/plan-replace"), json!({}));
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"], "dark-mode changed since Claude read it; nothing was replaced", "{body}");
+    assert_eq!(std::fs::read_to_string(alpha.join(".tdd-features.json")).unwrap(), changed, "the ledger is unchanged");
+}
+
+#[test]
 fn a_choice_waits_for_the_one_before_it_and_a_second_choice_is_refused() {
     let s = setup("plan-choose-once");
     let (alpha, run) = improved(&s);
@@ -683,6 +715,18 @@ fn improve_draft_on_a_draft_feature_asks_for_notes_only_and_opens_the_run() {
     assert!(shows(&frames[2], "Improve draft"), "{out}");
     assert_eq!(web_posts(&out), [("/api/projects/alpha/features/dark-mode/draft-with-claude".to_string(), json!({"notes": "tighter", "harness": "claude", "model": "haiku"}))], "{urls:?}");
     assert!(urls.contains(&"/api/projects/alpha/runs/plan-1-2-0"), "the run's page opened: {urls:?}");
+}
+
+#[test]
+fn improve_draft_is_offered_on_a_pending_feature() {
+    let ledger = json!({"status": 200, "json": {"features": [{"name": "dark-mode", "description": "old", "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}});
+    let runs = json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}});
+    let steps = vec![json!({"click": "[data-improve-draft]"})];
+    let Some(out) = page("/projects/alpha/features/dark-mode", vec![ledger, runs, web_projects(), web_options()], vec![], steps) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    assert_eq!(matches(&frames[1], WEB_SELECTORS[7]), 1, "a pending feature offers Improve draft once: {out}");
+    assert_eq!(matches(&frames[2], WEB_SELECTORS[1]), 1, "the popup opened: {out}");
+    assert!(shows(&frames[2], "Improve draft"), "{out}");
 }
 
 #[test]

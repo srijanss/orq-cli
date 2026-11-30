@@ -87,10 +87,6 @@ fn ledger_entries(path: &Path) -> Result<Vec<orq_features::FeatureEntry>, String
     }
 }
 
-fn is_draft(entry: &orq_features::FeatureEntry) -> bool {
-    entry.status == orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Draft)
-}
-
 /// Why `marker` cannot be saved as feature `name` in a ledger of `entries`, checked as the feature editor checks.
 fn marker_problem(marker: &PlanMarker, name: &str, entries: &[orq_features::FeatureEntry]) -> Option<String> {
     if let Some(problem) = orq_features::feature_name_problem(&marker.name) {
@@ -170,9 +166,6 @@ impl StoreProjects {
             PlanIdea::Todo { id: item, name, text, .. } => (format!("todo-{item}"), name.clone(), text.clone(), None, "todo", None),
             PlanIdea::Draft { feature } => {
                 let Some(entry) = entries.iter().find(|entry| &entry.feature_name == feature) else { return Ok(PlanStart::Unknown) };
-                if !is_draft(entry) {
-                    return Ok(PlanStart::Refused(orq_core::redact::redact(&format!("{feature} is not a draft; only a draft can be improved"))));
-                }
                 let package = draft_design_package(&self.roots, &root, entry)?;
                 (feature.clone(), feature.clone(), entry.description.clone().unwrap_or_default(), Some(draft_fields(entry)), "draft", package)
             }
@@ -328,9 +321,6 @@ fn replace_draft(ledger: &Path, feature: &str, read: &Value, marker: &PlanMarker
     let before = String::from_utf8(bytes.clone()).map_err(|error| error.to_string())?;
     let loaded = orq_features::LoadedLedger::from_bytes(ledger, bytes).map_err(|error| format!("{error:?}"))?;
     let Some(entry) = loaded.entries().iter().find(|entry| entry.feature_name == feature) else { return Ok(Err(format!("{feature} is no longer in the ledger"))) };
-    if !is_draft(entry) {
-        return Ok(Err(format!("{feature} is no longer a draft; nothing was replaced")));
-    }
     if &draft_fields(entry) != read {
         return Ok(Err(format!("{feature} changed since Claude read it; nothing was replaced")));
     }

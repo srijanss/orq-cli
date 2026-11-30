@@ -6008,7 +6008,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             {feature.status === "pending" ? <LaunchAction feature={feature} control={control} /> : null}
             {feature.status === "pending" ? <QueueAction feature={feature} control={control} /> : null}
             <FeatureEditor key={feature.name} name={feature.name} features={features} control={control} />
-            {feature.status === "draft" ? <button type="button" className="primary-button" data-improve-draft onClick={() => setImproving(true)}><Icon name="doc" size={16} />Improve draft</button> : null}
+            <button type="button" className="primary-button" data-improve-draft onClick={() => setImproving(true)}><Icon name="doc" size={16} />Improve draft</button>
             <FrontendSwitch key={feature.name + "/" + kindOf(feature.kind)} feature={feature} control={control} />
           </div>
         ) : null}
