@@ -277,7 +277,7 @@ fn the_dots_menu_is_a_menu_of_plain_rows() {
     assert!(focused(frame, MENU[2]), "focus moves to the first item: {out}");
     let css = css();
     assert!(css.contains(".menu-item { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 44px;"), "a 44px full-width row");
-    assert!(css.contains(".menu-item-danger { color: var(--danger"), "danger text colour");
+    assert!(css.contains(".menu-item-danger { color: var(--status-failed)"), "danger text colour");
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The page's actions follow the design system: what moves a run or feature forward (Start, Promote, Resume,
 //! Accept) is a primary button, what ends or throws work away (Stop, Discard) is a danger button, and each
-//! carries its icon. A question is its own confirm block: the sentence above, then the answer in the same tone
+//! carries its icon. An action in a ⋯ menu is a plain row there, its label in the danger colour for one that
+//! throws work away. A question is its own confirm block: the sentence above, then the answer in the same tone
 //! as the action and Cancel beside it.
 
 mod web_deps;
@@ -44,8 +45,9 @@ fn last(out: &Value) -> &Value {
 
 const RUN_SELECTORS: [&str; 12] = [
     "button.primary-button[data-resume]",
-    "button.primary-button[data-accept]",
-    "button.danger-button[data-discard]",
+    // Accept and Discard sit in the ⋯ menu, whose items are plain rows; Discard's label reads as danger.
+    "button.menu-item[data-accept]",
+    "button.menu-item.menu-item-danger[data-discard]",
     "button.danger-button[data-stop]",
     "button[data-pause]",
     "[data-resume] svg",
