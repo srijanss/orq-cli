@@ -39,6 +39,8 @@ const FAKE: &str = r#"
     for (var i = 0; i < window.__plan.length; i++) {
       var p = window.__plan[i];
       var hit = p.url.slice(-1) === "*" ? url.indexOf(p.url.slice(0, -1)) === 0 : url === p.url;
+      // An answer with `after: {url, times}` is used only once that url has been sent to `times` times.
+      if (p.after && window.__sent.filter(function (s) { return s.url === p.after.url; }).length < p.after.times) continue;
       if (p.method === method && hit) return p.keep ? p : window.__plan.splice(i, 1)[0];
     }
     return null;
@@ -99,6 +101,13 @@ const FAKE: &str = r#"
     var bytes = spec.bytes ? new Uint8Array(spec.bytes) : new Uint8Array(spec.size);
     return new File([bytes], spec.name, {type: "application/zip"});
   }
+  // Each change in how many Upload package buttons there are, in order, and the count now on the body.
+  window.__uploads = [];
+  new MutationObserver(function () {
+    var uploads = document.querySelectorAll("[data-package-upload]").length;
+    if (window.__uploads[window.__uploads.length - 1] !== uploads) window.__uploads.push(uploads);
+    if (document.body !== null && document.body.dataset.uploads !== String(uploads)) document.body.dataset.uploads = String(uploads);
+  }).observe(document, {childList: true, subtree: true});
   new MutationObserver(function () {
     var input = document.querySelector("input[type=file][data-package-file]");
     if (input === null || input.dataset.filled === "yes") return;
@@ -552,6 +561,47 @@ fn an_existing_frontend_features_upload_package_uploads_the_same_way() {
     let steps = vec![json!({"wait": "[data-frontend-switch]"}), json!({"eval": "upload", "js": "return document.querySelectorAll('[data-package-upload]').length;"})];
     let Some(page) = open(1280, "/projects/demo/features/home", vec![feature("home", "standard", None)], vec![], None, steps) else { return };
     assert_eq!(page.evals("upload"), 0, "{}", page.result);
+}
+
+#[test]
+fn the_upload_package_button_is_shown_once_after_the_frontend_switch_is_turned_on_and_off() {
+    // Each flip's `/kind` call, and the reload after it giving the feature that kind from then on.
+    let mut plan = Vec::new();
+    for (times, kind) in [(3, "frontend"), (2, "standard"), (1, "frontend")] {
+        let mut reload = answer("GET", ADD, 200, json!({"features": [feature("home", kind, None)], "remote_actions": true}));
+        reload["after"] = json!({"url": KIND, "times": times});
+        reload["keep"] = json!(true);
+        plan.push(reload);
+    }
+    for kind in ["frontend", "standard", "frontend"] {
+        plan.push(answer("POST", KIND, 200, json!({"feature": "home", "kind": kind})));
+    }
+    let switch = |on: bool| json!({"click": format!("[data-frontend-switch][aria-checked={on}]:not([disabled])")});
+    let steps = vec![
+        json!({"wait": "body[data-uploads='0'] [data-frontend-switch]"}),
+        switch(false),
+        json!({"wait": "body[data-uploads='1'] [data-frontend-switch][aria-checked=true]:not([disabled])"}),
+        switch(true),
+        json!({"wait": "body[data-uploads='0'] [data-frontend-switch][aria-checked=false]:not([disabled])"}),
+        switch(false),
+        json!({"wait": "body[data-uploads='1'] [data-frontend-switch][aria-checked=true]:not([disabled])"}),
+        // Upload package opens one field in its place; Cancel brings the button back, and it opens one again.
+        json!({"click": "[data-package-upload]"}),
+        json!({"wait": "body[data-uploads='0'] [data-package-field]"}),
+        json!({"click": ".package-upload [data-cancel]"}),
+        json!({"click": "body[data-uploads='1'] [data-package-upload]"}),
+        json!({"wait": "body[data-uploads='0'] [data-package-field]"}),
+        json!({"eval": "uploads", "js": "return window.__uploads;"}),
+        json!({"eval": "fields", "js": "return document.querySelectorAll('[data-package-field]').length;"}),
+    ];
+    let Some(page) = open(1280, "/projects/demo/features/home", vec![feature("home", "standard", None)], plan, None, steps) else { return };
+    let kinds: Vec<String> = page.calls().into_iter().filter(|c| c.starts_with("POST")).collect();
+    assert_eq!(kinds, [format!("POST {KIND}"), format!("POST {KIND}"), format!("POST {KIND}")], "{}", page.result);
+    let bodies: Vec<Value> = page.sent().iter().filter(|s| s["method"] == "POST").map(|s| s["body"].clone()).collect();
+    assert_eq!(bodies, ["frontend", "standard", "frontend"].map(|kind| json!(json!({"kind": kind}).to_string())), "{}", page.result);
+    // Standard, on, off, on, the field opened, Cancel, the field opened again: one button at most each time.
+    assert_eq!(page.evals("uploads"), &json!([0, 1, 0, 1, 0, 1, 0]), "{}", page.result);
+    assert_eq!(page.evals("fields"), 1, "{}", page.result);
 }
 
 #[test]
