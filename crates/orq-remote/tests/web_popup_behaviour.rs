@@ -183,6 +183,26 @@ fn escape_or_a_backdrop_press_asks_first_when_something_changed() {
 }
 
 #[test]
+fn focus_follows_the_dialog_into_its_questions_and_back() {
+    // Each question replaces the control that had focus, so focus moves with it rather than falling to the page.
+    let steps = vec![
+        json!({"click": "[data-feature-edit]"}),
+        json!({"set": "[data-field-description]", "value": "Changed"}),
+        json!({"focus": "[data-feature-save]"}),
+        json!({"click": "[data-feature-save]"}),
+        json!({"click": ".feature-modal-box .confirm [data-cancel]"}),
+        json!({"keydown": "Escape"}),
+    ];
+    let selectors = [DIALOG[6], "[data-feature-save]"];
+    let Some(out) = detail(vec![fields()], steps, &selectors) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    // Frames: the start, the token, then one per step.
+    assert!(focused(&frames[5], selectors[0]), "Save asks, and focus is on its answer: {out}");
+    assert!(focused(&frames[6], selectors[1]), "Cancel goes back to the editor, focus on Save: {out}");
+    assert!(focused(&frames[7], selectors[0]), "Escape asks before dropping the change, focus on its answer: {out}");
+}
+
+#[test]
 fn add_feature_is_the_same_dialog_titled_add_feature() {
     let list = |steps: Vec<Value>| run(json!({"url": "/projects/alpha/features", "responses": [ledger(), projects()], "steps": with_token(steps), "selectors": DIALOG}));
     let Some(out) = list(vec![json!({"click": "[data-feature-add]"}), json!({"keydown": "Escape"})]) else { return };

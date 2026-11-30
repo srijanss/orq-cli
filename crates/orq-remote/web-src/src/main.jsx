@@ -5463,6 +5463,13 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
       if (opener.current !== null && opener.current.isConnected) opener.current.focus();
     };
   }, [popup]);
+  // A question takes the place of the control that had focus (and the editor comes back in its place), so focus
+  // goes to the question's answer, or to Save when back in the editor, rather than falling to the page.
+  useEffect(() => {
+    if (!popup || box.current === null || box.current.contains(document.activeElement)) return;
+    const next = box.current.querySelector(".confirm [data-confirm]:not([disabled]), [data-feature-save]:not([disabled])");
+    if (next !== null) next.focus();
+  }, [phase]);
   // Tab and Shift+Tab go round the dialog's own controls.
   const trapTab = (event) => {
     if (event.key !== "Tab" || box.current === null) return;
