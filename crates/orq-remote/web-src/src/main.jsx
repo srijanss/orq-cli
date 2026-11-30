@@ -7339,6 +7339,8 @@ function MoreMenu({ label, children }) {
     };
   }, [open]);
   const onMenuKeyDown = (event) => {
+    // A question an item asks is drawn elsewhere (a portal) but its keys still bubble here: they are its own.
+    if (menu.current === null || !menu.current.contains(event.target)) return;
     if (event.key === "Tab") {
       event.preventDefault();
       shut();

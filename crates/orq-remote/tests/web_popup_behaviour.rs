@@ -292,6 +292,20 @@ fn discard_from_the_menu_asks_in_the_floating_question_at_the_dots() {
 }
 
 #[test]
+fn keys_in_the_question_a_menu_item_asks_are_not_taken_by_the_menu() {
+    // The question is drawn outside the menu but still sits under it in React, where its keys would bubble.
+    let warning = json!({"status": 200, "json": {"warning": ""}});
+    let steps = vec![json!({"click": "[data-run-more]"}), json!({"click": "[data-discard]"}), json!({"keydown": "Tab"}), json!({"keydown": "ArrowDown"}), json!({"keydown": "End"})];
+    let Some(out) = menu(vec![warning], steps) else { return };
+    let frames = out["frames"].as_array().unwrap();
+    assert!(focused(&frames[3], MENU[7]), "the question has focus on its answer: {out}");
+    for frame in &frames[4..] {
+        assert_eq!(count(frame, MENU[7]), 1, "the question stays open: {out}");
+        assert!(focused(frame, MENU[7]), "Tab, arrows and End are the question's own: {out}");
+    }
+}
+
+#[test]
 fn the_runs_page_keeps_its_menus_when_the_screen_turns_between_phone_and_wide() {
     // A tablet turned, or a window dragged across the phone width: the actions in a ⋯ menu (Discard, Switch model)
     // keep rendering both ways round.
