@@ -420,7 +420,6 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .sidebar nav a[aria-current="page"] { color: var(--status-running); }
 .sidebar-foot { flex: none; display: flex; flex-direction: column; gap: 0.25rem; padding-top: 0.5rem; }
 .sidebar-divider { flex: none; height: 1px; margin: 0.5rem 0; background: var(--sidebar-divider); }
-.sidebar-foot .theme-toggle { margin-left: 0; }
 .shell.collapsed .sidebar-head { flex-direction: column; align-items: center; gap: 0.5rem; }
 .page-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
 .page-header h1 { margin: 0; font-size: 1.5rem; }
@@ -647,7 +646,7 @@ p[role=alert]:empty { display: none; }
 
 .signin .brand { align-self: center; }
 .sidebar-foot { align-items: stretch; }
-.sign-out { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 40px; padding: 0 1rem; font-size: 0.9375rem; border-radius: 0.5rem; background: transparent; border: 0; color: var(--text); }
+.sign-out { display: flex; align-items: center; justify-content: flex-start; gap: 0.75rem; width: 100%; min-height: 38px; padding: 0 1rem; font-size: 0.9375rem; border-radius: 0.5rem; background: transparent; border: 0; color: var(--text); }
 .sidebar-foot .theme-toggle { align-self: flex-start; margin-left: 0.5rem; }
 .shell.collapsed .sign-out .label { display: none; }
 @media (min-width: 768px) {
