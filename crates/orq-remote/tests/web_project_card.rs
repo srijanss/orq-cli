@@ -158,6 +158,28 @@ fn the_third_item_has_the_same_parts_whether_reviews_or_queue() {
     }
 }
 
+/// A project in the `group` folder: its name is the path from the scan root.
+fn nested() -> Value {
+    let mut project = card(0, Value::Null);
+    project["id"] = json!("group_alpha");
+    project["name"] = json!("group/alpha");
+    project
+}
+
+#[test]
+fn a_nested_project_card_shows_only_its_folder_name() {
+    let Some(frame) = dashboard(nested(), vec![], &[]) else { return };
+    assert!(texts(&frame).iter().any(|t| t == "alpha"), "{:?}", texts(&frame));
+    assert!(!texts(&frame).iter().any(|t| t.contains("group/")), "{:?}", texts(&frame));
+}
+
+#[test]
+fn the_pin_label_uses_the_folder_name() {
+    let pin = "[data-pin=\"group_alpha\"][aria-label=\"Pin alpha\"]";
+    let Some(frame) = dashboard(nested(), vec![], &[pin]) else { return };
+    assert_eq!(frame["matches"][pin], 1, "{frame}");
+}
+
 #[test]
 fn an_unavailable_project_shows_no_stats() {
     let mut project = card(2, json!({"count": 3, "paused": false, "waiting_for_review": null}));

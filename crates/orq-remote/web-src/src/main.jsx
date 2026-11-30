@@ -1144,17 +1144,24 @@ function PushConfirm({ state, target, projectId, busy, onConfirm, onCancel }) {
   );
 }
 
+// A project's name is its path from the scan root ("group/alpha"); the web shows only its folder.
+function projectLabel(project) {
+  const name = typeof project.name === "string" ? project.name : "";
+  return name.split("/").filter((part) => part !== "").pop() || project.id;
+}
+
 function ProjectCard({ project, selected = false, pinned = false, onPin = null, push = null }) {
   const base = "/projects/" + encodeURIComponent(project.id) + "/";
+  const label = projectLabel(project);
   return (
     <li className={selected ? "project card selected" : "project card"} data-selected={selected ? project.id : undefined}>
       <button type="button" onClick={() => navigate("/projects/" + encodeURIComponent(project.id) + "/features")}>
         <Icon name="folder" />
-        {project.name}
+        {label}
         <Icon name="chevronRight" />
       </button>
       {onPin !== null ? (
-        <button type="button" className="pin-button" data-pin={project.id} aria-pressed={pinned ? "true" : "false"} aria-label={(pinned ? "Unpin " : "Pin ") + project.name} title={pinned ? "Unpin" : "Pin to the top"} onClick={onPin}>
+        <button type="button" className="pin-button" data-pin={project.id} aria-pressed={pinned ? "true" : "false"} aria-label={(pinned ? "Unpin " : "Pin ") + label} title={pinned ? "Unpin" : "Pin to the top"} onClick={onPin}>
           <Icon name="pin" size={18} />
         </button>
       ) : null}
@@ -1470,7 +1477,7 @@ function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedO
         control={control}
         initial={moving ? { name: item.name, description: item.description } : null}
         target={moving ? { path: API_TODO + "/" + item.id + "/move", body: (fields) => ({ project: project.id, fields, version: item.version, queue_when_approved: queue }) } : null}
-        doneText={(moving ? "Moved to " : "Added to ") + project.name + " as a draft"}
+        doneText={(moving ? "Moved to " : "Added to ") + projectLabel(project) + " as a draft"}
         onFinished={onFinished}
         onClose={onClose}
         onSending={setBusy}
@@ -3372,8 +3379,8 @@ function KeptWorktrees({ token, onSignedOut }) {
       {kept !== null && kept.count === 0 ? <p className="muted">No kept worktrees</p> : null}
       {kept !== null
         ? kept.projects.filter((p) => p.worktrees.length > 0).map((project) => (
-            <section key={project.id} className="kept-project" aria-label={project.name}>
-              <h4>{project.name}</h4>
+            <section key={project.id} className="kept-project" aria-label={projectLabel(project)}>
+              <h4>{projectLabel(project)}</h4>
               <ul className="kept-list">
                 {project.worktrees.map((worktree) => (
                   <Fragment key={worktree.branch}>
@@ -6091,7 +6098,7 @@ function useEveryProject({ token, projects, reloads, onSignedOut, part, parse, t
 function AllFeatures({ token, projects, reloads, onSignedOut, onRefresh, onRows }) {
   const toRows = (parsed, project) => {
     const control = parsed.actions ? { token, projectId: project.id, onSignedOut, onDone: onRefresh, startBlocked: startBlockedOf(project) } : null;
-    return tagged(parsed.rows, project.id, project.name).map((feature) => ({ ...feature, control }));
+    return tagged(parsed.rows, project.id, projectLabel(project)).map((feature) => ({ ...feature, control }));
   };
   const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "features", parse: parseFeatures, toRows });
   // No count when every project's ledger failed: "0 in progress" would claim what nobody knows.
@@ -7377,7 +7384,7 @@ function discardDone(run, reply) {
 function AllOrchestrations({ token, projects, reloads, onSignedOut, onRefresh, onRows }) {
   const toRows = (parsed, project) => {
     const control = parsed.actions ? { token, projectId: project.id, onSignedOut, onDone: onRefresh } : null;
-    return parsed.rows.map((run) => ({ ...run, projectId: project.id, projectName: project.name, control }));
+    return parsed.rows.map((run) => ({ ...run, projectId: project.id, projectName: projectLabel(project), control }));
   };
   const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "runs" + runsFilter(), parse: parseOrchestrations, toRows });
   const when = (run) => whenOf(run.updated_at ?? null);
@@ -7685,7 +7692,7 @@ function QueueGroup({ project, queue }) {
       <div className="queue-group-head">
         <a className="queue-group-name" href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>
           <Icon name="folder" />
-          <span className="queue-group-title">{project.name}</span>
+          <span className="queue-group-title">{projectLabel(project)}</span>
           <Icon name="chevronRight" />
         </a>
         {queue !== null ? <span className="muted queue-group-count">{queueGroupCount(queue.entries)}</span> : null}
@@ -9553,7 +9560,7 @@ function AskProjectPicker({ picked, onPick }) {
     <div className="ask-project ask-projects">
       <p>Which project is this about?</p>
       {picked.projects.map((project) => (
-        <button type="button" key={project.id} data-ask-project={project.id} onClick={() => onPick(project.id)}>{project.name || project.id}</button>
+        <button type="button" key={project.id} data-ask-project={project.id} onClick={() => onPick(project.id)}>{projectLabel(project)}</button>
       ))}
     </div>
   );
