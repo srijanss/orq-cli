@@ -265,3 +265,25 @@ fn on_a_390_px_phone_the_chip_and_what_it_waits_on_stay_on_screen() {
         }
     }
 }
+
+#[test]
+fn the_chip_in_the_features_table_is_one_line_on_desktop_and_on_a_390_px_phone() {
+    use web_chromium::{get, measure};
+    let Some(chromium) = web_chromium::binary() else { return };
+    let built = feature("a-feature-built-in-a-group-run-with-a-long-name", "awaiting_delivery");
+    let replies = vec![
+        get("/api/projects", projects()["json"].clone()),
+        get("/api/projects/alpha/features", json!({"features": [built, feature("next", "pending")], "remote_actions": true})),
+    ];
+    for width in [1280, 390] {
+        let out = measure(&chromium, width, "/projects/alpha/features", &replies, json!([{"wait": CHIP}, {"boxes": CHIP}, {"boxes": ".feature-table-wrap"}]));
+        let result = &out.result;
+        assert!(result.get("error").is_none(), "{width} px: {result}\nunanswered: {:?}", out.unanswered);
+        let boxes = result["boxes"][CHIP].as_array().unwrap_or_else(|| panic!("{width} px: {result}"));
+        assert_eq!(boxes.len(), 1, "{width} px: {result}");
+        let height = boxes[0]["bottom"].as_i64().unwrap() - boxes[0]["top"].as_i64().unwrap();
+        assert!(height < 24, "{width} px: the chip is one line, not {height} px tall: {result}");
+        let wrap = &result["boxes"][".feature-table-wrap"][0];
+        assert!(boxes[0]["right"].as_i64().unwrap() <= wrap["right"].as_i64().unwrap(), "{width} px: the chip is not scrolled out of the table: {result}");
+    }
+}
