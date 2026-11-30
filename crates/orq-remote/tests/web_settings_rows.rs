@@ -190,6 +190,41 @@ fn editing_boxes(chromium: &Path, width: u32) -> (Vec<Rect>, Vec<Rect>) {
     (labels, controls)
 }
 
+/// Scrolls the Queue card's top to the top of the screen and reports where Save and Cancel are, the card's
+/// bottom, the screen's height and every ancestor of the bar (below the body) that clips or scrolls, which
+/// would hold a sticky bar inside it.
+const SAVE_BAR_PROBE: &str = "const card = document.querySelector('[data-queue-settings]'); \
+    const bar = document.querySelector('[data-project-settings-actions]'); \
+    card.scrollIntoView({block: 'start'}); \
+    const clipping = []; \
+    for (let node = bar.parentElement; node && node !== document.body; node = node.parentElement) { \
+      const style = getComputedStyle(node); \
+      if ([style.overflowX, style.overflowY].some((v) => v === 'hidden' || v === 'auto' || v === 'scroll')) clipping.push(node.className || node.tagName); \
+    } \
+    return {bar: Math.round(bar.getBoundingClientRect().bottom), card: Math.round(card.getBoundingClientRect().bottom), height: innerHeight, clipping};";
+
+#[test]
+fn on_a_phone_save_and_cancel_stay_on_screen_while_the_last_card_runs_below_it() {
+    use web_chromium::get;
+    let Some(chromium) = web_chromium::binary() else { return };
+    let replies = vec![
+        get("/api/projects", projects_json()),
+        get("/api/projects/alpha/settings", project_settings_json()),
+        get("/api/settings", machine_json()),
+        get("/api/settings/options", options_json()),
+    ];
+    let steps = json!([{"wait": "[data-project-settings-edit]"}, {"click": "[data-project-settings-edit]"}, {"wait": "[data-project-settings-actions]"}, {"eval": "bar", "js": SAVE_BAR_PROBE}]);
+    let out = web_chromium::measure(&chromium, 390, "/projects/alpha/settings", &replies, steps);
+    let result = out.result;
+    assert!(result.get("error").is_none(), "{result}\nunanswered: {:?}", out.unanswered);
+    let bar = &result["evals"]["bar"];
+    assert_eq!(bar["clipping"], json!([]), "no ancestor of the save bar clips or scrolls, so it sticks to the screen: {bar}");
+    let (bottom, card, height) = (bar["bar"].as_i64().unwrap(), bar["card"].as_i64().unwrap(), bar["height"].as_i64().unwrap());
+    if card > height {
+        assert!(bottom <= height, "the bar {bottom} is on screen ({height} high) while the card runs on to {card}: {bar}");
+    }
+}
+
 #[test]
 fn while_editing_each_label_shares_a_row_with_its_control_wide_and_sits_above_it_on_a_phone() {
     let Some(chromium) = web_chromium::binary() else { return };

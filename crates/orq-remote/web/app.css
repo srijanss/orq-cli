@@ -1013,6 +1013,8 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .settings-toggle > span { min-width: 0; overflow-wrap: anywhere; }
 /* An edit's Save and Cancel at the bottom of its last card; on a phone they stay in view above the tab bar. */
 .settings-save-bar { padding: 0.75rem 1rem; border-top: 1px solid var(--border); background: var(--surface); }
+/* A card that holds the bar clips its corners without becoming a scroll container, which would hold a sticky bar in it. */
+.settings-card:has(> .settings-save-bar) { overflow: clip; }
 @media (max-width: 767px) {
   .settings-save-bar { position: sticky; bottom: calc(var(--tabbar-height, 8.5rem + env(safe-area-inset-bottom)) - 1px); z-index: 1; border-radius: 0 0 0.75rem 0.75rem; }
 }
