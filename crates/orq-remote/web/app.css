@@ -1024,6 +1024,8 @@ button.review-row-open:hover { background: color-mix(in srgb, var(--accent) 8%, 
 .settings-page > .page-header-actions { justify-content: flex-end; }
 @media (max-width: 767px) { .content .page-header .page-header-actions { grid-column: 1 / -1; } }
 .settings-card > .settings-hint { margin: 0; padding: 0 1rem 0.75rem; font-size: 0.875rem; }
+/* The Frontend design card's help line opens the card, so it has room under the head's border as well as above the rows. */
+.settings-card > .settings-hint[data-design-help] { margin: 0.75rem 1rem; padding: 0; }
 /* A note under a setting's controls, such as a design role's suggestion. */
 .settings-field-control > .settings-hint { font-size: 0.875rem; overflow-wrap: anywhere; }
 .settings-actions, .settings-notes { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
