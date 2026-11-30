@@ -116,6 +116,36 @@ fn project_settings_shows_the_same_labelled_rows_while_reading_and_while_editing
     }
 }
 
+/// Edits the project's roles with `changes`, saves and confirms, and returns the implementer and reviewer it sent.
+fn saved_roles(implementer: Value, changes: Value) -> Option<(Value, Value)> {
+    let mut settings = project_settings_json();
+    settings["settings"]["implementer"]["project"] = implementer;
+    let mut steps = vec![json!({"submit": TOKEN}), json!({"click": "[data-project-settings-edit]"})];
+    steps.extend(changes.as_array().unwrap().iter().cloned());
+    steps.extend([json!({"click": "[data-project-settings-save]"}), json!({"click": "[data-confirm]"})]);
+    let reply = |body: Value| json!({"status": 200, "json": body});
+    let responses = json!([reply(settings.clone()), reply(projects_json()), reply(machine_json()), reply(options_json()), reply(json!({"settings": {}})), reply(settings)]);
+    let out = harness(json!({"url": "/projects/alpha/settings", "responses": responses, "steps": steps, "selectors": []}))?;
+    let posts: Vec<&Value> = out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").collect();
+    assert_eq!(posts.len(), 1, "one save for {changes}");
+    let body: Value = serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap();
+    Some((body["implementer"].clone(), body["reviewer"].clone()))
+}
+
+#[test]
+fn changing_a_roles_model_and_effort_saves_the_whole_agent_not_set_saves_no_effort_and_the_machine_default_clears_it() {
+    let own = json!({"harness": "claude", "model": "sonnet", "effort": "medium"});
+    let model = "[data-role-model=\"implementer\"]";
+    let effort = "[data-role-effort=\"implementer\"]";
+    let Some((inherited, reviewer)) = saved_roles(Value::Null, json!([{"set": model, "value": "sonnet"}, {"set": effort, "value": "low"}])) else { return };
+    assert_eq!(inherited, json!({"harness": "claude", "model": "sonnet", "effort": "low"}), "an inherited role keeps the machine default's harness and takes the picked model and effort");
+    assert_eq!(reviewer, Value::Null, "the reviewer left alone stays on the machine default");
+    let (not_set, _) = saved_roles(own.clone(), json!([{"set": effort, "value": "(not set)"}])).unwrap();
+    assert_eq!(not_set, json!({"harness": "claude", "model": "sonnet", "effort": null}), "Not set keeps the role and sends no effort");
+    let (machine, _) = saved_roles(own, json!([{"set": model, "value": "sonnet"}, {"set": model, "value": ""}])).unwrap();
+    assert_eq!(machine, Value::Null, "picking the machine default after an override clears the role");
+}
+
 #[test]
 fn project_settings_has_one_edit_in_the_header_and_save_and_cancel_in_the_last_card() {
     let Some(out) = project_page(json!([{"click": "[data-project-settings-edit]"}])) else { return };
