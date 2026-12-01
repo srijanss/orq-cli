@@ -142,7 +142,8 @@ pub use handoff::{
     PlanItem, HANDOFF_FILE,
 };
 pub use implement::{
-    followups_drafted, run_implement_stage, tasks_for_you, ImplementOutcome, ImplementSession,
+    followups_drafted, left_for_later, run_implement_stage, tasks_for_you, ImplementOutcome,
+    ImplementSession, LeftForLater,
 };
 pub use interrupted::{
     owner_is_alive_in, process_is_alive, process_is_alive_in, process_start_ticks_in,

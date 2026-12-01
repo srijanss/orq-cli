@@ -859,63 +859,75 @@ fn for_you_heading(line: &str) -> Option<&str> {
 /// A run that took over a finished implement session from a run it resumed has that run's tasks too, in
 /// their place; a resumed run whose events cannot be read adds none.
 pub fn tasks_for_you(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
-    ListedOverResumes::of(store, run_id, "session.tasks_for_you", "tasks")
+    Ok(left_for_later(store, run_id, &store.events(run_id)?).tasks_for_you)
 }
 
 /// The draft follow-ups the run made of the findings its escalated review left open, each once, in the
 /// order its `run.followups_drafted` events name them. A run that took over a finished implement session
 /// from a run it resumed has that run's drafts too, in their place, as with [`tasks_for_you`].
 pub fn followups_drafted(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
-    ListedOverResumes::of(store, run_id, "run.followups_drafted", "features")
+    Ok(left_for_later(store, run_id, &store.events(run_id)?).followups_drafted)
 }
 
-/// The texts listed under `key` in the events of `kind`, gathered over a run and the runs it resumed: each
-/// text once, each run read once.
-struct ListedOverResumes {
-    kind: &'static str,
-    key: &'static str,
-    listed: Vec<String>,
-    known: std::collections::HashSet<String>,
+/// What a run left for later: [`tasks_for_you`] and [`followups_drafted`] at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftForLater {
+    pub tasks_for_you: Vec<String>,
+    pub followups_drafted: Vec<String>,
+}
+
+/// [`LeftForLater`] of the run `run_id` whose `events` the caller has read already: each run it resumed is
+/// read once, for both lists.
+pub fn left_for_later(store: &RunStore, run_id: &str, events: &[Event]) -> LeftForLater {
+    let mut found = Gathered::default();
+    found.add_run(store, run_id, events);
+    LeftForLater {
+        tasks_for_you: found.tasks.listed,
+        followups_drafted: found.followups.listed,
+    }
+}
+
+/// Texts gathered over a run and the runs it resumed: each text once, each run read once.
+#[derive(Default)]
+struct Gathered {
+    tasks: Listed,
+    followups: Listed,
     runs: std::collections::HashSet<String>,
 }
 
-impl ListedOverResumes {
-    fn of(
-        store: &RunStore,
-        run_id: &str,
-        kind: &'static str,
-        key: &'static str,
-    ) -> Result<Vec<String>, StoreError> {
-        let mut found = ListedOverResumes {
-            kind,
-            key,
-            listed: Vec::new(),
-            known: Default::default(),
-            runs: Default::default(),
-        };
-        found.add_run(store, run_id, store.events(run_id)?);
-        Ok(found.listed)
-    }
+/// One list's texts, each once, in the order found.
+#[derive(Default)]
+struct Listed {
+    listed: Vec<String>,
+    known: std::collections::HashSet<String>,
+}
 
-    fn add_run(&mut self, store: &RunStore, run_id: &str, events: Vec<Event>) {
+impl Listed {
+    /// Adds the texts `payload` lists under `key`; anything there that is not text, or is empty, is not one.
+    fn add(&mut self, payload: &serde_json::Value, key: &str) {
+        let listed = payload[key].as_array().into_iter().flatten();
+        for text in listed.filter_map(|text| text.as_str()) {
+            if !text.is_empty() && self.known.insert(text.to_string()) {
+                self.listed.push(text.to_string());
+            }
+        }
+    }
+}
+
+impl Gathered {
+    fn add_run(&mut self, store: &RunStore, run_id: &str, events: &[Event]) {
         self.runs.insert(run_id.to_string());
         for event in events {
             match event.kind.as_str() {
-                kind if kind == self.kind => {
-                    let listed = event.payload[self.key].as_array().into_iter().flatten();
-                    for text in listed.filter_map(|text| text.as_str()) {
-                        if !text.is_empty() && self.known.insert(text.to_string()) {
-                            self.listed.push(text.to_string());
-                        }
-                    }
-                }
+                "session.tasks_for_you" => self.tasks.add(&event.payload, "tasks"),
+                "run.followups_drafted" => self.followups.add(&event.payload, "features"),
                 "stage.completed" => {
                     let Some(from) = event.payload["resumed_from"].as_str() else {
                         continue;
                     };
                     if !self.runs.contains(from) {
                         let events = store.events(from).unwrap_or_default();
-                        self.add_run(store, from, events);
+                        self.add_run(store, from, &events);
                     }
                 }
                 _ => {}

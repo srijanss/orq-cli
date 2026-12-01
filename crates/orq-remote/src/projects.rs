@@ -2953,13 +2953,14 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             shown["answer"] = answer.into();
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
-        let tasks = tasks_for_you_shown(&store, run);
+        // The run's events are read already; only the runs it resumed are read for these.
+        let left = orq_orchestrator::left_for_later(&store, run, &events);
+        let tasks = tasks_for_you_shown(&left.tasks_for_you);
         if !tasks.is_empty() {
             shown["tasks_for_you"] = serde_json::json!(tasks);
         }
-        let drafted = orq_orchestrator::followups_drafted(&store, run).unwrap_or_default();
-        if !drafted.is_empty() {
-            shown["followups_drafted"] = serde_json::json!(drafted);
+        if !left.followups_drafted.is_empty() {
+            shown["followups_drafted"] = serde_json::json!(left.followups_drafted);
         }
         if let Some(reason) = ending_reason(&events, &summary) {
             let findings = ending_findings(&reason, &record.worktree);
@@ -3132,10 +3133,10 @@ fn undeclared_files_shown(payload: &serde_json::Value) -> serde_json::Value {
 }
 
 /// The tasks the run's sessions, and those of the runs it took a finished session over from, left for a
-/// person: each redacted, once, in the order recorded. None when they cannot be read.
-fn tasks_for_you_shown(store: &orq_orchestrator::RunStore, run: &str) -> Vec<String> {
+/// person: each redacted, once, in the order recorded.
+fn tasks_for_you_shown(tasks: &[String]) -> Vec<String> {
     let mut known = std::collections::HashSet::new();
-    orq_orchestrator::tasks_for_you(store, run).unwrap_or_default().iter().map(|task| orq_core::redact::redact(task)).filter(|task| known.insert(task.clone())).collect()
+    tasks.iter().map(|task| orq_core::redact::redact(task)).filter(|task| known.insert(task.clone())).collect()
 }
 
 /// What the run page shows of a `target.pull_warning` event: why the start could not pull its target,
