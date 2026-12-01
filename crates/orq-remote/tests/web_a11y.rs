@@ -70,7 +70,8 @@ fn motion_is_reduced_on_request_focus_is_visible_and_targets_are_44px() {
     let reduced = css.split("@media (prefers-reduced-motion: reduce)").nth(1).expect("a reduced-motion rule");
     let reduced = reduced.split("\n}").next().unwrap();
     assert!(reduced.contains("animation: none") && reduced.contains("transition: none"), "it stops animation and transitions: {reduced}");
-    let focus = css.split(":focus-visible").nth(1).expect("a :focus-visible rule");
+    // The global rule, at the start of a line: a comment or a component's rule may name the selector too.
+    let focus = css.split("\n:focus-visible").nth(1).expect("a global :focus-visible rule");
     assert!(focus.split('}').next().unwrap().contains("outline: 3px"), "focus is drawn");
     for control in ["input", "button", "select", "a"] {
         let sized = css.lines().any(|l| l.starts_with(&format!("{control} {{")) && l.contains("min-height: 44px"));

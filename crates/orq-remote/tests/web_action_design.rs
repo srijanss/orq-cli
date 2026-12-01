@@ -45,10 +45,10 @@ fn last(out: &Value) -> &Value {
 
 const RUN_SELECTORS: [&str; 12] = [
     "button.primary-button[data-resume]",
-    // Accept and Discard sit in the ⋯ menu, whose items are plain rows; Discard's label reads as danger.
+    // Accept, Discard and Stop sit in the ⋯ menu, whose items are plain rows; Discard's and Stop's labels read as danger.
     "button.menu-item[data-accept]",
     "button.menu-item.menu-item-danger[data-discard]",
-    "button.danger-button[data-stop]",
+    "button.menu-item.menu-item-danger[data-stop]",
     "button[data-pause]",
     "[data-resume] svg",
     "[data-accept] svg",
