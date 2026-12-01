@@ -49,9 +49,12 @@ fn write_with_hook(
 ) -> std::io::Result<()> {
     let target = resolve_target(path)?;
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = target
-        .file_name()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "ledger path has no file name"))?;
+    let file_name = target.file_name().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "ledger path has no file name",
+        )
+    })?;
 
     // The temp file is created exclusively (`create_new` refuses an existing
     // entry, symlinks included) under a name unique to this call, so nothing
@@ -74,7 +77,8 @@ fn write_with_hook(
         }
     };
 
-    let result = hook(Stage::Created).and_then(|()| fill_and_rename(&mut file, &target, &temp, contents, hook));
+    let result = hook(Stage::Created)
+        .and_then(|()| fill_and_rename(&mut file, &target, &temp, contents, hook));
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
@@ -120,8 +124,14 @@ mod tests {
 
     #[test]
     fn a_failure_at_any_stage_keeps_the_original_bytes_and_mode_and_removes_the_temp_file() {
-        for stage in [Stage::Created, Stage::PermissionsSet, Stage::Written, Stage::Synced] {
-            let dir = orq_test_support::process_temp_dir().join(format!("orq-atomic-stage-{}-{stage:?}", std::process::id()));
+        for stage in [
+            Stage::Created,
+            Stage::PermissionsSet,
+            Stage::Written,
+            Stage::Synced,
+        ] {
+            let dir = orq_test_support::process_temp_dir()
+                .join(format!("orq-atomic-stage-{}-{stage:?}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let path = dir.join(".tdd-features.json");
@@ -130,11 +140,19 @@ mod tests {
 
             let failure = std::io::Error::other("injected");
             let result = write_with_hook(&path, "new", &|at| {
-                if at == stage { Err(std::io::Error::other(failure.to_string())) } else { Ok(()) }
+                if at == stage {
+                    Err(std::io::Error::other(failure.to_string()))
+                } else {
+                    Ok(())
+                }
             });
 
             assert!(result.is_err(), "{stage:?}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "original", "{stage:?}");
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "original",
+                "{stage:?}"
+            );
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o640, "{stage:?}");
             let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();

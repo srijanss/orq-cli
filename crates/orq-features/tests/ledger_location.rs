@@ -10,7 +10,10 @@ fn entry() -> Vec<LedgerEntry> {
 fn a_main_checkout_uses_its_own_ledger_path() {
     let fixture = GitFixture::new();
     let project = resolve_project(fixture.root()).unwrap();
-    assert_eq!(ledger_path(&project), project.root.join(".tdd-features.json"));
+    assert_eq!(
+        ledger_path(&project),
+        project.root.join(".tdd-features.json")
+    );
 }
 
 #[test]
@@ -20,7 +23,10 @@ fn a_worktree_with_its_own_ledger_uses_it() {
     let worktree = fixture.add_linked_worktree("wt");
     write_ledger(&worktree, &entry());
     let project = resolve_project(&worktree).unwrap();
-    assert_eq!(ledger_path(&project), project.root.join(".tdd-features.json"));
+    assert_eq!(
+        ledger_path(&project),
+        project.root.join(".tdd-features.json")
+    );
 }
 
 #[test]
@@ -40,5 +46,8 @@ fn an_inherited_tdd_features_path_is_ignored() {
     let foreign = write_ledger(other.root(), &entry());
     std::env::set_var("TDD_FEATURES_PATH", &foreign);
     let project = resolve_project(fixture.root()).unwrap();
-    assert_eq!(ledger_path(&project), project.root.join(".tdd-features.json"));
+    assert_eq!(
+        ledger_path(&project),
+        project.root.join(".tdd-features.json")
+    );
 }

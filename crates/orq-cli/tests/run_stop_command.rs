@@ -5,11 +5,16 @@ use std::process::{Command, Output};
 use orq_orchestrator::{Event, RunPhase, RunRecord, RunStore};
 
 fn orq(state_home: &Path, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq")).args(args).env("XDG_STATE_HOME", state_home).output().unwrap()
+    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+        .args(args)
+        .env("XDG_STATE_HOME", state_home)
+        .output()
+        .unwrap()
 }
 
 fn seed(tag: &str) -> (PathBuf, RunStore) {
-    let home = orq_test_support::process_temp_dir().join(format!("orq-run-stop-{}-{tag}", std::process::id()));
+    let home = orq_test_support::process_temp_dir()
+        .join(format!("orq-run-stop-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let store = RunStore::new(&home.join("orq"));
     store
@@ -59,14 +64,31 @@ fn stopping_a_live_run_ends_its_owner_process_and_records_it_failed() {
 
     let out = orq(&home, &["run", "stop", "run-1"]);
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(!reaper.join().unwrap().success(), "the owner process was ended");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !reaper.join().unwrap().success(),
+        "the owner process was ended"
+    );
     let events = store.events("run-1").unwrap();
-    assert_eq!(orq_orchestrator::summarize_run(&events).phase, RunPhase::Failed);
+    assert_eq!(
+        orq_orchestrator::summarize_run(&events).phase,
+        RunPhase::Failed
+    );
 
     let again = orq(&home, &["run", "stop", "run-1"]);
-    assert!(!again.status.success(), "a stopped run cannot be stopped again");
-    assert!(String::from_utf8_lossy(&again.stderr).contains("failed"), "{}", String::from_utf8_lossy(&again.stderr));
+    assert!(
+        !again.status.success(),
+        "a stopped run cannot be stopped again"
+    );
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("failed"),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
 }
 
 #[test]

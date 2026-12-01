@@ -36,7 +36,9 @@ const HELP: &str = "[data-design-agents] > [data-design-help]";
 const FIRST_ROW: &str = ".settings-row";
 
 fn num(value: &Value, key: &str) -> f64 {
-    value[key].as_f64().unwrap_or_else(|| panic!("no {key}: {value}"))
+    value[key]
+        .as_f64()
+        .unwrap_or_else(|| panic!("no {key}: {value}"))
 }
 
 fn project_replies() -> Vec<web_chromium::Reply> {
@@ -53,7 +55,10 @@ fn project_replies() -> Vec<web_chromium::Reply> {
     vec![
         get("/api/projects", json!({"projects": [project]})),
         get("/api/projects/alpha/settings", settings),
-        get("/api/settings", json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}})),
+        get(
+            "/api/settings",
+            json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}),
+        ),
         get("/api/settings/options", json!({"options": []})),
     ]
 }
@@ -62,24 +67,53 @@ fn project_replies() -> Vec<web_chromium::Reply> {
 fn help_line(width: u32) -> Option<(Value, Value)> {
     let chromium = web_chromium::binary()?;
     let steps = json!([{"wait": "[data-design-agents] [data-project-design-role]"}, {"eval": "help", "js": content_box(HELP, FIRST_ROW)}]);
-    let out = web_chromium::measure(&chromium, width, "/projects/alpha/settings", &project_replies(), steps);
+    let out = web_chromium::measure(
+        &chromium,
+        width,
+        "/projects/alpha/settings",
+        &project_replies(),
+        steps,
+    );
     let result = out.result;
-    assert!(result.get("error").is_none(), "{width} px: {result}\nunanswered: {:?}", out.unanswered);
+    assert!(
+        result.get("error").is_none(),
+        "{width} px: {result}\nunanswered: {:?}",
+        out.unanswered
+    );
     Some((result["evals"]["help"].clone(), result))
 }
 
 #[test]
-fn at_1280_the_design_help_line_starts_at_least_12px_below_the_card_heads_border_inset_like_the_cards_text() {
-    let Some((help, _)) = help_line(1280) else { return };
-    assert!(num(&help, "top") - num(&help, "headBottom") >= 12.0, "the help line's first line sits against the head: {help}");
-    assert_eq!(num(&help, "left") - num(&help, "cardLeft"), 17.0, "1px border and a 1rem inset on the left: {help}");
-    assert_eq!(num(&help, "cardRight") - num(&help, "right"), 17.0, "1px border and a 1rem inset on the right: {help}");
+fn at_1280_the_design_help_line_starts_at_least_12px_below_the_card_heads_border_inset_like_the_cards_text(
+) {
+    let Some((help, _)) = help_line(1280) else {
+        return;
+    };
+    assert!(
+        num(&help, "top") - num(&help, "headBottom") >= 12.0,
+        "the help line's first line sits against the head: {help}"
+    );
+    assert_eq!(
+        num(&help, "left") - num(&help, "cardLeft"),
+        17.0,
+        "1px border and a 1rem inset on the left: {help}"
+    );
+    assert_eq!(
+        num(&help, "cardRight") - num(&help, "right"),
+        17.0,
+        "1px border and a 1rem inset on the right: {help}"
+    );
 }
 
 #[test]
 fn at_1280_the_design_help_line_ends_at_least_12px_above_the_first_design_row() {
-    let Some((help, _)) = help_line(1280) else { return };
-    assert!(num(&help, "nextTop") - num(&help, "bottom") >= 12.0, "the first design row crowds the help line: {help}");
+    let Some((help, _)) = help_line(1280) else {
+        return;
+    };
+    assert!(
+        num(&help, "nextTop") - num(&help, "bottom") >= 12.0,
+        "the first design row crowds the help line: {help}"
+    );
 }
 
 /// The Ask orq agent card's hint on the machine Settings page with remote actions off, relative to its card:
@@ -88,12 +122,24 @@ const OTHER_HINT_BASELINE: [f64; 5] = [17.0, 17.0, 176.0, 192.0, 13.0];
 
 #[test]
 fn a_settings_hint_in_another_card_keeps_its_box() {
-    let Some(chromium) = web_chromium::binary() else { return };
+    let Some(chromium) = web_chromium::binary() else {
+        return;
+    };
     let machine = json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}});
     let steps = json!([{"wait": "[data-actions-off-hint]"}, {"eval": "hint", "js": content_box("[data-ask-orq-agent] > [data-actions-off-hint]", FIRST_ROW)}]);
-    let out = web_chromium::measure(&chromium, 1280, "/settings", &[get("/api/settings", machine)], steps);
+    let out = web_chromium::measure(
+        &chromium,
+        1280,
+        "/settings",
+        &[get("/api/settings", machine)],
+        steps,
+    );
     let result = out.result;
-    assert!(result.get("error").is_none(), "{result}\nunanswered: {:?}", out.unanswered);
+    assert!(
+        result.get("error").is_none(),
+        "{result}\nunanswered: {:?}",
+        out.unanswered
+    );
     let hint = &result["evals"]["hint"];
     let (top, left) = (num(hint, "cardTop"), num(hint, "cardLeft"));
     let measured = [
@@ -103,14 +149,29 @@ fn a_settings_hint_in_another_card_keeps_its_box() {
         num(hint, "bottom") - top,
         num(hint, "cardBottom") - num(hint, "bottom"),
     ];
-    assert_eq!(measured, OTHER_HINT_BASELINE, "the Ask orq agent card's hint moved: {hint}");
+    assert_eq!(
+        measured, OTHER_HINT_BASELINE,
+        "the Ask orq agent card's hint moved: {hint}"
+    );
 }
 
 #[test]
 fn at_390_the_design_help_line_wraps_inside_the_card_without_scrolling_sideways() {
-    let Some((help, result)) = help_line(390) else { return };
+    let Some((help, result)) = help_line(390) else {
+        return;
+    };
     assert!(num(&help, "lines") >= 2.0, "the help line wraps: {help}");
-    assert!(num(&help, "left") >= num(&help, "cardLeft") && num(&help, "right") <= num(&help, "cardRight"), "the help line stays in its card: {help}");
-    assert!(num(&help, "top") - num(&help, "headBottom") >= 12.0, "room under the head on a phone too: {help}");
-    assert!(result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(), "the page scrolls sideways: {result}");
+    assert!(
+        num(&help, "left") >= num(&help, "cardLeft")
+            && num(&help, "right") <= num(&help, "cardRight"),
+        "the help line stays in its card: {help}"
+    );
+    assert!(
+        num(&help, "top") - num(&help, "headBottom") >= 12.0,
+        "room under the head on a phone too: {help}"
+    );
+    assert!(
+        result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
+        "the page scrolls sideways: {result}"
+    );
 }

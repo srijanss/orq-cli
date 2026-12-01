@@ -46,7 +46,11 @@ fn rules() -> &'static [Rule] {
 /// not UTF-8 are converted lossily first so a secret cannot hide behind them.
 pub fn redact_bytes(bytes: &[u8]) -> Vec<u8> {
     if let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) {
-        return if redact_value(&mut value) { serde_json::to_vec(&value).unwrap_or_else(|_| redact_text_bytes(bytes)) } else { bytes.to_vec() };
+        return if redact_value(&mut value) {
+            serde_json::to_vec(&value).unwrap_or_else(|_| redact_text_bytes(bytes))
+        } else {
+            bytes.to_vec()
+        };
     }
     if let Some(out) = redact_json_lines(bytes) {
         return out;
@@ -76,7 +80,10 @@ fn redact_json_lines(bytes: &[u8]) -> Option<Vec<u8>> {
         (body_len, line.len())
     };
     // First pass keeps nothing: it only decides whether any line is JSON.
-    if !text.split_inclusive('\n').any(|line| parse(&line[..split(line).0]).is_some()) {
+    if !text
+        .split_inclusive('\n')
+        .any(|line| parse(&line[..split(line).0]).is_some())
+    {
         return None;
     }
     // Second pass streams: only the current record and the offset where the
@@ -109,7 +116,21 @@ fn redact_json_lines(bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    ["password", "passwd", "secret", "token", "apikey", "api_key", "api-key", "credential", "private_key", "private-key", "privatekey"].iter().any(|word| key.contains(word))
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "credential",
+        "private_key",
+        "private-key",
+        "privatekey",
+    ]
+    .iter()
+    .any(|word| key.contains(word))
 }
 
 /// Redacts every string in `value`, and whole string values under secret-named
@@ -123,7 +144,9 @@ fn redact_value(value: &mut serde_json::Value) -> bool {
             *text = redacted;
             changed
         }
-        Value::Array(items) => items.iter_mut().fold(false, |changed, item| redact_value(item) | changed),
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |changed, item| redact_value(item) | changed),
         Value::Object(map) => map.iter_mut().fold(false, |changed, (key, item)| {
             let replaceable = match item {
                 Value::Null | Value::Bool(_) => false,
@@ -148,7 +171,8 @@ pub fn redact(text: &str) -> String {
     for rule in rules() {
         // A rule that matches nothing returns the borrowed input; only a real
         // replacement allocates a new buffer.
-        if let std::borrow::Cow::Owned(replaced) = rule.pattern.replace_all(&out, rule.replacement) {
+        if let std::borrow::Cow::Owned(replaced) = rule.pattern.replace_all(&out, rule.replacement)
+        {
             out = replaced;
         }
     }

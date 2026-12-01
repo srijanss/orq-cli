@@ -212,22 +212,46 @@ fn proposed_and_saved(label: &str, description: &str) -> (String, String) {
     set_frontend(&s, "home");
     let (run, plan) = improve(&s, "home");
     assert_eq!(plan["state"], "completed", "{plan}");
-    let proposed = plan["proposal"]["description"].as_str().unwrap().to_string();
-    let (status, body) = post(&s, &format!("/api/projects/alpha/runs/{run}/plan-replace"), json!({}));
+    let proposed = plan["proposal"]["description"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = post(
+        &s,
+        &format!("/api/projects/alpha/runs/{run}/plan-replace"),
+        json!({}),
+    );
     assert_eq!(status, 200, "{body}");
-    (proposed, ledger(&alpha)[0]["description"].as_str().unwrap().to_string())
+    (
+        proposed,
+        ledger(&alpha)[0]["description"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
 }
 
 /// The package lines of `description`.
 fn package_lines(description: &str) -> Vec<&str> {
-    description.lines().map(str::trim).filter(|line| line.starts_with("Design package:")).collect()
+    description
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Design package:"))
+        .collect()
 }
 
 #[test]
 fn an_answer_naming_another_package_is_saved_with_the_runs_package() {
-    let (proposed, saved) = proposed_and_saved("plan-design-other-package", "The brief.\n\nDesign package: other-package\n");
+    let (proposed, saved) = proposed_and_saved(
+        "plan-design-other-package",
+        "The brief.\n\nDesign package: other-package\n",
+    );
     for text in [&proposed, &saved] {
-        assert_eq!(package_lines(text), ["Design package: egift-home"], "{text}");
+        assert_eq!(
+            package_lines(text),
+            ["Design package: egift-home"],
+            "{text}"
+        );
         assert!(text.starts_with("The brief."), "the answer is kept: {text}");
     }
 }
@@ -235,15 +259,38 @@ fn an_answer_naming_another_package_is_saved_with_the_runs_package() {
 #[test]
 fn an_empty_or_repeated_package_line_is_saved_as_the_runs_one_line() {
     for (label, description) in [
-        ("plan-design-empty-line", "The brief.\nDesign package:\nMore brief."),
-        ("plan-design-repeated-line", "The brief.\nDesign package: egift-home\nDesign package: other-package\nMore brief."),
-        ("plan-design-twice-same", "The brief.\nDesign package: egift-home\nMore brief.\nDesign package: egift-home"),
+        (
+            "plan-design-empty-line",
+            "The brief.\nDesign package:\nMore brief.",
+        ),
+        (
+            "plan-design-repeated-line",
+            "The brief.\nDesign package: egift-home\nDesign package: other-package\nMore brief.",
+        ),
+        (
+            "plan-design-twice-same",
+            "The brief.\nDesign package: egift-home\nMore brief.\nDesign package: egift-home",
+        ),
     ] {
         let (proposed, saved) = proposed_and_saved(label, description);
         for text in [&proposed, &saved] {
-            assert_eq!(package_lines(text), ["Design package: egift-home"], "{label}: {text}");
-            assert!(text.starts_with("The brief.\n") && text.contains("More brief."), "{label}: the answer is kept: {text}");
-            assert_eq!(orq_orchestrator::design_scope("home", Some(text)).unwrap().unwrap().package, "egift-home", "{label}: {text}");
+            assert_eq!(
+                package_lines(text),
+                ["Design package: egift-home"],
+                "{label}: {text}"
+            );
+            assert!(
+                text.starts_with("The brief.\n") && text.contains("More brief."),
+                "{label}: the answer is kept: {text}"
+            );
+            assert_eq!(
+                orq_orchestrator::design_scope("home", Some(text))
+                    .unwrap()
+                    .unwrap()
+                    .package,
+                "egift-home",
+                "{label}: {text}"
+            );
         }
     }
 }

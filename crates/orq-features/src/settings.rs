@@ -26,17 +26,28 @@ pub enum SettingsError {
     Malformed { path: PathBuf, message: String },
     /// The file changed (or appeared) since it was loaded; nothing was written.
     Conflict { path: PathBuf },
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for SettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SettingsError::Malformed { path, message } => {
-                write!(f, "{} is not valid TOML and was left untouched: {message}", path.display())
+                write!(
+                    f,
+                    "{} is not valid TOML and was left untouched: {message}",
+                    path.display()
+                )
             }
             SettingsError::Conflict { path } => {
-                write!(f, "{} changed while it was being edited; nothing was written, try again", path.display())
+                write!(
+                    f,
+                    "{} changed while it was being edited; nothing was written, try again",
+                    path.display()
+                )
             }
             SettingsError::Io { path, source } => write!(f, "{}: {source}", path.display()),
         }
@@ -57,19 +68,30 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(path: &Path) -> Result<Settings, SettingsError> {
-        let io = |source| SettingsError::Io { path: path.to_path_buf(), source };
+        let io = |source| SettingsError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
         let loaded = match std::fs::read_to_string(path) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(io(error)),
         };
         let doc = match &loaded {
-            Some(text) => text
-                .parse::<DocumentMut>()
-                .map_err(|error| SettingsError::Malformed { path: path.to_path_buf(), message: error.to_string() })?,
+            Some(text) => {
+                text.parse::<DocumentMut>()
+                    .map_err(|error| SettingsError::Malformed {
+                        path: path.to_path_buf(),
+                        message: error.to_string(),
+                    })?
+            }
             None => DocumentMut::new(),
         };
-        Ok(Settings { path: path.to_path_buf(), doc, loaded })
+        Ok(Settings {
+            path: path.to_path_buf(),
+            doc,
+            loaded,
+        })
     }
 
     pub(crate) fn document(&self) -> &DocumentMut {
@@ -82,11 +104,19 @@ impl Settings {
 
     /// A string value at `[section] key`; `None` when absent or not a string.
     pub fn get(&self, section: &str, key: &str) -> Option<String> {
-        self.doc.get(section)?.as_table()?.get(key)?.as_str().map(str::to_string)
+        self.doc
+            .get(section)?
+            .as_table()?
+            .get(key)?
+            .as_str()
+            .map(str::to_string)
     }
 
     pub fn set(&mut self, section: &str, key: &str, text: &str) {
-        let item = self.doc.entry(section).or_insert_with(|| Item::Table(Table::new()));
+        let item = self
+            .doc
+            .entry(section)
+            .or_insert_with(|| Item::Table(Table::new()));
         if let Some(table) = item.as_table_mut() {
             table.insert(key, value(text));
         }
@@ -95,11 +125,20 @@ impl Settings {
     /// Writes the document atomically, creating the directory on first save.
     /// Refuses when the file differs from what was loaded.
     pub fn save(&mut self) -> Result<(), SettingsError> {
-        let io = |source| SettingsError::Io { path: self.path.clone(), source };
+        let io = |source| SettingsError::Io {
+            path: self.path.clone(),
+            source,
+        };
         // Serialise the compare and the write across processes by locking the
         // directory itself (no lock file); released when `_guard` drops.
         // A bare relative path has an empty parent: that is the current directory.
-        let parent = self.path.parent().map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p });
+        let parent = self.path.parent().map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        });
         if let Some(parent) = parent {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
@@ -117,7 +156,9 @@ impl Settings {
             Err(error) => return Err(io(error)),
         };
         if current != self.loaded {
-            return Err(SettingsError::Conflict { path: self.path.clone() });
+            return Err(SettingsError::Conflict {
+                path: self.path.clone(),
+            });
         }
         let text = self.doc.to_string();
         write_ledger_atomic(&self.path, &text).map_err(io)?;
@@ -146,20 +187,35 @@ impl Settings {
             return Err(format!("{}: [runs] must be a table", self.path.display()));
         };
         let refused = |key: &str, shown: &str| {
-            format!("{}: [runs] {key} must be empty or a whole number of at least 1, got {shown}", self.path.display())
+            format!(
+                "{}: [runs] {key} must be empty or a whole number of at least 1, got {shown}",
+                self.path.display()
+            )
         };
         // A whole number of at least 1 that fits `T`; `None` when absent or empty.
-        fn whole<T: TryFrom<i64>>(item: Option<&Item>, refused: impl Fn(&str) -> String) -> Result<Option<T>, String> {
+        fn whole<T: TryFrom<i64>>(
+            item: Option<&Item>,
+            refused: impl Fn(&str) -> String,
+        ) -> Result<Option<T>, String> {
             let Some(item) = item.filter(|item| item.as_str() != Some("")) else {
                 return Ok(None);
             };
-            match item.as_integer().filter(|number| *number >= 1).map(T::try_from) {
+            match item
+                .as_integer()
+                .filter(|number| *number >= 1)
+                .map(T::try_from)
+            {
                 Some(Ok(number)) => Ok(Some(number)),
                 _ => Err(refused(item.to_string().trim())),
             }
         }
         let max_active = whole(runs.get("max_active"), |shown| refused("max_active", shown))?;
-        let min_free_disk_gb = whole(runs.get("min_free_disk_gb"), |shown| refused("min_free_disk_gb", shown))?;
-        Ok(MachineRunLimits { max_active, min_free_disk_gb })
+        let min_free_disk_gb = whole(runs.get("min_free_disk_gb"), |shown| {
+            refused("min_free_disk_gb", shown)
+        })?;
+        Ok(MachineRunLimits {
+            max_active,
+            min_free_disk_gb,
+        })
     }
 }

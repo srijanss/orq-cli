@@ -14,8 +14,17 @@ fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": steps, "selectors": ["a[data-run-feature]"]});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -37,53 +46,147 @@ fn ledger(name: &str) -> Value {
 }
 
 fn feature_links(frame: &Value) -> Vec<String> {
-    frame["settled"]["links"].as_array().unwrap().iter().filter(|l| l["href"].as_str().unwrap_or("").contains("/features/")).filter_map(|l| l["href"].as_str()).map(String::from).collect()
+    frame["settled"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["href"].as_str().unwrap_or("").contains("/features/"))
+        .filter_map(|l| l["href"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn urls(out: &Value) -> Vec<String> {
-    out["requests"].as_array().unwrap().iter().filter_map(|r| r["url"].as_str()).map(String::from).collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["url"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 #[test]
 fn the_run_page_title_links_to_its_feature() {
-    let Some(out) = run("/projects/alpha/orchestrations/run-1", json!([page(header("login")), projects(), ledger("login")]), json!([{"submit": TOKEN}, {"nav": "a[data-run-feature]"}])) else { return };
-    assert_eq!(out["frames"][1]["settled"]["matches"]["a[data-run-feature]"], 1, "{out}");
-    assert_eq!(feature_links(&out["frames"][1]), ["/projects/alpha/features/login"], "{out}");
-    assert_eq!(out["frames"][2]["settled"]["path"], "/projects/alpha/features/login", "{out}");
-    assert!(urls(&out).iter().any(|u| u == "/api/projects/alpha/features"), "{out}");
+    let Some(out) = run(
+        "/projects/alpha/orchestrations/run-1",
+        json!([page(header("login")), projects(), ledger("login")]),
+        json!([{"submit": TOKEN}, {"nav": "a[data-run-feature]"}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["frames"][1]["settled"]["matches"]["a[data-run-feature]"], 1,
+        "{out}"
+    );
+    assert_eq!(
+        feature_links(&out["frames"][1]),
+        ["/projects/alpha/features/login"],
+        "{out}"
+    );
+    assert_eq!(
+        out["frames"][2]["settled"]["path"], "/projects/alpha/features/login",
+        "{out}"
+    );
+    assert!(
+        urls(&out)
+            .iter()
+            .any(|u| u == "/api/projects/alpha/features"),
+        "{out}"
+    );
 }
 
 #[test]
 fn a_feature_name_with_spaces_or_slashes_is_encoded_in_the_link() {
-    let Some(out) = run("/projects/alpha/orchestrations/run-1", json!([page(header("a b/c")), projects()]), json!([{"submit": TOKEN}])) else { return };
-    assert_eq!(feature_links(&out["frames"][1]), ["/projects/alpha/features/a%20b%2Fc"], "{out}");
+    let Some(out) = run(
+        "/projects/alpha/orchestrations/run-1",
+        json!([page(header("a b/c")), projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        feature_links(&out["frames"][1]),
+        ["/projects/alpha/features/a%20b%2Fc"],
+        "{out}"
+    );
 }
 
 #[test]
 fn a_plan_run_has_no_feature_link() {
     let mut plan = header("login");
     plan["kind"] = json!("plan");
-    let Some(out) = run("/projects/alpha/orchestrations/run-1", json!([page(plan), projects()]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        "/projects/alpha/orchestrations/run-1",
+        json!([page(plan), projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
     let frame = &out["frames"][1];
-    assert_eq!(frame["settled"]["matches"]["a[data-run-feature]"], 0, "{out}");
-    assert!(frame["settled"]["texts"].as_array().unwrap().iter().any(|t| t == "login"), "the name is still shown: {out}");
+    assert_eq!(
+        frame["settled"]["matches"]["a[data-run-feature]"], 0,
+        "{out}"
+    );
+    assert!(
+        frame["settled"]["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "login"),
+        "the name is still shown: {out}"
+    );
 }
 
 #[test]
 fn each_run_row_links_to_its_feature_and_the_name_still_opens_the_run() {
     let list = json!({"status": 200, "json": {"runs": [header("login")]}});
-    let Some(out) = run("/projects/alpha/orchestrations", json!([list.clone(), projects(), ledger("login")]), json!([{"submit": TOKEN}, {"nav": "a[data-run-feature]"}])) else { return };
-    assert_eq!(out["frames"][1]["settled"]["matches"]["a[data-run-feature]"], 1, "{out}");
-    assert_eq!(out["frames"][2]["settled"]["path"], "/projects/alpha/features/login", "{out}");
-    let Some(out) = run("/projects/alpha/orchestrations", json!([list, projects(), page(header("login"))]), json!([{"submit": TOKEN}, {"click": "button[data-open]", "index": 0}])) else { return };
-    assert_eq!(out["frames"][2]["settled"]["path"], "/projects/alpha/orchestrations/run-1", "{out}");
+    let Some(out) = run(
+        "/projects/alpha/orchestrations",
+        json!([list.clone(), projects(), ledger("login")]),
+        json!([{"submit": TOKEN}, {"nav": "a[data-run-feature]"}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["frames"][1]["settled"]["matches"]["a[data-run-feature]"], 1,
+        "{out}"
+    );
+    assert_eq!(
+        out["frames"][2]["settled"]["path"], "/projects/alpha/features/login",
+        "{out}"
+    );
+    let Some(out) = run(
+        "/projects/alpha/orchestrations",
+        json!([list, projects(), page(header("login"))]),
+        json!([{"submit": TOKEN}, {"click": "button[data-open]", "index": 0}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["frames"][2]["settled"]["path"], "/projects/alpha/orchestrations/run-1",
+        "{out}"
+    );
 }
 
 #[test]
 fn the_all_projects_runs_list_links_each_feature_in_its_own_project() {
     let runs = |run: &str, feature: &str| json!({"status": 200, "json": {"runs": [{"run_id": run, "feature": feature, "state": "failed", "stage": null, "started_at": null, "updated_at": null, "target_branch": null}]}});
-    let Some(out) = run("/orchestrations", json!([projects(), runs("run-a", "login"), runs("run-b", "signup")]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        "/orchestrations",
+        json!([projects(), runs("run-a", "login"), runs("run-b", "signup")]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
     let mut links = feature_links(&out["frames"][1]);
     links.sort();
-    assert_eq!(links, ["/projects/alpha/features/login", "/projects/beta/features/signup"], "{out}");
+    assert_eq!(
+        links,
+        [
+            "/projects/alpha/features/login",
+            "/projects/beta/features/signup"
+        ],
+        "{out}"
+    );
 }

@@ -32,11 +32,29 @@ fn unfinished_features_come_before_finished_ones() {
     ]}});
     let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 9, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
     let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger, projects], "steps": [{"submit": TOKEN}]});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     let last = out["frames"].as_array().unwrap().last().unwrap();
-    let names = ["busy-a", "busy-b", "next-a", "next-b", "sketch-a", "sketch-b", "done-a", "done-b", "gone-a"];
-    let texts: Vec<&str> = last["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).filter(|t| names.contains(t)).collect();
+    let names = [
+        "busy-a", "busy-b", "next-a", "next-b", "sketch-a", "sketch-b", "done-a", "done-b",
+        "gone-a",
+    ];
+    let texts: Vec<&str> = last["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .filter(|t| names.contains(t))
+        .collect();
     assert_eq!(texts, names, "{out}");
 }

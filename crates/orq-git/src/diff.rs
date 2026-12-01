@@ -45,17 +45,30 @@ fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, DiffError> {
         .output()
         .map_err(|err| DiffError::Git(err.to_string()))?;
     if !output.status.success() {
-        return Err(DiffError::Git(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        return Err(DiffError::Git(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
     }
     Ok(output.stdout)
 }
 
 fn resolve(repo: &Path, rev: &str) -> Result<String, DiffError> {
     let spec = format!("{rev}^{{commit}}");
-    let out = git(repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &spec])?;
+    let out = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )?;
     let sha = String::from_utf8_lossy(&out).trim().to_string();
     if sha.is_empty() {
-        return Err(DiffError::Git(format!("cannot resolve {rev:?} to a commit")));
+        return Err(DiffError::Git(format!(
+            "cannot resolve {rev:?} to a commit"
+        )));
     }
     Ok(sha)
 }
@@ -65,9 +78,26 @@ fn resolve(repo: &Path, rev: &str) -> Result<String, DiffError> {
 pub fn diff_evidence(repo: &Path, base: &str, head: &str) -> Result<DiffEvidence, DiffError> {
     let base_sha = resolve(repo, base)?;
     let head_sha = resolve(repo, head)?;
-    let out = git(repo, &["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", &base_sha, &head_sha, "--"])?;
+    let out = git(
+        repo,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            "--no-textconv",
+            &base_sha,
+            &head_sha,
+            "--",
+        ],
+    )?;
     let files = parse_numstat(&out)?;
-    Ok(DiffEvidence { base_sha, head_sha, files })
+    Ok(DiffEvidence {
+        base_sha,
+        head_sha,
+        files,
+    })
 }
 
 fn parse_numstat(out: &[u8]) -> Result<Vec<FileChange>, DiffError> {
@@ -81,12 +111,18 @@ fn parse_numstat(out: &[u8]) -> Result<Vec<FileChange>, DiffError> {
         }
         let mut parts = record.splitn(3, |b| *b == b'\t');
         let (added, deleted, path) = (parts.next(), parts.next(), parts.next());
-        let (Some(added), Some(deleted), Some(path)) = (added, deleted, path) else { return Err(bad("numstat record")) };
+        let (Some(added), Some(deleted), Some(path)) = (added, deleted, path) else {
+            return Err(bad("numstat record"));
+        };
         let count = |bytes: &[u8]| -> Result<Option<u64>, DiffError> {
             if bytes == b"-" {
                 return Ok(None);
             }
-            std::str::from_utf8(bytes).ok().and_then(|s| s.parse().ok()).map(Some).ok_or_else(|| bad("line count"))
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map(Some)
+                .ok_or_else(|| bad("line count"))
         };
         let (added, deleted) = (count(added)?, count(deleted)?);
         let (path, old_path) = if path.is_empty() {
@@ -96,7 +132,12 @@ fn parse_numstat(out: &[u8]) -> Result<Vec<FileChange>, DiffError> {
         } else {
             (text(path), None)
         };
-        files.push(FileChange { path, old_path, added, deleted });
+        files.push(FileChange {
+            path,
+            old_path,
+            added,
+            deleted,
+        });
     }
     Ok(files)
 }

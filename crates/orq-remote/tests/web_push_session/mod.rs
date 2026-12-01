@@ -16,10 +16,21 @@ pub struct Session {
     pub csrf: String,
 }
 
-pub fn raw(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String, String) {
+pub fn raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (u16, String, String) {
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(15))).unwrap();
-    let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+        .unwrap();
+    let extra: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n", body.len());
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(body).unwrap();
@@ -27,7 +38,14 @@ pub fn raw(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)],
     let _ = stream.read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes).to_string();
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    (head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0), head.to_string(), body.to_string())
+    (
+        head.split(' ')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        head.to_string(),
+        body.to_string(),
+    )
 }
 
 fn cbor_head(major: u8, n: u64) -> Vec<u8> {
@@ -39,7 +57,11 @@ fn cbor_head(major: u8, n: u64) -> Vec<u8> {
     }
 }
 fn int(n: i64) -> Vec<u8> {
-    if n >= 0 { cbor_head(0, n as u64) } else { cbor_head(1, (-1 - n) as u64) }
+    if n >= 0 {
+        cbor_head(0, n as u64)
+    } else {
+        cbor_head(1, (-1 - n) as u64)
+    }
 }
 fn bytes(b: &[u8]) -> Vec<u8> {
     [cbor_head(2, b.len() as u64), b.to_vec()].concat()
@@ -67,10 +89,22 @@ pub fn sign_in(addr: SocketAddr, token: &str) -> Session {
     let auth = format!("Bearer {token}");
     let json = |body: &str| -> serde_json::Value { serde_json::from_str(body).unwrap() };
 
-    let (_, _, body) = raw(addr, "POST", "/auth/register/begin", &[("Authorization", &auth)], b"{}");
+    let (_, _, body) = raw(
+        addr,
+        "POST",
+        "/auth/register/begin",
+        &[("Authorization", &auth)],
+        b"{}",
+    );
     let options = json(&body);
     let point = signer.verifying_key().to_encoded_point(false);
-    let cose = map(vec![(int(1), int(2)), (int(3), int(-7)), (int(-1), int(1)), (int(-2), bytes(point.x().unwrap())), (int(-3), bytes(point.y().unwrap()))]);
+    let cose = map(vec![
+        (int(1), int(2)),
+        (int(3), int(-7)),
+        (int(-1), int(1)),
+        (int(-2), bytes(point.x().unwrap())),
+        (int(-3), bytes(point.y().unwrap())),
+    ]);
     let mut data = Sha256::digest(RP.as_bytes()).to_vec();
     data.push(0x45);
     data.extend(0u32.to_be_bytes());
@@ -78,9 +112,23 @@ pub fn sign_in(addr: SocketAddr, token: &str) -> Session {
     data.extend((id.len() as u16).to_be_bytes());
     data.extend(&id);
     data.extend(cose);
-    let attestation = map(vec![(text("fmt"), text("none")), (text("attStmt"), map(vec![])), (text("authData"), bytes(&data))]);
+    let attestation = map(vec![
+        (text("fmt"), text("none")),
+        (text("attStmt"), map(vec![])),
+        (text("authData"), bytes(&data)),
+    ]);
     let register = serde_json::json!({"clientDataJSON": encode_b64url(client_data("webauthn.create", &options).as_bytes()), "attestationObject": encode_b64url(&attestation), "label": "phone"});
-    assert_eq!(raw(addr, "POST", "/auth/register/finish", &[("Authorization", &auth)], register.to_string().as_bytes()).0, 200);
+    assert_eq!(
+        raw(
+            addr,
+            "POST",
+            "/auth/register/finish",
+            &[("Authorization", &auth)],
+            register.to_string().as_bytes()
+        )
+        .0,
+        200
+    );
 
     let (_, _, body) = raw(addr, "POST", "/auth/login/begin", &[], b"{}");
     let options = json(&body);
@@ -92,11 +140,31 @@ pub fn sign_in(addr: SocketAddr, token: &str) -> Session {
     signed.extend(Sha256::digest(client.as_bytes()));
     let signature: Signature = signer.sign(&signed);
     let login = serde_json::json!({"id": encode_b64url(&id), "clientDataJSON": encode_b64url(client.as_bytes()), "authenticatorData": encode_b64url(&data), "signature": encode_b64url(signature.to_der().as_bytes())});
-    let (status, head, body) = raw(addr, "POST", "/auth/login/finish", &[], login.to_string().as_bytes());
+    let (status, head, body) = raw(
+        addr,
+        "POST",
+        "/auth/login/finish",
+        &[],
+        login.to_string().as_bytes(),
+    );
     assert_eq!(status, 200, "{body}");
-    let line = head.lines().find(|l| l.to_lowercase().starts_with("set-cookie:")).expect("a session cookie");
-    let cookie = line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string();
+    let line = head
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("set-cookie:"))
+        .expect("a session cookie");
+    let cookie = line
+        .split_once(':')
+        .unwrap()
+        .1
+        .trim()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
     let (_, _, status) = raw(addr, "GET", "/auth/status", &[("Cookie", &cookie)], b"");
-    let csrf = json(&status)["csrf"].as_str().expect("a CSRF token").to_string();
+    let csrf = json(&status)["csrf"]
+        .as_str()
+        .expect("a CSRF token")
+        .to_string();
     Session { cookie, csrf }
 }

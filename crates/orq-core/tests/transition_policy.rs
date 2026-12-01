@@ -29,7 +29,11 @@ fn every_transition_other_than_draft_to_pending_is_rejected() {
             if (from, to) == (Draft, Pending) {
                 assert_eq!(result, Ok(()));
             } else {
-                assert_eq!(result, Err(IllegalTransition { from, to }), "{from:?} -> {to:?}");
+                assert_eq!(
+                    result,
+                    Err(IllegalTransition { from, to }),
+                    "{from:?} -> {to:?}"
+                );
             }
         }
     }

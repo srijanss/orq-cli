@@ -13,7 +13,11 @@ fn child_leaves_a_mess() {
         return;
     }
     let dir = process_temp_dir();
-    assert_eq!(dir, process_temp_dir(), "one directory for the whole process");
+    assert_eq!(
+        dir,
+        process_temp_dir(),
+        "one directory for the whole process"
+    );
     std::fs::create_dir_all(dir.join("a/b")).unwrap();
     std::fs::write(dir.join("a/b/file"), "x").unwrap();
     println!("dir={}", dir.display());
@@ -22,20 +26,37 @@ fn child_leaves_a_mess() {
 #[test]
 fn the_process_temp_dir_is_private_inside_the_temp_dir_and_gone_when_the_process_exits() {
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["child_leaves_a_mess", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "child_leaves_a_mess",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let dir = PathBuf::from(stdout.lines().find_map(|l| l.split_once("dir=").map(|(_, dir)| dir)).expect(&stdout));
+    let dir = PathBuf::from(
+        stdout
+            .lines()
+            .find_map(|l| l.split_once("dir=").map(|(_, dir)| dir))
+            .expect(&stdout),
+    );
     assert!(dir.starts_with(std::env::temp_dir()), "{dir:?}");
     assert!(!dir.exists(), "{dir:?} was left behind");
 
     // While alive, it exists, is private, and is the same directory every time.
     let mine = process_temp_dir();
     assert!(mine.is_dir());
-    assert_eq!(std::fs::metadata(&mine).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(&mine).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     assert_ne!(mine, dir);
 }
 
@@ -57,14 +78,27 @@ fn the_first_use_removes_roots_left_by_test_processes_that_no_longer_exist() {
     std::fs::create_dir(&not_ours).unwrap();
 
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["child_leaves_a_mess", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "child_leaves_a_mess",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, "1")
         .env("TMPDIR", temp.path())
         .output()
         .unwrap();
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!((killed.exists(), alive.is_dir(), not_ours.is_dir()), (false, true, true), "only the root of the process that no longer exists is removed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        (killed.exists(), alive.is_dir(), not_ours.is_dir()),
+        (false, true, true),
+        "only the root of the process that no longer exists is removed"
+    );
 }
 
 extern "C" {
@@ -87,19 +121,32 @@ fn a_root_still_locked_by_its_process_is_kept_even_when_its_pid_is_not_seen_here
     assert_eq!(unsafe { flock(held.as_raw_fd(), 2) }, 0);
 
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["child_leaves_a_mess", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "child_leaves_a_mess",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, "1")
         .env("TMPDIR", temp.path())
         .output()
         .unwrap();
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(elsewhere.is_dir(), "a root whose process still holds its lock was removed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        elsewhere.is_dir(),
+        "a root whose process still holds its lock was removed"
+    );
     drop(held);
 }
 
 #[test]
-fn a_sweep_never_follows_a_symlink_never_takes_a_malformed_name_and_keeps_a_root_whose_pid_exists_for_another_user() {
+fn a_sweep_never_follows_a_symlink_never_takes_a_malformed_name_and_keeps_a_root_whose_pid_exists_for_another_user(
+) {
     let mut finished = Command::new("true").spawn().unwrap();
     let dead = finished.id();
     finished.wait().unwrap();
@@ -110,8 +157,16 @@ fn a_sweep_never_follows_a_symlink_never_takes_a_malformed_name_and_keeps_a_root
     let link = temp.join(format!("orq-tests-{dead}-0"));
     std::os::unix::fs::symlink(target.path(), &link).unwrap();
     // Names a sweep must not read as a root: no PID, a zero or negative PID, no number after it.
-    let malformed: Vec<PathBuf> =
-        ["orq-tests-x-0".to_string(), "orq-tests-0-0".to_string(), "orq-tests--1-0".to_string(), format!("orq-tests-{dead}-x"), format!("orq-tests-{dead}")].iter().map(|name| temp.join(name)).collect();
+    let malformed: Vec<PathBuf> = [
+        "orq-tests-x-0".to_string(),
+        "orq-tests-0-0".to_string(),
+        "orq-tests--1-0".to_string(),
+        format!("orq-tests-{dead}-x"),
+        format!("orq-tests-{dead}"),
+    ]
+    .iter()
+    .map(|name| temp.join(name))
+    .collect();
     for dir in &malformed {
         std::fs::create_dir(dir).unwrap();
     }
@@ -120,14 +175,29 @@ fn a_sweep_never_follows_a_symlink_never_takes_a_malformed_name_and_keeps_a_root
     std::fs::create_dir(&init).unwrap();
 
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["child_leaves_a_mess", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            "child_leaves_a_mess",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, "1")
         .env("TMPDIR", temp.path())
         .output()
         .unwrap();
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the symlink was removed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlink was removed"
+    );
     assert!(target.join("keep").is_file(), "the symlink was followed");
     for dir in &malformed {
         assert!(dir.is_dir(), "{dir:?} was taken for a root");

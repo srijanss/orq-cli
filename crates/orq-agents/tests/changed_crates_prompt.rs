@@ -4,10 +4,18 @@
 use orq_agents::{adapter_for, ChangedCrate, ChangedCrates, ImplementRequest, ModelSpec};
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
-fn request<'a>(implementer: &str, attended: bool, changed_crates: Option<ChangedCrates<'a>>) -> ImplementRequest<'a> {
+fn request<'a>(
+    implementer: &str,
+    attended: bool,
+    changed_crates: Option<ChangedCrates<'a>>,
+) -> ImplementRequest<'a> {
     ImplementRequest {
         features: &["COM-01"],
         implementer: spec(implementer, "opus"),
@@ -36,23 +44,38 @@ fn request<'a>(implementer: &str, attended: bool, changed_crates: Option<Changed
 }
 
 fn prompt(request: &ImplementRequest<'_>) -> String {
-    adapter_for(&request.implementer.harness).unwrap().implement_argv(request).unwrap().last().unwrap().clone()
+    adapter_for(&request.implementer.harness)
+        .unwrap()
+        .implement_argv(request)
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
 }
 
 /// The test time limit the project's .tdd-config.json gives when the tests do not care which.
 const LIMIT: u64 = 1800;
 
 fn known(crates: &[ChangedCrate]) -> ChangedCrates<'_> {
-    ChangedCrates::Known { crates, time_limit_seconds: LIMIT }
+    ChangedCrates::Known {
+        crates,
+        time_limit_seconds: LIMIT,
+    }
 }
 
 fn unknown(base: &str) -> ChangedCrates<'_> {
-    ChangedCrates::Unknown { base, time_limit_seconds: LIMIT }
+    ChangedCrates::Unknown {
+        base,
+        time_limit_seconds: LIMIT,
+    }
 }
 
 /// A crate whose folder under crates/ and package name are the same.
 fn named(name: &str) -> ChangedCrate {
-    ChangedCrate { folder: name.to_string(), package: name.to_string() }
+    ChangedCrate {
+        folder: name.to_string(),
+        package: name.to_string(),
+    }
 }
 
 #[test]
@@ -61,8 +84,14 @@ fn a_run_that_changed_two_crates_is_told_to_run_both_crates_test_folders_before_
     for harness in ["claude", "pi"] {
         for attended in [true, false] {
             let prompt = prompt(&request(harness, attended, Some(known(&crates))));
-            assert!(prompt.contains("crates/orq-remote/tests/"), "{harness} attended={attended}: {prompt}");
-            assert!(prompt.contains("crates/orq-core/tests/"), "{harness} attended={attended}: {prompt}");
+            assert!(
+                prompt.contains("crates/orq-remote/tests/"),
+                "{harness} attended={attended}: {prompt}"
+            );
+            assert!(
+                prompt.contains("crates/orq-core/tests/"),
+                "{harness} attended={attended}: {prompt}"
+            );
         }
     }
 }
@@ -74,24 +103,39 @@ fn the_regression_scope_names_the_changed_crates_as_packages_the_cargo_adapter_r
     let crates = [named("orq-remote"), named("orq-core")];
     for harness in ["claude", "pi"] {
         let prompt = prompt(&request(harness, false, Some(known(&crates))));
-        assert!(prompt.contains("regressionScope \"-p orq-remote -p orq-core\""), "{harness}: {prompt}");
-        assert!(!prompt.contains("crates/orq-remote/tests/ crates/orq-core/tests/"), "{harness}: {prompt}");
+        assert!(
+            prompt.contains("regressionScope \"-p orq-remote -p orq-core\""),
+            "{harness}: {prompt}"
+        );
+        assert!(
+            !prompt.contains("crates/orq-remote/tests/ crates/orq-core/tests/"),
+            "{harness}: {prompt}"
+        );
     }
 }
 
 /// Cargo selects a package by its manifest's name, which need not be its folder's.
 #[test]
 fn a_crate_whose_package_name_differs_from_its_folder_is_selected_by_its_package_name() {
-    let crates = [ChangedCrate { folder: "core".to_string(), package: "project-core".to_string() }];
+    let crates = [ChangedCrate {
+        folder: "core".to_string(),
+        package: "project-core".to_string(),
+    }];
     for harness in ["claude", "pi"] {
         let prompt = prompt(&request(harness, false, Some(known(&crates))));
         assert!(prompt.contains("crates/core/tests/"), "{harness}: {prompt}");
-        assert!(prompt.contains("regressionScope \"-p project-core\""), "{harness}: {prompt}");
+        assert!(
+            prompt.contains("regressionScope \"-p project-core\""),
+            "{harness}: {prompt}"
+        );
         assert!(!prompt.contains("-p core"), "{harness}: {prompt}");
     }
     let base = "0123456789abcdef0123456789abcdef01234567";
     let unknown = prompt(&request("claude", false, Some(unknown(base))));
-    assert!(unknown.contains("package name from its Cargo.toml"), "{unknown}");
+    assert!(
+        unknown.contains("package name from its Cargo.toml"),
+        "{unknown}"
+    );
 }
 
 #[test]
@@ -100,20 +144,33 @@ fn a_run_whose_changes_touch_no_crate_gets_no_crate_suites_step() {
         for attended in [true, false] {
             for changed in [Some(known(&[])), None] {
                 let prompt = prompt(&request(harness, attended, changed.clone()));
-                assert!(!prompt.contains("Crate suites"), "{harness} attended={attended} {changed:?}: {prompt}");
-                assert!(!prompt.contains("regressionScope"), "{harness} attended={attended} {changed:?}: {prompt}");
+                assert!(
+                    !prompt.contains("Crate suites"),
+                    "{harness} attended={attended} {changed:?}: {prompt}"
+                );
+                assert!(
+                    !prompt.contains("regressionScope"),
+                    "{harness} attended={attended} {changed:?}: {prompt}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_crates_from_the_base() {
+fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_crates_from_the_base()
+{
     let base = "0123456789abcdef0123456789abcdef01234567";
     for harness in ["claude", "pi"] {
         let prompt = prompt(&request(harness, false, Some(unknown(base))));
-        assert!(prompt.contains(&format!("git diff --name-only {base}..HEAD")), "{harness}: {prompt}");
-        assert!(prompt.contains("crates/<name>/tests/"), "{harness}: {prompt}");
+        assert!(
+            prompt.contains(&format!("git diff --name-only {base}..HEAD")),
+            "{harness}: {prompt}"
+        );
+        assert!(
+            prompt.contains("crates/<name>/tests/"),
+            "{harness}: {prompt}"
+        );
         assert!(prompt.contains("regressionScope"), "{harness}: {prompt}");
     }
 }
@@ -122,24 +179,38 @@ fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_cra
 /// no closing REFACTOR is left to sweep on: so the session tells which it has before its first feature and, with
 /// an old one, sweeps on the last closing REFACTOR from the start. A refusal it did not expect is noted, not a problem.
 #[test]
-fn both_wordings_decide_the_fallback_before_the_first_feature_and_only_note_a_refusal_found_too_late() {
+fn both_wordings_decide_the_fallback_before_the_first_feature_and_only_note_a_refusal_found_too_late(
+) {
     let crates = [named("orq-remote"), named("orq-core")];
     let base = "0123456789abcdef0123456789abcdef01234567";
     for harness in ["claude", "pi"] {
         for attended in [true, false] {
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
                 let decide = "Before you start the first feature, read run_tests' own description: it says whether it runs a check with no active feature.";
                 at(decide);
                 at("If it does not (an outside-in-tdd older than 0.8.0), take the fallback from the start: run the sweep as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so it comes after the last code change, and run no check after the review loop.");
                 at("If run_tests refuses the check anyway (\"No active feature\") once every feature is complete, do not start a feature to run it and do not report a problem");
                 at("write in your notes that the final crate sweep did not run after the last change, and finish normally");
                 at("The gate still runs the whole workspace once after review.");
-                let once = prompt.find("Run the full crate sweep once").expect("the once-after-review sweep");
+                let once = prompt
+                    .find("Run the full crate sweep once")
+                    .expect("the once-after-review sweep");
                 assert!(prompt.find(decide).unwrap() < once, "{harness} attended={attended} {changed:?} decides the fallback after the sweep: {prompt}");
-                assert!(!prompt.contains("If it does not, or run_tests refuses the check"), "{harness} attended={attended} {changed:?}: {prompt}");
-                assert!(!prompt.contains("before you write the finish marker"), "{harness} attended={attended} {changed:?}: {prompt}");
+                assert!(
+                    !prompt.contains("If it does not, or run_tests refuses the check"),
+                    "{harness} attended={attended} {changed:?}: {prompt}"
+                );
+                assert!(
+                    !prompt.contains("before you write the finish marker"),
+                    "{harness} attended={attended} {changed:?}: {prompt}"
+                );
             }
         }
     }
@@ -153,10 +224,26 @@ fn both_wordings_pass_the_project_s_test_time_limit_as_timeout_seconds_and_retry
     let base = "0123456789abcdef0123456789abcdef01234567";
     for limit in [1800, 2400] {
         for harness in ["claude", "pi"] {
-            for changed in [ChangedCrates::Known { crates: &crates, time_limit_seconds: limit }, ChangedCrates::Unknown { base, time_limit_seconds: limit }] {
+            for changed in [
+                ChangedCrates::Known {
+                    crates: &crates,
+                    time_limit_seconds: limit,
+                },
+                ChangedCrates::Unknown {
+                    base,
+                    time_limit_seconds: limit,
+                },
+            ] {
                 let prompt = prompt(&request(harness, false, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} {changed:?} lacks {s:?}: {prompt}");
-                at(&format!("pass timeoutSeconds {limit} on that run_tests call"));
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
+                at(&format!(
+                    "pass timeoutSeconds {limit} on that run_tests call"
+                ));
                 at("the project's test time limit");
                 at("If the sweep times out, retry it once with the retryTimeoutSeconds the error gives; do not split the sweep by hand.");
             }
@@ -174,13 +261,20 @@ fn both_wordings_close_cycles_narrowly_and_run_the_sweep_once_as_a_check_after_t
         for attended in [true, false] {
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
                 at("While features and review fixes are open, close each cycle's base-level REFACTOR with a narrow regressionScope");
                 at("the `--test <name>` selectors of the crate's tests the change touched or named, not whole crates");
                 at("regressionScope \"-p orq-agents --test changed_crates_prompt\"");
                 at("Run the full crate sweep once, after the review loop has ended done: call run_tests with no feature open");
                 at("which runs it as a check (mode \"check\", outside-in-tdd 0.8.0 or later)");
-                at(&format!("pass timeoutSeconds {LIMIT} on that run_tests call"));
+                at(&format!(
+                    "pass timeoutSeconds {LIMIT} on that run_tests call"
+                ));
             }
         }
     }
@@ -195,7 +289,12 @@ fn both_wordings_say_how_a_failing_sweep_is_fixed_rerun_and_its_non_test_fixes_r
         for attended in [true, false] {
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
                 at("If the sweep fails, fix each failure through the TDD cycle as usual");
                 at("then rerun only the failing tests' binaries in check mode");
                 at("If a fix changed non-test code, start one review round of just those fix commits");
@@ -217,7 +316,12 @@ fn both_wordings_select_unit_tests_and_doctests_too_not_only_integration_tests()
         for attended in [true, false] {
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
                 at("`--test <name>` for an integration-test file, `--lib` for the crate's unit tests, `--bin <name>` for a binary's, `--doc` for its doctests");
                 at("rerun only the failing tests' binaries in check mode, each by the selector cargo's failure names (\"to rerun pass `-p <package> --lib`\")");
             }
@@ -234,10 +338,22 @@ fn both_wordings_report_the_final_sweep_in_the_notes_and_no_longer_sweep_each_re
         for attended in [true, false] {
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
-                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
                 at("In your notes, say whether the final crate sweep ran and its counts (tests passed and failed)");
-                for stale in ["When a review round brings more fixes", "closes with the sweep again", "each review round"] {
-                    assert!(!prompt.contains(stale), "{harness} attended={attended} {changed:?} still has {stale:?}: {prompt}");
+                for stale in [
+                    "When a review round brings more fixes",
+                    "closes with the sweep again",
+                    "each review round",
+                ] {
+                    assert!(
+                        !prompt.contains(stale),
+                        "{harness} attended={attended} {changed:?} still has {stale:?}: {prompt}"
+                    );
                 }
             }
         }
@@ -249,12 +365,36 @@ fn a_crate_name_or_base_that_could_break_the_prompt_is_refused() {
     let adapter = adapter_for("claude").unwrap();
     for bad in ["--evil", "a b", "../x", "x\"y", ""] {
         let crates = [named(bad)];
-        assert!(adapter.implement_argv(&request("claude", false, Some(known(&crates)))).is_err(), "crate {bad:?}");
-        for crates in [[ChangedCrate { folder: "ok".to_string(), package: bad.to_string() }], [ChangedCrate { folder: bad.to_string(), package: "ok".to_string() }]] {
-            assert!(adapter.implement_argv(&request("claude", false, Some(known(&crates)))).is_err(), "crate {crates:?}");
+        assert!(
+            adapter
+                .implement_argv(&request("claude", false, Some(known(&crates))))
+                .is_err(),
+            "crate {bad:?}"
+        );
+        for crates in [
+            [ChangedCrate {
+                folder: "ok".to_string(),
+                package: bad.to_string(),
+            }],
+            [ChangedCrate {
+                folder: bad.to_string(),
+                package: "ok".to_string(),
+            }],
+        ] {
+            assert!(
+                adapter
+                    .implement_argv(&request("claude", false, Some(known(&crates))))
+                    .is_err(),
+                "crate {crates:?}"
+            );
         }
     }
     for bad in ["HEAD~1", "--all", "abc"] {
-        assert!(adapter.implement_argv(&request("claude", false, Some(unknown(bad)))).is_err(), "base {bad:?}");
+        assert!(
+            adapter
+                .implement_argv(&request("claude", false, Some(unknown(bad))))
+                .is_err(),
+            "base {bad:?}"
+        );
     }
 }

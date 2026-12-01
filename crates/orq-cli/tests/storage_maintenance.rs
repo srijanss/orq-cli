@@ -11,7 +11,8 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir().join(format!("orq-maintain-{}-{tag}", std::process::id()));
+        let home = orq_test_support::process_temp_dir()
+            .join(format!("orq-maintain-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("config/orq")).unwrap();
         Sandbox { home }
@@ -80,7 +81,11 @@ impl Sandbox {
 }
 
 fn text(output: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 const ON: &str = "[storage_maintenance]\nenabled = true\ninterval_days = 1\n";
@@ -103,7 +108,11 @@ fn an_enabled_maintenance_prunes_once_per_interval_and_records_the_cleanup() {
     s.failed_run("old-run");
     let out = s.orq(&["storage", "maintain"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(!s.data_file("runs/old-run/events.jsonl").exists(), "{}", text(&out));
+    assert!(
+        !s.data_file("runs/old-run/events.jsonl").exists(),
+        "{}",
+        text(&out)
+    );
     assert!(s.data_file("last-cleanup").exists());
     assert!(text(&s.orq(&["storage", "status"])).contains("last cleanup: 20"));
 
@@ -124,7 +133,8 @@ fn maintenance_keeps_what_a_manual_prune_keeps() {
     let kept_dir = s.home.join("kept-worktree");
     std::fs::create_dir_all(&kept_dir).unwrap();
     let record = s.home.join("state/orq/runs/kept/run.json");
-    let mut run: serde_json::Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    let mut run: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     run["worktree"] = serde_json::Value::from(kept_dir.to_str().unwrap());
     std::fs::write(&record, serde_json::to_vec(&run).unwrap()).unwrap();
     assert!(s.orq(&["storage", "maintain"]).status.success());
@@ -137,8 +147,16 @@ fn maintenance_never_runs_while_another_prune_holds_the_lock() {
     let s = Sandbox::new("locked");
     s.config(ON);
     s.failed_run("old-run");
-    let held = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(s.data_file("prune.lock")).unwrap();
-    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(s.data_file("prune.lock"))
+        .unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
     let out = s.orq(&["storage", "maintain"]);
     assert!(out.status.success(), "{}", text(&out));
     assert!(text(&out).contains("another prune"), "{}", text(&out));
@@ -156,7 +174,11 @@ fn maintenance_never_runs_while_another_prune_holds_the_lock() {
 fn an_invalid_maintenance_setting_is_refused_and_prunes_nothing() {
     let s = Sandbox::new("bad");
     s.failed_run("old-run");
-    for bad in ["[storage_maintenance]\nenabled = true\n", "[storage_maintenance]\nenabled = true\ninterval_days = 0\n", "[storage_maintenance]\nenabled = true\ninterval_days = 1\nbogus = 1\n"] {
+    for bad in [
+        "[storage_maintenance]\nenabled = true\n",
+        "[storage_maintenance]\nenabled = true\ninterval_days = 0\n",
+        "[storage_maintenance]\nenabled = true\ninterval_days = 1\nbogus = 1\n",
+    ] {
         s.config(bad);
         let out = s.orq(&["storage", "maintain"]);
         assert!(!out.status.success(), "{bad}: {}", text(&out));
@@ -183,7 +205,12 @@ fn an_unreadable_or_malformed_cleanup_time_stops_maintenance_instead_of_repeatin
 
 /// Runs `maintain`, killing it after ten seconds; `None` means it hung.
 fn maintain_within_timeout(s: &Sandbox) -> Option<std::process::ExitStatus> {
-    let mut child = s.command(&["storage", "maintain"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut child = s
+        .command(&["storage", "maintain"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let started = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -220,10 +247,16 @@ fn a_fifo_planted_at_the_cleanup_time_path_cannot_hang_maintenance_or_status() {
     s.config(ON);
     s.failed_run("old-run");
     mkfifo(&s.data_file("last-cleanup"));
-    let status = maintain_within_timeout(&s).expect("maintenance hung on a FIFO at the cleanup time path");
+    let status =
+        maintain_within_timeout(&s).expect("maintenance hung on a FIFO at the cleanup time path");
     assert!(!status.success());
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
-    let mut child = s.command(&["storage", "status"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut child = s
+        .command(&["storage", "status"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let started = std::time::Instant::now();
     while child.try_wait().unwrap().is_none() {
         if started.elapsed() > std::time::Duration::from_secs(10) {
@@ -239,14 +272,20 @@ fn a_fifo_planted_at_the_cleanup_time_path_cannot_hang_maintenance_or_status() {
 fn the_off_and_not_due_paths_do_not_open_or_create_the_database() {
     let s = Sandbox::new("nodb");
     assert!(s.orq(&["storage", "maintain"]).status.success());
-    assert!(!s.data_file("orq.db").exists(), "disabled maintenance opened the database");
+    assert!(
+        !s.data_file("orq.db").exists(),
+        "disabled maintenance opened the database"
+    );
 
     s.config(ON);
     std::fs::create_dir_all(s.data_file("")).unwrap();
     std::fs::write(s.data_file("last-cleanup"), "99999999999").unwrap();
     let out = s.orq(&["storage", "maintain"]);
     assert!(text(&out).contains("not due"), "{}", text(&out));
-    assert!(!s.data_file("orq.db").exists(), "a not-due check opened the database");
+    assert!(
+        !s.data_file("orq.db").exists(),
+        "a not-due check opened the database"
+    );
 }
 
 #[test]
@@ -258,9 +297,20 @@ fn maintenance_runs_again_once_the_interval_has_passed() {
     std::fs::write(s.data_file("last-cleanup"), "1").unwrap();
     let out = s.orq(&["storage", "maintain"]);
     assert!(out.status.success(), "{}", text(&out));
-    assert!(!s.data_file("runs/old-run/events.jsonl").exists(), "{}", text(&out));
-    let stamp: u64 = std::fs::read_to_string(s.data_file("last-cleanup")).unwrap().trim().parse().unwrap();
-    assert!(stamp > 1_000_000_000, "the cleanup time was not renewed: {stamp}");
+    assert!(
+        !s.data_file("runs/old-run/events.jsonl").exists(),
+        "{}",
+        text(&out)
+    );
+    let stamp: u64 = std::fs::read_to_string(s.data_file("last-cleanup"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        stamp > 1_000_000_000,
+        "the cleanup time was not renewed: {stamp}"
+    );
 }
 
 #[test]
@@ -277,14 +327,29 @@ fn a_cleanup_time_that_cannot_be_recorded_stops_maintenance_before_it_deletes_an
     unsafe {
         command.pre_exec(|| {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-            let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
         });
     }
     let out = command.output().unwrap();
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("cannot record the cleanup time"), "{}", text(&out));
-    assert!(s.data_file("runs/old-run/events.jsonl").exists(), "{}", text(&out));
+    assert!(
+        text(&out).contains("cannot record the cleanup time"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        s.data_file("runs/old-run/events.jsonl").exists(),
+        "{}",
+        text(&out)
+    );
     assert!(!s.data_file("last-cleanup").exists());
 }
 
@@ -294,7 +359,10 @@ fn disabled_maintenance_creates_no_storage_directories() {
     let out = s.orq(&["storage", "maintain"]);
     assert!(out.status.success(), "{}", text(&out));
     for dir in ["data", "state", "cache"] {
-        assert!(!s.home.join(dir).exists(), "disabled maintenance created {dir}");
+        assert!(
+            !s.home.join(dir).exists(),
+            "disabled maintenance created {dir}"
+        );
     }
 }
 
@@ -304,7 +372,11 @@ fn a_cleanup_time_longer_than_the_limit_is_refused_not_truncated() {
     s.config(ON);
     s.failed_run("old-run");
     // A valid, long-expired time followed by junk past the 64-byte read limit.
-    std::fs::write(s.data_file("last-cleanup"), format!("1{}junk", " ".repeat(100))).unwrap();
+    std::fs::write(
+        s.data_file("last-cleanup"),
+        format!("1{}junk", " ".repeat(100)),
+    )
+    .unwrap();
     let out = s.orq(&["storage", "maintain"]);
     assert!(!out.status.success(), "{}", text(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());

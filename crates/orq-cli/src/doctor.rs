@@ -44,7 +44,9 @@ pub(crate) fn herdr_version(bin: &OsString) -> Option<String> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         // One byte past the limit is enough to know the output is too long.
-        let _ = stdout.take(VERSION_PROBE_MAX_BYTES + 1).read_to_end(&mut bytes);
+        let _ = stdout
+            .take(VERSION_PROBE_MAX_BYTES + 1)
+            .read_to_end(&mut bytes);
         let _ = tx.send(bytes);
     });
 
@@ -69,7 +71,9 @@ pub(crate) fn herdr_version(bin: &OsString) -> Option<String> {
         }
     };
     let bytes = bytes?;
-    status?.success().then(|| String::from_utf8_lossy(&bytes).trim().to_string())
+    status?
+        .success()
+        .then(|| String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
 pub(crate) fn doctor_herdr(args: &[OsString]) -> ExitCode {
@@ -88,7 +92,10 @@ pub(crate) fn doctor_herdr(args: &[OsString]) -> ExitCode {
     let herdr_bin = std::env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| OsString::from("herdr"));
     match herdr_version(&herdr_bin) {
         Some(version) => println!("herdr version: {}", printable(&version)),
-        None => println!("herdr version: unavailable ({})", printable(&herdr_bin.to_string_lossy())),
+        None => println!(
+            "herdr version: unavailable ({})",
+            printable(&herdr_bin.to_string_lossy())
+        ),
     }
 
     let cwd = match launch_cwd(explicit.as_deref()) {
@@ -105,14 +112,24 @@ pub(crate) fn doctor_herdr(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
     };
     println!("repo root: {}", printable(&project.root.to_string_lossy()));
-    println!("linked worktree: {}", if project.is_linked_worktree { "yes" } else { "no" });
+    println!(
+        "linked worktree: {}",
+        if project.is_linked_worktree {
+            "yes"
+        } else {
+            "no"
+        }
+    );
     let ledger = orq_features::ledger_path(&project);
     println!("ledger: {}", printable(&ledger.to_string_lossy()));
     match orq_features::load_ledger(&ledger) {
         Ok(entries) => println!("ledger status: ok ({} features)", entries.len()),
         Err(orq_features::LedgerError::Missing { .. }) => println!("ledger status: missing"),
         Err(orq_features::LedgerError::Unreadable { source, .. }) => {
-            println!("ledger status: unreadable ({})", printable(&source.to_string()));
+            println!(
+                "ledger status: unreadable ({})",
+                printable(&source.to_string())
+            );
         }
         Err(orq_features::LedgerError::Malformed { reason, .. }) => {
             println!("ledger status: malformed ({})", printable(&reason));

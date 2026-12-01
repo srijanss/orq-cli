@@ -4,7 +4,9 @@
 //! audited as run.discard, or run.clear when the run's work was on its target branch.
 
 use orq_core::remote_audit;
-use orq_core::remote_inbox::{handle_with, ProjectsProvider, RemoteConfig, Request, RunControlOutcome, RunDiscard};
+use orq_core::remote_inbox::{
+    handle_with, ProjectsProvider, RemoteConfig, Request, RunControlOutcome, RunDiscard,
+};
 use orq_core::storage::StorageRoots;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -20,7 +22,9 @@ impl ProjectsProvider for Fake {
 
     fn discard_warning(&self, _id: &str, run: &str) -> Result<RunControlOutcome, String> {
         match run {
-            "r-ok" => Ok(RunControlOutcome::Done("its branch orq/r-ok goes with 2 commits not on the target branch".into())),
+            "r-ok" => Ok(RunControlOutcome::Done(
+                "its branch orq/r-ok goes with 2 commits not on the target branch".into(),
+            )),
             "r-merged" => Ok(RunControlOutcome::Done(String::new())),
             "r-broken" => Err("cannot read /home/someone/state".into()),
             _ => Ok(RunControlOutcome::Unknown),
@@ -40,16 +44,29 @@ impl ProjectsProvider for Fake {
 }
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-rundiscard-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-rundiscard-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
 
 fn send(roots: &StorageRoots, fake: &Fake, method: &str, path: &str) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
     let r = handle_with(roots, &config, "p", "p", &request, fake);
     (r.status, r.body)
 }
@@ -59,24 +76,58 @@ fn audit(roots: &StorageRoots) -> Vec<(String, String, String)> {
         .unwrap()
         .iter()
         .rev()
-        .map(|l| (l["action"].as_str().unwrap().to_string(), l["outcome"].as_str().unwrap().to_string(), l["reason"].as_str().unwrap_or("").to_string()))
+        .map(|l| {
+            (
+                l["action"].as_str().unwrap().to_string(),
+                l["outcome"].as_str().unwrap().to_string(),
+                l["reason"].as_str().unwrap_or("").to_string(),
+            )
+        })
         .collect()
 }
 
 #[test]
 fn a_run_is_discarded_or_cleared_only_with_actions_on_and_every_attempt_is_audited() {
     let roots = roots("discard");
-    let fake = Fake { asked: Mutex::new(Vec::new()) };
+    let fake = Fake {
+        asked: Mutex::new(Vec::new()),
+    };
     let path = |run: &str| format!("/api/projects/p-1/runs/{run}/discard");
-    assert_eq!(send(&roots, &fake, "POST", &path("r-ok")).0, 404, "off by default");
+    assert_eq!(
+        send(&roots, &fake, "POST", &path("r-ok")).0,
+        404,
+        "off by default"
+    );
     assert!(fake.asked.lock().unwrap().is_empty());
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
 
-    assert_eq!(send(&roots, &fake, "POST", &path("r-ok")), (202, json!({"run": "r-ok", "note": "f-r-ok is pending again.", "cleared": false})));
-    assert_eq!(send(&roots, &fake, "POST", &path("r-merged")), (202, json!({"run": "r-merged", "note": "", "cleared": true})));
+    assert_eq!(
+        send(&roots, &fake, "POST", &path("r-ok")),
+        (
+            202,
+            json!({"run": "r-ok", "note": "f-r-ok is pending again.", "cleared": false})
+        )
+    );
+    assert_eq!(
+        send(&roots, &fake, "POST", &path("r-merged")),
+        (202, json!({"run": "r-merged", "note": "", "cleared": true}))
+    );
     let (status, body) = send(&roots, &fake, "POST", &path("r-live"));
-    assert_eq!((status, body["error"].as_str().unwrap().starts_with("r-live is running")), (409, true), "{body}");
-    assert_eq!(send(&roots, &fake, "POST", &path("r-broken")), (500, json!({"error": "the run could not be discarded"})));
+    assert_eq!(
+        (
+            status,
+            body["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("r-live is running")
+        ),
+        (409, true),
+        "{body}"
+    );
+    assert_eq!(
+        send(&roots, &fake, "POST", &path("r-broken")),
+        (500, json!({"error": "the run could not be discarded"}))
+    );
     assert_eq!(send(&roots, &fake, "POST", &path("r-none")).0, 404);
 
     let row = |a: &str, o: &str, r: &str| (a.to_string(), o.to_string(), r.to_string());
@@ -96,16 +147,37 @@ fn a_run_is_discarded_or_cleared_only_with_actions_on_and_every_attempt_is_audit
 #[test]
 fn the_discard_warning_is_there_only_with_actions_on_and_is_not_audited() {
     let roots = roots("warning");
-    let fake = Fake { asked: Mutex::new(Vec::new()) };
+    let fake = Fake {
+        asked: Mutex::new(Vec::new()),
+    };
     let path = |run: &str| format!("/api/projects/p-1/runs/{run}/discard-warning");
-    assert_eq!(send(&roots, &fake, "GET", &path("r-ok")).0, 404, "off by default");
+    assert_eq!(
+        send(&roots, &fake, "GET", &path("r-ok")).0,
+        404,
+        "off by default"
+    );
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
 
-    assert_eq!(send(&roots, &fake, "GET", &path("r-ok")), (200, json!({"run": "r-ok", "warning": "its branch orq/r-ok goes with 2 commits not on the target branch"})));
-    assert_eq!(send(&roots, &fake, "GET", &path("r-merged")), (200, json!({"run": "r-merged", "warning": ""})));
-    assert_eq!(send(&roots, &fake, "GET", &path("r-broken")), (500, json!({"error": "the run could not be checked"})));
+    assert_eq!(
+        send(&roots, &fake, "GET", &path("r-ok")),
+        (
+            200,
+            json!({"run": "r-ok", "warning": "its branch orq/r-ok goes with 2 commits not on the target branch"})
+        )
+    );
+    assert_eq!(
+        send(&roots, &fake, "GET", &path("r-merged")),
+        (200, json!({"run": "r-merged", "warning": ""}))
+    );
+    assert_eq!(
+        send(&roots, &fake, "GET", &path("r-broken")),
+        (500, json!({"error": "the run could not be checked"}))
+    );
     assert_eq!(send(&roots, &fake, "GET", &path("r-none")).0, 404);
-    assert!(fake.asked.lock().unwrap().is_empty(), "a warning discards nothing");
+    assert!(
+        fake.asked.lock().unwrap().is_empty(),
+        "a warning discards nothing"
+    );
     assert!(audit(&roots).is_empty());
 }
 
@@ -113,7 +185,9 @@ fn the_discard_warning_is_there_only_with_actions_on_and_is_not_audited() {
 fn only_a_post_discards_a_run() {
     let roots = roots("methods");
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let fake = Fake { asked: Mutex::new(Vec::new()) };
+    let fake = Fake {
+        asked: Mutex::new(Vec::new()),
+    };
     for method in ["GET", "PUT", "PATCH", "DELETE"] {
         send(&roots, &fake, method, "/api/projects/p-1/runs/r-ok/discard");
     }

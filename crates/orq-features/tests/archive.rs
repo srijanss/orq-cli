@@ -5,7 +5,8 @@ use orq_features::archive::{archive_ledger, archive_path, read_archive, ArchiveE
 use serde_json::{json, Value};
 
 fn dir(name: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-archive-{}-{name}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-archive-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -17,13 +18,22 @@ fn entry(name: &str, status: &str, depends_on: &[&str]) -> Value {
 
 fn write_ledger(dir: &Path, entries: &[Value]) -> PathBuf {
     let path = dir.join(".tdd-features.json");
-    fs::write(&path, serde_json::to_string_pretty(&Value::Array(entries.to_vec())).unwrap()).unwrap();
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&Value::Array(entries.to_vec())).unwrap(),
+    )
+    .unwrap();
     path
 }
 
 fn ledger_names(path: &Path) -> Vec<String> {
     let value: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    value.as_array().unwrap().iter().map(|e| e["featureName"].as_str().unwrap().to_string()).collect()
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["featureName"].as_str().unwrap().to_string())
+        .collect()
 }
 
 /// c1..c5 completed, p1 and p2 pending; p1 depends on c1 and c5, p2 on c2 and p1.
@@ -56,7 +66,10 @@ fn archive_moves_older_completed_entries_and_strips_their_names_from_depends_on(
     assert_eq!(remaining[0]["extra"], "kept");
     // The archive holds the moved entries with archivedAt, and the original lists of the stripped ones.
     let archived = read_archive(&archive_path(&data, "proj")).unwrap();
-    let names: Vec<&str> = archived.iter().map(|e| e["featureName"].as_str().unwrap()).collect();
+    let names: Vec<&str> = archived
+        .iter()
+        .map(|e| e["featureName"].as_str().unwrap())
+        .collect();
     assert_eq!(names, vec!["c1", "c2", "c3", "p1", "p2"]);
     assert_eq!(archived[0]["archivedAt"], "2026-11-20T00:00:00Z");
     let p1 = &archived[3];
@@ -75,7 +88,13 @@ fn dry_run_reports_the_plan_and_writes_nothing() {
     let plan = archive_ledger(&ledger, &data, "proj", 2, true, 0, "t").unwrap();
 
     assert_eq!(plan.archived, vec!["c1", "c2", "c3"]);
-    assert_eq!(plan.stripped, vec![("p1".to_string(), vec!["c1".to_string()]), ("p2".to_string(), vec!["c2".to_string()])]);
+    assert_eq!(
+        plan.stripped,
+        vec![
+            ("p1".to_string(), vec!["c1".to_string()]),
+            ("p2".to_string(), vec!["c2".to_string()])
+        ]
+    );
     assert_eq!(fs::read_to_string(&ledger).unwrap(), before);
     assert!(!data.exists());
 }
@@ -93,7 +112,9 @@ fn a_second_archive_appends_to_the_first() {
     assert!(archived.len() > first);
     assert_eq!(archived[0]["featureName"], "c1");
     assert_eq!(archived[0]["archivedAt"], "t1");
-    assert!(archived.iter().any(|e| e["featureName"] == "c4" && e["archivedAt"] == "t2"));
+    assert!(archived
+        .iter()
+        .any(|e| e["featureName"] == "c4" && e["archivedAt"] == "t2"));
 }
 
 #[test]
@@ -127,7 +148,11 @@ fn abandoned_entries_move_unless_a_remaining_feature_depends_on_them() {
     let data = dir.join("data");
     let ledger = write_ledger(
         &dir,
-        &[entry("a1", "abandoned", &[]), entry("a2", "abandoned", &[]), entry("p", "pending", &["a2"])],
+        &[
+            entry("a1", "abandoned", &[]),
+            entry("a2", "abandoned", &[]),
+            entry("p", "pending", &["a2"]),
+        ],
     );
 
     let plan = archive_ledger(&ledger, &data, "proj", 100, false, 0, "t").unwrap();
@@ -162,7 +187,10 @@ fn names(items: &[&str]) -> std::collections::HashSet<String> {
 
 #[test]
 fn a_pending_feature_depending_on_an_archived_one_is_eligible() {
-    let ledger = parsed(&[entry("p", "pending", &["old"]), entry("q", "pending", &["gone"])]);
+    let ledger = parsed(&[
+        entry("p", "pending", &["old"]),
+        entry("q", "pending", &["gone"]),
+    ]);
     let archived = names(&["old"]);
 
     assert!(orq_features::check_run_eligibility_with_archive(&ledger, "p", &archived).is_ok());
@@ -170,19 +198,33 @@ fn a_pending_feature_depending_on_an_archived_one_is_eligible() {
     assert!(orq_features::check_run_eligibility_with_archive(&ledger, "q", &archived).is_err());
     let ids = vec!["p".to_string()];
     assert!(orq_features::order_run_group_with_archive(&ledger, &ids, &archived).is_ok());
-    assert!(orq_features::check_resume_eligibility_with_archive(&ledger, "p", &ids, &archived).is_ok());
+    assert!(
+        orq_features::check_resume_eligibility_with_archive(&ledger, "p", &ids, &archived).is_ok()
+    );
     assert!(orq_features::order_resume_group_with_archive(&ledger, &ids, &ids, &archived).is_ok());
 }
 
 #[test]
 fn validation_accepts_an_archived_dependency_and_names_it_for_dropping() {
-    let ledger = parsed(&[entry("p", "pending", &["old", "q"]), entry("q", "pending", &[])]);
+    let ledger = parsed(&[
+        entry("p", "pending", &["old", "q"]),
+        entry("q", "pending", &[]),
+    ]);
     let archived = names(&["old"]);
 
     assert!(orq_features::validate_entries(&ledger).is_err());
-    assert_eq!(orq_features::validate_entries_with_archive(&ledger, &archived), Ok(()));
+    assert_eq!(
+        orq_features::validate_entries_with_archive(&ledger, &archived),
+        Ok(())
+    );
     let notes = orq_features::archived_dependency_notes(&ledger, &archived);
-    assert_eq!(notes, vec![("p".to_string(), "old is archived and completed: not needed".to_string())]);
+    assert_eq!(
+        notes,
+        vec![(
+            "p".to_string(),
+            "old is archived and completed: not needed".to_string()
+        )]
+    );
     let mut ledger = ledger;
     orq_features::drop_archived_dependencies(&mut ledger, &archived);
     assert_eq!(ledger[0].depends_on, vec!["q"]);
@@ -196,10 +238,16 @@ fn archiving_waits_for_the_ledger_lock_and_writes_nothing_when_it_stays_held() {
     let data = dir.join("data");
     let ledger = write_ledger(&dir, &sample());
     let before = fs::read_to_string(&ledger).unwrap();
-    let lock = fs::OpenOptions::new().create(true).write(true).truncate(false).open(dir.join(".tdd-features.json.lock")).unwrap();
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(".tdd-features.json.lock"))
+        .unwrap();
     lock.lock().unwrap();
 
-    let err = archive_ledger(&ledger, &data, "proj", 2, false, 0, "2026-11-20T00:00:00Z").unwrap_err();
+    let err =
+        archive_ledger(&ledger, &data, "proj", 2, false, 0, "2026-11-20T00:00:00Z").unwrap_err();
 
     assert!(err.to_string().contains("locked"), "{err}");
     assert_eq!(fs::read_to_string(&ledger).unwrap(), before);
@@ -211,7 +259,9 @@ fn archiving_waits_for_the_ledger_lock_and_writes_nothing_when_it_stays_held() {
 fn a_batch_reintroducing_an_archived_name_keeps_the_dependency_on_it() {
     let dir = dir("batch-live");
     let ledger = write_ledger(&dir, &[entry("p", "pending", &[])]);
-    let loaded = orq_features::LoadedLedger::load(&ledger).unwrap().with_archive(names(&["old"]));
+    let loaded = orq_features::LoadedLedger::load(&ledger)
+        .unwrap()
+        .with_archive(names(&["old"]));
     let mut again = orq_features::FeatureDraft::new("old");
     again.description = Some("back again".into());
     let mut needs = orq_features::FeatureDraft::new("needs-old");
@@ -230,14 +280,27 @@ fn a_long_abandoned_dependency_chain_stays_and_an_unrelated_abandoned_feature_mo
     let mut entries: Vec<Value> = Vec::new();
     entries.push(entry("stray", "abandoned", &[]));
     for i in (0..300).rev() {
-        let deps = if i + 1 < 300 { vec![format!("a{}", i + 1)] } else { Vec::new() };
+        let deps = if i + 1 < 300 {
+            vec![format!("a{}", i + 1)]
+        } else {
+            Vec::new()
+        };
         let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
         entries.push(entry(&format!("a{i}"), "abandoned", &deps));
     }
     entries.push(entry("p", "pending", &["a0"]));
     let ledger = write_ledger(&dir, &entries);
 
-    let plan = archive_ledger(&ledger, &data, "proj", 100, false, 0, "2026-11-20T00:00:00Z").unwrap();
+    let plan = archive_ledger(
+        &ledger,
+        &data,
+        "proj",
+        100,
+        false,
+        0,
+        "2026-11-20T00:00:00Z",
+    )
+    .unwrap();
 
     assert_eq!(plan.archived, vec!["stray"]);
     assert_eq!(ledger_names(&ledger).len(), 301);
@@ -246,19 +309,34 @@ fn a_long_abandoned_dependency_chain_stays_and_an_unrelated_abandoned_feature_mo
 #[test]
 fn saving_drops_archived_dependencies_and_says_so_while_a_live_name_wins() {
     let dir = dir("save-drops");
-    let ledger = write_ledger(&dir, &[entry("p", "pending", &[]), entry("live", "completed", &[])]);
+    let ledger = write_ledger(
+        &dir,
+        &[entry("p", "pending", &[]), entry("live", "completed", &[])],
+    );
     let archived = names(&["old"]);
-    let loaded = orq_features::LoadedLedger::load(&ledger).unwrap().with_archive(archived.clone());
+    let loaded = orq_features::LoadedLedger::load(&ledger)
+        .unwrap()
+        .with_archive(archived.clone());
 
-    assert!(loaded.is_archived("old") && !loaded.is_archived("live") && !loaded.is_archived("other"));
+    assert!(
+        loaded.is_archived("old") && !loaded.is_archived("live") && !loaded.is_archived("other")
+    );
     let wanted = vec!["old".to_string(), "live".to_string(), "other".to_string()];
-    assert_eq!(loaded.archived_dependency_notes(&wanted), vec!["old is archived and completed: not needed".to_string()]);
+    assert_eq!(
+        loaded.archived_dependency_notes(&wanted),
+        vec!["old is archived and completed: not needed".to_string()]
+    );
 
-    let edits = orq_features::FieldEdits { depends_on: Some(vec!["old".into(), "live".into()]), ..Default::default() };
+    let edits = orq_features::FieldEdits {
+        depends_on: Some(vec!["old".into(), "live".into()]),
+        ..Default::default()
+    };
     let saved = loaded.edit_fields("p", &edits).unwrap();
     assert_eq!(saved.depends_on, vec!["live"]);
 
-    let loaded = orq_features::LoadedLedger::load(&ledger).unwrap().with_archive(archived);
+    let loaded = orq_features::LoadedLedger::load(&ledger)
+        .unwrap()
+        .with_archive(archived);
     let mut draft = orq_features::FeatureDraft::new("n");
     draft.depends_on = Some(vec!["old".into()]);
     let added = loaded.append(&draft).unwrap();

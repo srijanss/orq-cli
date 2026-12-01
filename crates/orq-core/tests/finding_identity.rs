@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use orq_core::review_input::{load_review_findings, InputError};
 
 fn file(tag: &str, text: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-finding-identity-{}-{tag}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-finding-identity-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("review.json");
     std::fs::write(&path, text).unwrap();
@@ -17,7 +18,10 @@ fn with_id(id: &str) -> String {
 #[test]
 fn an_id_longer_than_the_limit_is_refused_not_cut_into_a_colliding_key() {
     let long = "x".repeat(501);
-    assert!(matches!(load_review_findings(&file("long", &with_id(&long))), Err(InputError::Malformed(_))));
+    assert!(matches!(
+        load_review_findings(&file("long", &with_id(&long))),
+        Err(InputError::Malformed(_))
+    ));
 }
 
 #[test]
@@ -29,6 +33,12 @@ fn an_id_of_exactly_the_limit_is_kept_whole() {
 
 #[test]
 fn an_id_with_control_characters_is_refused_so_two_ids_cannot_look_alike() {
-    assert!(matches!(load_review_findings(&file("ctl", &with_id("a\\nb"))), Err(InputError::Malformed(_))));
-    assert!(matches!(load_review_findings(&file("esc", &with_id("a\\u001b[2J"))), Err(InputError::Malformed(_))));
+    assert!(matches!(
+        load_review_findings(&file("ctl", &with_id("a\\nb"))),
+        Err(InputError::Malformed(_))
+    ));
+    assert!(matches!(
+        load_review_findings(&file("esc", &with_id("a\\u001b[2J"))),
+        Err(InputError::Malformed(_))
+    ));
 }

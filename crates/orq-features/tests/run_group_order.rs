@@ -22,7 +22,11 @@ fn ledger() -> Vec<orq_features::FeatureEntry> {
 
 fn names(ledger: &[orq_features::FeatureEntry], ids: &[&str]) -> Vec<String> {
     let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-    order_run_group(ledger, &ids).unwrap().into_iter().map(|e| e.feature_name.clone()).collect()
+    order_run_group(ledger, &ids)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.feature_name.clone())
+        .collect()
 }
 
 #[test]
@@ -73,7 +77,10 @@ fn a_dependency_outside_the_group_must_already_be_completed() {
         unmet(&["needs-ghost"]),
         Err(GroupRefusal::Feature {
             id: "needs-ghost".to_string(),
-            reason: Ineligible::UnmetDependencies(vec![UnmetDependency { name: "ghost".to_string(), status: None }]),
+            reason: Ineligible::UnmetDependencies(vec![UnmetDependency {
+                name: "ghost".to_string(),
+                status: None
+            }]),
         })
     );
 }
@@ -83,11 +90,27 @@ fn a_member_that_may_not_start_is_refused_by_name_with_its_status() {
     let ledger = ledger();
     for (bad, reason) in [
         ("nope", Ineligible::NotFound),
-        ("done", Ineligible::NotPending { status: "completed".to_string() }),
-        ("half", Ineligible::NotPending { status: "in_progress".to_string() }),
+        (
+            "done",
+            Ineligible::NotPending {
+                status: "completed".to_string(),
+            },
+        ),
+        (
+            "half",
+            Ineligible::NotPending {
+                status: "in_progress".to_string(),
+            },
+        ),
     ] {
         let ids = vec!["c".to_string(), bad.to_string()];
-        assert_eq!(order_run_group(&ledger, &ids), Err(GroupRefusal::Feature { id: bad.to_string(), reason }));
+        assert_eq!(
+            order_run_group(&ledger, &ids),
+            Err(GroupRefusal::Feature {
+                id: bad.to_string(),
+                reason
+            })
+        );
     }
 }
 
@@ -109,5 +132,8 @@ fn a_dependency_cycle_inside_the_group_is_refused_and_names_its_members() {
 fn a_repeated_feature_is_refused_instead_of_being_run_twice() {
     let ledger = ledger();
     let ids: Vec<String> = ["c", "b", "c"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(order_run_group(&ledger, &ids), Err(GroupRefusal::Duplicate("c".to_string())));
+    assert_eq!(
+        order_run_group(&ledger, &ids),
+        Err(GroupRefusal::Duplicate("c".to_string()))
+    );
 }

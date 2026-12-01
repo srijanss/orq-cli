@@ -3,9 +3,15 @@ use orq_core::storage::StorageRoots;
 use rusqlite::Connection;
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-inbox-ro-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-inbox-ro-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
@@ -13,11 +19,15 @@ fn roots(tag: &str) -> StorageRoots {
 /// A database some other tool left at schema version 0.
 fn unmigrated(roots: &StorageRoots) {
     let conn = Connection::open(roots.database()).unwrap();
-    conn.execute_batch("CREATE TABLE unrelated (x INTEGER);").unwrap();
+    conn.execute_batch("CREATE TABLE unrelated (x INTEGER);")
+        .unwrap();
 }
 
 fn version(roots: &StorageRoots) -> u32 {
-    Connection::open(roots.database()).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap()
+    Connection::open(roots.database())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
 }
 
 #[test]

@@ -45,7 +45,11 @@ fn a_run_toml_with_release_and_after_merge_tables_loads_through_every_reader() {
     let release = ReleaseSettings::parse(REAL);
     let after = AfterMergeCommands::parse(REAL);
 
-    assert!(settings.is_ok(), "run settings: {:?}", settings.err().map(|e| e.to_string()));
+    assert!(
+        settings.is_ok(),
+        "run settings: {:?}",
+        settings.err().map(|e| e.to_string())
+    );
     assert!(release.unwrap().is_some());
     assert_eq!(after.unwrap().unwrap().commands.len(), 1);
 }
@@ -59,7 +63,10 @@ fn a_bad_value_inside_release_names_the_key_from_every_reader() {
     let release = ReleaseSettings::parse(bad).unwrap_err();
 
     assert!(run.contains("release.version_file"), "run settings: {run}");
-    assert!(release.contains("release.version_file"), "release: {release}");
+    assert!(
+        release.contains("release.version_file"),
+        "release: {release}"
+    );
 }
 
 #[test]

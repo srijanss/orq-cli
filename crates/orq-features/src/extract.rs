@@ -16,17 +16,26 @@ pub enum ExtractError {
     /// No JSON array could be found in the output.
     NoJson,
     /// JSON was found but it is not an array of feature objects.
-    Shape { index: Option<usize>, reason: String },
+    Shape {
+        index: Option<usize>,
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for ExtractError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ExtractError::NoJson => f.write_str("the agent output contained no JSON array"),
-            ExtractError::Shape { index: Some(i), reason } => {
+            ExtractError::Shape {
+                index: Some(i),
+                reason,
+            } => {
                 write!(f, "candidate {} is invalid: {reason}", i + 1)
             }
-            ExtractError::Shape { index: None, reason } => write!(f, "agent output is invalid: {reason}"),
+            ExtractError::Shape {
+                index: None,
+                reason,
+            } => write!(f, "agent output is invalid: {reason}"),
         }
     }
 }
@@ -39,7 +48,11 @@ const LEDGER_OWNED: [&str; 3] = ["status", "recordedAt", "cyclesCompleted"];
 /// resolved; strings are carried verbatim as inert text.
 pub fn extract_candidates(output: &str) -> Result<Vec<Candidate>, ExtractError> {
     let array = find_array(output)?;
-    array.iter().enumerate().map(|(i, value)| candidate(i, value)).collect()
+    array
+        .iter()
+        .enumerate()
+        .map(|(i, value)| candidate(i, value))
+        .collect()
 }
 
 fn find_array(output: &str) -> Result<Vec<Value>, ExtractError> {
@@ -53,7 +66,9 @@ fn find_array(output: &str) -> Result<Vec<Value>, ExtractError> {
     while let Some(start) = rest.find("```") {
         let after = &rest[start + 3..];
         let body_start = after.find('\n').map_or(0, |n| n + 1);
-        let Some(end) = after[body_start..].find("```") else { break };
+        let Some(end) = after[body_start..].find("```") else {
+            break;
+        };
         sources.push(after[body_start..body_start + end].trim());
         rest = &after[body_start + end + 3..];
     }
@@ -80,10 +95,17 @@ fn find_array(output: &str) -> Result<Vec<Value>, ExtractError> {
 }
 
 fn shape(index: usize, reason: &str) -> ExtractError {
-    ExtractError::Shape { index: Some(index), reason: reason.into() }
+    ExtractError::Shape {
+        index: Some(index),
+        reason: reason.into(),
+    }
 }
 
-fn string(index: usize, map: &Map<String, Value>, key: &str) -> Result<Option<String>, ExtractError> {
+fn string(
+    index: usize,
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ExtractError> {
     match map.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -91,7 +113,11 @@ fn string(index: usize, map: &Map<String, Value>, key: &str) -> Result<Option<St
     }
 }
 
-fn strings(index: usize, map: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, ExtractError> {
+fn strings(
+    index: usize,
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Vec<String>>, ExtractError> {
     match map.get(key) {
         None => Ok(None),
         Some(Value::Array(items)) => items
@@ -138,5 +164,8 @@ fn candidate(index: usize, value: &Value) -> Result<Candidate, ExtractError> {
         .filter(|key| map.contains_key(**key))
         .map(|key| key.to_string())
         .collect::<Vec<_>>();
-    Ok(Candidate { draft, ignored_fields })
+    Ok(Candidate {
+        draft,
+        ignored_fields,
+    })
 }

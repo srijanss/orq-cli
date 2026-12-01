@@ -55,20 +55,61 @@ struct Setup {
 
 fn setup(label: &str, runs: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), format!("remote_actions = true\n{runs}")).unwrap();
-    let launcher = Arc::new(Launcher { state: roots.state.clone(), started: Mutex::default(), refuse: Mutex::default(), meanwhile: Mutex::default() });
-    Setup { scan: base.join("code"), roots, launcher }
+    std::fs::write(
+        roots.config_file(),
+        format!("remote_actions = true\n{runs}"),
+    )
+    .unwrap();
+    let launcher = Arc::new(Launcher {
+        state: roots.state.clone(),
+        started: Mutex::default(),
+        refuse: Mutex::default(),
+        meanwhile: Mutex::default(),
+    });
+    Setup {
+        scan: base.join("code"),
+        roots,
+        launcher,
+    }
 }
 
 /// A repository `name` whose ledger holds `features` as (name, status, dependsOn).
 fn git_repo(s: &Setup, name: &str, features: &[(&str, &str, &[&str])]) -> PathBuf {
     let path = s.scan.join(name);
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
-        let out = Command::new("git").args(args).current_dir(&path).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let path = std::fs::canonicalize(path).unwrap();
     write_ledger(&path, features);
@@ -77,7 +118,11 @@ fn git_repo(s: &Setup, name: &str, features: &[(&str, &str, &[&str])]) -> PathBu
 
 fn write_ledger(repo: &Path, features: &[(&str, &str, &[&str])]) {
     let ledger: Vec<Value> = features.iter().map(|(name, status, deps)| json!({"featureName": name, "dependsOn": deps, "status": status})).collect();
-    std::fs::write(repo.join(".tdd-features.json"), Value::Array(ledger).to_string()).unwrap();
+    std::fs::write(
+        repo.join(".tdd-features.json"),
+        Value::Array(ledger).to_string(),
+    )
+    .unwrap();
 }
 
 fn provider(s: &Setup) -> StoreProjects {
@@ -85,14 +130,34 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider(s));
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider(s),
+    );
     (r.status, r.body)
 }
 
 fn queue_add(s: &Setup, project: &str, features: &[&str]) {
-    let (status, body) = send(s, "POST", &format!("/api/projects/{project}/queue"), json!({"features": features}).to_string().as_bytes());
+    let (status, body) = send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/queue"),
+        json!({"features": features}).to_string().as_bytes(),
+    );
     assert_eq!(status, 200, "{body}");
 }
 
@@ -105,7 +170,10 @@ fn queue(s: &Setup, project: &str) -> Value {
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound { minute_of_day: 12 * 60, restart_pending: false });
+    provider(s).queue_round(&QueueRound {
+        minute_of_day: 12 * 60,
+        restart_pending: false,
+    });
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -154,13 +222,22 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 
 /// Ends `run` with `ending` (`merged`, `failed`, `blocked`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(&RunStore::new(&s.roots.state), run, "run.completed", json!({"ending": ending}));
+    event(
+        &RunStore::new(&s.roots.state),
+        run,
+        "run.completed",
+        json!({"ending": ending}),
+    );
 }
 
 #[test]
 fn on_a_full_machine_the_queues_wait_and_the_oldest_waiting_entry_of_any_project_starts_next() {
     let s = setup("queue-machine-full", "[runs]\nmax_active = 1\n");
-    git_repo(&s, "alpha", &[("A-01", "pending", &[]), ("A-02", "pending", &[])]);
+    git_repo(
+        &s,
+        "alpha",
+        &[("A-01", "pending", &[]), ("A-02", "pending", &[])],
+    );
     git_repo(&s, "beta", &[("B-01", "pending", &[])]);
     queue_add(&s, "beta", &["B-01"]);
     // Added a second later, alpha's entries come after beta's though alpha is listed first.
@@ -169,8 +246,19 @@ fn on_a_full_machine_the_queues_wait_and_the_oldest_waiting_entry_of_any_project
 
     round(&s);
     round(&s);
-    assert_eq!(started(&s), ["B-01"], "one slot on the machine, the oldest entry");
-    assert_eq!((queue(&s, "alpha")["paused"].clone(), queue(&s, "beta")["paused"].clone()), (Value::Null, Value::Null), "a full machine is waited out");
+    assert_eq!(
+        started(&s),
+        ["B-01"],
+        "one slot on the machine, the oldest entry"
+    );
+    assert_eq!(
+        (
+            queue(&s, "alpha")["paused"].clone(),
+            queue(&s, "beta")["paused"].clone()
+        ),
+        (Value::Null, Value::Null),
+        "a full machine is waited out"
+    );
 
     end_run(&s, "run-1-B-01", "review_ready");
     round(&s);
@@ -190,7 +278,10 @@ fn under_the_machines_disk_floor_the_queue_pauses_with_the_machines_reason() {
     round(&s);
     unsafe { std::env::remove_var("ORQ_TEST_FREE_DISK_BYTES") };
     assert!(started(&s).is_empty());
-    let reason = queue(&s, "alpha")["paused"].as_str().unwrap_or_default().to_string();
+    let reason = queue(&s, "alpha")["paused"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert!(reason.contains("(this machine needs 15 GB to start a run): free some space, or lower [runs] min_free_disk_gb"), "{reason}");
 }
 
@@ -202,11 +293,17 @@ fn a_start_refused_because_another_took_the_last_machine_slot_meanwhile_is_waite
     queue_add(&s, "alpha", &["A-01"]);
     *s.launcher.refuse.lock().unwrap() = Some(LaunchError::Refused("this machine already has 1 active run (beta run-other): wait for it to finish, or raise [runs] max_active".into()));
     let state = s.roots.state.clone();
-    *s.launcher.meanwhile.lock().unwrap() = Some(Box::new(move || seed_run(&state, &beta, "run-other", "B-01")));
+    *s.launcher.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        seed_run(&state, &beta, "run-other", "B-01")
+    }));
 
     round(&s);
     let waiting = queue(&s, "alpha");
-    assert_eq!(waiting["paused"], Value::Null, "a full machine is waited out, even when found by the start itself: {waiting}");
+    assert_eq!(
+        waiting["paused"],
+        Value::Null,
+        "a full machine is waited out, even when found by the start itself: {waiting}"
+    );
 
     end_run(&s, "run-other", "review_ready");
     round(&s);
@@ -216,7 +313,15 @@ fn a_start_refused_because_another_took_the_last_machine_slot_meanwhile_is_waite
 #[test]
 fn an_older_entry_that_cannot_start_yet_does_not_put_its_project_first() {
     let s = setup("queue-machine-eligible", "[runs]\nmax_active = 1\n");
-    git_repo(&s, "alpha", &[("A-00", "pending", &[]), ("A-01", "pending", &["A-00"]), ("A-02", "pending", &[])]);
+    git_repo(
+        &s,
+        "alpha",
+        &[
+            ("A-00", "pending", &[]),
+            ("A-01", "pending", &["A-00"]),
+            ("A-02", "pending", &[]),
+        ],
+    );
     git_repo(&s, "beta", &[("B-01", "pending", &[])]);
     // A-01 is the oldest entry, but it waits on A-00, which is not queued.
     queue_add(&s, "alpha", &["A-01"]);
@@ -226,5 +331,9 @@ fn an_older_entry_that_cannot_start_yet_does_not_put_its_project_first() {
     queue_add(&s, "alpha", &["A-02"]);
 
     round(&s);
-    assert_eq!(started(&s), ["B-01"], "the oldest entry that can start goes first");
+    assert_eq!(
+        started(&s),
+        ["B-01"],
+        "the oldest entry that can start goes first"
+    );
 }

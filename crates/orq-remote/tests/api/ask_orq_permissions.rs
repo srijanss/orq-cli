@@ -586,7 +586,9 @@ fn a_denied_command_behind_options_a_path_quotes_or_a_wrapper_cannot_be_allowed(
     let refused = refused_items(&s, &chat);
     assert_eq!(refused.len(), commands.len(), "{refused:?}");
     for item in &refused {
-        let rule = item["rule"].as_str().unwrap_or_else(|| panic!("a rule: {item}"));
+        let rule = item["rule"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a rule: {item}"));
         let (status, body) = allow(
             &s,
             &chat,
@@ -624,8 +626,16 @@ fn a_wrapper_rule_whose_wildcard_could_still_name_a_denied_command_cannot_be_all
     reply_with(
         &s,
         refused_reply(&[
-            ("t1", "Bash", json!({"command": "env git -C /srv/repo push origin main"})),
-            ("t2", "Bash", json!({"command": "env cargo --locked publish"})),
+            (
+                "t1",
+                "Bash",
+                json!({"command": "env git -C /srv/repo push origin main"}),
+            ),
+            (
+                "t2",
+                "Bash",
+                json!({"command": "env cargo --locked publish"}),
+            ),
             ("t3", "Bash", json!({"command": "nice rm build -r"})),
             ("t4", "Bash", json!({"command": "env git status"})),
         ]),
@@ -633,10 +643,18 @@ fn a_wrapper_rule_whose_wildcard_could_still_name_a_denied_command_cannot_be_all
     say(&s, &chat, "push it");
 
     let refused = refused_items(&s, &chat);
-    let rules: Vec<&str> = refused.iter().map(|item| item["rule"].as_str().unwrap()).collect();
+    let rules: Vec<&str> = refused
+        .iter()
+        .map(|item| item["rule"].as_str().unwrap())
+        .collect();
     assert_eq!(
         rules,
-        ["Bash(env git:*)", "Bash(env cargo:*)", "Bash(nice rm build:*)", "Bash(env git status:*)"]
+        [
+            "Bash(env git:*)",
+            "Bash(env cargo:*)",
+            "Bash(nice rm build:*)",
+            "Bash(env git status:*)"
+        ]
     );
     for rule in &rules[..3] {
         let (status, body) = allow(
@@ -833,7 +851,10 @@ fn http(
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    let extra: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let head = format!(
         "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n",
         body.len()
@@ -890,11 +911,29 @@ fn over_the_socket_an_allow_takes_a_fresh_chat_allow_passkey_check_and_no_other(
     // Enrol a passkey with the token, sign in with it, and act as the signed-in page.
     let bearer = format!("Bearer {token}");
     let mut phone = Device::new(42);
-    let (_, _, options) = http(addr, "POST", "/auth/register/begin", &[("Authorization", &bearer)], &json!({}));
-    let (status, _, _) = http(addr, "POST", "/auth/register/finish", &[("Authorization", &bearer)], &phone.register_body(&options));
+    let (_, _, options) = http(
+        addr,
+        "POST",
+        "/auth/register/begin",
+        &[("Authorization", &bearer)],
+        &json!({}),
+    );
+    let (status, _, _) = http(
+        addr,
+        "POST",
+        "/auth/register/finish",
+        &[("Authorization", &bearer)],
+        &phone.register_body(&options),
+    );
     assert_eq!(status, 200);
     let (_, _, options) = http(addr, "POST", "/auth/login/begin", &[], &json!({}));
-    let (status, head, _) = http(addr, "POST", "/auth/login/finish", &[], &phone.assertion(&options));
+    let (status, head, _) = http(
+        addr,
+        "POST",
+        "/auth/login/finish",
+        &[],
+        &phone.assertion(&options),
+    );
     assert_eq!(status, 200);
     let cookie = head
         .lines()
@@ -903,7 +942,13 @@ fn over_the_socket_an_allow_takes_a_fresh_chat_allow_passkey_check_and_no_other(
         .map(|(_, value)| value.trim().split(';').next().unwrap().to_string())
         .expect("a session cookie");
     let proxy = ("X-Forwarded-For", "100.64.0.9");
-    let (_, _, status_body) = http(addr, "GET", "/auth/status", &[("Cookie", &cookie), proxy], &Value::Null);
+    let (_, _, status_body) = http(
+        addr,
+        "GET",
+        "/auth/status",
+        &[("Cookie", &cookie), proxy],
+        &Value::Null,
+    );
     let csrf = status_body["csrf"].as_str().unwrap().to_string();
     let origin = format!("https://{RP}");
     let page = [
@@ -920,14 +965,26 @@ fn over_the_socket_an_allow_takes_a_fresh_chat_allow_passkey_check_and_no_other(
         &s,
         refused_reply(&[("t1", "Bash", json!({"command": "orq queue add feat-x"}))]),
     );
-    let (status, _, body) = http(addr, "POST", &format!("/api/projects/alpha/chats/{chat}/messages"), &page, &json!({"text": "queue feat-x"}));
+    let (status, _, body) = http(
+        addr,
+        "POST",
+        &format!("/api/projects/alpha/chats/{chat}/messages"),
+        &page,
+        &json!({"text": "queue feat-x"}),
+    );
     assert_eq!(status, 202, "{body}");
     let chat_path = format!("/api/projects/alpha/chats/{chat}");
     wait_for(|| http(addr, "GET", &chat_path, &page, &Value::Null).2["running"] == false);
     let allow_path = format!("{chat_path}/allow");
     let rules = || http(addr, "GET", &chat_path, &page, &Value::Null).2["rules"].clone();
     let challenge = |purpose: &str| {
-        let (status, _, options) = http(addr, "POST", "/auth/confirm/begin", &page, &json!({"purpose": purpose}));
+        let (status, _, options) = http(
+            addr,
+            "POST",
+            "/auth/confirm/begin",
+            &page,
+            &json!({"purpose": purpose}),
+        );
         assert_eq!(status, 200, "{purpose}: {options}");
         options
     };
@@ -935,16 +992,34 @@ fn over_the_socket_an_allow_takes_a_fresh_chat_allow_passkey_check_and_no_other(
     // An answer to a challenge for turning remote actions on can't allow a rule.
     let other = phone.assertion(&challenge("remote_actions.on"));
     let rule = "Bash(orq queue add:*)";
-    let (status, _, body) = http(addr, "POST", &allow_path, &page, &json!({"rule": rule, "scope": "chat", "assertion": other}));
+    let (status, _, body) = http(
+        addr,
+        "POST",
+        &allow_path,
+        &page,
+        &json!({"rule": rule, "scope": "chat", "assertion": other}),
+    );
     assert_eq!(status, 401, "{body}");
     assert_eq!(rules(), json!([]));
 
     // An answer to a chat.allow challenge allows it, once.
     let answer = phone.assertion(&challenge("chat.allow"));
-    let (status, _, body) = http(addr, "POST", &allow_path, &page, &json!({"rule": rule, "scope": "chat", "assertion": answer}));
+    let (status, _, body) = http(
+        addr,
+        "POST",
+        &allow_path,
+        &page,
+        &json!({"rule": rule, "scope": "chat", "assertion": answer}),
+    );
     assert_eq!(status, 200, "{body}");
     let ledger = format!("Edit(/{})", alpha.join(".tdd-features.json").display());
-    let (status, _, body) = http(addr, "POST", &allow_path, &page, &json!({"rule": ledger, "scope": "chat", "assertion": answer}));
+    let (status, _, body) = http(
+        addr,
+        "POST",
+        &allow_path,
+        &page,
+        &json!({"rule": ledger, "scope": "chat", "assertion": answer}),
+    );
     assert_eq!(status, 401, "a spent answer: {body}");
     assert_eq!(rules(), json!([{"rule": rule, "scope": "chat"}]));
 }

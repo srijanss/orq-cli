@@ -20,8 +20,13 @@ fn two_cycles_joined_by_a_bridge_report_only_one_cycle_without_the_bridge() {
 
     let err = validate_entries(&list).unwrap_err();
 
-    let ValidationError::Cycle { features } = err else { panic!("expected a cycle") };
-    assert!(features == ["a", "b"] || features == ["c", "d"], "{features:?}");
+    let ValidationError::Cycle { features } = err else {
+        panic!("expected a cycle")
+    };
+    assert!(
+        features == ["a", "b"] || features == ["c", "d"],
+        "{features:?}"
+    );
 }
 
 #[test]
@@ -34,7 +39,10 @@ fn a_very_long_acyclic_chain_validates() {
         if i == 0 {
             json.push_str(r#"{"featureName":"f0","status":"draft"}"#);
         } else {
-            json.push_str(&format!(r#"{{"featureName":"f{i}","status":"draft","dependsOn":["f{}"]}}"#, i - 1));
+            json.push_str(&format!(
+                r#"{{"featureName":"f{i}","status":"draft","dependsOn":["f{}"]}}"#,
+                i - 1
+            ));
         }
     }
     json.push(']');

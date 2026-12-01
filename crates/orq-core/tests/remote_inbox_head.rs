@@ -9,19 +9,57 @@ const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OURS: &str = "p-0a1b2c3d";
 
 fn seeded(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-remote-head-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-remote-head-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     let store = Store::open(&roots.database()).unwrap();
-    store.save_review(&roots.data, "run-1", OURS, "COM-01", HEAD, br#"{"status":"current","risks":[]}"#).unwrap();
-    store.save_lifecycle("run-1", &ReviewLifecycle::associate("github", "7", "https://github.com/o/r/pull/7", HEAD)).unwrap();
+    store
+        .save_review(
+            &roots.data,
+            "run-1",
+            OURS,
+            "COM-01",
+            HEAD,
+            br#"{"status":"current","risks":[]}"#,
+        )
+        .unwrap();
+    store
+        .save_lifecycle(
+            "run-1",
+            &ReviewLifecycle::associate("github", "7", "https://github.com/o/r/pull/7", HEAD),
+        )
+        .unwrap();
     roots
 }
 
-fn call(roots: &StorageRoots, method: &str, path: &str, auth: Option<&str>) -> (u16, serde_json::Value) {
+fn call(
+    roots: &StorageRoots,
+    method: &str,
+    path: &str,
+    auth: Option<&str>,
+) -> (u16, serde_json::Value) {
     let peer: IpAddr = "127.0.0.1".parse().unwrap();
-    let r = handle(roots, &RemoteConfig { token: "tok".into() }, OURS, "p", &Request { method, path, peer, authorization: auth });
+    let r = handle(
+        roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        OURS,
+        "p",
+        &Request {
+            method,
+            path,
+            peer,
+            authorization: auth,
+        },
+    );
     (r.status, r.body)
 }
 
@@ -41,8 +79,14 @@ fn head_answers_like_get_but_carries_no_body() {
 fn head_is_held_to_the_same_checks_as_get() {
     let roots = seeded("checks");
     assert_eq!(call(&roots, "HEAD", "/api/reviews", None).0, 401);
-    assert_eq!(call(&roots, "HEAD", "/api/reviews/nope", Some("Bearer tok")).0, 404);
-    assert_eq!(call(&roots, "HEAD", "/api/other", Some("Bearer tok")).0, 404);
+    assert_eq!(
+        call(&roots, "HEAD", "/api/reviews/nope", Some("Bearer tok")).0,
+        404
+    );
+    assert_eq!(
+        call(&roots, "HEAD", "/api/other", Some("Bearer tok")).0,
+        404
+    );
 }
 
 #[test]
@@ -50,10 +94,33 @@ fn on_the_wire_a_head_response_has_zero_body_bytes_and_a_get_has_json() {
     let roots = seeded("wire");
     let peer: IpAddr = "127.0.0.1".parse().unwrap();
     let ask = |method: &str, path: &str, auth: Option<&str>| {
-        handle(&roots, &RemoteConfig { token: "tok".into() }, OURS, "p", &Request { method, path, peer, authorization: auth })
+        handle(
+            &roots,
+            &RemoteConfig {
+                token: "tok".into(),
+            },
+            OURS,
+            "p",
+            &Request {
+                method,
+                path,
+                peer,
+                authorization: auth,
+            },
+        )
     };
-    for (path, auth) in [("/api/reviews", Some("Bearer tok")), ("/api/reviews", None), ("/api/reviews/nope", Some("Bearer tok"))] {
-        assert!(ask("HEAD", path, auth).body_bytes().is_empty(), "{path} {auth:?}");
-        assert!(serde_json::from_slice::<serde_json::Value>(&ask("GET", path, auth).body_bytes()).is_ok());
+    for (path, auth) in [
+        ("/api/reviews", Some("Bearer tok")),
+        ("/api/reviews", None),
+        ("/api/reviews/nope", Some("Bearer tok")),
+    ] {
+        assert!(
+            ask("HEAD", path, auth).body_bytes().is_empty(),
+            "{path} {auth:?}"
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&ask("GET", path, auth).body_bytes())
+                .is_ok()
+        );
     }
 }

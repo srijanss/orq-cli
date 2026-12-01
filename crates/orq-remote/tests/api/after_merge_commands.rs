@@ -33,7 +33,12 @@ impl RunLauncher for Launcher {
         Ok(run)
     }
 
-    fn resume_with(&self, repo: &Path, run: &str, _request: &ResumeRequest) -> Result<String, LaunchError> {
+    fn resume_with(
+        &self,
+        repo: &Path,
+        run: &str,
+        _request: &ResumeRequest,
+    ) -> Result<String, LaunchError> {
         let store = RunStore::new(&self.state);
         let feature = store.load(run).unwrap().feature_id;
         let next = format!("{run}-r1");
@@ -360,7 +365,10 @@ fn a_merge_the_server_did_not_watch_land_gets_its_go_once() {
     let s = setup("unwatched", None);
     write_run_toml(&s, &run_toml(&s.marks, &["one"]));
     seed_run(&s.roots.state, &s.repo, "run-old-COM-01", "COM-01");
-    Store::open(&s.roots.database()).unwrap().queue_started(&s.repo, "COM-01", "run-old-COM-01").unwrap();
+    Store::open(&s.roots.database())
+        .unwrap()
+        .queue_started(&s.repo, "COM-01", "run-old-COM-01")
+        .unwrap();
     let head = git(&s.repo, &["rev-parse", "HEAD"]);
     merge(&s, "run-old-COM-01", &head);
     round(&s);
@@ -369,7 +377,10 @@ fn a_merge_the_server_did_not_watch_land_gets_its_go_once() {
     round(&s);
     settle_time();
     assert_eq!(order(&s), ["one"]);
-    assert_eq!(events_of(&s, "run-old-COM-01", "after_merge.commands").len(), 1);
+    assert_eq!(
+        events_of(&s, "run-old-COM-01", "after_merge.commands").len(),
+        1
+    );
 }
 
 #[test]
@@ -390,7 +401,11 @@ fn a_watched_merge_is_unsettled_from_when_its_run_ends_until_its_go_recorded_the
     write_run_toml(&s, &run_toml(&s.marks, &["one"]));
     round(&s);
     round(&s);
-    assert_eq!(provider(&s).merges_unsettled(), 0, "a run still going is not a merge yet");
+    assert_eq!(
+        provider(&s).merges_unsettled(),
+        0,
+        "a run still going is not a merge yet"
+    );
     let head = git(&s.repo, &["rev-parse", "HEAD"]);
     merge(&s, "run-1-COM-01", &head);
     assert_eq!(provider(&s).merges_unsettled(), 1);
@@ -417,7 +432,10 @@ fn a_project_that_gained_after_merge_after_the_run_began_gets_its_go_once_it_mer
     round(&s);
     settle_time();
     assert_eq!(order(&s), ["one"]);
-    assert_eq!(events_of(&s, "run-1-COM-01", "after_merge.commands").len(), 1);
+    assert_eq!(
+        events_of(&s, "run-1-COM-01", "after_merge.commands").len(),
+        1
+    );
 }
 
 #[test]
@@ -614,16 +632,33 @@ fn a_queued_resume_that_merges_before_the_next_round_still_gets_its_go() {
     let s = setup("fast-resume", None);
     write_run_toml(&s, &run_toml(&s.marks, &["one"]));
     seed_run(&s.roots.state, &s.repo, "run-old", "OLD-01");
-    event(&RunStore::new(&s.roots.state), "run-old", "run.completed", json!({"ending": "failed"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-old",
+        "run.completed",
+        json!({"ending": "failed"}),
+    );
     round(&s);
     // Both features' runs end plainly, with no merge to act on, so the resume has the one slot.
     for run in ["run-1-COM-01", "run-2-COM-02"] {
         if run == "run-2-COM-02" {
             round(&s);
         }
-        event(&RunStore::new(&s.roots.state), run, "run.completed", json!({"ending": "merged"}));
+        event(
+            &RunStore::new(&s.roots.state),
+            run,
+            "run.completed",
+            json!({"ending": "merged"}),
+        );
     }
-    let (status, body) = send(&s, "POST", "/api/projects/alpha/queue", json!({"action": "resume", "run": "run-old"}).to_string().as_bytes());
+    let (status, body) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"action": "resume", "run": "run-old"})
+            .to_string()
+            .as_bytes(),
+    );
     assert_eq!(status, 200, "{body}");
     round(&s);
     let head = git(&s.repo, &["rev-parse", "HEAD"]);
@@ -644,8 +679,14 @@ fn the_value_after_a_credential_flag_is_redacted_whatever_it_looks_like() {
     for secret in ["plainvalue1", "plainvalue2", "plainvalue3"] {
         assert!(!shown.contains(secret), "{shown}");
     }
-    assert!(shown.contains("--password") && shown.contains("--api-key"), "the flags stay: {shown}");
-    assert!(shown.contains("keepme"), "an ordinary flag's value stays: {shown}");
+    assert!(
+        shown.contains("--password") && shown.contains("--api-key"),
+        "the flags stay: {shown}"
+    );
+    assert!(
+        shown.contains("keepme"),
+        "an ordinary flag's value stays: {shown}"
+    );
 }
 
 #[test]

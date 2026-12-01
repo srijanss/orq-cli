@@ -9,7 +9,8 @@ use orq_features::{promote_feature, promote_feature_waiting, LedgerError, Promot
 const LEDGER: &str = "[\n  {\"featureName\": \"a\", \"status\": \"draft\", \"extra\": 1},\n  {\"featureName\": \"b\", \"status\": \"completed\"},\n  {\"featureName\": \"c\", \"status\": \"weird\"}\n]\n";
 
 fn scratch(label: &str, contents: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-promote-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-promote-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
@@ -23,14 +24,20 @@ fn a_draft_becomes_pending_and_only_its_status_changes() {
 
     promote_feature(&path, "a").unwrap();
 
-    assert_eq!(fs::read_to_string(&path).unwrap(), LEDGER.replacen("\"draft\"", "\"pending\"", 1));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        LEDGER.replacen("\"draft\"", "\"pending\"", 1)
+    );
 }
 
 #[test]
 fn an_unknown_feature_is_a_distinct_error_and_the_file_is_unchanged() {
     let path = scratch("unknown", LEDGER);
     let result = promote_feature(&path, "nope");
-    assert!(matches!(result, Err(PromoteError::UnknownFeature(ref n)) if n == "nope"), "{result:?}");
+    assert!(
+        matches!(result, Err(PromoteError::UnknownFeature(ref n)) if n == "nope"),
+        "{result:?}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), LEDGER);
 }
 
@@ -38,7 +45,10 @@ fn an_unknown_feature_is_a_distinct_error_and_the_file_is_unchanged() {
 fn a_non_draft_is_an_illegal_transition_and_the_file_is_unchanged() {
     let path = scratch("illegal", LEDGER);
     let result = promote_feature(&path, "b");
-    assert!(matches!(result, Err(PromoteError::IllegalTransition(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(PromoteError::IllegalTransition(_))),
+        "{result:?}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), LEDGER);
 }
 
@@ -46,7 +56,10 @@ fn a_non_draft_is_an_illegal_transition_and_the_file_is_unchanged() {
 fn an_unrecognised_status_is_refused_and_the_file_is_unchanged() {
     let path = scratch("unrecognised", LEDGER);
     let result = promote_feature(&path, "c");
-    assert!(matches!(result, Err(PromoteError::UnrecognisedStatus(ref s)) if s == "weird"), "{result:?}");
+    assert!(
+        matches!(result, Err(PromoteError::UnrecognisedStatus(ref s)) if s == "weird"),
+        "{result:?}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), LEDGER);
 }
 
@@ -54,7 +67,13 @@ fn an_unrecognised_status_is_refused_and_the_file_is_unchanged() {
 fn a_malformed_ledger_is_reported_and_left_alone() {
     let path = scratch("malformed", "{ not json");
     let result = promote_feature(&path, "a");
-    assert!(matches!(result, Err(PromoteError::Ledger(LedgerError::Malformed { .. }))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(PromoteError::Ledger(LedgerError::Malformed { .. }))
+        ),
+        "{result:?}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
 }
 
@@ -95,5 +114,8 @@ fn the_committed_entry_is_returned_without_reading_the_ledger_again() {
     fs::write(&path, "[]").unwrap();
 
     assert_eq!(entry.feature_name, "a");
-    assert_eq!(entry.status, orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Pending));
+    assert_eq!(
+        entry.status,
+        orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Pending)
+    );
 }

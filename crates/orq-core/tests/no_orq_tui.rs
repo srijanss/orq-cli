@@ -8,9 +8,17 @@ fn workspace_root() -> PathBuf {
 
 #[test]
 fn the_workspace_members_leave_out_orq_tui() {
-    let manifest = std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("workspace Cargo.toml");
-    let members: Vec<&str> = manifest.lines().map(str::trim).filter(|line| line.starts_with("\"crates/")).collect();
-    assert!(members.len() > 5, "found only {members:?} as workspace members");
+    let manifest =
+        std::fs::read_to_string(workspace_root().join("Cargo.toml")).expect("workspace Cargo.toml");
+    let members: Vec<&str> = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("\"crates/"))
+        .collect();
+    assert!(
+        members.len() > 5,
+        "found only {members:?} as workspace members"
+    );
     assert!(!members.contains(&"\"crates/orq-tui\","), "{members:?}");
 }
 
@@ -18,8 +26,17 @@ fn the_workspace_members_leave_out_orq_tui() {
 fn the_workspace_has_no_orq_tui_crate() {
     let root = workspace_root();
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("workspace Cargo.toml");
-    assert!(!manifest.contains("orq-tui"), "Cargo.toml still names orq-tui");
+    assert!(
+        !manifest.contains("orq-tui"),
+        "Cargo.toml still names orq-tui"
+    );
     let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
-    assert!(!lock.contains("\"orq-tui\""), "Cargo.lock still locks orq-tui");
-    assert!(!root.join("crates/orq-tui").exists(), "crates/orq-tui still exists");
+    assert!(
+        !lock.contains("\"orq-tui\""),
+        "Cargo.lock still locks orq-tui"
+    );
+    assert!(
+        !root.join("crates/orq-tui").exists(),
+        "crates/orq-tui still exists"
+    );
 }

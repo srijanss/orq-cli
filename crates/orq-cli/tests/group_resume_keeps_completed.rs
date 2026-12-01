@@ -27,7 +27,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -37,7 +41,8 @@ fn text(bytes: &[u8]) -> String {
 
 /// A repository with a pushed `main`, pending COM-01 and COM-02, and runs that do not explain their failures.
 fn world(tag: &str) -> World {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-group-keeps-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-group-keeps-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("config/orq")).unwrap();
     std::fs::create_dir_all(base.join("state")).unwrap();
@@ -45,19 +50,51 @@ fn world(tag: &str) -> World {
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
     let ssh = base.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n").unwrap();
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending"), LedgerEntry::new("COM-02", "pending")]);
+    write_ledger(
+        repo.root(),
+        &[
+            LedgerEntry::new("COM-01", "pending"),
+            LedgerEntry::new("COM-02", "pending"),
+        ],
+    );
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "explain_failures = false\n").unwrap();
+    std::fs::write(
+        repo.root().join(".orq/run.toml"),
+        "explain_failures = false\n",
+    )
+    .unwrap();
     let github = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .build();
-    World { repo, state: base.join("state"), config: base.join("config"), ssh, base, github }
+    World {
+        repo,
+        state: base.join("state"),
+        config: base.join("config"),
+        ssh,
+        base,
+        github,
+    }
 }
 
 /// A PATH whose `claude` sets every feature of the main ledger to `mark` (none when `mark` is empty),
@@ -70,10 +107,24 @@ fn path_with(w: &World, agent: &FakeAgent, mark: &str, tag: &str) -> std::ffi::O
     let marking = if mark.is_empty() {
         String::new()
     } else {
-        format!("sed -i -E 's/\"status\": \"[a-z_]+\"/\"status\": \"{mark}\"/' '{}'\n", ledger.display())
+        format!(
+            "sed -i -E 's/\"status\": \"[a-z_]+\"/\"status\": \"{mark}\"/' '{}'\n",
+            ledger.display()
+        )
     };
-    std::fs::write(bin.join("claude"), format!("#!/bin/sh\n{marking}exec '{}' \"$@\"\n", agent.path().display())).unwrap();
-    std::fs::set_permissions(bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        bin.join("claude"),
+        format!(
+            "#!/bin/sh\n{marking}exec '{}' \"$@\"\n",
+            agent.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     let mut dirs = vec![bin, w.github.bin_dir()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     std::env::join_paths(dirs).unwrap()
@@ -97,30 +148,69 @@ fn orq(w: &World, path: std::ffi::OsString, args: &[&str]) -> Output {
 
 /// `orq run` of the group COM-01,COM-02 with a `claude` that marks both `mark` and then runs `agent`.
 fn run_group(w: &World, agent: &FakeAgent, mark: &str, tag: &str) -> Output {
-    orq(w, path_with(w, agent, mark, tag), &["run", "--group", "COM-01,COM-02", "--remote", "origin", "--target", "main", "--no-ci-check"])
+    orq(
+        w,
+        path_with(w, agent, mark, tag),
+        &[
+            "run",
+            "--group",
+            "COM-01,COM-02",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ],
+    )
 }
 
 /// The status the repository's ledger records for `name`.
 fn status_of(repo: &Path, name: &str) -> String {
-    let ledger: serde_json::Value = serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    let entry = ledger.as_array().unwrap().iter().find(|e| e["featureName"] == name).unwrap();
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
+    let entry = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["featureName"] == name)
+        .unwrap();
     entry["status"].as_str().unwrap().to_string()
 }
 
 /// An agent that commits its work and then reports a problem.
 fn reporting_agent() -> FakeAgent {
-    FakeAgent::builder().write_file("feature.txt", "both\n").commit("feat: both").exit_code(3).build()
+    FakeAgent::builder()
+        .write_file("feature.txt", "both\n")
+        .commit("feat: both")
+        .exit_code(3)
+        .build()
 }
 
 #[test]
-fn a_group_whose_session_completed_both_and_reported_a_problem_ends_failed_with_both_awaiting_delivery() {
+fn a_group_whose_session_completed_both_and_reported_a_problem_ends_failed_with_both_awaiting_delivery(
+) {
     let w = world("failed-keeps");
 
     let output = run_group(&w, &reporting_agent(), "completed", "first");
 
-    assert!(text(&output.stdout).contains("failed"), "{}\n{}", text(&output.stdout), text(&output.stderr));
-    assert_eq!(status_of(w.repo.root(), "COM-01"), "awaiting_delivery", "{}", text(&output.stderr));
-    assert_eq!(status_of(w.repo.root(), "COM-02"), "awaiting_delivery", "{}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).contains("failed"),
+        "{}\n{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    assert_eq!(
+        status_of(w.repo.root(), "COM-01"),
+        "awaiting_delivery",
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        status_of(w.repo.root(), "COM-02"),
+        "awaiting_delivery",
+        "{}",
+        text(&output.stderr)
+    );
 }
 
 /// The payloads of every `kind` event any run recorded.
@@ -128,22 +218,36 @@ fn payloads_of(w: &World, kind: &str) -> Vec<serde_json::Value> {
     let store = orq_orchestrator::RunStore::new(&w.state.join("orq"));
     let mut payloads = Vec::new();
     for run in store.run_ids().unwrap() {
-        payloads.extend(store.events(&run).unwrap().into_iter().filter(|e| e.kind == kind).map(|e| e.payload));
+        payloads.extend(
+            store
+                .events(&run)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.payload),
+        );
     }
     payloads
 }
 
 /// The id of the only run recorded so far.
 fn only_run(w: &World) -> String {
-    let mut runs: Vec<String> = std::fs::read_dir(w.state.join("orq/runs")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut runs: Vec<String> = std::fs::read_dir(w.state.join("orq/runs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(runs.len(), 1, "{runs:?}");
     runs.remove(0)
 }
 
 /// The commit the run's worktree is on.
 fn worktree_head(w: &World, run_id: &str) -> String {
-    let record = orq_orchestrator::RunStore::new(&w.state.join("orq")).load(run_id).unwrap();
-    git(&record.worktree, &["rev-parse", "HEAD"]).trim().to_string()
+    let record = orq_orchestrator::RunStore::new(&w.state.join("orq"))
+        .load(run_id)
+        .unwrap();
+    git(&record.worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string()
 }
 
 #[test]
@@ -154,24 +258,42 @@ fn the_run_records_the_features_its_session_completed_with_the_head_it_left() {
 
     let run_id = only_run(&w);
     let head = worktree_head(&w, &run_id);
-    assert_eq!(payloads_of(&w, "ledger.session_completed"), vec![serde_json::json!({"features": ["COM-01", "COM-02"], "head": head})]);
+    assert_eq!(
+        payloads_of(&w, "ledger.session_completed"),
+        vec![serde_json::json!({"features": ["COM-01", "COM-02"], "head": head})]
+    );
 }
 
 /// Sets every feature of the repository's ledger to `status`, as a person or an earlier orq might have.
 fn set_all(repo: &Path, status: &str) {
     let path = repo.join(".tdd-features.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    let re_marked: String = text.split("\"status\": \"").enumerate().map(|(i, part)| if i == 0 { part.to_string() } else { format!("\"status\": \"{status}{}", &part[part.find('"').unwrap()..]) }).collect();
+    let re_marked: String = text
+        .split("\"status\": \"")
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                part.to_string()
+            } else {
+                format!("\"status\": \"{status}{}", &part[part.find('"').unwrap()..])
+            }
+        })
+        .collect();
     std::fs::write(&path, re_marked).unwrap();
 }
 
 /// `orq run resume <run_id>` with a `claude` that marks the features `mark` (none when empty) and runs `agent`.
 fn resume(w: &World, run_id: &str, agent: &FakeAgent, mark: &str, tag: &str) -> Output {
-    orq(w, path_with(w, agent, mark, tag), &["run", "resume", run_id, "--yes", "--no-ci-check"])
+    orq(
+        w,
+        path_with(w, agent, mark, tag),
+        &["run", "resume", run_id, "--yes", "--no-ci-check"],
+    )
 }
 
 #[test]
-fn resuming_a_group_its_session_completed_hands_nothing_back_and_a_session_that_does_nothing_finishes_it() {
+fn resuming_a_group_its_session_completed_hands_nothing_back_and_a_session_that_does_nothing_finishes_it(
+) {
     let w = world("resume-finishes");
     run_group(&w, &reporting_agent(), "completed", "first");
     let run_id = only_run(&w);
@@ -181,8 +303,15 @@ fn resuming_a_group_its_session_completed_hands_nothing_back_and_a_session_that_
     let output = resume(&w, &run_id, &FakeAgent::builder().build(), "", "second");
 
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("state: review_ready"), "{stdout}\n{}", text(&output.stderr));
-    assert_eq!(payloads_of(&w, "ledger.handed_back"), Vec::<serde_json::Value>::new());
+    assert!(
+        stdout.contains("state: review_ready"),
+        "{stdout}\n{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        payloads_of(&w, "ledger.handed_back"),
+        Vec::<serde_json::Value>::new()
+    );
     assert_eq!(status_of(w.repo.root(), "COM-01"), "completed");
     assert_eq!(status_of(w.repo.root(), "COM-02"), "completed");
 }
@@ -194,48 +323,87 @@ fn a_feature_awaiting_delivery_stays_so_when_a_resumed_run_commits_on_top_and_fa
     let run_id = only_run(&w);
     assert_eq!(status_of(w.repo.root(), "COM-01"), "awaiting_delivery");
 
-    let changing = FakeAgent::builder().write_file("more.txt", "more\n").commit("fix: more").exit_code(3).build();
+    let changing = FakeAgent::builder()
+        .write_file("more.txt", "more\n")
+        .commit("fix: more")
+        .exit_code(3)
+        .build();
     let output = resume(&w, &run_id, &changing, "", "second");
 
-    assert!(text(&output.stdout).contains("failed"), "{}\n{}", text(&output.stdout), text(&output.stderr));
-    assert_eq!(status_of(w.repo.root(), "COM-01"), "awaiting_delivery", "{}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).contains("failed"),
+        "{}\n{}",
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+    assert_eq!(
+        status_of(w.repo.root(), "COM-01"),
+        "awaiting_delivery",
+        "{}",
+        text(&output.stderr)
+    );
     assert_eq!(status_of(w.repo.root(), "COM-02"), "awaiting_delivery");
 }
 
 #[test]
-fn a_group_awaiting_delivery_after_a_later_commit_is_finished_by_a_resume_whose_session_does_nothing() {
+fn a_group_awaiting_delivery_after_a_later_commit_is_finished_by_a_resume_whose_session_does_nothing(
+) {
     let w = world("stale");
     run_group(&w, &reporting_agent(), "completed", "first");
     let first = only_run(&w);
-    let changing = FakeAgent::builder().write_file("more.txt", "more\n").commit("fix: more").exit_code(3).build();
+    let changing = FakeAgent::builder()
+        .write_file("more.txt", "more\n")
+        .commit("fix: more")
+        .exit_code(3)
+        .build();
     resume(&w, &first, &changing, "", "second");
     let second = runs_of(&w).into_iter().find(|run| run != &first).unwrap();
 
     let output = resume(&w, &second, &FakeAgent::builder().build(), "", "third");
 
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("state: review_ready"), "{stdout}\n{}", text(&output.stderr));
-    assert_eq!(payloads_of(&w, "ledger.handed_back"), Vec::<serde_json::Value>::new());
+    assert!(
+        stdout.contains("state: review_ready"),
+        "{stdout}\n{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        payloads_of(&w, "ledger.handed_back"),
+        Vec::<serde_json::Value>::new()
+    );
     assert_eq!(status_of(w.repo.root(), "COM-01"), "completed");
     assert_eq!(status_of(w.repo.root(), "COM-02"), "completed");
 }
 
 /// The ids of every run in the world's state.
 fn runs_of(w: &World) -> Vec<String> {
-    std::fs::read_dir(w.state.join("orq/runs")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    std::fs::read_dir(w.state.join("orq/runs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
 }
 
 #[test]
 fn a_group_feature_its_session_set_abandoned_is_not_done_and_the_ending_says_so() {
     let w = world("abandoned");
-    let agent = FakeAgent::builder().write_file("feature.txt", "both\n").commit("feat: both").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "both\n")
+        .commit("feat: both")
+        .build();
 
     let output = run_group(&w, &agent, "abandoned", "first");
 
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("failed"), "{stdout}\n{}", text(&output.stderr));
+    assert!(
+        stdout.contains("failed"),
+        "{stdout}\n{}",
+        text(&output.stderr)
+    );
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("the implement session set COM-01 abandoned, which does not finish it"), "{stderr}");
+    assert!(
+        stderr.contains("the implement session set COM-01 abandoned, which does not finish it"),
+        "{stderr}"
+    );
 }
 
 /// `orq feature set-status --repo <repo> --id <id> --status <status>` with the world's state.
@@ -272,12 +440,18 @@ fn set_status_completed_is_allowed_for_a_feature_a_session_of_a_run_completed() 
 #[test]
 fn a_group_session_is_told_never_to_set_its_features_abandoned() {
     let w = world("prompt");
-    let agent = FakeAgent::builder().write_file("feature.txt", "both\n").commit("feat: both").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "both\n")
+        .commit("feat: both")
+        .build();
 
     run_group(&w, &agent, "completed", "first");
 
     let prompt = agent.first_run().unwrap().args.join(" ");
-    assert!(prompt.contains("Never set any of these features to abandoned"), "{prompt}");
+    assert!(
+        prompt.contains("Never set any of these features to abandoned"),
+        "{prompt}"
+    );
 }
 
 #[test]
@@ -290,8 +464,14 @@ fn set_status_completed_is_refused_with_the_reason_for_a_feature_no_run_complete
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("no run of this project recorded a session completing it"), "{stderr}");
-    assert_eq!(std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(), before);
+    assert!(
+        stderr.contains("no run of this project recorded a session completing it"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(),
+        before
+    );
 }
 
 /// Copies the run directory `run_id` of `from`'s state into `to`'s state as `as_id`.
@@ -319,8 +499,14 @@ fn set_status_completed_is_refused_when_only_another_projects_run_completed_the_
 
     assert!(!output.status.success());
     let stderr = text(&output.stderr);
-    assert!(stderr.contains("no run of this project recorded a session completing it"), "{stderr}");
-    assert_eq!(std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(), before);
+    assert!(
+        stderr.contains("no run of this project recorded a session completing it"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -328,14 +514,25 @@ fn set_status_completed_is_refused_when_the_only_runs_cannot_be_read() {
     let w = world("set-unreadable");
     std::fs::create_dir_all(w.state.join("orq/runs/run-bad-record")).unwrap();
     std::fs::write(w.state.join("orq/runs/run-bad-record/run.json"), "not json").unwrap();
-    std::fs::write(w.state.join("orq/runs/run-bad-record/events.jsonl"), "not json\n").unwrap();
+    std::fs::write(
+        w.state.join("orq/runs/run-bad-record/events.jsonl"),
+        "not json\n",
+    )
+    .unwrap();
     let before = std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap();
 
     let output = set_status(&w, "COM-01", "completed");
 
     assert!(!output.status.success());
-    assert!(text(&output.stderr).contains("no run of this project recorded a session completing it"), "{}", text(&output.stderr));
-    assert_eq!(std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(), before);
+    assert!(
+        text(&output.stderr).contains("no run of this project recorded a session completing it"),
+        "{}",
+        text(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(w.repo.root().join(".tdd-features.json")).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -347,7 +544,11 @@ fn set_status_completed_uses_a_readable_completion_beside_unreadable_runs() {
     std::fs::create_dir_all(w.state.join("orq/runs/0-bad-record")).unwrap();
     std::fs::write(w.state.join("orq/runs/0-bad-record/run.json"), "not json").unwrap();
     copy_run(&w, &run_id, &w, "0-bad-events");
-    std::fs::write(w.state.join("orq/runs/0-bad-events/events.jsonl"), "not json\n").unwrap();
+    std::fs::write(
+        w.state.join("orq/runs/0-bad-events/events.jsonl"),
+        "not json\n",
+    )
+    .unwrap();
     set_all(w.repo.root(), "abandoned");
 
     let output = set_status(&w, "COM-01", "completed");

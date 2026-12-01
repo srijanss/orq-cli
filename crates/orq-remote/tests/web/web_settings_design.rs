@@ -26,8 +26,17 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -51,11 +60,19 @@ fn as_token(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
 }
 
 fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not asked for"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not asked for"))
 }
 
 fn last(out: &Value) -> &Value {
@@ -64,30 +81,68 @@ fn last(out: &Value) -> &Value {
 
 #[test]
 fn an_agent_is_edited_in_place_in_its_own_rows_and_save_asks_in_a_primary_confirm() {
-    let steps = vec![json!({"click": "[data-agent-edit=\"implementer\"]"}), json!({"click": "[data-agent-save]"})];
-    let Some(out) = as_token(vec![settings(true), options()], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-agent-edit=\"implementer\"]"}),
+        json!({"click": "[data-agent-save]"}),
+    ];
+    let Some(out) = as_token(vec![settings(true), options()], steps) else {
+        return;
+    };
     let frames = out["frames"].as_array().unwrap();
-    assert_eq!(count(&frames[1], SELECTORS[0]), 3, "every Edit button, the Ask orq agent's too, carries the pencil: {out}");
-    assert_eq!(count(&frames[2], SELECTORS[1]), 1, "the harness is chosen in its own row: {out}");
-    assert_eq!(count(&frames[2], SELECTORS[2]), 1, "the model is chosen in its own row: {out}");
+    assert_eq!(
+        count(&frames[1], SELECTORS[0]),
+        3,
+        "every Edit button, the Ask orq agent's too, carries the pencil: {out}"
+    );
+    assert_eq!(
+        count(&frames[2], SELECTORS[1]),
+        1,
+        "the harness is chosen in its own row: {out}"
+    );
+    assert_eq!(
+        count(&frames[2], SELECTORS[2]),
+        1,
+        "the model is chosen in its own row: {out}"
+    );
     assert_eq!(count(&frames[2], SELECTORS[8]), 1, "{out}");
     assert_eq!(count(last(&out), SELECTORS[3]), 1, "{out}");
 }
 
 #[test]
 fn every_control_sits_beside_its_label_and_turning_actions_off_asks_in_a_confirm() {
-    let Some(out) = as_token(vec![settings(true)], vec![json!({"click": "[data-actions-off]"})]) else { return };
+    let Some(out) = as_token(
+        vec![settings(true)],
+        vec![json!({"click": "[data-actions-off]"})],
+    ) else {
+        return;
+    };
     let frames = out["frames"].as_array().unwrap();
-    assert_eq!(count(&frames[1], SELECTORS[5]), 1, "Turn off sits in the Remote actions row: {out}");
-    assert_eq!(count(&frames[1], SELECTORS[6]), 1, "Preview cleanup sits beside its label: {out}");
+    assert_eq!(
+        count(&frames[1], SELECTORS[5]),
+        1,
+        "Turn off sits in the Remote actions row: {out}"
+    );
+    assert_eq!(
+        count(&frames[1], SELECTORS[6]),
+        1,
+        "Preview cleanup sits beside its label: {out}"
+    );
     assert_eq!(count(last(&out), SELECTORS[3]), 1, "{out}");
 }
 
 #[test]
 fn an_empty_cleanup_says_there_is_nothing_to_prune_once() {
     for lines in [vec![], vec!["Nothing to prune."]] {
-        let Some(out) = as_token(vec![settings(true), preview(0, lines.clone())], vec![json!({"click": "[data-storage-preview]"})]) else { return };
-        let said = shown(last(&out)).iter().filter(|t| t.as_str() == "Nothing to prune.").count();
+        let Some(out) = as_token(
+            vec![settings(true), preview(0, lines.clone())],
+            vec![json!({"click": "[data-storage-preview]"})],
+        ) else {
+            return;
+        };
+        let said = shown(last(&out))
+            .iter()
+            .filter(|t| t.as_str() == "Nothing to prune.")
+            .count();
         assert_eq!(said, 1, "{lines:?}: {out}");
         assert_eq!(count(last(&out), SELECTORS[7]), 0, "{out}");
     }
@@ -95,8 +150,13 @@ fn an_empty_cleanup_says_there_is_nothing_to_prune_once() {
 
 #[test]
 fn cleaning_up_asks_in_a_danger_confirm() {
-    let steps = vec![json!({"click": "[data-storage-preview]"}), json!({"click": "[data-storage-prune]"})];
-    let Some(out) = as_token(vec![settings(true), preview(3, vec!["3 file(s)"])], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-storage-preview]"}),
+        json!({"click": "[data-storage-prune]"}),
+    ];
+    let Some(out) = as_token(vec![settings(true), preview(3, vec!["3 file(s)"])], steps) else {
+        return;
+    };
     assert_eq!(count(last(&out), SELECTORS[4]), 1, "{out}");
 }
 

@@ -42,19 +42,25 @@ fn read_capped(mut source: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>
 
 /// `text` with every word that holds a path replaced, so a machine's layout never reaches the web.
 fn without_paths(text: &str) -> String {
-    text.split_whitespace().map(|word| if word.contains('/') { "<path>" } else { word }).collect::<Vec<_>>().join(" ")
+    text.split_whitespace()
+        .map(|word| if word.contains('/') { "<path>" } else { word })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The first `orq` in the folders of `path`, a PATH value, that this process may run; looked up at each
 /// launch, so an `orq` installed since the server started is the one found.
 pub(crate) fn orq_on(path: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    std::env::split_paths(&path?).map(|dir| dir.join("orq")).find(|candidate| candidate.is_file() && may_execute(candidate))
+    std::env::split_paths(&path?)
+        .map(|dir| dir.join("orq"))
+        .find(|candidate| candidate.is_file() && may_execute(candidate))
 }
 
 /// Whether this process may execute `file`, as the kernel decides it for this user, not by its mode bits alone.
 fn may_execute(file: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    std::ffi::CString::new(file.as_os_str().as_bytes()).is_ok_and(|file| unsafe { libc::access(file.as_ptr(), libc::X_OK) } == 0)
+    std::ffi::CString::new(file.as_os_str().as_bytes())
+        .is_ok_and(|file| unsafe { libc::access(file.as_ptr(), libc::X_OK) } == 0)
 }
 
 /// Ends the call and everything it started: the call leads a process group of its own.
@@ -68,13 +74,21 @@ fn stop(child: &mut std::process::Child) {
 
 impl CliLauncher {
     pub fn new(exe: PathBuf, user_config: Option<PathBuf>) -> Self {
-        CliLauncher { exe, user_config, deadline: DEADLINE, fallback: Box::new(|| orq_on(std::env::var_os("PATH"))) }
+        CliLauncher {
+            exe,
+            user_config,
+            deadline: DEADLINE,
+            fallback: Box::new(|| orq_on(std::env::var_os("PATH"))),
+        }
     }
 
     /// The `orq` to run instead when `exe` no longer exists, as after `cargo clean` deleted the
     /// binary the server was started from. The server keeps the default: the `orq` on PATH.
     #[cfg(test)]
-    pub fn with_fallback(mut self, fallback: impl Fn() -> Option<PathBuf> + Send + Sync + 'static) -> Self {
+    pub fn with_fallback(
+        mut self,
+        fallback: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
         self.fallback = Box::new(fallback);
         self
     }
@@ -117,7 +131,11 @@ impl CliLauncher {
                 }
             }
         };
-        let text = |received: mpsc::Receiver<Vec<u8>>| received.recv_timeout(end.saturating_duration_since(Instant::now())).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let text = |received: mpsc::Receiver<Vec<u8>>| {
+            received
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        };
         match (text(stdout), text(stderr)) {
             (Ok(out), Ok(err)) => Ok((status.success(), out, err)),
             _ => {
@@ -132,16 +150,28 @@ impl CliLauncher {
     /// Checks and then starts a detached `orq run` of `features`, one feature or a group run of several
     /// in the order given, with the chosen profiles or, without a choice, none named, so the run picks
     /// its agents as it does on the command line: the project's own, else the machine's.
-    fn launch(&self, repo: &Path, features: &[String], chosen: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<String, LaunchError> {
+    fn launch(
+        &self,
+        repo: &Path,
+        features: &[String],
+        chosen: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
         self.launch_as(repo, features, chosen, false)
     }
 
     /// [`Self::launch`], or, when `unattended`, a run nobody watches: the queue's, which starts
     /// detached and unattended and never in a Herdr pane, where nobody would answer it.
-    fn launch_as(&self, repo: &Path, features: &[String], chosen: Option<&orq_core::remote_inbox::LaunchProfiles>, unattended: bool) -> Result<String, LaunchError> {
+    fn launch_as(
+        &self,
+        repo: &Path,
+        features: &[String],
+        chosen: Option<&orq_core::remote_inbox::LaunchProfiles>,
+        unattended: bool,
+    ) -> Result<String, LaunchError> {
         let feature = features.first().map(String::as_str).unwrap_or_default();
         let refused = |reason: String| LaunchError::Refused(without_paths(&reason));
-        let project = orq_git::resolve_project(repo).map_err(|err| LaunchError::Failed(format!("cannot resolve project: {err:?}")))?;
+        let project = orq_git::resolve_project(repo)
+            .map_err(|err| LaunchError::Failed(format!("cannot resolve project: {err:?}")))?;
         let request = orq_features::LaunchRequest {
             repo: project.root.clone(),
             feature: feature.to_string(),
@@ -154,9 +184,15 @@ impl CliLauncher {
         };
         if chosen.is_some() {
             let user_config = self.user_config.as_deref().unwrap_or(Path::new(""));
-            let profiles = orq_features::load_model_profiles(user_config, &project.root.join(".orq.toml")).map_err(|err| LaunchError::Failed(err.to_string()))?;
-            let reviewers = orq_features::load_reviewer_config(&project.root.join(".tdd-config.json")).map_err(|err| LaunchError::Failed(err.to_string()))?;
-            request.validate(&profiles, &reviewers).map_err(|err| refused(err.to_string()))?;
+            let profiles =
+                orq_features::load_model_profiles(user_config, &project.root.join(".orq.toml"))
+                    .map_err(|err| LaunchError::Failed(err.to_string()))?;
+            let reviewers =
+                orq_features::load_reviewer_config(&project.root.join(".tdd-config.json"))
+                    .map_err(|err| LaunchError::Failed(err.to_string()))?;
+            request
+                .validate(&profiles, &reviewers)
+                .map_err(|err| refused(err.to_string()))?;
         }
         let mut args = crate::without_detach_flag(&request.args());
         if features.len() > 1 {
@@ -170,7 +206,8 @@ impl CliLauncher {
         check.push("--check".into());
         let (checked, _, check_err) = self.run(&check)?;
         if !checked {
-            let reason = crate::launch_outcome(false, "", &check_err).unwrap_or_else(|reason| reason);
+            let reason =
+                crate::launch_outcome(false, "", &check_err).unwrap_or_else(|reason| reason);
             return Err(refused(reason));
         }
         let mut detached = args;
@@ -191,15 +228,30 @@ impl RunLauncher for CliLauncher {
         self.launch(repo, &[feature.to_string()], None)
     }
 
-    fn start_group(&self, repo: &Path, features: &[String], profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<String, LaunchError> {
+    fn start_group(
+        &self,
+        repo: &Path,
+        features: &[String],
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
         self.launch(repo, features, profiles)
     }
 
-    fn start_with(&self, repo: &Path, feature: &str, profiles: &orq_core::remote_inbox::LaunchProfiles) -> Result<String, LaunchError> {
+    fn start_with(
+        &self,
+        repo: &Path,
+        feature: &str,
+        profiles: &orq_core::remote_inbox::LaunchProfiles,
+    ) -> Result<String, LaunchError> {
         self.launch(repo, &[feature.to_string()], Some(profiles))
     }
 
-    fn start_unattended(&self, repo: &Path, feature: &str, profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<String, LaunchError> {
+    fn start_unattended(
+        &self,
+        repo: &Path,
+        feature: &str,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
         self.launch_as(repo, &[feature.to_string()], profiles, true)
     }
 
@@ -214,7 +266,12 @@ impl RunLauncher for CliLauncher {
         self.carry_on(run, &["resume", run, "--yes"], repo)
     }
 
-    fn resume_with(&self, repo: &Path, run: &str, request: &orq_remote::projects::ResumeRequest) -> Result<String, LaunchError> {
+    fn resume_with(
+        &self,
+        repo: &Path,
+        run: &str,
+        request: &orq_remote::projects::ResumeRequest,
+    ) -> Result<String, LaunchError> {
         let mut command = vec!["resume", run, "--yes"];
         if let Some(answer) = request.answer {
             command.extend(["--answer", answer]);
@@ -225,14 +282,25 @@ impl RunLauncher for CliLauncher {
         self.carry_on(run, &command, repo)
     }
 
-    fn resume_with_design_issues(&self, repo: &Path, run: &str, issues: &str) -> Result<String, LaunchError> {
+    fn resume_with_design_issues(
+        &self,
+        repo: &Path,
+        run: &str,
+        issues: &str,
+    ) -> Result<String, LaunchError> {
         if run.is_empty() || run.starts_with('-') {
             return Err(LaunchError::Refused("not a run id".to_string()));
         }
         // `orq run resume` reads the file before it returns, so it is only needed while the command runs.
-        let file = private_issues_file(issues).map_err(|error| LaunchError::Failed(format!("cannot write the design issues file: {error}")))?;
+        let file = private_issues_file(issues).map_err(|error| {
+            LaunchError::Failed(format!("cannot write the design issues file: {error}"))
+        })?;
         let path = file.to_string_lossy().into_owned();
-        let carried = self.carry_on(run, &["resume", run, "--yes", "--design-issues", &path], repo);
+        let carried = self.carry_on(
+            run,
+            &["resume", run, "--yes", "--design-issues", &path],
+            repo,
+        );
         let _ = std::fs::remove_file(&file);
         carried
     }
@@ -254,12 +322,22 @@ impl CliLauncher {
         }
         let mut args: Vec<std::ffi::OsString> = vec!["run".into()];
         args.extend(command.iter().map(Into::into));
-        args.extend(["--detach".into(), "--in-herdr".into(), "--repo".into(), repo.into()]);
+        args.extend([
+            "--detach".into(),
+            "--in-herdr".into(),
+            "--repo".into(),
+            repo.into(),
+        ]);
         let (ok, out, err) = self.run(&args)?;
         if !ok {
             let reason = crate::launch_outcome(false, "", &err).unwrap_or_else(|reason| reason);
-            let refused = reason.starts_with("cannot resume ") || reason.starts_with("cannot merge ");
-            return Err(if refused { LaunchError::Refused(without_paths(&reason)) } else { LaunchError::Failed(reason) });
+            let refused =
+                reason.starts_with("cannot resume ") || reason.starts_with("cannot merge ");
+            return Err(if refused {
+                LaunchError::Refused(without_paths(&reason))
+            } else {
+                LaunchError::Failed(reason)
+            });
         }
         crate::launch_outcome(true, &out, &err).map_err(LaunchError::Failed)
     }
@@ -270,10 +348,19 @@ fn private_issues_file(issues: &str) -> std::io::Result<std::path::PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.subsec_nanos());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.subsec_nanos());
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("orq-design-issues-{}-{nanos}-{n}.json", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let path = std::env::temp_dir().join(format!(
+        "orq-design-issues-{}-{nanos}-{n}.json",
+        std::process::id()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
     if let Err(error) = file.write_all(issues.as_bytes()) {
         let _ = std::fs::remove_file(&path);
         return Err(error);

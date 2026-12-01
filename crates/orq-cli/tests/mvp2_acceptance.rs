@@ -22,7 +22,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -45,24 +49,59 @@ fn world(tag: &str) -> World {
     git(repo.root(), &["checkout", "--quiet", "-b", "release"]);
     git(
         repo.root(),
-        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "release only"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "release only",
+        ],
     );
     git(repo.root(), &["checkout", "--quiet", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main", "release"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
+    git(
+        repo.root(),
+        &["push", "--quiet", "origin", "main", "release"],
+    );
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
     // `create_dir` is exclusive and never follows a planted symlink: a path another process got to
     // first fails the test instead of redirecting the writes below.
-    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let base = orq_test_support::process_temp_dir().join(format!("orq-accept-{}-{tag}-{nonce}", std::process::id()));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-accept-{}-{tag}-{nonce}", std::process::id()));
     std::fs::create_dir(&base).unwrap();
     std::fs::create_dir_all(base.join("config/orq")).unwrap();
     std::fs::create_dir(base.join("state")).unwrap();
     std::fs::create_dir(base.join("bin")).unwrap();
     let ssh = base.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n").unwrap();
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
     make_executable(&ssh);
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    World { repo, remote, state: base.join("state"), config: base.join("config"), ssh, bin: base.join("bin") }
+    World {
+        repo,
+        remote,
+        state: base.join("state"),
+        config: base.join("config"),
+        ssh,
+        bin: base.join("bin"),
+    }
 }
 
 fn make_executable(path: &Path) {
@@ -73,7 +112,10 @@ fn github() -> FakeProvider {
     FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .build()
 }
 
@@ -81,13 +123,23 @@ fn gitlab() -> FakeProvider {
     FakeProvider::builder()
         .reply(&["mr", "list"], "[]\n")
         .reply(&["mr", "create"], &format!("{MR_URL}\n"))
-        .reply(&["mr", "view"], &format!("{{\"iid\":3,\"web_url\":\"{MR_URL}\"}}\n"))
+        .reply(
+            &["mr", "view"],
+            &format!("{{\"iid\":3,\"web_url\":\"{MR_URL}\"}}\n"),
+        )
         .build()
 }
 
 /// `orq run` for COM-01 with `claude` standing for the fake agent and the provider's CLIs first
 /// on PATH; `extra_bin` holds any further fake programs (a failing `cargo`, say).
-fn run(w: &World, agent: &FakeAgent, provider: &FakeProvider, forge: &str, target: &str, extra: &[&str]) -> Output {
+fn run(
+    w: &World,
+    agent: &FakeAgent,
+    provider: &FakeProvider,
+    forge: &str,
+    target: &str,
+    extra: &[&str],
+) -> Output {
     let claude = w.bin.join("claude");
     // The session's environment is not the test's, so the path is written into the script,
     // single-quoted with any apostrophe in it closed, escaped and reopened.
@@ -99,7 +151,14 @@ fn run(w: &World, agent: &FakeAgent, provider: &FakeProvider, forge: &str, targe
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "--repo"])
         .arg(w.repo.root())
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", target])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            target,
+        ])
         .args(extra)
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
@@ -120,15 +179,21 @@ fn stderr(output: &Output) -> String {
 }
 
 fn feature_agent() -> FakeAgent {
-    FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build()
+    FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build()
 }
 
 /// The remote's branches, so a test can see what a run left there.
 fn remote_branches(w: &World) -> Vec<String> {
-    git(&w.remote, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])
-        .lines()
-        .map(str::to_string)
-        .collect()
+    git(
+        &w.remote,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
 }
 
 fn remote_sha(w: &World, branch: &str) -> String {
@@ -140,7 +205,10 @@ fn remote_sha(w: &World, branch: &str) -> String {
 fn assert_nothing_merged(provider: &FakeProvider, w: &World, before: &(String, String)) {
     for call in provider.calls() {
         assert!(
-            !call.args.iter().any(|a| a == "merge" || a == "--auto" || a.contains("merge_when")),
+            !call
+                .args
+                .iter()
+                .any(|a| a == "merge" || a == "--auto" || a.contains("merge_when")),
             "a merge was invoked: {call:?}"
         );
     }
@@ -158,14 +226,22 @@ fn assert_cut_from(w: &World, before: &(String, String), target: &str) {
         .status()
         .unwrap()
         .success();
-    assert_eq!(on_branch, target == "release", "the run branch was cut from the wrong base for {target}");
+    assert_eq!(
+        on_branch,
+        target == "release",
+        "the run branch was cut from the wrong base for {target}"
+    );
 }
 
 /// The CI stage really ran: some `api` call asked about the commit the run pushed.
 fn assert_ci_asked_about_the_pushed_commit(provider: &FakeProvider, w: &World) {
     let head = remote_sha(w, RUN_BRANCH);
     assert!(
-        provider.calls().iter().any(|c| c.args.first().is_some_and(|a| a == "api") && c.args.iter().any(|a| a.contains(&head))),
+        provider
+            .calls()
+            .iter()
+            .any(|c| c.args.first().is_some_and(|a| a == "api")
+                && c.args.iter().any(|a| a.contains(&head))),
         "no CI request named {head}: {:?}",
         provider.calls()
     );
@@ -182,7 +258,11 @@ fn flag_of(provider: &FakeProvider, verb: [&str; 2], flag: &str) -> String {
         .into_iter()
         .find(|c| c.args.len() > 1 && c.args[0] == verb[0] && c.args[1] == verb[1])
         .unwrap_or_else(|| panic!("no {verb:?} call"));
-    let at = call.args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("no {flag} in {call:?}"));
+    let at = call
+        .args
+        .iter()
+        .position(|a| a == flag)
+        .unwrap_or_else(|| panic!("no {flag} in {call:?}"));
     call.args[at + 1].clone()
 }
 
@@ -193,14 +273,38 @@ fn a_github_run_against_main_and_against_another_branch_opens_a_pull_request_int
         let before = targets(&w);
         let provider = github();
 
-        let output = run(&w, &feature_agent(), &provider, "gh", target, &["--no-ci-check"]);
+        let output = run(
+            &w,
+            &feature_agent(),
+            &provider,
+            "gh",
+            target,
+            &["--no-ci-check"],
+        );
 
-        assert_eq!(output.status.code(), Some(0), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains("state: review_ready"), "{}", stdout(&output));
-        assert!(stdout(&output).contains(&format!("review: {PR_URL}")), "{}", stdout(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("state: review_ready"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains(&format!("review: {PR_URL}")),
+            "{}",
+            stdout(&output)
+        );
         assert_eq!(flag_of(&provider, ["pr", "create"], "--base"), target);
         assert_eq!(flag_of(&provider, ["pr", "create"], "--head"), RUN_BRANCH);
-        assert!(remote_branches(&w).contains(&RUN_BRANCH.to_string()), "the run branch was pushed");
+        assert!(
+            remote_branches(&w).contains(&RUN_BRANCH.to_string()),
+            "the run branch was pushed"
+        );
         assert_cut_from(&w, &before, target);
         assert_nothing_merged(&provider, &w, &before);
     }
@@ -213,14 +317,44 @@ fn a_gitlab_run_against_main_and_against_another_branch_opens_a_merge_request_in
         let before = targets(&w);
         let provider = gitlab();
 
-        let output = run(&w, &feature_agent(), &provider, "glab", target, &["--no-ci-check"]);
+        let output = run(
+            &w,
+            &feature_agent(),
+            &provider,
+            "glab",
+            target,
+            &["--no-ci-check"],
+        );
 
-        assert_eq!(output.status.code(), Some(0), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains("state: review_ready"), "{}", stdout(&output));
-        assert!(stdout(&output).contains(&format!("review: {MR_URL}")), "{}", stdout(&output));
-        assert_eq!(flag_of(&provider, ["mr", "create"], "--target-branch"), target);
-        assert_eq!(flag_of(&provider, ["mr", "create"], "--source-branch"), RUN_BRANCH);
-        assert!(remote_branches(&w).contains(&RUN_BRANCH.to_string()), "the run branch was pushed");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("state: review_ready"),
+            "{}",
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains(&format!("review: {MR_URL}")),
+            "{}",
+            stdout(&output)
+        );
+        assert_eq!(
+            flag_of(&provider, ["mr", "create"], "--target-branch"),
+            target
+        );
+        assert_eq!(
+            flag_of(&provider, ["mr", "create"], "--source-branch"),
+            RUN_BRANCH
+        );
+        assert!(
+            remote_branches(&w).contains(&RUN_BRANCH.to_string()),
+            "the run branch was pushed"
+        );
         assert_cut_from(&w, &before, target);
         assert_nothing_merged(&provider, &w, &before);
     }
@@ -234,15 +368,31 @@ fn a_green_ci_on_github_still_ends_at_review_ready_without_a_merge() {
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .reply_once(&["api"], green)
-        .reply(&["api"], "{\"state\":\"success\",\"total_count\":0,\"statuses\":[]}\n")
+        .reply(
+            &["api"],
+            "{\"state\":\"success\",\"total_count\":0,\"statuses\":[]}\n",
+        )
         .build();
 
     let output = run(&w, &feature_agent(), &provider, "gh", "main", &[]);
 
-    assert_eq!(output.status.code(), Some(0), "{}\n{}", stderr(&output), stdout(&output));
-    assert!(stdout(&output).contains("state: review_ready"), "{}", stdout(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}\n{}",
+        stderr(&output),
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains("state: review_ready"),
+        "{}",
+        stdout(&output)
+    );
     assert_ci_asked_about_the_pushed_commit(&provider, &w);
     assert_nothing_merged(&provider, &w, &before);
 }
@@ -267,7 +417,10 @@ fn gitlab_with_pipeline(w: &World, provider: &FakeProvider, status: &str) -> Pat
 
 #[test]
 fn a_green_pipeline_on_gitlab_ends_at_review_ready_and_a_red_one_fails_the_run() {
-    for (status, code, state) in [("success", 0, "review_ready"), ("failed", EXIT_FAILED, "failed")] {
+    for (status, code, state) in [
+        ("success", 0, "review_ready"),
+        ("failed", EXIT_FAILED, "failed"),
+    ] {
         let w = world(&format!("gl-ci-{status}"));
         let before = targets(&w);
         let provider = gitlab();
@@ -275,11 +428,28 @@ fn a_green_pipeline_on_gitlab_ends_at_review_ready_and_a_red_one_fails_the_run()
 
         let output = run(&w, &feature_agent(), &provider, "glab", "main", &[]);
 
-        assert_eq!(output.status.code(), Some(code), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains(&format!("state: {state}")), "{}", stdout(&output));
-        assert!(stdout(&output).contains(&format!("review: {MR_URL}")), "{}", stdout(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains(&format!("state: {state}")),
+            "{}",
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains(&format!("review: {MR_URL}")),
+            "{}",
+            stdout(&output)
+        );
         let asked = std::fs::read_to_string(log).unwrap_or_default();
-        assert!(asked.contains(&format!("pipelines?sha={}", remote_sha(&w, RUN_BRANCH))), "no pipeline query for the pushed commit: {asked}");
+        assert!(
+            asked.contains(&format!("pipelines?sha={}", remote_sha(&w, RUN_BRANCH))),
+            "no pipeline query for the pushed commit: {asked}"
+        );
         assert_nothing_merged(&provider, &w, &before);
     }
 }
@@ -287,9 +457,15 @@ fn a_green_pipeline_on_gitlab_ends_at_review_ready_and_a_red_one_fails_the_run()
 /// A stopped run leaves a review nowhere: nothing but the base is on the remote, no pull request
 /// was asked for, and nothing merged.
 fn assert_stopped_before_any_review(provider: &FakeProvider, w: &World, before: &(String, String)) {
-    assert!(!remote_branches(w).contains(&RUN_BRANCH.to_string()), "nothing was pushed");
     assert!(
-        !provider.calls().iter().any(|c| c.args.first().is_some_and(|a| a == "pr" || a == "mr")),
+        !remote_branches(w).contains(&RUN_BRANCH.to_string()),
+        "nothing was pushed"
+    );
+    assert!(
+        !provider
+            .calls()
+            .iter()
+            .any(|c| c.args.first().is_some_and(|a| a == "pr" || a == "mr")),
         "no review was requested: {:?}",
         provider.calls()
     );
@@ -301,12 +477,24 @@ fn an_agent_that_commits_nothing_stops_the_run_for_both_forges() {
     for (forge, provider) in [("gh", github()), ("glab", gitlab())] {
         let w = world(&format!("nocommit-{forge}"));
         let before = targets(&w);
-        let agent = FakeAgent::builder().write_file("notes.txt", "wip\n").build();
+        let agent = FakeAgent::builder()
+            .write_file("notes.txt", "wip\n")
+            .build();
 
         let output = run(&w, &agent, &provider, forge, "main", &["--no-ci-check"]);
 
-        assert_eq!(output.status.code(), Some(EXIT_BLOCKED), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains("state: blocked"), "{}", stdout(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_BLOCKED),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("state: blocked"),
+            "{}",
+            stdout(&output)
+        );
         assert_stopped_before_any_review(&provider, &w, &before);
     }
 }
@@ -324,10 +512,24 @@ fn an_agent_that_leaves_the_worktree_dirty_stops_the_run_for_both_forges() {
 
         let output = run(&w, &agent, &provider, forge, "main", &["--no-ci-check"]);
 
-        assert_eq!(output.status.code(), Some(EXIT_BLOCKED), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains("state: blocked"), "{}", stdout(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_BLOCKED),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("state: blocked"),
+            "{}",
+            stdout(&output)
+        );
         assert_stopped_before_any_review(&provider, &w, &before);
-        assert_eq!(git(w.repo.root(), &["worktree", "list"]).lines().count(), 2, "the worktree is kept");
+        assert_eq!(
+            git(w.repo.root(), &["worktree", "list"]).lines().count(),
+            2,
+            "the worktree is kept"
+        );
     }
 }
 
@@ -336,19 +538,59 @@ fn a_red_gate_stops_the_run_before_anything_is_pushed_for_both_forges() {
     for (forge, provider) in [("gh", github()), ("glab", gitlab())] {
         let w = world(&format!("redgate-{forge}"));
         // A Rust project is gated by `cargo test`, and this `cargo` fails.
-        std::fs::write(w.repo.root().join("Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+        std::fs::write(
+            w.repo.root().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n",
+        )
+        .unwrap();
         git(w.repo.root(), &["add", "Cargo.toml"]);
-        git(w.repo.root(), &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "add a manifest"]);
-        git(w.repo.root(), &["push", "--quiet", &w.remote.display().to_string(), "main"]);
+        git(
+            w.repo.root(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "add a manifest",
+            ],
+        );
+        git(
+            w.repo.root(),
+            &["push", "--quiet", &w.remote.display().to_string(), "main"],
+        );
         let before = targets(&w);
         let cargo = w.bin.join("cargo");
-        std::fs::write(&cargo, "#!/bin/sh\necho 'test result: FAILED' >&2\nexit 101\n").unwrap();
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\necho 'test result: FAILED' >&2\nexit 101\n",
+        )
+        .unwrap();
         make_executable(&cargo);
 
-        let output = run(&w, &feature_agent(), &provider, forge, "main", &["--no-ci-check"]);
+        let output = run(
+            &w,
+            &feature_agent(),
+            &provider,
+            forge,
+            "main",
+            &["--no-ci-check"],
+        );
 
-        assert_eq!(output.status.code(), Some(EXIT_FAILED), "{}\n{}", stderr(&output), stdout(&output));
-        assert!(stdout(&output).contains("state: failed"), "{}", stdout(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(EXIT_FAILED),
+            "{}\n{}",
+            stderr(&output),
+            stdout(&output)
+        );
+        assert!(
+            stdout(&output).contains("state: failed"),
+            "{}",
+            stdout(&output)
+        );
         assert!(stderr(&output).contains("gate"), "{}", stderr(&output));
         assert_stopped_before_any_review(&provider, &w, &before);
     }
@@ -362,15 +604,32 @@ fn a_red_ci_fails_the_run_but_reports_the_review_and_merges_nothing_on_github() 
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .reply(&["api"], red)
         .build();
 
     let output = run(&w, &feature_agent(), &provider, "gh", "main", &[]);
 
-    assert_eq!(output.status.code(), Some(EXIT_FAILED), "{}\n{}", stderr(&output), stdout(&output));
-    assert!(stdout(&output).contains("state: failed"), "{}", stdout(&output));
-    assert!(stdout(&output).contains(&format!("review: {PR_URL}")), "{}", stdout(&output));
+    assert_eq!(
+        output.status.code(),
+        Some(EXIT_FAILED),
+        "{}\n{}",
+        stderr(&output),
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains("state: failed"),
+        "{}",
+        stdout(&output)
+    );
+    assert!(
+        stdout(&output).contains(&format!("review: {PR_URL}")),
+        "{}",
+        stdout(&output)
+    );
     assert_ci_asked_about_the_pushed_commit(&provider, &w);
     assert_nothing_merged(&provider, &w, &before);
 }

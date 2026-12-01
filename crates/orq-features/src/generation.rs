@@ -53,7 +53,9 @@ impl Captured {
             std::thread::sleep(Duration::from_millis(5));
         }
         let text = |buf: &Mutex<Vec<u8>>| {
-            buf.lock().map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+            buf.lock()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default()
         };
         diagnostics.stderr_tail = text(&self.stderr_tail);
         diagnostics.stdout_head = text(&self.stdout_head);
@@ -61,7 +63,11 @@ impl Captured {
 }
 
 /// Reads stderr to its end, keeping only the last `DIAGNOSTIC_BYTES`.
-fn spawn_tail_reader(stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>>, done: Arc<AtomicBool>) {
+fn spawn_tail_reader(
+    stderr: std::process::ChildStderr,
+    tail: Arc<Mutex<Vec<u8>>>,
+    done: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         let mut stderr = stderr;
         let mut chunk = [0u8; 4096];
@@ -84,11 +90,17 @@ fn spawn_tail_reader(stderr: std::process::ChildStderr, tail: Arc<Mutex<Vec<u8>>
 pub enum GenerationError {
     /// Settings name no implementer harness/model.
     NotConfigured,
-    AgentNotFound { harness: String },
+    AgentNotFound {
+        harness: String,
+    },
     /// No built-in read-only argv exists for this harness; it is never started.
-    UnsupportedHarness { harness: String },
+    UnsupportedHarness {
+        harness: String,
+    },
     Spawn(std::io::Error),
-    AgentFailed { code: Option<i32> },
+    AgentFailed {
+        code: Option<i32>,
+    },
     TimedOut,
     /// The caller asked to stop; nothing was stored.
     Cancelled,
@@ -157,7 +169,10 @@ fn clean_focus(raw: &str) -> Option<String> {
 }
 
 /// `$XDG_CACHE_HOME/orq/generation`, else `~/.cache/orq/generation`.
-pub fn generation_artifact_dir(xdg_cache: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+pub fn generation_artifact_dir(
+    xdg_cache: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
     let base = match xdg_cache.filter(|p| p.is_absolute()) {
         Some(dir) => dir,
         None => home?.join(".cache"),
@@ -236,7 +251,9 @@ pub fn run_generation_diagnosed(
         diagnostics.exit = match &result {
             Err(GenerationError::TimedOut) => "timed out; process group killed".to_string(),
             Err(GenerationError::Cancelled) => "cancelled; process group killed".to_string(),
-            Err(GenerationError::OutputTooLarge) => "output too large; process group killed".to_string(),
+            Err(GenerationError::OutputTooLarge) => {
+                "output too large; process group killed".to_string()
+            }
             Err(_) => "agent not run to completion".to_string(),
             Ok(_) => "exit status 0".to_string(),
         };
@@ -286,7 +303,9 @@ fn run_inner(
             "--no-session",
         ],
         other => {
-            return Err(GenerationError::UnsupportedHarness { harness: other.to_string() });
+            return Err(GenerationError::UnsupportedHarness {
+                harness: other.to_string(),
+            });
         }
     };
     // Work cancelled before it began never starts an agent.
@@ -409,7 +428,9 @@ fn run_inner(
         return Err(GenerationError::OutputTooLarge);
     }
     if !status.success() {
-        return Err(GenerationError::AgentFailed { code: status.code() });
+        return Err(GenerationError::AgentFailed {
+            code: status.code(),
+        });
     }
 
     fs::create_dir_all(request.artifact_dir).map_err(GenerationError::Artifact)?;

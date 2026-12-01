@@ -9,14 +9,26 @@ use std::process::{Command, Output, Stdio};
 pub enum FetchError {
     /// A remote or branch name that could be read as an option, a refspec or
     /// more than one argument.
-    InvalidName { what: &'static str, value: String },
-    RemoteNotFound { remote: String },
-    BranchNotFound { remote: String, branch: String },
+    InvalidName {
+        what: &'static str,
+        value: String,
+    },
+    RemoteNotFound {
+        remote: String,
+    },
+    BranchNotFound {
+        remote: String,
+        branch: String,
+    },
     /// The project root has no local branch of that name to start from.
-    LocalBranchNotFound { branch: String },
+    LocalBranchNotFound {
+        branch: String,
+    },
     /// Git could not be run, or failed for another reason (network, not a
     /// repository, ...).
-    Git { message: String },
+    Git {
+        message: String,
+    },
 }
 
 impl std::fmt::Display for FetchError {
@@ -46,35 +58,71 @@ pub fn fetch_target_base(repo: &Path, remote: &str, branch: &str) -> Result<Stri
     let url = git(repo, &["remote", "get-url", "--", remote])?;
     if !url.status.success() {
         return Err(match url.status.code() {
-            Some(2) => FetchError::RemoteNotFound { remote: remote.to_string() },
+            Some(2) => FetchError::RemoteNotFound {
+                remote: remote.to_string(),
+            },
             _ => failure(&url),
         });
     }
 
     let head_ref = format!("refs/heads/{branch}");
-    let listed = git(repo, &["ls-remote", "--exit-code", "--heads", "--", remote, &head_ref])?;
+    let listed = git(
+        repo,
+        &[
+            "ls-remote",
+            "--exit-code",
+            "--heads",
+            "--",
+            remote,
+            &head_ref,
+        ],
+    )?;
     match listed.status.code() {
         Some(0) => {}
         Some(2) => {
-            return Err(FetchError::BranchNotFound { remote: remote.to_string(), branch: branch.to_string() })
+            return Err(FetchError::BranchNotFound {
+                remote: remote.to_string(),
+                branch: branch.to_string(),
+            })
         }
         _ => return Err(failure(&listed)),
     }
 
     let tracking = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+{head_ref}:{tracking}");
-    let fetched = git(repo, &["fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, &refspec])?;
+    let fetched = git(
+        repo,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--refmap=",
+            "--",
+            remote,
+            &refspec,
+        ],
+    )?;
     if !fetched.status.success() {
         return Err(failure(&fetched));
     }
 
-    let parsed = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{tracking}^{{commit}}")])?;
+    let parsed = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{tracking}^{{commit}}"),
+        ],
+    )?;
     if !parsed.status.success() {
         return Err(failure(&parsed));
     }
     let sha = String::from_utf8_lossy(&parsed.stdout).trim().to_string();
     if sha.len() < 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(FetchError::Git { message: format!("unexpected rev-parse output {sha:?}") });
+        return Err(FetchError::Git {
+            message: format!("unexpected rev-parse output {sha:?}"),
+        });
     }
     Ok(sha)
 }
@@ -83,16 +131,28 @@ pub fn fetch_target_base(repo: &Path, remote: &str, branch: &str) -> Result<Stri
 /// the checkout's HEAD, index and working tree are never used or touched.
 pub fn local_target_base(repo: &Path, branch: &str) -> Result<String, FetchError> {
     check_branch(repo, branch)?;
-    let parsed = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")])?;
+    let parsed = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}^{{commit}}"),
+        ],
+    )?;
     if !parsed.status.success() {
         return Err(match parsed.status.code() {
-            Some(1) => FetchError::LocalBranchNotFound { branch: branch.to_string() },
+            Some(1) => FetchError::LocalBranchNotFound {
+                branch: branch.to_string(),
+            },
             _ => failure(&parsed),
         });
     }
     let sha = String::from_utf8_lossy(&parsed.stdout).trim().to_string();
     if sha.len() < 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(FetchError::Git { message: format!("unexpected rev-parse output {sha:?}") });
+        return Err(FetchError::Git {
+            message: format!("unexpected rev-parse output {sha:?}"),
+        });
     }
     Ok(sha)
 }
@@ -107,7 +167,10 @@ pub enum PullOutcome {
     /// The local target has `n` commits the remote's lacks, and none the other way: nothing to do.
     Ahead { n: usize },
     /// Both sides have commits the other lacks: nothing was touched.
-    Diverged { local_only: usize, remote_only: usize },
+    Diverged {
+        local_only: usize,
+        remote_only: usize,
+    },
     /// The checkout is on the target and has changes to these tracked files (at most
     /// [`DIRTY_FILES_NAMED`]): nothing was touched.
     Dirty { files: Vec<String> },
@@ -139,22 +202,41 @@ impl PullOutcome {
     /// Whether a run may start from the local target now: it holds every commit `remote` has, or
     /// there is no `remote` to have any.
     pub fn may_start(&self) -> bool {
-        matches!(self, PullOutcome::FastForwarded { .. } | PullOutcome::UpToDate | PullOutcome::Ahead { .. } | PullOutcome::NoRemote)
+        matches!(
+            self,
+            PullOutcome::FastForwarded { .. }
+                | PullOutcome::UpToDate
+                | PullOutcome::Ahead { .. }
+                | PullOutcome::NoRemote
+        )
     }
 
     /// What happened to `target`, pulled from `remote`, in a line for a person.
     pub fn describe(&self, remote: &str, target: &str) -> String {
         let plural = |n: usize| if n == 1 { "commit" } else { "commits" };
         match self {
-            PullOutcome::FastForwarded { from, to } => format!("{target} fast-forwarded from {} to {}", short(from), short(to)),
+            PullOutcome::FastForwarded { from, to } => format!(
+                "{target} fast-forwarded from {} to {}",
+                short(from),
+                short(to)
+            ),
             PullOutcome::UpToDate => format!("{target} is up to date with {remote}"),
             PullOutcome::Ahead { n } => format!("{target} is {n} {} ahead of {remote}", plural(*n)),
-            PullOutcome::Diverged { local_only, remote_only } => {
+            PullOutcome::Diverged {
+                local_only,
+                remote_only,
+            } => {
                 format!("{target} has {local_only} {} not on {remote} and {remote} has {remote_only} not here", plural(*local_only))
             }
-            PullOutcome::Dirty { files } => format!("{target} has uncommitted changes to {}", files.join(", ")),
-            PullOutcome::Refused { reason } => format!("{target} could not be fast-forwarded: {reason}"),
-            PullOutcome::FetchFailed { message } => format!("{target} could not be fetched from {remote}: {message}"),
+            PullOutcome::Dirty { files } => {
+                format!("{target} has uncommitted changes to {}", files.join(", "))
+            }
+            PullOutcome::Refused { reason } => {
+                format!("{target} could not be fast-forwarded: {reason}")
+            }
+            PullOutcome::FetchFailed { message } => {
+                format!("{target} could not be fetched from {remote}: {message}")
+            }
             PullOutcome::NoRemote => format!("{target} has no {remote} to be pulled from"),
         }
     }
@@ -174,7 +256,11 @@ pub fn pull_target(repo: &Path, remote: &str, target: &str) -> PullOutcome {
         Ok(to) => to,
         // A project without the remote (one never pushed anywhere) has nothing to bring its target level with.
         Err(FetchError::RemoteNotFound { .. }) => return PullOutcome::NoRemote,
-        Err(error) => return PullOutcome::FetchFailed { message: redact_urls(&error.to_string()) },
+        Err(error) => {
+            return PullOutcome::FetchFailed {
+                message: redact_urls(&error.to_string()),
+            }
+        }
     };
     match fast_forward(repo, target, &to) {
         Ok(outcome) | Err(outcome) => outcome,
@@ -183,47 +269,81 @@ pub fn pull_target(repo: &Path, remote: &str, target: &str) -> PullOutcome {
 
 /// Brings the local `target` of `repo` up to the fetched commit `to`, fast-forward only.
 fn fast_forward(repo: &Path, target: &str, to: &str) -> Result<PullOutcome, PullOutcome> {
-    let refused = |reason: String| PullOutcome::Refused { reason: redact_urls(&reason) };
+    let refused = |reason: String| PullOutcome::Refused {
+        reason: redact_urls(&reason),
+    };
     let from = local_target_base(repo, target).map_err(|error| refused(error.to_string()))?;
     if from == to {
         return Ok(PullOutcome::UpToDate);
     }
-    let counted = git(repo, &["rev-list", "--left-right", "--count", &format!("{from}...{to}"), "--"]).map_err(|error| refused(error.to_string()))?;
+    let counted = git(
+        repo,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{from}...{to}"),
+            "--",
+        ],
+    )
+    .map_err(|error| refused(error.to_string()))?;
     if !counted.status.success() {
         return Err(refused(stderr(&counted)));
     }
-    let counts: Vec<usize> = String::from_utf8_lossy(&counted.stdout).split_whitespace().filter_map(|n| n.parse().ok()).collect();
-    let [local_only, remote_only] = counts[..] else { return Err(refused(format!("unexpected rev-list output {counts:?}"))) };
+    let counts: Vec<usize> = String::from_utf8_lossy(&counted.stdout)
+        .split_whitespace()
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    let [local_only, remote_only] = counts[..] else {
+        return Err(refused(format!("unexpected rev-list output {counts:?}")));
+    };
     match (local_only, remote_only) {
         (0, 0) => return Ok(PullOutcome::UpToDate),
         (n, 0) => return Ok(PullOutcome::Ahead { n }),
         (0, _) => {}
-        _ => return Ok(PullOutcome::Diverged { local_only, remote_only }),
+        _ => {
+            return Ok(PullOutcome::Diverged {
+                local_only,
+                remote_only,
+            })
+        }
     }
-    let head = git(repo, &["symbolic-ref", "--quiet", "HEAD"]).map_err(|error| refused(error.to_string()))?;
+    let head = git(repo, &["symbolic-ref", "--quiet", "HEAD"])
+        .map_err(|error| refused(error.to_string()))?;
     let target_ref = format!("refs/heads/{target}");
-    let on_target = head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == target_ref;
+    let on_target =
+        head.status.success() && String::from_utf8_lossy(&head.stdout).trim() == target_ref;
     if on_target {
         let files = changed_tracked_files(repo).map_err(refused)?;
         if !files.is_empty() {
             return Ok(PullOutcome::Dirty { files });
         }
         // An ignored file in the way (a local .env, say) stops the merge rather than being overwritten.
-        let merged = git(repo, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to]).map_err(|error| refused(error.to_string()))?;
+        let merged = git(
+            repo,
+            &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to],
+        )
+        .map_err(|error| refused(error.to_string()))?;
         if !merged.status.success() {
             return Err(refused(stderr(&merged)));
         }
     } else {
         if let Some(path) = checked_out_elsewhere(repo, &target_ref).map_err(refused)? {
-            return Err(refused(format!("{target} is checked out in {path}; update it there")));
+            return Err(refused(format!(
+                "{target} is checked out in {path}; update it there"
+            )));
         }
         // Compare-and-swap on the old value: the ref moves only from the commit that was checked.
-        let updated = git(repo, &["update-ref", &target_ref, to, &from]).map_err(|error| refused(error.to_string()))?;
+        let updated = git(repo, &["update-ref", &target_ref, to, &from])
+            .map_err(|error| refused(error.to_string()))?;
         if !updated.status.success() {
             return Err(refused(stderr(&updated)));
         }
     }
-    Ok(PullOutcome::FastForwarded { from, to: to.to_string() })
+    Ok(PullOutcome::FastForwarded {
+        from,
+        to: to.to_string(),
+    })
 }
 
 fn stderr(output: &Output) -> String {
@@ -232,7 +352,8 @@ fn stderr(output: &Output) -> String {
 
 /// The worktree of `repo`'s repository, if any, that has `branch_ref` checked out.
 fn checked_out_elsewhere(repo: &Path, branch_ref: &str) -> Result<Option<String>, String> {
-    let listed = git(repo, &["worktree", "list", "--porcelain", "-z"]).map_err(|error| error.to_string())?;
+    let listed =
+        git(repo, &["worktree", "list", "--porcelain", "-z"]).map_err(|error| error.to_string())?;
     if !listed.status.success() {
         return Err(stderr(&listed));
     }
@@ -251,12 +372,19 @@ fn checked_out_elsewhere(repo: &Path, branch_ref: &str) -> Result<Option<String>
 /// The tracked files the checkout at `repo` has changes to, staged or not, at most
 /// [`DIRTY_FILES_NAMED`]; untracked files are not looked at.
 fn changed_tracked_files(repo: &Path) -> Result<Vec<String>, String> {
-    let status = git(repo, &["status", "--porcelain=v1", "-z", "--untracked-files=no"]).map_err(|error| error.to_string())?;
+    let status = git(
+        repo,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=no"],
+    )
+    .map_err(|error| error.to_string())?;
     if !status.status.success() {
         return Err(stderr(&status));
     }
     let mut files = Vec::new();
-    let mut entries = status.stdout.split(|b| *b == 0).filter(|entry| entry.len() > 3);
+    let mut entries = status
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|entry| entry.len() > 3);
     while let Some(entry) = entries.next() {
         files.push(String::from_utf8_lossy(&entry[3..]).into_owned());
         // A rename or copy is followed by the path it came from.
@@ -271,17 +399,28 @@ fn changed_tracked_files(repo: &Path) -> Result<Vec<String>, String> {
 fn check_remote(remote: &str) -> Result<(), FetchError> {
     let ok = !remote.is_empty()
         && !remote.starts_with('-')
-        && remote.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+        && remote
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
     if ok {
         Ok(())
     } else {
-        Err(FetchError::InvalidName { what: "remote", value: remote.to_string() })
+        Err(FetchError::InvalidName {
+            what: "remote",
+            value: remote.to_string(),
+        })
     }
 }
 
 fn check_branch(repo: &Path, branch: &str) -> Result<(), FetchError> {
-    let invalid = || FetchError::InvalidName { what: "branch", value: branch.to_string() };
-    if branch.is_empty() || branch.starts_with('-') || branch.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let invalid = || FetchError::InvalidName {
+        what: "branch",
+        value: branch.to_string(),
+    };
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(invalid());
     }
     // `check-ref-format` rejects `..`, `:`, `~`, `^`, `?`, `*`, `[`, `\\` and the rest.
@@ -309,7 +448,9 @@ pub fn local_commits_not_on_remote(repo: &Path, remote: &str, branch: &str) -> O
 }
 
 fn failure(output: &Output) -> FetchError {
-    FetchError::Git { message: redact_urls(String::from_utf8_lossy(&output.stderr).trim()) }
+    FetchError::Git {
+        message: redact_urls(String::from_utf8_lossy(&output.stderr).trim()),
+    }
 }
 
 /// Drop credentials (`user:token@`), query strings and fragments from every
@@ -349,5 +490,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<Output, FetchError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| FetchError::Git { message: err.to_string() })
+        .map_err(|err| FetchError::Git {
+            message: err.to_string(),
+        })
 }

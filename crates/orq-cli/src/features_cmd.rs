@@ -23,7 +23,8 @@ pub(crate) fn project_inspect(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
     };
 
-    let (Some(root), Some(common)) = (path_str(&project.root), path_str(&project.git_common_dir)) else {
+    let (Some(root), Some(common)) = (path_str(&project.root), path_str(&project.git_common_dir))
+    else {
         return fail("repository path is not valid UTF-8");
     };
     let json = serde_json::json!({
@@ -53,8 +54,12 @@ pub(crate) fn features(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(ledger_error_text(&err)),
     };
     // Reading the kinds never creates orq.db, so a machine without one lists every feature as standard.
-    let frontend = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) {
-        Ok(roots) => match orq_remote::projects::frontend_features_at(&roots.database(), &kind_root(&project)) {
+    let frontend = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
+    {
+        Ok(roots) => match orq_remote::projects::frontend_features_at(
+            &roots.database(),
+            &kind_root(&project),
+        ) {
             Ok(frontend) => frontend,
             Err(err) => return fail(err),
         },
@@ -64,7 +69,12 @@ pub(crate) fn features(args: &[OsString]) -> ExitCode {
         .iter()
         .map(|entry| {
             let mut json = entry_json(entry);
-            json["kind"] = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" }.into();
+            json["kind"] = if frontend.contains(&entry.feature_name) {
+                "frontend"
+            } else {
+                "standard"
+            }
+            .into();
             json
         })
         .collect();
@@ -81,10 +91,12 @@ pub(crate) fn kind_root(project: &orq_git::Project) -> PathBuf {
 /// ledger. An unknown kind or a feature not in the ledger is refused with the reason.
 pub(crate) fn feature_kind(args: &[OsString]) -> ExitCode {
     let (repo, id, kind) = match args {
-        [r, repo, i, id, kind] if r == "--repo" && i == "--id" => match (id.to_str(), kind.to_str()) {
-            (Some(id), Some(kind)) => (PathBuf::from(repo), id, kind),
-            _ => return usage_error(),
-        },
+        [r, repo, i, id, kind] if r == "--repo" && i == "--id" => {
+            match (id.to_str(), kind.to_str()) {
+                (Some(id), Some(kind)) => (PathBuf::from(repo), id, kind),
+                _ => return usage_error(),
+            }
+        }
         _ => return usage_error(),
     };
     let project = match orq_git::resolve_project(&repo) {
@@ -95,9 +107,18 @@ pub(crate) fn feature_kind(args: &[OsString]) -> ExitCode {
         Ok((roots, _, _)) => roots,
         Err(err) => return fail(err),
     };
-    match orq_remote::projects::set_feature_kind_at(&roots.database(), &project, &kind_root(&project), id, kind) {
+    match orq_remote::projects::set_feature_kind_at(
+        &roots.database(),
+        &project,
+        &kind_root(&project),
+        id,
+        kind,
+    ) {
         Ok(Ok(kind)) => {
-            println!("{}", serde_json::json!({ "name": id, "kind": kind.as_str() }));
+            println!(
+                "{}",
+                serde_json::json!({ "name": id, "kind": kind.as_str() })
+            );
             ExitCode::SUCCESS
         }
         Ok(Err(why)) => fail(format!("cannot set the kind of {id}: {why}")),
@@ -113,7 +134,11 @@ pub(crate) fn features_archive(args: &[OsString]) -> ExitCode {
     while let Some(arg) = rest.next() {
         match arg.to_str() {
             Some("--repo") => repo = rest.next().map(PathBuf::from),
-            Some("--keep") => match rest.next().and_then(|v| v.to_str()).and_then(|v| v.parse().ok()) {
+            Some("--keep") => match rest
+                .next()
+                .and_then(|v| v.to_str())
+                .and_then(|v| v.parse().ok())
+            {
                 Some(n) => keep = n,
                 None => return usage_error(),
             },
@@ -121,7 +146,9 @@ pub(crate) fn features_archive(args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let Some(repo) = repo else { return usage_error() };
+    let Some(repo) = repo else {
+        return usage_error();
+    };
     let project = match orq_git::resolve_project(&repo) {
         Ok(project) => project,
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
@@ -131,20 +158,42 @@ pub(crate) fn features_archive(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot locate the Orq data directory: {err}")),
     };
     let project_id = pipeline::project_id(&project);
-    let active = match orq_orchestrator::RunStore::new(&roots.state).active_project_runs(&project_id) {
-        Ok(active) => active.len(),
-        Err(err) => return fail(format!("cannot read the runs: {err:?}")),
-    };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let active =
+        match orq_orchestrator::RunStore::new(&roots.state).active_project_runs(&project_id) {
+            Ok(active) => active.len(),
+            Err(err) => return fail(format!("cannot read the runs: {err:?}")),
+        };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
     let stamp = orq_core::storage::readable_utc(now);
-    let plan = match orq_features::archive::archive_ledger(&orq_features::ledger_path(&project), &roots.data, &project_id, keep, dry_run, active, &stamp) {
+    let plan = match orq_features::archive::archive_ledger(
+        &orq_features::ledger_path(&project),
+        &roots.data,
+        &project_id,
+        keep,
+        dry_run,
+        active,
+        &stamp,
+    ) {
         Ok(plan) => plan,
         Err(err) => return fail(err),
     };
     let verb = if dry_run { "would archive" } else { "archived" };
-    println!("{verb} {} completed or abandoned feature(s), keeping the newest {keep} completed", plan.archived.len());
+    println!(
+        "{verb} {} completed or abandoned feature(s), keeping the newest {keep} completed",
+        plan.archived.len()
+    );
     for (feature, names) in &plan.stripped {
-        println!("{} dependsOn drops: {}", printable(feature), names.iter().map(|n| printable(n)).collect::<Vec<_>>().join(", "));
+        println!(
+            "{} dependsOn drops: {}",
+            printable(feature),
+            names
+                .iter()
+                .map(|n| printable(n))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     ExitCode::SUCCESS
 }
@@ -180,26 +229,36 @@ fn parse_field_flags(args: &[OsString]) -> Result<FieldFlags, String> {
     while let Some(flag) = iter.next() {
         let flag = flag.to_str().ok_or("arguments must be valid UTF-8")?;
         let value = iter.next().ok_or(format!("{flag} needs a value"))?;
-        let text = || value.to_str().map(str::to_string).ok_or("arguments must be valid UTF-8".to_string());
+        let text = || {
+            value
+                .to_str()
+                .map(str::to_string)
+                .ok_or("arguments must be valid UTF-8".to_string())
+        };
         match flag {
             "--repo" => flags.repo = Some(PathBuf::from(value)),
             "--name" => flags.name = Some(text()?),
             "--description" => flags.description = Some(text()?),
             "--depends-on" => flags.depends_on.get_or_insert_with(Vec::new).push(text()?),
             "--test-file" => flags.test_file = Some(text()?),
-            "--target-file" => flags.target_files.get_or_insert_with(Vec::new).push(text()?),
+            "--target-file" => flags
+                .target_files
+                .get_or_insert_with(Vec::new)
+                .push(text()?),
             "--kind" => {
                 let kind = text()?;
-                flags.kind = Some(
-                    orq_features::LedgerKind::parse(&kind)
-                        .ok_or(format!("--kind must be {}, not {kind:?}", orq_features::LEDGER_KINDS))?,
-                )
+                flags.kind = Some(orq_features::LedgerKind::parse(&kind).ok_or(format!(
+                    "--kind must be {}, not {kind:?}",
+                    orq_features::LEDGER_KINDS
+                ))?)
             }
             "--parallelizable" => {
                 flags.parallelizable = Some(match text()?.as_str() {
                     "yes" => true,
                     "no" => false,
-                    other => return Err(format!("--parallelizable must be yes or no, not {other:?}")),
+                    other => {
+                        return Err(format!("--parallelizable must be yes or no, not {other:?}"))
+                    }
                 })
             }
             other => return Err(format!("unknown flag {other}")),
@@ -228,7 +287,10 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
 /// The names of the project's archived completed features; none when the data directory cannot be located.
 fn project_archived_names(project: &orq_git::Project) -> std::collections::HashSet<String> {
     match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) {
-        Ok(roots) => orq_features::archive::archived_completed_names(&roots.data, &pipeline::project_id(project)),
+        Ok(roots) => orq_features::archive::archived_completed_names(
+            &roots.data,
+            &pipeline::project_id(project),
+        ),
         Err(_) => Default::default(),
     }
 }
@@ -240,8 +302,12 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         Ok(flags) => flags,
         Err(message) => return fail(message),
     };
-    let Some(repo) = flags.repo else { return fail("--repo is required") };
-    let Some(name) = flags.name else { return fail("--name is required") };
+    let Some(repo) = flags.repo else {
+        return fail("--repo is required");
+    };
+    let Some(name) = flags.name else {
+        return fail("--name is required");
+    };
     // The rule the web and the popup apply, in the same words: it says which character is refused and where.
     if let Some(problem) = orq_features::feature_name_problem(&name) {
         return fail(problem);
@@ -284,8 +350,12 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         Ok(flags) => flags,
         Err(message) => return fail(message),
     };
-    let Some(repo) = flags.repo else { return fail("--repo is required") };
-    let Some(name) = flags.name else { return fail("--name is required") };
+    let Some(repo) = flags.repo else {
+        return fail("--repo is required");
+    };
+    let Some(name) = flags.name else {
+        return fail("--name is required");
+    };
     let project = match orq_git::resolve_project(&repo) {
         Ok(project) => project,
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
@@ -314,7 +384,9 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         Err(orq_features::EditFieldsError::UnknownFeature) if loaded.is_archived(&name) => {
             fail(format!("{name} is archived and completed: it is read-only"))
         }
-        Err(orq_features::EditFieldsError::UnknownFeature) => fail(format!("no feature named {name:?}")),
+        Err(orq_features::EditFieldsError::UnknownFeature) => {
+            fail(format!("no feature named {name:?}"))
+        }
         Err(err) => fail(err),
     }
 }
@@ -341,7 +413,9 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
         return fail("cannot set status \"awaiting_delivery\": only a run sets it, when a session of the run builds the feature");
     }
     if status != "pending" && status != "completed" {
-        return fail(format!("cannot set status {status:?}: only --status pending or completed is supported"));
+        return fail(format!(
+            "cannot set status {status:?}: only --status pending or completed is supported"
+        ));
     }
     let project = match orq_git::resolve_project(&repo) {
         Ok(project) => project,
@@ -356,7 +430,9 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
     }
     let promoted = if reopen {
         let Some(root) = pipeline::state_root() else {
-            return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+            return fail(
+                "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+            );
         };
         let implementing = match implementing_run(&orq_orchestrator::RunStore::new(&root), &pipeline::project_id(&project)) {
             Ok(implementing) => implementing,
@@ -380,12 +456,26 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
 /// person can repair the ledger without a fake TDD cycle. Prints the updated entry.
 fn feature_set_completed(project: &orq_git::Project, path: &std::path::Path, id: &str) -> ExitCode {
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
-    match completed_by_a_session(&orq_orchestrator::RunStore::new(&root), &pipeline::project_id(project), id) {
+    match completed_by_a_session(
+        &orq_orchestrator::RunStore::new(&root),
+        &pipeline::project_id(project),
+        id,
+    ) {
         Ok(true) => {}
-        Ok(false) => return fail(format!("cannot set {id} completed: no run of this project recorded a session completing it")),
-        Err(err) => return fail(format!("cannot set {id} completed: cannot tell whether a run's session completed it: {err}")),
+        Ok(false) => {
+            return fail(format!(
+            "cannot set {id} completed: no run of this project recorded a session completing it"
+        ))
+        }
+        Err(err) => {
+            return fail(format!(
+            "cannot set {id} completed: cannot tell whether a run's session completed it: {err}"
+        ))
+        }
     }
     let entries = match orq_features::load_ledger(path) {
         Ok(entries) => entries,
@@ -395,16 +485,26 @@ fn feature_set_completed(project: &orq_git::Project, path: &std::path::Path, id:
         return fail(format!("unknown feature: {id}"));
     };
     if entry.status != orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Completed) {
-        if let Err(err) = orq_features::restore_completed_features(path, &[id.to_string()], &review::utc_now()) {
+        if let Err(err) =
+            orq_features::restore_completed_features(path, &[id.to_string()], &review::utc_now())
+        {
             return fail(err);
         }
     }
-    match orq_features::load_ledger(path).map(|entries| entries.into_iter().find(|e| e.feature_name == id)) {
-        Ok(Some(entry)) if entry.status == orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Completed) => {
+    match orq_features::load_ledger(path)
+        .map(|entries| entries.into_iter().find(|e| e.feature_name == id))
+    {
+        Ok(Some(entry))
+            if entry.status
+                == orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Completed) =>
+        {
             println!("{}", entry_json(&entry));
             ExitCode::SUCCESS
         }
-        Ok(Some(entry)) => fail(format!("feature {id} is {} and is left alone", status_text(&entry.status))),
+        Ok(Some(entry)) => fail(format!(
+            "feature {id} is {} and is left alone",
+            status_text(&entry.status)
+        )),
         Ok(None) => fail(format!("unknown feature: {id}")),
         Err(err) => fail(ledger_error_text(&err)),
     }
@@ -413,14 +513,31 @@ fn feature_set_completed(project: &orq_git::Project, path: &std::path::Path, id:
 /// Whether a session of a run of `project_id` recorded completing `feature` (its run's
 /// `ledger.session_completed` events). A run that cannot be read vouches for nothing and is skipped;
 /// only a run store that cannot be listed is an error.
-fn completed_by_a_session(store: &orq_orchestrator::RunStore, project_id: &str, feature: &str) -> Result<bool, String> {
+fn completed_by_a_session(
+    store: &orq_orchestrator::RunStore,
+    project_id: &str,
+    feature: &str,
+) -> Result<bool, String> {
     for run_id in store.run_ids().map_err(|err| format!("{err:?}"))? {
-        let Ok(record) = store.load(&run_id) else { continue };
+        let Ok(record) = store.load(&run_id) else {
+            continue;
+        };
         if record.project_id != project_id {
             continue;
         }
-        let Ok(events) = store.events(&run_id) else { continue };
-        let names = events.iter().filter(|e| e.kind == pipeline::SESSION_COMPLETED).flat_map(|e| e.payload.get("features").and_then(|f| f.as_array()).cloned().unwrap_or_default());
+        let Ok(events) = store.events(&run_id) else {
+            continue;
+        };
+        let names = events
+            .iter()
+            .filter(|e| e.kind == pipeline::SESSION_COMPLETED)
+            .flat_map(|e| {
+                e.payload
+                    .get("features")
+                    .and_then(|f| f.as_array())
+                    .cloned()
+                    .unwrap_or_default()
+            });
         if names.into_iter().any(|name| name.as_str() == Some(feature)) {
             return Ok(true);
         }
@@ -431,28 +548,44 @@ fn completed_by_a_session(store: &orq_orchestrator::RunStore, project_id: &str, 
 /// The first run of `project_id` that is in its implement step, as its events tell. A run whose record,
 /// or whose events, cannot be read cannot be told idle: that is an error naming it, as is a run store
 /// that cannot be listed.
-fn implementing_run(store: &orq_orchestrator::RunStore, project_id: &str) -> Result<Option<String>, String> {
+fn implementing_run(
+    store: &orq_orchestrator::RunStore,
+    project_id: &str,
+) -> Result<Option<String>, String> {
     // Each run's history is read only when the runs before it did not decide, and one at a time.
-    let runs = store.run_ids().map_err(|err| format!("{err:?}"))?.into_iter().filter_map(|run_id| {
-        let events = match store.load(&run_id) {
-            Ok(record) if record.project_id != project_id => return None,
-            Ok(_) => store.events(&run_id).map_err(|err| format!("{err:?}")),
-            Err(err) => Err(format!("its record cannot be read: {err:?}")),
-        };
-        Some((run_id, events.map(|events| events.into_iter().map(|e| (e.kind, e.stage)).collect())))
-    });
+    let runs = store
+        .run_ids()
+        .map_err(|err| format!("{err:?}"))?
+        .into_iter()
+        .filter_map(|run_id| {
+            let events = match store.load(&run_id) {
+                Ok(record) if record.project_id != project_id => return None,
+                Ok(_) => store.events(&run_id).map_err(|err| format!("{err:?}")),
+                Err(err) => Err(format!("its record cannot be read: {err:?}")),
+            };
+            Some((
+                run_id,
+                events.map(|events| events.into_iter().map(|e| (e.kind, e.stage)).collect()),
+            ))
+        });
     orq_features::implementing_run(runs)
 }
 
 fn promote_error_text(err: &orq_features::PromoteError, id: &str) -> String {
     use orq_features::PromoteError::*;
     match err {
-        Implementing => format!("cannot reopen {id}: a run of this project is in its implement step"),
+        Implementing => {
+            format!("cannot reopen {id}: a run of this project is in its implement step")
+        }
         Ledger(err) => ledger_error_text(err),
         UnknownFeature(_) => format!("unknown feature: {id}"),
-        UnrecognisedStatus(text) => format!("feature {id} has unrecognised status {text:?} and is left alone"),
+        UnrecognisedStatus(text) => {
+            format!("feature {id} has unrecognised status {text:?} and is left alone")
+        }
         IllegalTransition(t) => format!("feature {id}: {:?} to {:?} is not allowed", t.from, t.to),
-        Conflict => "ledger changed while it was being edited; nothing was written, try again".to_string(),
+        Conflict => {
+            "ledger changed while it was being edited; nothing was written, try again".to_string()
+        }
         Locked => "ledger is locked by another writer; nothing was written, try again".to_string(),
         Io(err) => format!("ledger could not be written: {err}"),
     }
@@ -492,7 +625,12 @@ mod tests {
 
     #[test]
     fn features_cmd_a_missing_ledger_is_named_by_the_feature_commands_module() {
-        let err = orq_features::LedgerError::Missing { path: "/p/.tdd-features.json".into() };
-        assert_eq!(ledger_error_text(&err), "ledger missing: /p/.tdd-features.json");
+        let err = orq_features::LedgerError::Missing {
+            path: "/p/.tdd-features.json".into(),
+        };
+        assert_eq!(
+            ledger_error_text(&err),
+            "ledger missing: /p/.tdd-features.json"
+        );
     }
 }

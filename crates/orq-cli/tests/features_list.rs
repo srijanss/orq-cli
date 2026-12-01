@@ -29,7 +29,11 @@ fn each_repository_lists_only_its_own_features_as_json() {
     let a = features(repo_a.nested_dir());
     let b = features(repo_b.root());
 
-    assert!(a.status.success(), "stderr: {}", String::from_utf8_lossy(&a.stderr));
+    assert!(
+        a.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&a.stderr)
+    );
     let a: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
     let b: serde_json::Value = serde_json::from_slice(&b.stdout).unwrap();
     assert_eq!(a.as_array().unwrap().len(), 2);
@@ -93,7 +97,11 @@ fn control_characters_from_the_ledger_never_reach_stderr_raw() {
 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    assert!(!out.stderr.contains(&0x1b), "{:?}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        !out.stderr.contains(&0x1b),
+        "{:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stderr).contains("malformed"));
 }
 

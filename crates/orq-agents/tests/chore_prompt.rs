@@ -4,10 +4,18 @@
 use orq_agents::{adapter_for, ImplementRequest, ModelSpec, ReviewAgain};
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
-fn request<'a>(implementer: &str, features: &'a [&'a str], chore_features: &'a [&'a str]) -> ImplementRequest<'a> {
+fn request<'a>(
+    implementer: &str,
+    features: &'a [&'a str],
+    chore_features: &'a [&'a str],
+) -> ImplementRequest<'a> {
     ImplementRequest {
         features,
         implementer: spec(implementer, "opus"),
@@ -36,7 +44,12 @@ fn request<'a>(implementer: &str, features: &'a [&'a str], chore_features: &'a [
 }
 
 fn prompt(request: &ImplementRequest<'_>) -> Result<String, orq_agents::AdapterError> {
-    Ok(adapter_for(&request.implementer.harness).unwrap().implement_argv(request)?.last().unwrap().clone())
+    Ok(adapter_for(&request.implementer.harness)
+        .unwrap()
+        .implement_argv(request)?
+        .last()
+        .unwrap()
+        .clone())
 }
 
 const WORDING: &str = "Each is a chore (a dependency upgrade, a migration, a build step, a config change) and runs without the TDD cycle, whatever the skill says: open no TDD feature for it and make the change with your own file tools. Do what the spec says; add or change tests only where behaviour changes. Run the project's allowed commands the change needs, and run the affected suites before finishing, through run_tests with no feature open (a check, with a regressionScope naming them). Commit the change, with a message that starts `chore(<feature>):`.";
@@ -50,7 +63,12 @@ const OPENS_THE_CHORE: [&str; 2] = ["call init_feature with", "start it with ini
 fn the_chore_features_of_a_run_are_named_with_how_to_do_and_review_them() {
     for harness in ["claude", "pi"] {
         let prompt = prompt(&request(harness, &["a", "b", "c"], &["a", "c"])).unwrap();
-        assert!(prompt.contains(&format!("\n\nChore features: a, c. {WORDING} {REVIEW_WORDING}")), "{harness}: {prompt}");
+        assert!(
+            prompt.contains(&format!(
+                "\n\nChore features: a, c. {WORDING} {REVIEW_WORDING}"
+            )),
+            "{harness}: {prompt}"
+        );
         assert_eq!(prompt.matches("Chore features").count(), 1, "{prompt}");
     }
 }
@@ -59,38 +77,67 @@ fn the_chore_features_of_a_run_are_named_with_how_to_do_and_review_them() {
 /// work is a chore.
 #[test]
 fn a_resumed_chore_run_is_still_told_it_is_a_chore() {
-    let continuing = orq_agents::Continuing { run: "run-1", base: "0123456789abcdef", log: "abc chore(a): bump\n", open_feature: None };
+    let continuing = orq_agents::Continuing {
+        run: "run-1",
+        base: "0123456789abcdef",
+        log: "abc chore(a): bump\n",
+        open_feature: None,
+    };
     let mut resumed = request("claude", &["a"], &["a"]);
     resumed.continuing = Some(continuing.clone());
     let said = prompt(&resumed).unwrap();
-    assert!(said.contains("This run continues run-1, which started a and did not finish it."), "{said}");
+    assert!(
+        said.contains("This run continues run-1, which started a and did not finish it."),
+        "{said}"
+    );
     assert!(said.contains("Continue a from those commits, without the TDD cycle, as the chore wording below says."), "{said}");
     for opens in OPENS_THE_CHORE {
         assert!(!said.contains(opens), "{opens} in:\n{said}");
     }
-    assert!(said.contains("Review runs as usual, and this is a chore"), "{said}");
+    assert!(
+        said.contains("Review runs as usual, and this is a chore"),
+        "{said}"
+    );
 }
 
 /// A resumed group of chores and tdd features opens only the tdd ones again in the TDD state; a chore carries on
 /// from the commits.
 #[test]
 fn a_resumed_group_opens_only_its_tdd_features_again() {
-    let continuing = orq_agents::Continuing { run: "run-1", base: "0123456789abcdef", log: "abc feat(a): first\n", open_feature: None };
+    let continuing = orq_agents::Continuing {
+        run: "run-1",
+        base: "0123456789abcdef",
+        log: "abc feat(a): first\n",
+        open_feature: None,
+    };
     let mut mixed = request("claude", &["a", "b", "c"], &["b"]);
     mixed.continuing = Some(continuing);
     let said = prompt(&mixed).unwrap();
-    assert!(said.contains("This run continues run-1, which started a, b, c and did not finish it."), "{said}");
+    assert!(
+        said.contains("This run continues run-1, which started a, b, c and did not finish it."),
+        "{said}"
+    );
     assert!(said.contains("Continue a, c under the same featureName: call init_feature with \"a\", \"c\" and never create a new feature for this work. Continue b from those commits, without the TDD cycle, as the chore wording below says."), "{said}");
-    assert!(!said.contains("\"b\""), "the chore is never opened in the TDD state: {said}");
+    assert!(
+        !said.contains("\"b\""),
+        "the chore is never opened in the TDD state: {said}"
+    );
 }
 
 /// A review asked for again is still told the work is a chore.
 #[test]
 fn a_chore_run_reviewed_again_is_still_told_it_is_a_chore() {
     let mut again = request("pi", &["a"], &["a"]);
-    again.review_again = Some(ReviewAgain { from: "0123456789abcdef", findings: "F1 medium: missing test", failed: false });
+    again.review_again = Some(ReviewAgain {
+        from: "0123456789abcdef",
+        findings: "F1 medium: missing test",
+        failed: false,
+    });
     let said = prompt(&again).unwrap();
-    assert!(said.contains("Review runs as usual, and this is a chore"), "{said}");
+    assert!(
+        said.contains("Review runs as usual, and this is a chore"),
+        "{said}"
+    );
 }
 
 /// How a run of chores only runs its crate sweep: a failure is fixed the chore's way, and an outside-in-tdd too old
@@ -100,25 +147,57 @@ const CHORE_SWEEP_FALLBACK: &str = "Before you start, read run_tests' own descri
 
 #[test]
 fn a_run_of_chores_only_runs_its_crate_sweep_without_the_tdd_cycle() {
-    let crates = [orq_agents::ChangedCrate { folder: "orq-x".to_string(), package: "orq-x".to_string() }];
+    let crates = [orq_agents::ChangedCrate {
+        folder: "orq-x".to_string(),
+        package: "orq-x".to_string(),
+    }];
     for harness in ["claude", "pi"] {
-        for changed in [orq_agents::ChangedCrates::Known { crates: &crates, time_limit_seconds: 1800 }, orq_agents::ChangedCrates::Unknown { base: "0123456789abcdef", time_limit_seconds: 1800 }] {
+        for changed in [
+            orq_agents::ChangedCrates::Known {
+                crates: &crates,
+                time_limit_seconds: 1800,
+            },
+            orq_agents::ChangedCrates::Unknown {
+                base: "0123456789abcdef",
+                time_limit_seconds: 1800,
+            },
+        ] {
             let mut chores = request(harness, &["a"], &["a"]);
             chores.changed_crates = Some(changed.clone());
             let said = prompt(&chores).unwrap();
-            assert!(said.contains("Crate suites: run the full test suites of every crate this branch changed"), "{harness}: {said}");
-            assert!(said.contains("Run the full crate sweep once, after the review loop has ended done"), "{harness}: {said}");
+            assert!(
+                said.contains(
+                    "Crate suites: run the full test suites of every crate this branch changed"
+                ),
+                "{harness}: {said}"
+            );
+            assert!(
+                said.contains(
+                    "Run the full crate sweep once, after the review loop has ended done"
+                ),
+                "{harness}: {said}"
+            );
             assert!(said.contains(CHORE_SWEEP_FAILS), "{harness}: {said}");
             assert!(said.contains(CHORE_SWEEP_FALLBACK), "{harness}: {said}");
             for tdd in ["through the TDD cycle as usual", "REFACTOR"] {
-                assert!(!said.contains(tdd), "{tdd} in the {harness} prompt of a chore run:\n{said}");
+                assert!(
+                    !said.contains(tdd),
+                    "{tdd} in the {harness} prompt of a chore run:\n{said}"
+                );
             }
 
             let mut mixed = request(harness, &["a", "b"], &["a"]);
             mixed.changed_crates = Some(changed);
             let said = prompt(&mixed).unwrap();
-            assert!(said.contains("fix each failure through the TDD cycle as usual") && said.contains("closing base-level REFACTOR"), "a run with a tdd feature keeps the TDD sweep: {said}");
-            assert!(!said.contains(CHORE_SWEEP_FAILS) && !said.contains(CHORE_SWEEP_FALLBACK), "{said}");
+            assert!(
+                said.contains("fix each failure through the TDD cycle as usual")
+                    && said.contains("closing base-level REFACTOR"),
+                "a run with a tdd feature keeps the TDD sweep: {said}"
+            );
+            assert!(
+                !said.contains(CHORE_SWEEP_FAILS) && !said.contains(CHORE_SWEEP_FALLBACK),
+                "{said}"
+            );
         }
     }
 }
@@ -134,7 +213,10 @@ fn a_run_of_chores_only_fixes_its_review_findings_reopened_or_new_under_their_ow
         chores.reopened_findings = &["stale-lock"];
         let said = prompt(&chores).unwrap();
         for opens in OPENS_THE_CHORE {
-            assert!(!said.contains(opens), "{opens} in the {harness} prompt:\n{said}");
+            assert!(
+                !said.contains(opens),
+                "{opens} in the {harness} prompt:\n{said}"
+            );
         }
         for wording in [
             "Review finding stale-lock was reopened: a review round found it open again after it was fixed and completed, so orq set the feature stale-lock back to pending. Fix it under its own name with init_feature(reviewFindingId=...), as any other finding.",
@@ -146,6 +228,9 @@ fn a_run_of_chores_only_fixes_its_review_findings_reopened_or_new_under_their_ow
         ] {
             assert!(said.contains(wording), "{wording:?} missing from the {harness} prompt:\n{said}");
         }
-        assert!(!said.contains("without the TDD cycle too"), "a finding fix is never told to skip the review loop: {said}");
+        assert!(
+            !said.contains("without the TDD cycle too"),
+            "a finding fix is never told to skip the review loop: {said}"
+        );
     }
 }

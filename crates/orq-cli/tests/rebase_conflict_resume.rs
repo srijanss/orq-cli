@@ -19,13 +19,24 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -41,25 +52,46 @@ const FIX_TASK: &str = "The rebase of this run's branch onto";
 const RESOLVE: &str = "printf 'merged\\n' > feature.txt && git add feature.txt && GIT_EDITOR=true git -c user.name=t -c user.email=t@example.invalid rebase --continue";
 
 fn world(tag: &str) -> World {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let repo = GitFixture::new();
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let home = orq_test_support::process_temp_dir().join(format!("orq-rebase-resume-{}-{tag}", std::process::id()));
+    let home = orq_test_support::process_temp_dir()
+        .join(format!("orq-rebase-resume-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("config/orq")).unwrap();
     std::fs::create_dir_all(home.join("bin")).unwrap();
     let ssh = home.join("ssh");
-    executable(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n");
+    executable(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    );
     let mut dirs = vec![home.join("bin")];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let path = std::env::join_paths(dirs).unwrap();
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     std::fs::write(repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
-    World { repo, home, ssh, path, agent }
+    World {
+        repo,
+        home,
+        ssh,
+        path,
+        agent,
+    }
 }
 
 /// The fake harness: a notification is answered at once; the implement session commits feature.txt after `on_implement` ran; a
@@ -104,7 +136,20 @@ fn orq(w: &World, args: &[&str]) -> Output {
 
 fn run(w: &World, extra: &[&str]) -> Output {
     let repo = w.repo.root().to_str().unwrap().to_string();
-    let mut args = vec!["run", "--repo", &repo, "--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check", "--delivery", "merge-local"];
+    let mut args = vec![
+        "run",
+        "--repo",
+        &repo,
+        "--feature",
+        "COM-01",
+        "--remote",
+        "origin",
+        "--target",
+        "main",
+        "--no-ci-check",
+        "--delivery",
+        "merge-local",
+    ];
     args.extend_from_slice(extra);
     orq(w, &args)
 }
@@ -140,7 +185,12 @@ fn worktree(w: &World, id: &str) -> PathBuf {
 
 /// The one run other than `other_than`.
 fn other_run(w: &World, other_than: &str) -> String {
-    let ids: Vec<String> = store(w).run_ids().unwrap().into_iter().filter(|id| id != other_than).collect();
+    let ids: Vec<String> = store(w)
+        .run_ids()
+        .unwrap()
+        .into_iter()
+        .filter(|id| id != other_than)
+        .collect();
     assert_eq!(ids.len(), 1, "{ids:?}");
     ids[0].clone()
 }
@@ -149,12 +199,23 @@ fn other_run(w: &World, other_than: &str) -> String {
 fn blocked_mid_rebase(w: &World) -> String {
     harness(w, &local_main_takes_feature(w), "true");
     let out = run(w, &[]);
-    assert_eq!(out.status.code(), Some(30), "blocked: {}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(30),
+        "blocked: {}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     only_run(w)
 }
 
 fn conflict_onto(w: &World, id: &str) -> serde_json::Value {
-    events(w, id).iter().find(|e| e.kind == "rebase.conflict").expect("a rebase.conflict event").payload["onto"].clone()
+    events(w, id)
+        .iter()
+        .find(|e| e.kind == "rebase.conflict")
+        .expect("a rebase.conflict event")
+        .payload["onto"]
+        .clone()
 }
 
 #[test]
@@ -162,13 +223,28 @@ fn a_run_whose_rebase_a_person_finished_resumes_from_the_gate_and_merges() {
     let w = world("by-hand");
     let id = blocked_mid_rebase(&w);
     let onto = conflict_onto(&w, &id);
-    let finished = Command::new("sh").arg("-c").arg(RESOLVE).current_dir(worktree(&w, &id)).status().unwrap();
+    let finished = Command::new("sh")
+        .arg("-c")
+        .arg(RESOLVE)
+        .current_dir(worktree(&w, &id))
+        .status()
+        .unwrap();
     assert!(finished.success());
 
     let out = resume(&w, &id, &[]);
 
-    assert_eq!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stdout).contains("state: merged"), "{}", text(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("state: merged"),
+        "{}",
+        text(&out.stdout)
+    );
     let resumed = other_run(&w, &id);
     let events = events(&w, &resumed);
     let by_hand = events
@@ -176,9 +252,17 @@ fn a_run_whose_rebase_a_person_finished_resumes_from_the_gate_and_merges() {
         .find(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "person")
         .expect("the person's rebase is recorded");
     assert_eq!(by_hand.payload["target_sha"], onto);
-    assert!(events.iter().any(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("verify")), "the gate ran");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("verify")),
+        "the gate ran"
+    );
     let main = git(w.repo.root(), &["rev-parse", "refs/heads/main"]);
-    assert_eq!(git(w.repo.root(), &["show", &format!("{main}:feature.txt")]), "merged");
+    assert_eq!(
+        git(w.repo.root(), &["show", &format!("{main}:feature.txt")]),
+        "merged"
+    );
 }
 
 #[test]
@@ -188,10 +272,19 @@ fn a_run_still_mid_rebase_is_refused_with_the_ways_to_finish_it() {
 
     let out = resume(&w, &id, &[]);
 
-    assert_ne!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(said.contains("git rebase --continue"), "{said}");
-    assert!(said.contains(&format!("orq run resume {id} --fix-conflicts")), "{said}");
+    assert!(
+        said.contains(&format!("orq run resume {id} --fix-conflicts")),
+        "{said}"
+    );
     assert_eq!(store(&w).run_ids().unwrap(), vec![id], "no run was started");
 }
 
@@ -203,18 +296,35 @@ fn fix_conflicts_lets_a_session_resolve_the_rebase_and_the_run_goes_on_to_merge(
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
 
-    assert_eq!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stdout).contains("state: merged"), "{}", text(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("state: merged"),
+        "{}",
+        text(&out.stdout)
+    );
     let resumed = other_run(&w, &id);
     let events = events(&w, &resumed);
     assert!(
-        events.iter().any(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "session"),
+        events
+            .iter()
+            .any(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "session"),
         "the session's rebase is recorded: {:?}",
         events.iter().map(|e| &e.kind).collect::<Vec<_>>()
     );
-    assert!(std::fs::read_to_string(w.home.join("fix-task.txt")).unwrap().contains(FIX_TASK));
+    assert!(std::fs::read_to_string(w.home.join("fix-task.txt"))
+        .unwrap()
+        .contains(FIX_TASK));
     let main = git(w.repo.root(), &["rev-parse", "refs/heads/main"]);
-    assert_eq!(git(w.repo.root(), &["show", &format!("{main}:feature.txt")]), "merged");
+    assert_eq!(
+        git(w.repo.root(), &["show", &format!("{main}:feature.txt")]),
+        "merged"
+    );
 }
 
 #[test]
@@ -225,7 +335,13 @@ fn fix_conflicts_whose_session_leaves_the_rebase_unresolved_keeps_the_run_blocke
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
 
-    assert_eq!(out.status.code(), Some(30), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     assert!(w.home.join("fix-task.txt").exists(), "the session ran");
     let resumed = other_run(&w, &id);
     let events = events(&w, &resumed);
@@ -238,13 +354,28 @@ fn fix_conflicts_whose_session_leaves_the_rebase_unresolved_keeps_the_run_blocke
 fn fix_conflicts_on_a_run_that_is_not_mid_rebase_is_refused() {
     let w = world("fix-not-mid-rebase");
     let id = blocked_mid_rebase(&w);
-    let finished = Command::new("sh").arg("-c").arg(RESOLVE).current_dir(worktree(&w, &id)).status().unwrap();
+    let finished = Command::new("sh")
+        .arg("-c")
+        .arg(RESOLVE)
+        .current_dir(worktree(&w, &id))
+        .status()
+        .unwrap();
     assert!(finished.success());
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
 
-    assert_ne!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stderr).contains("--fix-conflicts"), "{}", text(&out.stderr));
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stderr).contains("--fix-conflicts"),
+        "{}",
+        text(&out.stderr)
+    );
     assert_eq!(store(&w).run_ids().unwrap(), vec![id], "no run was started");
 }
 
@@ -255,7 +386,14 @@ fn newest_run(w: &World) -> String {
         .run_ids()
         .unwrap()
         .into_iter()
-        .max_by_key(|id| store.events(id).unwrap().first().map(|e| e.occurred_at.clone()).unwrap_or_default())
+        .max_by_key(|id| {
+            store
+                .events(id)
+                .unwrap()
+                .first()
+                .map(|e| e.occurred_at.clone())
+                .unwrap_or_default()
+        })
         .unwrap()
 }
 
@@ -264,16 +402,34 @@ fn a_resume_whose_fix_session_left_the_rebase_unresolved_can_be_fixed_again() {
     let w = world("fix-again");
     let first = blocked_mid_rebase(&w);
     let out = resume(&w, &first, &["--fix-conflicts"]);
-    assert_eq!(out.status.code(), Some(30), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let second = other_run(&w, &first);
     harness(&w, "true", RESOLVE);
 
     let out = resume(&w, &second, &["--fix-conflicts"]);
 
-    assert_eq!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stdout).contains("state: merged"), "{}", text(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("state: merged"),
+        "{}",
+        text(&out.stdout)
+    );
     let third = newest_run(&w);
-    assert!(events(&w, &third).iter().any(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "session"));
+    assert!(events(&w, &third)
+        .iter()
+        .any(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "session"));
 }
 
 #[test]
@@ -282,18 +438,44 @@ fn a_resume_whose_fix_session_left_the_rebase_unresolved_resumes_once_a_person_f
     let first = blocked_mid_rebase(&w);
     let onto = conflict_onto(&w, &first);
     let out = resume(&w, &first, &["--fix-conflicts"]);
-    assert_eq!(out.status.code(), Some(30), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let second = other_run(&w, &first);
-    let finished = Command::new("sh").arg("-c").arg(RESOLVE).current_dir(worktree(&w, &second)).status().unwrap();
+    let finished = Command::new("sh")
+        .arg("-c")
+        .arg(RESOLVE)
+        .current_dir(worktree(&w, &second))
+        .status()
+        .unwrap();
     assert!(finished.success());
 
     let out = resume(&w, &second, &[]);
 
-    assert_eq!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stdout).contains("state: merged"), "{}", text(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("state: merged"),
+        "{}",
+        text(&out.stdout)
+    );
     let third = newest_run(&w);
-    let by_hand = events(&w, &third).into_iter().find(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "person");
-    assert_eq!(by_hand.expect("the person's rebase is recorded").payload["target_sha"], onto);
+    let by_hand = events(&w, &third)
+        .into_iter()
+        .find(|e| e.kind == "rebase.completed" && e.payload["resolved_by"] == "person");
+    assert_eq!(
+        by_hand.expect("the person's rebase is recorded").payload["target_sha"],
+        onto
+    );
 }
 
 #[test]
@@ -317,7 +499,13 @@ fn fix_conflicts_on_a_different_rebase_than_the_one_the_run_blocked_on_is_refuse
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
 
-    assert_ne!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     assert!(text(&out.stderr).contains(onto), "{}", text(&out.stderr));
     assert_eq!(store(&w).run_ids().unwrap(), vec![id], "no run was started");
 }
@@ -340,45 +528,98 @@ fn sessions_log_their_features(w: &World) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let after = write_ledger(
         &dir,
-        &[LedgerEntry::new("COM-01", "in_progress"), LedgerEntry::new("impl-extra", "completed"), LedgerEntry::new("rfix-extra", "in_progress")],
+        &[
+            LedgerEntry::new("COM-01", "in_progress"),
+            LedgerEntry::new("impl-extra", "completed"),
+            LedgerEntry::new("rfix-extra", "in_progress"),
+        ],
     );
-    format!("cp '{}' '{}'", after.display(), w.repo.root().join(".tdd-features.json").display())
+    format!(
+        "cp '{}' '{}'",
+        after.display(),
+        w.repo.root().join(".tdd-features.json").display()
+    )
 }
 
 /// The features each `ledger.extra_features` event of `id` credits, in order.
 fn credited(w: &World, id: &str) -> Vec<serde_json::Value> {
-    events(w, id).into_iter().filter(|e| e.kind == "ledger.extra_features").map(|e| e.payload["features"].clone()).collect()
+    events(w, id)
+        .into_iter()
+        .filter(|e| e.kind == "ledger.extra_features")
+        .map(|e| e.payload["features"].clone())
+        .collect()
 }
 
 #[test]
 fn a_rebase_fix_session_that_resolves_the_conflict_is_credited_with_the_feature_it_started_once() {
     let w = world("credit-resolved");
     let ledger = sessions_log_their_features(&w);
-    let on_implement = format!("{}; {}; {ledger}", local_main_takes_feature(&w), log_init("impl-extra"));
-    let on_fix = format!("{}; {}; {RESOLVE}", log_init("impl-extra"), log_init("rfix-extra"));
+    let on_implement = format!(
+        "{}; {}; {ledger}",
+        local_main_takes_feature(&w),
+        log_init("impl-extra")
+    );
+    let on_fix = format!(
+        "{}; {}; {RESOLVE}",
+        log_init("impl-extra"),
+        log_init("rfix-extra")
+    );
     harness(&w, &on_implement, &on_fix);
 
     let out = run(&w, &[]);
 
-    assert_eq!(out.status.code(), Some(0), "{}\n{}", text(&out.stdout), text(&out.stderr));
-    assert!(w.home.join("fix-task.txt").exists(), "the rebase fix session ran");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        w.home.join("fix-task.txt").exists(),
+        "the rebase fix session ran"
+    );
     let id = only_run(&w);
-    assert_eq!(credited(&w, &id), vec![serde_json::json!(["impl-extra"]), serde_json::json!(["rfix-extra"])]);
-    assert!(text(&out.stderr).contains("the session also added: impl-extra, rfix-extra"), "{}", text(&out.stderr));
+    assert_eq!(
+        credited(&w, &id),
+        vec![
+            serde_json::json!(["impl-extra"]),
+            serde_json::json!(["rfix-extra"])
+        ]
+    );
+    assert!(
+        text(&out.stderr).contains("the session also added: impl-extra, rfix-extra"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]
 fn a_rebase_fix_session_that_leaves_the_conflict_is_still_credited_with_the_feature_it_started() {
     let w = world("credit-blocked");
     let ledger = sessions_log_their_features(&w);
-    harness(&w, &format!("{}; {ledger}", local_main_takes_feature(&w)), &log_init("rfix-extra"));
+    harness(
+        &w,
+        &format!("{}; {ledger}", local_main_takes_feature(&w)),
+        &log_init("rfix-extra"),
+    );
 
     let out = run(&w, &[]);
 
-    assert_eq!(out.status.code(), Some(30), "{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let id = only_run(&w);
     assert_eq!(credited(&w, &id), vec![serde_json::json!(["rfix-extra"])]);
-    assert!(text(&out.stderr).contains("the session also added: rfix-extra"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("the session also added: rfix-extra"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 /// One `init_feature` line of a session log, as the outside-in-tdd server writes it.
@@ -393,7 +634,11 @@ fn init_line(name: &str) -> String {
 fn tracked_log_world(tag: &str) -> (World, String, String) {
     let w = world(tag);
     let root = w.repo.root();
-    std::fs::write(root.join(".tdd-session.log"), format!("{}\n", init_line("old-extra"))).unwrap();
+    std::fs::write(
+        root.join(".tdd-session.log"),
+        format!("{}\n", init_line("old-extra")),
+    )
+    .unwrap();
     git(root, &["add", ".tdd-session.log"]);
     git(root, &["commit", "-q", "-m", "keep the session log"]);
     let dir = w.home.join("ledger");
@@ -415,7 +660,12 @@ fn tracked_log_world(tag: &str) -> (World, String, String) {
         r = root.display(),
         up = init_line("up-extra"),
     );
-    let on_implement = format!("{upstream}; {}; cp '{}' '{}'", log_init("impl-extra"), after.display(), root.join(".tdd-features.json").display());
+    let on_implement = format!(
+        "{upstream}; {}; cp '{}' '{}'",
+        log_init("impl-extra"),
+        after.display(),
+        root.join(".tdd-features.json").display()
+    );
     let on_fix = format!(
         "printf '%s\\n' '{}' '{}' '{}' > .tdd-session.log; {}; git add .tdd-session.log; {RESOLVE}",
         init_line("old-extra"),
@@ -434,11 +684,29 @@ fn session_log_lines_a_rebase_brings_from_the_target_branch_are_not_credited_to_
     let out = run(&w, &[]);
 
     let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{}\n{stderr}", text(&out.stdout));
-    assert!(w.home.join("fix-task.txt").exists(), "the rebase fix session ran");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{stderr}",
+        text(&out.stdout)
+    );
+    assert!(
+        w.home.join("fix-task.txt").exists(),
+        "the rebase fix session ran"
+    );
     let id = only_run(&w);
-    assert_eq!(credited(&w, &id), vec![serde_json::json!(["impl-extra"]), serde_json::json!(["rfix-extra"])], "{stderr}");
-    assert!(!stderr.contains("old-extra") && !stderr.contains("up-extra"), "{stderr}");
+    assert_eq!(
+        credited(&w, &id),
+        vec![
+            serde_json::json!(["impl-extra"]),
+            serde_json::json!(["rfix-extra"])
+        ],
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("old-extra") && !stderr.contains("up-extra"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -446,30 +714,61 @@ fn a_resumed_run_does_not_credit_the_session_log_lines_its_predecessors_rebase_b
     let (w, on_implement, on_fix) = tracked_log_world("credit-resumed-log");
     harness(&w, &on_implement, "true");
     let first = run(&w, &[]);
-    assert_eq!(first.status.code(), Some(30), "{}\n{}", text(&first.stdout), text(&first.stderr));
+    assert_eq!(
+        first.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&first.stdout),
+        text(&first.stderr)
+    );
     let id = only_run(&w);
     harness(&w, "true", &on_fix);
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
 
     let stderr = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{}\n{stderr}", text(&out.stdout));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{stderr}",
+        text(&out.stdout)
+    );
     let resumed = other_run(&w, &id);
-    assert_eq!(credited(&w, &resumed), vec![serde_json::json!(["impl-extra", "rfix-extra"])], "{stderr}");
-    assert!(!stderr.contains("old-extra") && !stderr.contains("up-extra"), "{stderr}");
+    assert_eq!(
+        credited(&w, &resumed),
+        vec![serde_json::json!(["impl-extra", "rfix-extra"])],
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("old-extra") && !stderr.contains("up-extra"),
+        "{stderr}"
+    );
 }
 
 /// A tracked-log run blocked mid-rebase, resumed with `--fix-conflicts`; while the resumed run's fix
 /// session works, `damage`, given the first run's store directory, is run in the shell. Returns what
 /// the resume printed and the features each of the resumed run's credits names.
-fn resume_with_first_run_damaged(tag: &str, damage: impl Fn(&Path) -> String) -> (Output, Vec<serde_json::Value>) {
+fn resume_with_first_run_damaged(
+    tag: &str,
+    damage: impl Fn(&Path) -> String,
+) -> (Output, Vec<serde_json::Value>) {
     let (w, on_implement, on_fix) = tracked_log_world(tag);
     harness(&w, &on_implement, "true");
     let first = run(&w, &[]);
-    assert_eq!(first.status.code(), Some(30), "{}\n{}", text(&first.stdout), text(&first.stderr));
+    assert_eq!(
+        first.status.code(),
+        Some(30),
+        "{}\n{}",
+        text(&first.stdout),
+        text(&first.stderr)
+    );
     let id = only_run(&w);
     let dir = w.home.join("state/orq/runs").join(&id);
-    assert!(dir.join("run.json").is_file() && dir.join("events.jsonl").is_file(), "{}", dir.display());
+    assert!(
+        dir.join("run.json").is_file() && dir.join("events.jsonl").is_file(),
+        "{}",
+        dir.display()
+    );
     harness(&w, "true", &format!("{}; {on_fix}", damage(&dir)));
 
     let out = resume(&w, &id, &["--fix-conflicts"]);
@@ -481,27 +780,60 @@ fn resume_with_first_run_damaged(tag: &str, damage: impl Fn(&Path) -> String) ->
 
 #[test]
 fn a_run_record_sharing_the_worktree_that_cannot_be_read_credits_nothing_and_says_so() {
-    let (out, credits) = resume_with_first_run_damaged("credit-unreadable-run", |dir| format!("printf 'not json' > '{}'", dir.join("run.json").display()));
+    let (out, credits) = resume_with_first_run_damaged("credit-unreadable-run", |dir| {
+        format!("printf 'not json' > '{}'", dir.join("run.json").display())
+    });
 
     let stderr = text(&out.stderr);
-    assert_eq!(credits, Vec::<serde_json::Value>::new(), "{}\n{stderr}", text(&out.stdout));
-    assert!(stderr.contains("cannot tell which features the rebase fix session started"), "{stderr}");
+    assert_eq!(
+        credits,
+        Vec::<serde_json::Value>::new(),
+        "{}\n{stderr}",
+        text(&out.stdout)
+    );
+    assert!(
+        stderr.contains("cannot tell which features the rebase fix session started"),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn a_run_whose_record_is_gone_but_whose_events_remain_credits_nothing_and_says_so() {
-    let (out, credits) = resume_with_first_run_damaged("credit-recordless-run", |dir| format!("rm '{}'", dir.join("run.json").display()));
+    let (out, credits) = resume_with_first_run_damaged("credit-recordless-run", |dir| {
+        format!("rm '{}'", dir.join("run.json").display())
+    });
 
     let stderr = text(&out.stderr);
-    assert_eq!(credits, Vec::<serde_json::Value>::new(), "{}\n{stderr}", text(&out.stdout));
-    assert!(stderr.contains("cannot tell which features the rebase fix session started"), "{stderr}");
+    assert_eq!(
+        credits,
+        Vec::<serde_json::Value>::new(),
+        "{}\n{stderr}",
+        text(&out.stdout)
+    );
+    assert!(
+        stderr.contains("cannot tell which features the rebase fix session started"),
+        "{stderr}"
+    );
 }
 
 #[test]
 fn a_run_sharing_the_worktree_whose_events_cannot_be_read_credits_nothing_and_says_so() {
-    let (out, credits) = resume_with_first_run_damaged("credit-unreadable-events", |dir| format!("printf 'not an event\\n' >> '{}'", dir.join("events.jsonl").display()));
+    let (out, credits) = resume_with_first_run_damaged("credit-unreadable-events", |dir| {
+        format!(
+            "printf 'not an event\\n' >> '{}'",
+            dir.join("events.jsonl").display()
+        )
+    });
 
     let stderr = text(&out.stderr);
-    assert_eq!(credits, Vec::<serde_json::Value>::new(), "{}\n{stderr}", text(&out.stdout));
-    assert!(stderr.contains("cannot tell which features the rebase fix session started"), "{stderr}");
+    assert_eq!(
+        credits,
+        Vec::<serde_json::Value>::new(),
+        "{}\n{stderr}",
+        text(&out.stdout)
+    );
+    assert!(
+        stderr.contains("cannot tell which features the rebase fix session started"),
+        "{stderr}"
+    );
 }

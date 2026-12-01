@@ -46,14 +46,25 @@ struct Pending {
 
 impl ReviewRefresher {
     pub fn new(roots: StorageRoots, observer: Arc<dyn ReviewObserver>) -> Arc<ReviewRefresher> {
-        Arc::new(ReviewRefresher { roots, observer, looking: Mutex::new(()), pending: Mutex::new(Pending::default()), stopping: AtomicBool::new(false) })
+        Arc::new(ReviewRefresher {
+            roots,
+            observer,
+            looking: Mutex::new(()),
+            pending: Mutex::new(Pending::default()),
+            stopping: AtomicBool::new(false),
+        })
     }
 
     /// Looks at each open review last looked at [`ROUND_AGE`] or more before `now` (seconds since the
     /// epoch). Returns how many it looked at.
     pub fn round(&self, now: i64) -> usize {
-        let Ok(due) = self.due(None, now - ROUND_AGE) else { return 0 };
-        due.iter().take_while(|_| !self.stopped()).filter(|run| self.look(run, now - ROUND_AGE)).count()
+        let Ok(due) = self.due(None, now - ROUND_AGE) else {
+            return 0;
+        };
+        due.iter()
+            .take_while(|_| !self.stopped())
+            .filter(|run| self.look(run, now - ROUND_AGE))
+            .count()
     }
 
     /// Starts no further look, for a round or a page open; a look under way finishes.
@@ -68,14 +79,18 @@ impl ReviewRefresher {
     /// A review opened on the page: looks at it when it is open and its last look is [`OPENED_AGE`] or
     /// more before `now`. Returns whether it did.
     pub fn opened(&self, run_id: &str, now: i64) -> bool {
-        matches!(self.due(Some(run_id), now - OPENED_AGE).as_deref(), Ok([_])) && self.look(run_id, now - OPENED_AGE)
+        matches!(self.due(Some(run_id), now - OPENED_AGE).as_deref(), Ok([_]))
+            && self.look(run_id, now - OPENED_AGE)
     }
 
     /// A review opened on the page, queued for [`ReviewRefresher::opened`] on a worker thread so nobody
     /// waits for it. Returns whether it was queued: not when it already waits, nor when
     /// [`PENDING_LIMIT`] others do.
     pub fn request(self: &Arc<Self>, run_id: &str) -> bool {
-        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if pending.held.contains(run_id) || pending.held.len() >= PENDING_LIMIT {
             return false;
         }
@@ -93,7 +108,10 @@ impl ReviewRefresher {
     fn work(&self) {
         loop {
             let next = {
-                let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut pending = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let next = pending.queue.pop_front();
                 if next.is_none() {
                     pending.worker = false;
@@ -102,21 +120,34 @@ impl ReviewRefresher {
             };
             let Some(run_id) = next else { return };
             self.opened(&run_id, now());
-            self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).held.remove(&run_id);
+            self.pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .held
+                .remove(&run_id);
         }
     }
 
     /// The open reviews last looked at no later than `before`; a time that cannot be read is due.
     fn due(&self, run_id: Option<&str>, before: i64) -> Result<Vec<String>, String> {
         let store = Store::open(&self.roots.database()).map_err(|err| err.to_string())?;
-        let open = store.open_provider_reviews(run_id).map_err(|err| err.to_string())?;
-        Ok(open.into_iter().filter(|(_, checked)| checked.is_none_or(|at| at <= before)).map(|(run, _)| run).collect())
+        let open = store
+            .open_provider_reviews(run_id)
+            .map_err(|err| err.to_string())?;
+        Ok(open
+            .into_iter()
+            .filter(|(_, checked)| checked.is_none_or(|at| at <= before))
+            .map(|(run, _)| run)
+            .collect())
     }
 
     /// Looks at `run_id` unless, by the time it is its turn, the refresher stopped or another look made
     /// it fresh or it closed.
     fn look(&self, run_id: &str, before: i64) -> bool {
-        let _turn = self.looking.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _turn = self
+            .looking
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if self.stopped() || !matches!(self.due(Some(run_id), before).as_deref(), Ok([_])) {
             return false;
         }
@@ -143,7 +174,11 @@ pub fn start_rounds(refresher: Arc<ReviewRefresher>, every: Duration) -> Rounds 
             _ => break,
         }
     });
-    Rounds { refresher, stop: Some(stop), thread: Some(thread) }
+    Rounds {
+        refresher,
+        stop: Some(stop),
+        thread: Some(thread),
+    }
 }
 
 impl Drop for Rounds {
@@ -158,7 +193,9 @@ impl Drop for Rounds {
 
 /// Seconds since the epoch.
 pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The run a review page asks about: `/api/reviews/{run}` or `/api/projects/{id}/reviews/{run}`, with
@@ -167,7 +204,9 @@ pub fn opened_run(path: &str) -> Option<&str> {
     let path = path.split('?').next()?;
     let segments: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
     match segments.as_slice() {
-        ["api", "reviews", run] | ["api", "projects", _, "reviews", run] if !run.is_empty() => Some(run),
+        ["api", "reviews", run] | ["api", "projects", _, "reviews", run] if !run.is_empty() => {
+            Some(run)
+        }
         _ => None,
     }
 }

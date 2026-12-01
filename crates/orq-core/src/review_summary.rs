@@ -20,15 +20,32 @@ impl SummaryConfig {
     /// Reads the `[review_summary]` table of a config file. `None` means the
     /// summary is off, which is the default; turning it on needs a model.
     pub fn parse(text: &str) -> Result<Option<SummaryConfig>, String> {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|_: toml_edit::TomlError| "the config file is not valid TOML".to_string())?;
-        let Some(item) = doc.get("review_summary") else { return Ok(None) };
-        let table = item.as_table_like().ok_or("[review_summary] must be a table")?;
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|_: toml_edit::TomlError| "the config file is not valid TOML".to_string())?;
+        let Some(item) = doc.get("review_summary") else {
+            return Ok(None);
+        };
+        let table = item
+            .as_table_like()
+            .ok_or("[review_summary] must be a table")?;
         let mut enabled = false;
         let mut model = None;
         for (key, value) in table.iter() {
             match key {
-                "enabled" => enabled = value.as_bool().ok_or("review_summary.enabled must be true or false")?,
-                "model" => model = Some(value.as_str().ok_or("review_summary.model must be text")?.to_string()),
+                "enabled" => {
+                    enabled = value
+                        .as_bool()
+                        .ok_or("review_summary.enabled must be true or false")?
+                }
+                "model" => {
+                    model = Some(
+                        value
+                            .as_str()
+                            .ok_or("review_summary.model must be text")?
+                            .to_string(),
+                    )
+                }
                 _ => return Err("review_summary has an unknown setting".to_string()),
             }
         }
@@ -47,7 +64,9 @@ impl SummaryConfig {
 pub fn is_plain_model(model: &str) -> bool {
     !model.is_empty()
         && !model.starts_with('-')
-        && model.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'))
+        && model.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+')
+        })
 }
 
 /// The evidence a summary is written from: the deterministic report, without
@@ -57,16 +76,30 @@ pub fn summary_input(report: &Value) -> String {
     if let Some(object) = plain.as_object_mut() {
         object.remove("generated_summary");
     }
-    render_markdown(&plain).chars().take(MAX_INPUT_CHARS).collect()
+    render_markdown(&plain)
+        .chars()
+        .take(MAX_INPUT_CHARS)
+        .collect()
 }
 
 /// Asks `run` for a summary of the report and records it, labelled generated.
 /// Returns whether a summary was added; on a failed or empty answer the report
 /// is untouched.
-pub fn apply_model_summary(report: &mut Value, model: &str, run: &dyn Fn(&str) -> Result<String, String>) -> bool {
-    let Ok(answer) = run(&summary_input(report)) else { return false };
+pub fn apply_model_summary(
+    report: &mut Value,
+    model: &str,
+    run: &dyn Fn(&str) -> Result<String, String>,
+) -> bool {
+    let Ok(answer) = run(&summary_input(report)) else {
+        return false;
+    };
     let words: Vec<&str> = answer.split_whitespace().collect();
-    let line: String = words.join(" ").chars().filter(|c| !c.is_control()).take(MAX_SUMMARY_CHARS).collect();
+    let line: String = words
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_SUMMARY_CHARS)
+        .collect();
     let line = line.trim().to_string();
     if line.is_empty() {
         return false;

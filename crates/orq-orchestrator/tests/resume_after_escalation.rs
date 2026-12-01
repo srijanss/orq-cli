@@ -228,15 +228,27 @@ fn resume_after_escalation_a_run_its_design_review_stopped_without_issues_is_ref
         Some("design_review"),
     );
 
-    let refused = plan_resume(&w.store, &w.repo, "repo-1", "F").map(|_| ()).unwrap_err();
+    let refused = plan_resume(&w.store, &w.repo, "repo-1", "F")
+        .map(|_| ())
+        .unwrap_err();
 
     assert_eq!(
         refused,
         "run-1: its design review stopped it: add design issues to run another round, or accept or discard it"
     );
-    let plain = world("needs-review", "needs_review", "the review escalated", false);
-    let refused = plan_resume(&plain.store, &plain.repo, "repo-1", "F").map(|_| ()).unwrap_err();
-    assert!(refused.contains("no escalated review to review again"), "{refused}");
+    let plain = world(
+        "needs-review",
+        "needs_review",
+        "the review escalated",
+        false,
+    );
+    let refused = plan_resume(&plain.store, &plain.repo, "repo-1", "F")
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        refused.contains("no escalated review to review again"),
+        "{refused}"
+    );
 }
 
 #[test]

@@ -24,9 +24,15 @@ fn a_git_dir_outside_the_checkout_never_redirects_the_ledger_to_the_metadata_dir
     let worktree = base.join("wt");
     std::fs::create_dir_all(&main).unwrap();
     std::fs::create_dir_all(meta.parent().unwrap()).unwrap();
-    git(&main, &["init", "-q", "--separate-git-dir", meta.to_str().unwrap()]);
+    git(
+        &main,
+        &["init", "-q", "--separate-git-dir", meta.to_str().unwrap()],
+    );
     git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    git(&main, &["worktree", "add", "-q", worktree.to_str().unwrap()]);
+    git(
+        &main,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
     std::fs::write(main.join(".tdd-features.json"), "[]\n").unwrap();
 
     let project = resolve_project(&worktree).unwrap();
@@ -34,5 +40,8 @@ fn a_git_dir_outside_the_checkout_never_redirects_the_ledger_to_the_metadata_dir
     // The main checkout cannot be recovered from the metadata directory, so
     // the answer stays the worktree's own path rather than a directory that
     // is not a checkout.
-    assert_eq!(ledger_path(&project), project.root.join(".tdd-features.json"));
+    assert_eq!(
+        ledger_path(&project),
+        project.root.join(".tdd-features.json")
+    );
 }

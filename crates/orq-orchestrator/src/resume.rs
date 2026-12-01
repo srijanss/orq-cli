@@ -420,7 +420,9 @@ fn no_review_again(run_id: &str, events: &[Event]) -> String {
     if design_review_stopped(events) {
         format!("{run_id}: {DESIGN_STOPPED_REASON}")
     } else {
-        format!("{run_id}: its worktree has no escalated review to review again; accept or discard it")
+        format!(
+            "{run_id}: its worktree has no escalated review to review again; accept or discard it"
+        )
     }
 }
 
@@ -504,7 +506,10 @@ fn plan(
     }
     match phase {
         // Waiting for design files: resumed once they are there, its package checked again first.
-        RunPhase::Failed | RunPhase::Blocked | RunPhase::NeedsReview | RunPhase::DesignFilesNeeded => {}
+        RunPhase::Failed
+        | RunPhase::Blocked
+        | RunPhase::NeedsReview
+        | RunPhase::DesignFilesNeeded => {}
         RunPhase::Running => {
             return Err(format!(
                 "{} did not stop; it may still be running",
@@ -609,9 +614,17 @@ fn plan(
         RunPhase::Failed if review_again => {
             let review = crate::review_escalation::last_review(&from.worktree, &from.base_sha)
                 .map_err(|e| format!("{}: cannot read the review ledger: {e}", from.run_id))?
-                .ok_or_else(|| format!("{}: its worktree has no review to review again; resume it instead", from.run_id))?;
+                .ok_or_else(|| {
+                    format!(
+                        "{}: its worktree has no review to review again; resume it instead",
+                        from.run_id
+                    )
+                })?;
             if review.unreviewed_commits.is_empty() {
-                return Err(format!("{}: nothing was committed after its last review; resume it instead", from.run_id));
+                return Err(format!(
+                    "{}: nothing was committed after its last review; resume it instead",
+                    from.run_id
+                ));
             }
             Some(review)
         }
@@ -812,9 +825,11 @@ pub fn taken_over_by(store: &RunStore, run_id: &str) -> Result<Option<String>, S
         let candidate = match store.load(&other) {
             Ok(candidate) => candidate,
             Err(StoreError::NotFound(_)) => continue,
-            Err(e) => return Err(format!(
+            Err(e) => {
+                return Err(format!(
                 "cannot tell whether {other} took over {run_id}: its record cannot be read: {e:?}"
-            )),
+            ))
+            }
         };
         if other == run_id
             || candidate.project_id != record.project_id

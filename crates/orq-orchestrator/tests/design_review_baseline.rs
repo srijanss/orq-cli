@@ -843,7 +843,10 @@ fn configured_database_variables_and_no_main_dotenv_file_mean_no_baseline_and_th
 {
     // The variables could still come from orq's own environment, which names the main databases.
     let mut f = Fixture::new(DesignMode::Infer);
-    assert!(!f.repo.root().join(".env").exists(), "premise: no dotenv file");
+    assert!(
+        !f.repo.root().join(".env").exists(),
+        "premise: no dotenv file"
+    );
     f.run_settings.test_db_vars = Some(vec!["DB_NAME".to_string()]);
     let ran = f.cache.path().join("setup-ran");
     f.run_settings.setup = vec![vec!["touch".to_string(), ran.display().to_string()]];
@@ -1021,7 +1024,10 @@ fn failing_setup(f: &mut Fixture) -> PathBuf {
     f.run_settings.setup = vec![vec![
         "sh".to_string(),
         "-c".to_string(),
-        format!("printf '%s\\n' \"$DB_NAME\" >> '{}'; exit 1", seen.display()),
+        format!(
+            "printf '%s\\n' \"$DB_NAME\" >> '{}'; exit 1",
+            seen.display()
+        ),
     ]];
     seen
 }
@@ -1036,11 +1042,23 @@ fn a_failing_setup_step_means_no_capture_and_the_worktree_and_its_databases_go_o
 
     f.review(1, &calls, &fake_capture);
 
-    assert!(f.baseline_calls(&calls).is_empty(), "not captured: {calls:?}");
-    assert_eq!(fs::read_to_string(&seen).unwrap(), format!("{BASELINE_DB_NAME}\n"));
-    assert!(!f.cache.path().join("worktree").exists(), "the target's worktree is removed");
+    assert!(
+        f.baseline_calls(&calls).is_empty(),
+        "not captured: {calls:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap(),
+        format!("{BASELINE_DB_NAME}\n")
+    );
+    assert!(
+        !f.cache.path().join("worktree").exists(),
+        "the target's worktree is removed"
+    );
     let worktrees = git(f.repo.root(), &["worktree", "list", "--porcelain"]);
-    assert!(!worktrees.contains(&*f.cache.path().to_string_lossy()), "{worktrees}");
+    assert!(
+        !worktrees.contains(&*f.cache.path().to_string_lossy()),
+        "{worktrees}"
+    );
     assert_eq!(
         fs::read_to_string(&dropped).unwrap(),
         format!("test_{BASELINE_DB_NAME}\n"),
@@ -1054,7 +1072,11 @@ fn a_failing_setup_step_means_no_capture_and_the_worktree_and_its_databases_go_o
 
     // The failure is kept for the target's head: a later round runs no setup again.
     f.review(2, &calls, &fake_capture);
-    assert_eq!(fs::read_to_string(&seen).unwrap().lines().count(), 1, "setup ran once");
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap().lines().count(),
+        1,
+        "setup ran once"
+    );
     assert!(f.baseline_calls(&calls).is_empty(), "{calls:?}");
 }
 

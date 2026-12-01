@@ -3,7 +3,11 @@
 use orq_agents::{adapter_for, ImplementRequest, ModelSpec};
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
 fn request<'a>(implementer: &str, feature_specs: &'a [(&'a str, &'a str)]) -> ImplementRequest<'a> {
@@ -35,12 +39,21 @@ fn request<'a>(implementer: &str, feature_specs: &'a [(&'a str, &'a str)]) -> Im
 }
 
 fn prompt(request: &ImplementRequest<'_>) -> String {
-    adapter_for(&request.implementer.harness).unwrap().implement_argv(request).unwrap().last().unwrap().clone()
+    adapter_for(&request.implementer.harness)
+        .unwrap()
+        .implement_argv(request)
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
 }
 
 #[test]
 fn the_prompt_carries_each_features_spec_as_data() {
-    let specs = [("COM-01", "Add a retry.\nKeep <tags> out."), ("COM-02", "Second one")];
+    let specs = [
+        ("COM-01", "Add a retry.\nKeep <tags> out."),
+        ("COM-02", "Second one"),
+    ];
     for harness in ["claude", "pi"] {
         let prompt = prompt(&request(harness, &specs));
         assert!(

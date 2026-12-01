@@ -28,8 +28,17 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -51,7 +60,9 @@ fn page(feature: &str, actions: bool, extra: Vec<Value>, steps: Vec<Value>) -> O
     responses.extend(extra);
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
-    run(json!({"url": format!("/projects/alpha/features/{feature}"), "responses": responses, "steps": all, "selectors": SELECTORS}))
+    run(
+        json!({"url": format!("/projects/alpha/features/{feature}"), "responses": responses, "steps": all, "selectors": SELECTORS}),
+    )
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -59,7 +70,13 @@ fn count(frame: &Value, selector: &str) -> u64 {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn last(out: &Value) -> &Value {
@@ -67,7 +84,13 @@ fn last(out: &Value) -> &Value {
 }
 
 fn posts(out: &Value) -> Vec<Value> {
-    out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").cloned().collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .cloned()
+        .collect()
 }
 
 fn profiles() -> Value {
@@ -76,15 +99,32 @@ fn profiles() -> Value {
 
 #[test]
 fn only_a_pending_feature_offers_start_with_and_only_with_actions_on() {
-    let Some(out) = page("next-one", false, vec![], vec![]) else { return };
+    let Some(out) = page("next-one", false, vec![], vec![]) else {
+        return;
+    };
     assert_eq!(count(last(&out), "[data-start-with]"), 0, "{out}");
-    let Some(out) = page("next-one", true, vec![], vec![]) else { return };
+    let Some(out) = page("next-one", true, vec![], vec![]) else {
+        return;
+    };
     assert_eq!(count(last(&out), "[data-start-with]"), 1, "{out}");
-    assert_eq!(count(last(&out), "[data-start]"), 1, "Start with the defaults stays: {out}");
-    assert!(texts(last(&out)).iter().any(|t| t == "Start with…"), "{out}");
+    assert_eq!(
+        count(last(&out), "[data-start]"),
+        1,
+        "Start with the defaults stays: {out}"
+    );
+    assert!(
+        texts(last(&out)).iter().any(|t| t == "Start with…"),
+        "{out}"
+    );
     for feature in ["sketch", "done-one"] {
-        let Some(out) = page(feature, true, vec![], vec![]) else { return };
-        assert_eq!(count(last(&out), "[data-start-with]"), 0, "{feature}: {out}");
+        let Some(out) = page(feature, true, vec![], vec![]) else {
+            return;
+        };
+        assert_eq!(
+            count(last(&out), "[data-start-with]"),
+            0,
+            "{feature}: {out}"
+        );
     }
 }
 
@@ -96,33 +136,107 @@ fn the_picker_preselects_the_defaults_asks_with_the_picked_pair_and_posts_it() {
         json!({"set": "[data-launch-reviewer]", "value": "haiku"}),
         json!({"click": "[data-confirm]"}),
     ];
-    let Some(out) = page("next-one", true, vec![profiles(), started], steps) else { return };
-    let read = &out["requests"].as_array().unwrap().iter().find(|r| r["url"] == "/api/projects/alpha/launch-profiles").cloned().expect("the profiles are read");
+    let Some(out) = page("next-one", true, vec![profiles(), started], steps) else {
+        return;
+    };
+    let read = &out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["url"] == "/api/projects/alpha/launch-profiles")
+        .cloned()
+        .expect("the profiles are read");
     assert_eq!(read["headers"]["Authorization"], format!("Bearer {TOKEN}"));
-    assert!(texts(&out["frames"][2]).iter().any(|t| t == "Start next-one with opus as implementer and sonnet as reviewer?"), "the defaults are preselected: {out}");
-    assert!(texts(&out["frames"][3]).iter().any(|t| t == "Start next-one with opus as implementer and haiku as reviewer?"), "{out}");
-    assert!(texts(&out["frames"][3]).iter().any(|t| t == "Yes, start"), "{out}");
+    assert!(
+        texts(&out["frames"][2])
+            .iter()
+            .any(|t| t == "Start next-one with opus as implementer and sonnet as reviewer?"),
+        "the defaults are preselected: {out}"
+    );
+    assert!(
+        texts(&out["frames"][3])
+            .iter()
+            .any(|t| t == "Start next-one with opus as implementer and haiku as reviewer?"),
+        "{out}"
+    );
+    assert!(
+        texts(&out["frames"][3]).iter().any(|t| t == "Yes, start"),
+        "{out}"
+    );
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
     assert_eq!(sent[0]["url"], "/api/projects/alpha/features/next-one/runs");
-    assert_eq!(sent[0]["body"], r#"{"implementer":"opus","reviewer":"haiku"}"#);
-    assert_eq!(sent[0]["headers"]["Authorization"], format!("Bearer {TOKEN}"));
-    assert!(texts(&out["frames"][4]).iter().any(|t| t == "Started run run-7."), "{out}");
+    assert_eq!(
+        sent[0]["body"],
+        r#"{"implementer":"opus","reviewer":"haiku"}"#
+    );
+    assert_eq!(
+        sent[0]["headers"]["Authorization"],
+        format!("Bearer {TOKEN}")
+    );
+    assert!(
+        texts(&out["frames"][4])
+            .iter()
+            .any(|t| t == "Started run run-7."),
+        "{out}"
+    );
 }
 
 #[test]
 fn a_refusal_shows_the_reason_no_profiles_says_so_and_cancel_sends_nothing() {
     let refused = json!({"status": 409, "json": {"error": "the profile haiku is not defined in the model profiles"}});
-    let Some(out) = page("next-one", true, vec![profiles(), refused], vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-confirm]"})]) else { return };
-    assert!(texts(last(&out)).iter().any(|t| t == "the profile haiku is not defined in the model profiles"), "{out}");
-    assert_eq!(count(last(&out), "[data-start-with]"), 1, "the control is offered again: {out}");
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![profiles(), refused],
+        vec![
+            json!({"click": "[data-start-with]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(
+        texts(last(&out))
+            .iter()
+            .any(|t| t == "the profile haiku is not defined in the model profiles"),
+        "{out}"
+    );
+    assert_eq!(
+        count(last(&out), "[data-start-with]"),
+        1,
+        "the control is offered again: {out}"
+    );
 
-    let none = json!({"status": 200, "json": {"profiles": [], "implementer": null, "reviewer": null}});
-    let Some(out) = page("next-one", true, vec![none], vec![json!({"click": "[data-start-with]"})]) else { return };
-    assert!(texts(last(&out)).iter().any(|t| t == "No model profiles are defined."), "{out}");
+    let none =
+        json!({"status": 200, "json": {"profiles": [], "implementer": null, "reviewer": null}});
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![none],
+        vec![json!({"click": "[data-start-with]"})],
+    ) else {
+        return;
+    };
+    assert!(
+        texts(last(&out))
+            .iter()
+            .any(|t| t == "No model profiles are defined."),
+        "{out}"
+    );
     assert_eq!(count(last(&out), "[data-launch-implementer]"), 0, "{out}");
 
-    let Some(out) = page("next-one", true, vec![profiles()], vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-cancel]"})]) else { return };
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![profiles()],
+        vec![
+            json!({"click": "[data-start-with]"}),
+            json!({"click": "[data-cancel]"}),
+        ],
+    ) else {
+        return;
+    };
     assert!(posts(&out).is_empty(), "cancelling sends nothing: {out}");
 }
 
@@ -141,19 +255,48 @@ const REVIEWER_DEFAULT_PICKED: &str = "[data-launch-reviewer] option[value=\"\"]
 #[test]
 fn project_default_is_offered_and_preselected_and_starts_with_no_profiles_named() {
     let started = json!({"status": 202, "json": {"run": "run-8"}});
-    let steps = vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = page("next-one", true, vec![project_profiles(json!(null), json!(null), true), started], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start-with]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![project_profiles(json!(null), json!(null), true), started],
+        steps,
+    ) else {
+        return;
+    };
     let asking = &out["frames"][2];
-    for selector in [IMPLEMENTER_DEFAULT, REVIEWER_DEFAULT, IMPLEMENTER_DEFAULT_PICKED, REVIEWER_DEFAULT_PICKED] {
+    for selector in [
+        IMPLEMENTER_DEFAULT,
+        REVIEWER_DEFAULT,
+        IMPLEMENTER_DEFAULT_PICKED,
+        REVIEWER_DEFAULT_PICKED,
+    ] {
         assert_eq!(count(asking, selector), 1, "{selector}: {out}");
     }
-    assert!(texts(asking).iter().any(|t| t == "Project default"), "{out}");
-    assert!(texts(asking).iter().any(|t| t == "Start next-one with the project's default agents?"), "{out}");
+    assert!(
+        texts(asking).iter().any(|t| t == "Project default"),
+        "{out}"
+    );
+    assert!(
+        texts(asking)
+            .iter()
+            .any(|t| t == "Start next-one with the project's default agents?"),
+        "{out}"
+    );
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
     assert_eq!(sent[0]["url"], "/api/projects/alpha/features/next-one/runs");
-    assert_eq!(sent[0]["body"], "{}", "no --implementer / --reviewer: {out}");
-    assert!(texts(last(&out)).iter().any(|t| t == "Started run run-8."), "{out}");
+    assert_eq!(
+        sent[0]["body"], "{}",
+        "no --implementer / --reviewer: {out}"
+    );
+    assert!(
+        texts(last(&out)).iter().any(|t| t == "Started run run-8."),
+        "{out}"
+    );
 }
 
 /// Project default applies to both roles, since a start names both profiles or neither: picking a
@@ -169,23 +312,66 @@ fn project_default_goes_for_both_roles_or_neither() {
         json!({"set": "[data-launch-reviewer]", "value": "opus"}),
         json!({"click": "[data-confirm]"}),
     ];
-    let Some(out) = page("next-one", true, vec![project_profiles(json!(null), json!("sonnet"), true), started], steps) else { return };
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![
+            project_profiles(json!(null), json!("sonnet"), true),
+            started,
+        ],
+        steps,
+    ) else {
+        return;
+    };
     let frames = out["frames"].as_array().unwrap();
-    assert!(texts(&frames[3]).iter().any(|t| t == "Start next-one with haiku as implementer and sonnet as reviewer?"), "{out}");
+    assert!(
+        texts(&frames[3])
+            .iter()
+            .any(|t| t == "Start next-one with haiku as implementer and sonnet as reviewer?"),
+        "{out}"
+    );
     assert_eq!(count(&frames[3], REVIEWER_DEFAULT_PICKED), 0, "{out}");
-    assert!(texts(&frames[4]).iter().any(|t| t == "Start next-one with the project's default agents?"), "{out}");
+    assert!(
+        texts(&frames[4])
+            .iter()
+            .any(|t| t == "Start next-one with the project's default agents?"),
+        "{out}"
+    );
     assert_eq!(count(&frames[4], IMPLEMENTER_DEFAULT_PICKED), 1, "{out}");
-    assert!(texts(&frames[5]).iter().any(|t| t == "Start next-one with haiku as implementer and opus as reviewer?"), "the implementer goes back to the first profile: {out}");
-    assert_eq!(posts(&out)[0]["body"], r#"{"implementer":"haiku","reviewer":"opus"}"#, "{out}");
+    assert!(
+        texts(&frames[5])
+            .iter()
+            .any(|t| t == "Start next-one with haiku as implementer and opus as reviewer?"),
+        "the implementer goes back to the first profile: {out}"
+    );
+    assert_eq!(
+        posts(&out)[0]["body"],
+        r#"{"implementer":"haiku","reviewer":"opus"}"#,
+        "{out}"
+    );
 }
 
 /// When a profile has each of the project's agents, or the project names none, there is no Project default.
 #[test]
 fn without_project_default_the_pickers_offer_only_profiles() {
-    for reply in [profiles(), project_profiles(json!("sonnet"), json!("opus"), false)] {
-        let Some(out) = page("next-one", true, vec![reply], vec![json!({"click": "[data-start-with]"})]) else { return };
+    for reply in [
+        profiles(),
+        project_profiles(json!("sonnet"), json!("opus"), false),
+    ] {
+        let Some(out) = page(
+            "next-one",
+            true,
+            vec![reply],
+            vec![json!({"click": "[data-start-with]"})],
+        ) else {
+            return;
+        };
         let frame = last(&out);
-        assert_eq!(count(frame, IMPLEMENTER_DEFAULT) + count(frame, REVIEWER_DEFAULT), 0, "{out}");
+        assert_eq!(
+            count(frame, IMPLEMENTER_DEFAULT) + count(frame, REVIEWER_DEFAULT),
+            0,
+            "{out}"
+        );
         assert_eq!(count(frame, "[data-launch-implementer]"), 1, "{out}");
     }
 }
@@ -196,13 +382,28 @@ fn without_project_default_the_pickers_offer_only_profiles() {
 fn with_no_profiles_project_default_is_the_only_choice_and_starts_with_no_profiles_named() {
     let only_default = json!({"status": 200, "json": {"profiles": [], "implementer": null, "reviewer": null, "project_default": true}});
     let started = json!({"status": 202, "json": {"run": "run-10"}});
-    let steps = vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = page("next-one", true, vec![only_default, started], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start-with]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = page("next-one", true, vec![only_default, started], steps) else {
+        return;
+    };
     let asking = &out["frames"][2];
-    assert!(!texts(asking).iter().any(|t| t == "No model profiles are defined."), "{out}");
+    assert!(
+        !texts(asking)
+            .iter()
+            .any(|t| t == "No model profiles are defined."),
+        "{out}"
+    );
     assert_eq!(count(asking, IMPLEMENTER_DEFAULT_PICKED), 1, "{out}");
     assert_eq!(count(asking, REVIEWER_DEFAULT_PICKED), 1, "{out}");
-    assert!(texts(asking).iter().any(|t| t == "Start next-one with the project's default agents?"), "{out}");
+    assert!(
+        texts(asking)
+            .iter()
+            .any(|t| t == "Start next-one with the project's default agents?"),
+        "{out}"
+    );
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
     assert_eq!(sent[0]["body"], "{}", "{out}");
@@ -210,12 +411,21 @@ fn with_no_profiles_project_default_is_the_only_choice_and_starts_with_no_profil
 
 /// Each picker is a labelled field of the confirmation's form, as in the feature editor: its label above a
 /// full-width select, both inside .confirm-fields ahead of the question.
-const IMPLEMENTER_FIELD: &str = ".confirm > .confirm-fields > label.field > span.field-label + select[data-launch-implementer]";
-const REVIEWER_FIELD: &str = ".confirm > .confirm-fields > label.field > span.field-label + select[data-launch-reviewer]";
+const IMPLEMENTER_FIELD: &str =
+    ".confirm > .confirm-fields > label.field > span.field-label + select[data-launch-implementer]";
+const REVIEWER_FIELD: &str =
+    ".confirm > .confirm-fields > label.field > span.field-label + select[data-launch-reviewer]";
 
 #[test]
 fn the_pickers_are_labelled_fields_of_the_confirmation_form() {
-    let Some(out) = page("next-one", true, vec![profiles()], vec![json!({"click": "[data-start-with]"})]) else { return };
+    let Some(out) = page(
+        "next-one",
+        true,
+        vec![profiles()],
+        vec![json!({"click": "[data-start-with]"})],
+    ) else {
+        return;
+    };
     let asking = last(&out);
     assert_eq!(count(asking, IMPLEMENTER_FIELD), 1, "{out}");
     assert_eq!(count(asking, REVIEWER_FIELD), 1, "{out}");
@@ -232,8 +442,21 @@ fn css() -> String {
 #[test]
 fn the_confirmation_fields_are_a_grid_of_one_column_then_two_from_720px() {
     let css = css();
-    let grid = css.lines().find(|line| line.starts_with(".confirm-fields {")).expect("a .confirm-fields rule");
-    assert!(grid.contains("display: grid") && grid.contains("grid-template-columns: 1fr;") && grid.contains("gap: 0.75rem 1rem"), "{grid}");
-    let wide = css.lines().find(|line| line.starts_with("@media (min-width: 720px)") && line.contains(".confirm-fields {")).expect("a 720px .confirm-fields rule");
+    let grid = css
+        .lines()
+        .find(|line| line.starts_with(".confirm-fields {"))
+        .expect("a .confirm-fields rule");
+    assert!(
+        grid.contains("display: grid")
+            && grid.contains("grid-template-columns: 1fr;")
+            && grid.contains("gap: 0.75rem 1rem"),
+        "{grid}"
+    );
+    let wide = css
+        .lines()
+        .find(|line| {
+            line.starts_with("@media (min-width: 720px)") && line.contains(".confirm-fields {")
+        })
+        .expect("a 720px .confirm-fields rule");
     assert!(wide.contains("grid-template-columns: 1fr 1fr"), "{wide}");
 }

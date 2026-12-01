@@ -4,7 +4,12 @@ use orq_git::resolve_project;
 use orq_test_support::GitFixture;
 
 fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -22,5 +27,8 @@ fn nested_path_resolves_to_repo_root_common_dir_and_project_name() {
     assert!(project.git_common_dir.is_absolute());
     assert_eq!(project.name, "repo");
     assert_eq!(git_out(fixture.root(), &["rev-parse", "HEAD"]), head_before);
-    assert_eq!(git_out(fixture.root(), &["status", "--porcelain"]), status_before);
+    assert_eq!(
+        git_out(fixture.root(), &["status", "--porcelain"]),
+        status_before
+    );
 }

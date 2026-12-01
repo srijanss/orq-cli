@@ -290,7 +290,10 @@ pub fn compute<'a>(all: &'a [RunFacts], project: Option<&str>, days: u64, now: u
         started_figure["link"] = Value::Null;
     }
     started_figure["count"] = json!(started.len());
-    started_figure["runs"] = json!(started.iter().map(|run| run.run_id.as_str()).collect::<Vec<_>>());
+    started_figure["runs"] = json!(started
+        .iter()
+        .map(|run| run.run_id.as_str())
+        .collect::<Vec<_>>());
     started_figure["unlisted"] = json!(discarded.len());
     let mut discarded_figure = figure(discarded);
     discarded_figure["link"] = Value::Null;
@@ -372,7 +375,9 @@ pub fn compute<'a>(all: &'a [RunFacts], project: Option<&str>, days: u64, now: u
     let mut by_model: BTreeMap<&str, (Usage, Vec<&str>)> = BTreeMap::new();
     for run in &runs {
         for used in &run.usage {
-            let count = |totals: &mut BTreeMap<&'a str, (Usage, Vec<&'a str>)>, key: &'a str, part: &Usage| {
+            let count = |totals: &mut BTreeMap<&'a str, (Usage, Vec<&'a str>)>,
+                         key: &'a str,
+                         part: &Usage| {
                 let (sum, ids) = totals.entry(key).or_default();
                 sum.add(part);
                 push_once(ids, &run.run_id);

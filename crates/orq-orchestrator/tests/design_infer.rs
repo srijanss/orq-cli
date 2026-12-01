@@ -9,9 +9,8 @@ use std::time::Duration;
 
 use orq_orchestrator::{
     prepare_design, resume_design_package, start_design_package, AgentPreparer, DesignAgent,
-    DesignManifest, DesignMode,
-    DesignPackageOutcome, DesignPackageRun, DesignPrepareOutcome, DesignPreparer, DesignSettings,
-    PackageLimits, PrepareRequest, Viewport,
+    DesignManifest, DesignMode, DesignPackageOutcome, DesignPackageRun, DesignPrepareOutcome,
+    DesignPreparer, DesignSettings, PackageLimits, PrepareRequest, Viewport,
 };
 use orq_test_support::{GitFixture, TempDir};
 use sha2::{Digest, Sha256};
@@ -23,7 +22,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for &byte in bytes {
         crc ^= byte as u32;
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -64,17 +67,24 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
     png_chunk(&mut out, b"IHDR", &ihdr);
-    png_chunk(&mut out, b"IDAT", &zlib_zeros(height as usize * (1 + 3 * width as usize)));
+    png_chunk(
+        &mut out,
+        b"IDAT",
+        &zlib_zeros(height as usize * (1 + 3 * width as usize)),
+    );
     png_chunk(&mut out, b"IEND", &[]);
     out
 }
 
 fn settings(mode: DesignMode) -> DesignSettings {
-    let viewports: BTreeMap<String, Viewport> =
-        [("desktop", 400, 300), ("tablet", 300, 400), ("mobile", 200, 400)]
-            .into_iter()
-            .map(|(name, width, height)| (name.to_string(), Viewport { width, height }))
-            .collect();
+    let viewports: BTreeMap<String, Viewport> = [
+        ("desktop", 400, 300),
+        ("tablet", 300, 400),
+        ("mobile", 200, 400),
+    ]
+    .into_iter()
+    .map(|(name, width, height)| (name.to_string(), Viewport { width, height }))
+    .collect();
     DesignSettings {
         start_command: None,
         ready_path: "/".to_string(),
@@ -99,8 +109,17 @@ impl Fixture {
     fn new(tag: &str) -> Self {
         let repo = GitFixture::new();
         let worktree = repo.add_linked_worktree(tag);
-        let f = Fixture { repo, worktree, logs: TempDir::new("orq-design-infer-logs"), settings: settings(DesignMode::Infer) };
-        for (name, width, height) in [("desktop", 400, 300), ("tablet", 300, 400), ("mobile", 200, 400)] {
+        let f = Fixture {
+            repo,
+            worktree,
+            logs: TempDir::new("orq-design-infer-logs"),
+            settings: settings(DesignMode::Infer),
+        };
+        for (name, width, height) in [
+            ("desktop", 400, 300),
+            ("tablet", 300, 400),
+            ("mobile", 200, 400),
+        ] {
             f.put(&format!("references/{name}.png"), png(width, height));
         }
         f
@@ -148,12 +167,19 @@ struct Fake {
 
 impl Fake {
     fn new(act: impl Fn(&PrepareRequest) + 'static, answer: serde_json::Value) -> Fake {
-        Fake { calls: 0, act: Box::new(act), answer: Box::new(move |_| answer.clone()) }
+        Fake {
+            calls: 0,
+            act: Box::new(act),
+            answer: Box::new(move |_| answer.clone()),
+        }
     }
 
     /// Answers what `answer` makes of the request.
     fn answering(self, answer: impl Fn(&PrepareRequest) -> serde_json::Value + 'static) -> Fake {
-        Fake { answer: Box::new(answer), ..self }
+        Fake {
+            answer: Box::new(answer),
+            ..self
+        }
     }
 
     /// Writes the three prepared files and answers with one inferred value and no needs.
@@ -172,9 +198,21 @@ impl DesignPreparer for Fake {
 
 fn write_prepared(request: &PrepareRequest) {
     fs::create_dir_all(request.prepared).unwrap();
-    fs::write(request.prepared.join("DESIGN.md"), "# Checkout\nHeader 64px (inferred)\n").unwrap();
-    fs::write(request.prepared.join("RESPONSIVE.md"), "Stack below 300px (proposed)\n").unwrap();
-    fs::write(request.prepared.join("tokens-mapping.md"), "#123456 -> --brand (inferred)\n").unwrap();
+    fs::write(
+        request.prepared.join("DESIGN.md"),
+        "# Checkout\nHeader 64px (inferred)\n",
+    )
+    .unwrap();
+    fs::write(
+        request.prepared.join("RESPONSIVE.md"),
+        "Stack below 300px (proposed)\n",
+    )
+    .unwrap();
+    fs::write(
+        request.prepared.join("tokens-mapping.md"),
+        "#123456 -> --brand (inferred)\n",
+    )
+    .unwrap();
 }
 
 fn clean_answer() -> serde_json::Value {
@@ -208,20 +246,37 @@ fn the_preparer_writes_the_prepared_files_which_are_frozen_hashed_and_given_to_t
         other => panic!("expected the package prepared, got {other:?}"),
     };
     assert_eq!(preparer.calls, 1);
-    let paths: Vec<&str> = prepared.files.iter().map(|file| file.path.as_str()).collect();
+    let paths: Vec<&str> = prepared
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
     assert_eq!(paths, ["DESIGN.md", "RESPONSIVE.md", "tokens-mapping.md"]);
     let design = f.logs.path().join("design");
     for file in &prepared.files {
         let bytes = read(&design.join("prepared").join(&file.path));
         assert_eq!(file.sha256, sha(&bytes), "{}", file.path);
         let copy = f.worktree.join(".orq-design-prepared").join(&file.path);
-        assert_eq!(read(&copy), bytes, "the implementer's copy of {}", file.path);
-        assert!(fs::metadata(&copy).unwrap().permissions().readonly(), "{}", file.path);
+        assert_eq!(
+            read(&copy),
+            bytes,
+            "the implementer's copy of {}",
+            file.path
+        );
+        assert!(
+            fs::metadata(&copy).unwrap().permissions().readonly(),
+            "{}",
+            file.path
+        );
     }
-    let saved: serde_json::Value = serde_json::from_slice(&read(&design.join("prepared.json"))).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&read(&design.join("prepared.json"))).unwrap();
     assert_eq!(saved["files"].as_array().map(Vec::len), Some(3), "{saved}");
     let report = String::from_utf8(read(&prepared.report)).unwrap();
-    assert!(report.contains("header height 64px") && report.contains("inferred"), "the inferred rules are labelled: {report}");
+    assert!(
+        report.contains("header height 64px") && report.contains("inferred"),
+        "the inferred rules are labelled: {report}"
+    );
 }
 
 /// A preparer that needs `assets/hero.png` until the package has it.
@@ -251,15 +306,25 @@ fn a_missing_asset_pauses_with_the_list_and_adding_it_then_resuming_prepares_aga
     };
 
     assert_eq!(needed.feature, "checkout");
-    let files: Vec<(&str, &str)> = needed.files.iter().map(|file| (file.what.as_str(), file.path.as_str())).collect();
+    let files: Vec<(&str, &str)> = needed
+        .files
+        .iter()
+        .map(|file| (file.what.as_str(), file.path.as_str()))
+        .collect();
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].1, "designs/checkout/assets/hero.png");
     assert!(files[0].0.contains("the hero illustration"), "{files:?}");
-    assert!(files[0].0.contains("above the form"), "why it is needed: {files:?}");
+    assert!(
+        files[0].0.contains("above the form"),
+        "why it is needed: {files:?}"
+    );
     assert!(needed.message().contains("ChatGPT"), "{}", needed.message());
     let design = f.logs.path().join("design");
     assert!(!design.join("prepared.json").exists());
-    assert!(!design.join("manifest.json").exists(), "a resume freezes the changed package again");
+    assert!(
+        !design.join("manifest.json").exists(),
+        "a resume freezes the changed package again"
+    );
     assert!(!f.worktree.join(".orq-design-prepared").exists());
 
     f.put("assets/hero.png", png(10, 10));
@@ -267,9 +332,18 @@ fn a_missing_asset_pauses_with_the_list_and_adding_it_then_resuming_prepares_aga
         DesignPackageOutcome::Frozen(manifest) => manifest,
         other => panic!("expected the changed package frozen again, got {other:?}"),
     };
-    assert!(refrozen.files.iter().any(|file| file.path == "assets/hero.png"));
-    assert!(matches!(f.prepare(&refrozen, &mut preparer), DesignPrepareOutcome::Prepared(_)));
-    assert_eq!(preparer.calls, 2, "the preparer runs again on the new package");
+    assert!(refrozen
+        .files
+        .iter()
+        .any(|file| file.path == "assets/hero.png"));
+    assert!(matches!(
+        f.prepare(&refrozen, &mut preparer),
+        DesignPrepareOutcome::Prepared(_)
+    ));
+    assert_eq!(
+        preparer.calls, 2,
+        "the preparer runs again on the new package"
+    );
 }
 
 #[test]
@@ -283,7 +357,10 @@ fn the_preparer_is_never_started_in_prepared_mode_or_for_a_package_with_no_refer
     let manifest = f.freeze();
     let mut preparer = Fake::writing();
 
-    assert_eq!(f.prepare(&manifest, &mut preparer), DesignPrepareOutcome::Skipped);
+    assert_eq!(
+        f.prepare(&manifest, &mut preparer),
+        DesignPrepareOutcome::Skipped
+    );
     assert_eq!(preparer.calls, 0, "prepared mode makes no preparer call");
     assert!(!f.logs.path().join("design/prepared").exists());
 
@@ -295,7 +372,10 @@ fn the_preparer_is_never_started_in_prepared_mode_or_for_a_package_with_no_refer
         other => panic!("expected design files needed, got {other:?}"),
     };
     let paths: Vec<&str> = needed.files.iter().map(|file| file.path.as_str()).collect();
-    assert!(paths.contains(&"designs/checkout/references/desktop.png"), "{paths:?}");
+    assert!(
+        paths.contains(&"designs/checkout/references/desktop.png"),
+        "{paths:?}"
+    );
     assert_eq!(preparer.calls, 0, "no preparer without a reference");
 }
 
@@ -319,8 +399,14 @@ fn an_unresolved_conflict_pauses_asking_for_a_decision_and_a_resolved_one_is_rep
         other => panic!("expected design files needed, got {other:?}"),
     };
     assert_eq!(needed.files.len(), 1, "{needed:?}");
-    assert!(needed.files[0].what.contains("blue on desktop"), "{needed:?}");
-    assert!(needed.files[0].path.starts_with("designs/checkout/"), "{needed:?}");
+    assert!(
+        needed.files[0].what.contains("blue on desktop"),
+        "{needed:?}"
+    );
+    assert!(
+        needed.files[0].path.starts_with("designs/checkout/"),
+        "{needed:?}"
+    );
 
     let manifest = f.freeze();
     let prepared = match f.prepare(&manifest, &mut Fake::new(write_prepared, conflict(true))) {
@@ -328,7 +414,10 @@ fn an_unresolved_conflict_pauses_asking_for_a_decision_and_a_resolved_one_is_rep
         other => panic!("expected the package prepared, got {other:?}"),
     };
     let report = String::from_utf8(read(&prepared.report)).unwrap();
-    assert!(report.contains("blue on desktop") && report.contains("followed references/desktop.png"), "{report}");
+    assert!(
+        report.contains("blue on desktop") && report.contains("followed references/desktop.png"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -343,7 +432,8 @@ fn a_preparer_that_makes_an_image_or_answers_badly_fails_the_step() {
         clean_answer(),
     );
     let mut escaping = clean_answer();
-    escaping["needed_files"] = serde_json::json!([{"path": "../../etc/passwd", "what": "x", "why": "y"}]);
+    escaping["needed_files"] =
+        serde_json::json!([{"path": "../../etc/passwd", "what": "x", "why": "y"}]);
     let binary = Fake::new(
         |request| {
             write_prepared(request);
@@ -356,14 +446,29 @@ fn a_preparer_that_makes_an_image_or_answers_badly_fails_the_step() {
     let cases = [
         ("image", image, "never an image"),
         ("binary under a text name", binary, "not text"),
-        ("unknown label", Fake::new(write_prepared, unlabelled), "not valid"),
-        ("not json", Fake::writing().answering(|_| serde_json::json!("all done")), "not valid"),
-        ("escaping path", Fake::new(write_prepared, escaping), "not a plain path"),
+        (
+            "unknown label",
+            Fake::new(write_prepared, unlabelled),
+            "not valid",
+        ),
+        (
+            "not json",
+            Fake::writing().answering(|_| serde_json::json!("all done")),
+            "not valid",
+        ),
+        (
+            "escaping path",
+            Fake::new(write_prepared, escaping),
+            "not a plain path",
+        ),
     ];
     for (tag, mut preparer, expected) in cases {
         let why = failed(f.prepare(&manifest, &mut preparer));
         assert!(why.contains(expected), "{tag}: {why}");
-        assert!(!f.logs.path().join("design/prepared.json").exists(), "{tag}");
+        assert!(
+            !f.logs.path().join("design/prepared.json").exists(),
+            "{tag}"
+        );
     }
 }
 
@@ -383,10 +488,15 @@ fn fake_program(dir: &Path, name: &str, body: &str) -> PathBuf {
 
 /// Runs the preparer, again while a test running alongside still holds the fresh script open
 /// (a fork between its write and close makes exec fail as busy).
-fn prepare_retrying(preparer: &mut AgentPreparer, request: &PrepareRequest) -> Result<String, String> {
+fn prepare_retrying(
+    preparer: &mut AgentPreparer,
+    request: &PrepareRequest,
+) -> Result<String, String> {
     for _ in 0..50 {
         match preparer.prepare(request) {
-            Err(why) if why.contains("ExecutableFileBusy") => std::thread::sleep(Duration::from_millis(20)),
+            Err(why) if why.contains("ExecutableFileBusy") => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
             other => return other,
         }
     }
@@ -394,14 +504,20 @@ fn prepare_retrying(preparer: &mut AgentPreparer, request: &PrepareRequest) -> R
 }
 
 #[test]
-fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answers_into_the_prepared_folder() {
+fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answers_into_the_prepared_folder(
+) {
     let f = Fixture::new("agent");
     let manifest = f.freeze();
     let bin = TempDir::new("orq-design-infer-agent");
     let prepared = f.logs.path().join("design/prepared");
     fs::create_dir_all(&prepared).unwrap();
     let package = f.logs.path().join("design/package");
-    let request = PrepareRequest { feature: "checkout", package: &package, prepared: &prepared, manifest: &manifest };
+    let request = PrepareRequest {
+        feature: "checkout",
+        package: &package,
+        prepared: &prepared,
+        manifest: &manifest,
+    };
     let full = r##"{"files":[{"path":"DESIGN.md","content":"# Checkout\n"},{"path":"notes/tokens-mapping.md","content":"#123456 -> --brand\n"}],"conflicts":[],"inferred":[],"needed_files":[]}"##;
     let answer = r#"{"conflicts":[],"inferred":[],"needed_files":[]}"#;
     let log = f.logs.path().join("design/preparer.log");
@@ -439,25 +555,58 @@ fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answe
             serde_json::from_str::<serde_json::Value>(answer).unwrap(),
             "{harness}: the answer without its files"
         );
-        assert_eq!(read(&prepared.join("DESIGN.md")), b"# Checkout\n", "{harness}");
-        assert_eq!(read(&prepared.join("notes/tokens-mapping.md")), b"#123456 -> --brand\n", "{harness}");
+        assert_eq!(
+            read(&prepared.join("DESIGN.md")),
+            b"# Checkout\n",
+            "{harness}"
+        );
+        assert_eq!(
+            read(&prepared.join("notes/tokens-mapping.md")),
+            b"#123456 -> --brand\n",
+            "{harness}"
+        );
         let args = String::from_utf8(read(&bin.path().join("args"))).unwrap();
         let args: Vec<&str> = args.split("\n--\n").collect();
         let prompt = args[args.len() - 2];
-        assert!(prompt.contains("SKILL TEXT of design-prepare"), "{harness}: {prompt}");
-        assert!(prompt.contains(&package.display().to_string()), "{harness}: {prompt}");
-        assert!(prompt.contains("needed_files") && prompt.contains("\"files\""), "{harness}: the answer's shape is given: {prompt}");
+        assert!(
+            prompt.contains("SKILL TEXT of design-prepare"),
+            "{harness}: {prompt}"
+        );
+        assert!(
+            prompt.contains(&package.display().to_string()),
+            "{harness}: {prompt}"
+        );
+        assert!(
+            prompt.contains("needed_files") && prompt.contains("\"files\""),
+            "{harness}: the answer's shape is given: {prompt}"
+        );
         assert!(args.contains(&"openai/gpt-6.1-sol"), "{harness}: {args:?}");
         // The session gets read-only search tools as well, to find an existing asset in the worktree: it can
         // write nowhere and run nothing, orq writes its files.
         if harness == "pi" {
-            assert!(args.windows(2).any(|w| w == ["--tools", "read,grep,find,ls"]), "{args:?}");
-            for flag in ["--no-extensions", "--no-mcp", "--no-context-files", "--no-session"] {
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--tools", "read,grep,find,ls"]),
+                "{args:?}"
+            );
+            for flag in [
+                "--no-extensions",
+                "--no-mcp",
+                "--no-context-files",
+                "--no-session",
+            ] {
                 assert!(args.contains(&flag), "{flag}: {args:?}");
             }
         } else {
-            assert!(args.windows(2).any(|w| w == ["--tools", "Read,Grep,Glob"]), "{args:?}");
-            assert!(args.windows(2).any(|w| w == ["--allowedTools", "Read,Grep,Glob"]), "{args:?}");
+            assert!(
+                args.windows(2).any(|w| w == ["--tools", "Read,Grep,Glob"]),
+                "{args:?}"
+            );
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["--allowedTools", "Read,Grep,Glob"]),
+                "{args:?}"
+            );
             assert!(args.contains(&"--strict-mcp-config"), "{args:?}");
         }
         let flags = &args[..args.len() - 2];
@@ -468,17 +617,38 @@ fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answe
             }),
             "{flags:?}"
         );
-        assert!(String::from_utf8(read(&log)).unwrap().contains("from the agent"), "{harness}");
+        assert!(
+            String::from_utf8(read(&log))
+                .unwrap()
+                .contains("from the agent"),
+            "{harness}"
+        );
     }
 
-    for (tag, program, expected) in [("escaping", &escaping, "not a plain"), ("image", &imaging, "never an image")] {
-        let agent = DesignAgent { program: program.clone(), harness: "pi".to_string(), model: "m".to_string(), thinking: None };
-        let mut preparer =
-            AgentPreparer { agent: &agent, worktree: &f.worktree, skill: "s", log: log.clone(), timeout: Duration::from_secs(20) };
+    for (tag, program, expected) in [
+        ("escaping", &escaping, "not a plain"),
+        ("image", &imaging, "never an image"),
+    ] {
+        let agent = DesignAgent {
+            program: program.clone(),
+            harness: "pi".to_string(),
+            model: "m".to_string(),
+            thinking: None,
+        };
+        let mut preparer = AgentPreparer {
+            agent: &agent,
+            worktree: &f.worktree,
+            skill: "s",
+            log: log.clone(),
+            timeout: Duration::from_secs(20),
+        };
         let why = prepare_retrying(&mut preparer, &request).unwrap_err();
         assert!(why.contains(expected), "{tag}: {why}");
     }
-    assert!(!f.logs.path().join("design/escape.md").exists(), "nothing is written outside the prepared folder");
+    assert!(
+        !f.logs.path().join("design/escape.md").exists(),
+        "nothing is written outside the prepared folder"
+    );
     assert!(!prepared.join("hero.png").exists());
 
     let agent = |program: &PathBuf| DesignAgent {
@@ -491,10 +661,20 @@ fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answe
     let slow = agent(&slow);
     for (tag, agent, timeout, expected) in [
         ("fails", &failing, Duration::from_secs(20), "failed"),
-        ("too slow", &slow, Duration::from_millis(300), "did not answer"),
+        (
+            "too slow",
+            &slow,
+            Duration::from_millis(300),
+            "did not answer",
+        ),
     ] {
-        let mut preparer =
-            AgentPreparer { agent, worktree: &f.worktree, skill: "s", log: log.clone(), timeout };
+        let mut preparer = AgentPreparer {
+            agent,
+            worktree: &f.worktree,
+            skill: "s",
+            log: log.clone(),
+            timeout,
+        };
         let why = prepare_retrying(&mut preparer, &request).unwrap_err();
         assert!(why.contains(expected), "{tag}: {why}");
     }
@@ -502,22 +682,45 @@ fn the_agent_preparer_runs_a_read_only_harness_and_orq_writes_the_files_it_answe
 
 /// The search-the-repository step and the "Existing assets" rule, as both the prompt and the skill say them.
 fn says_to_search_the_repository(text: &str, what: &str) {
-    for needle in ["search the worktree", ".orq-design/", "node_modules", "Existing assets", "measured", "needed_files", "where you searched"] {
+    for needle in [
+        "search the worktree",
+        ".orq-design/",
+        "node_modules",
+        "Existing assets",
+        "measured",
+        "needed_files",
+        "where you searched",
+    ] {
         assert!(text.contains(needle), "{what} lacks {needle:?}: {text}");
     }
 }
 
 #[test]
-fn the_prepare_prompt_and_the_bundled_skill_say_to_search_the_repository_for_an_existing_asset_before_asking_for_it() {
+fn the_prepare_prompt_and_the_bundled_skill_say_to_search_the_repository_for_an_existing_asset_before_asking_for_it(
+) {
     let f = Fixture::new("search-step");
     let manifest = f.freeze();
     let bin = TempDir::new("orq-design-infer-search-step");
     let prepared = f.logs.path().join("design/prepared");
     fs::create_dir_all(&prepared).unwrap();
     let package = f.logs.path().join("design/package");
-    let request = PrepareRequest { feature: "checkout", package: &package, prepared: &prepared, manifest: &manifest };
-    let program = fake_program(bin.path(), "answering", r#"printf '%s' '{"conflicts":[],"inferred":[],"needed_files":[]}'"#);
-    let agent = DesignAgent { program, harness: "pi".to_string(), model: "m".to_string(), thinking: None };
+    let request = PrepareRequest {
+        feature: "checkout",
+        package: &package,
+        prepared: &prepared,
+        manifest: &manifest,
+    };
+    let program = fake_program(
+        bin.path(),
+        "answering",
+        r#"printf '%s' '{"conflicts":[],"inferred":[],"needed_files":[]}'"#,
+    );
+    let agent = DesignAgent {
+        program,
+        harness: "pi".to_string(),
+        model: "m".to_string(),
+        thinking: None,
+    };
     // A skill missing from disk is given as nothing: the prompt alone says it.
     let mut preparer = AgentPreparer {
         agent: &agent,
@@ -531,29 +734,57 @@ fn the_prepare_prompt_and_the_bundled_skill_say_to_search_the_repository_for_an_
     let args: Vec<&str> = args.split("\n--\n").collect();
     let prompt = args[args.len() - 2];
     says_to_search_the_repository(prompt, "the prompt");
-    assert!(!prompt.contains("read tool only"), "the preparer can search: {prompt}");
+    assert!(
+        !prompt.contains("read tool only"),
+        "the preparer can search: {prompt}"
+    );
 
-    let skill = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../orq-agents/design_skills/design-prepare/SKILL.md")).unwrap();
+    let skill = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../orq-agents/design_skills/design-prepare/SKILL.md"),
+    )
+    .unwrap();
     says_to_search_the_repository(&skill, "SKILL.md");
     assert!(!skill.contains("read tool only"), "{skill}");
 }
 
 #[test]
-fn a_preparation_that_leaves_a_document_missing_fails_and_one_the_package_already_has_is_not_needed() {
+fn a_preparation_that_leaves_a_document_missing_fails_and_one_the_package_already_has_is_not_needed(
+) {
     let f = Fixture::new("incomplete");
     let manifest = f.freeze();
-    let only_design = |request: &PrepareRequest| fs::write(request.prepared.join("DESIGN.md"), "# Checkout\n").unwrap();
+    let only_design = |request: &PrepareRequest| {
+        fs::write(request.prepared.join("DESIGN.md"), "# Checkout\n").unwrap()
+    };
     let cases: [(&str, Fake, &[&str]); 3] = [
-        ("nothing", Fake::new(|_| {}, clean_answer()), &["DESIGN.md", "RESPONSIVE.md", "token mapping"]),
-        ("unrelated", Fake::new(|r| fs::write(r.prepared.join("notes.txt"), "hi\n").unwrap(), clean_answer()), &["DESIGN.md"]),
-        ("partial", Fake::new(only_design, clean_answer()), &["RESPONSIVE.md", "token mapping"]),
+        (
+            "nothing",
+            Fake::new(|_| {}, clean_answer()),
+            &["DESIGN.md", "RESPONSIVE.md", "token mapping"],
+        ),
+        (
+            "unrelated",
+            Fake::new(
+                |r| fs::write(r.prepared.join("notes.txt"), "hi\n").unwrap(),
+                clean_answer(),
+            ),
+            &["DESIGN.md"],
+        ),
+        (
+            "partial",
+            Fake::new(only_design, clean_answer()),
+            &["RESPONSIVE.md", "token mapping"],
+        ),
     ];
     for (tag, mut preparer, missing) in cases {
         let why = failed(f.prepare(&manifest, &mut preparer));
         for doc in missing {
             assert!(why.contains(doc), "{tag}: {why}");
         }
-        assert!(!f.logs.path().join("design/prepared.json").exists(), "{tag}");
+        assert!(
+            !f.logs.path().join("design/prepared.json").exists(),
+            "{tag}"
+        );
     }
 
     // A package with its own documents and tokens needs nothing prepared.
@@ -568,7 +799,8 @@ fn a_preparation_that_leaves_a_document_missing_fails_and_one_the_package_alread
 }
 
 #[test]
-fn a_preparation_frozen_for_the_same_package_is_kept_without_a_preparer_call_and_a_changed_one_is_prepared_again() {
+fn a_preparation_frozen_for_the_same_package_is_kept_without_a_preparer_call_and_a_changed_one_is_prepared_again(
+) {
     let f = Fixture::new("kept");
     let manifest = f.freeze();
     let first = match f.prepare(&manifest, &mut Fake::writing()) {
@@ -579,14 +811,27 @@ fn a_preparation_frozen_for_the_same_package_is_kept_without_a_preparer_call_and
     fs::remove_dir_all(f.worktree.join(".orq-design-prepared")).unwrap();
 
     let mut again = Fake::writing();
-    assert_eq!(f.prepare(&manifest, &mut again), DesignPrepareOutcome::Prepared(first.clone()));
+    assert_eq!(
+        f.prepare(&manifest, &mut again),
+        DesignPrepareOutcome::Prepared(first.clone())
+    );
     assert_eq!(again.calls, 0, "the frozen preparation is kept");
-    assert_eq!(read(&f.worktree.join(".orq-design-prepared/DESIGN.md")), read(&f.logs.path().join("design/prepared/DESIGN.md")));
+    assert_eq!(
+        read(&f.worktree.join(".orq-design-prepared/DESIGN.md")),
+        read(&f.logs.path().join("design/prepared/DESIGN.md"))
+    );
 
     // A prepared file that no longer matches its hash is prepared again.
-    fs::write(f.logs.path().join("design/prepared/DESIGN.md"), "# Tampered\n").unwrap();
+    fs::write(
+        f.logs.path().join("design/prepared/DESIGN.md"),
+        "# Tampered\n",
+    )
+    .unwrap();
     let mut tampered = Fake::writing();
-    assert!(matches!(f.prepare(&manifest, &mut tampered), DesignPrepareOutcome::Prepared(_)));
+    assert!(matches!(
+        f.prepare(&manifest, &mut tampered),
+        DesignPrepareOutcome::Prepared(_)
+    ));
     assert_eq!(tampered.calls, 1);
 
     // A recorded preparation that is hash-consistent but lacks a required document is prepared
@@ -595,22 +840,34 @@ fn a_preparation_frozen_for_the_same_package_is_kept_without_a_preparer_call_and
     fs::remove_file(prepared_dir.join("DESIGN.md")).unwrap();
     let mut incomplete = first.clone();
     incomplete.files.retain(|file| file.path != "DESIGN.md");
-    fs::write(f.logs.path().join("design/prepared.json"), serde_json::to_vec_pretty(&incomplete).unwrap()).unwrap();
+    fs::write(
+        f.logs.path().join("design/prepared.json"),
+        serde_json::to_vec_pretty(&incomplete).unwrap(),
+    )
+    .unwrap();
     let mut redone = Fake::writing();
     match f.prepare(&manifest, &mut redone) {
         DesignPrepareOutcome::Prepared(prepared) => {
-            assert!(prepared.files.iter().any(|file| file.path == "DESIGN.md"), "{prepared:?}")
+            assert!(
+                prepared.files.iter().any(|file| file.path == "DESIGN.md"),
+                "{prepared:?}"
+            )
         }
         other => panic!("expected the package prepared again, got {other:?}"),
     }
-    assert_eq!(redone.calls, 1, "an incomplete recorded preparation is not kept");
+    assert_eq!(
+        redone.calls, 1,
+        "an incomplete recorded preparation is not kept"
+    );
 
     // A changed package is prepared again.
     f.put("UX.md", "One action.\n");
     let changed = f.freeze();
     let mut fresh = Fake::writing();
     match f.prepare(&changed, &mut fresh) {
-        DesignPrepareOutcome::Prepared(prepared) => assert_eq!(prepared.package_sha256, changed.package_sha256),
+        DesignPrepareOutcome::Prepared(prepared) => {
+            assert_eq!(prepared.package_sha256, changed.package_sha256)
+        }
         other => panic!("expected the package prepared, got {other:?}"),
     }
     assert_eq!(fresh.calls, 1);
@@ -627,8 +884,16 @@ fn failed(outcome: DesignPrepareOutcome) -> String {
 fn a_preparer_that_changes_a_package_file_fails_the_step_and_nothing_is_frozen() {
     // Each change gets (the main checkout's package, the worktree, the request).
     let changes: [(&str, fn(&Path, &Path, &PrepareRequest)); 3] = [
-        ("frozen", |_, _, request| fs::write(request.package.join("references/desktop.png"), png(400, 301)).unwrap()),
-        ("main", |package, _, _| fs::write(package.join("DESIGN.md"), "# Mine now\n").unwrap()),
+        ("frozen", |_, _, request| {
+            fs::write(
+                request.package.join("references/desktop.png"),
+                png(400, 301),
+            )
+            .unwrap()
+        }),
+        ("main", |package, _, _| {
+            fs::write(package.join("DESIGN.md"), "# Mine now\n").unwrap()
+        }),
         ("copy", |_, worktree, _| {
             let copy = worktree.join(".orq-design/references/tablet.png");
             let mut permissions = fs::metadata(&copy).unwrap().permissions();
@@ -652,8 +917,14 @@ fn a_preparer_that_changes_a_package_file_fails_the_step_and_nothing_is_frozen()
 
         let why = failed(f.prepare(&manifest, &mut preparer));
 
-        assert!(why.contains("the design preparer changed the design package"), "{tag}: {why}");
-        assert!(!f.logs.path().join("design/prepared.json").exists(), "{tag}");
+        assert!(
+            why.contains("the design preparer changed the design package"),
+            "{tag}: {why}"
+        );
+        assert!(
+            !f.logs.path().join("design/prepared.json").exists(),
+            "{tag}"
+        );
         assert!(!f.worktree.join(".orq-design-prepared").exists(), "{tag}");
     }
 }

@@ -7,19 +7,35 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-passkeys-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-passkeys-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
-    StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") }
+    StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    }
 }
 
 /// Directories only this user can enter or change, as the store requires all the way up.
 fn private_dirs(path: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path).unwrap();
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+        .unwrap();
 }
 
 fn key(id: &str, label: &str) -> Passkey {
-    Passkey { credential_id: id.into(), public_key: "pQECAyYgASFYIA".into(), sign_count: 0, label: label.into(), created_at: 1_700_000_000 }
+    Passkey {
+        credential_id: id.into(),
+        public_key: "pQECAyYgASFYIA".into(),
+        sign_count: 0,
+        label: label.into(),
+        created_at: 1_700_000_000,
+    }
 }
 
 fn mode(path: &std::path::Path) -> u32 {
@@ -32,7 +48,10 @@ fn with_no_file_the_store_is_empty_and_refuses_everyone_and_reading_creates_noth
     let store = PasskeyStore::open(&roots);
     assert_eq!(store.list().unwrap(), vec![]);
     assert!(!store.any_registered());
-    assert!(!roots.state.exists(), "reading leaves no file or directory behind");
+    assert!(
+        !roots.state.exists(),
+        "reading leaves no file or directory behind"
+    );
 }
 
 #[test]
@@ -41,7 +60,10 @@ fn an_added_passkey_is_kept_in_a_private_file_that_holds_only_public_facts() {
     let store = PasskeyStore::open(&roots);
     store.add(key("cred-1", "phone")).unwrap();
     store.add(key("cred-2", "laptop")).unwrap();
-    assert_eq!(store.list().unwrap(), vec![key("cred-1", "phone"), key("cred-2", "laptop")]);
+    assert_eq!(
+        store.list().unwrap(),
+        vec![key("cred-1", "phone"), key("cred-2", "laptop")]
+    );
     assert!(store.any_registered());
     assert_eq!(store.find("cred-2").unwrap().unwrap().label, "laptop");
     assert_eq!(store.find("nope").unwrap(), None);
@@ -50,13 +72,35 @@ fn an_added_passkey_is_kept_in_a_private_file_that_holds_only_public_facts() {
     let text = fs::read_to_string(&path).unwrap();
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
     let fields: Vec<&String> = doc["passkeys"][0].as_object().unwrap().keys().collect();
-    assert_eq!(fields, ["created_at", "credential_id", "label", "public_key", "sign_count"], "{text}");
+    assert_eq!(
+        fields,
+        [
+            "created_at",
+            "credential_id",
+            "label",
+            "public_key",
+            "sign_count"
+        ],
+        "{text}"
+    );
     for banned in ["private", "secret", "token"] {
         assert!(!text.to_lowercase().contains(banned), "{text}");
     }
-    let names: Vec<_> = fs::read_dir(&roots.state).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(names.iter().all(|n| n == "passkeys.json" || n == ".passkeys.lock"), "no temporary files remain: {names:?}");
-    assert_eq!(PasskeyStore::open(&roots).list().unwrap().len(), 2, "a new handle reads the same file");
+    let names: Vec<_> = fs::read_dir(&roots.state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| n == "passkeys.json" || n == ".passkeys.lock"),
+        "no temporary files remain: {names:?}"
+    );
+    assert_eq!(
+        PasskeyStore::open(&roots).list().unwrap().len(),
+        2,
+        "a new handle reads the same file"
+    );
 }
 
 fn write(roots: &StorageRoots, text: &str) -> std::path::PathBuf {
@@ -76,7 +120,16 @@ fn a_well_formed_file_is_read_back() {
     let roots = roots("good");
     write(&roots, &good());
     let store = PasskeyStore::open(&roots);
-    assert_eq!(store.list().unwrap(), vec![Passkey { credential_id: "cred-1".into(), public_key: "AQID".into(), sign_count: 3, label: "phone".into(), created_at: 5 }]);
+    assert_eq!(
+        store.list().unwrap(),
+        vec![Passkey {
+            credential_id: "cred-1".into(),
+            public_key: "AQID".into(),
+            sign_count: 3,
+            label: "phone".into(),
+            created_at: 5
+        }]
+    );
     assert!(store.any_registered());
 }
 
@@ -111,8 +164,15 @@ fn an_unreadable_or_doubtful_file_is_an_error_and_refuses_everyone() {
         assert!(store.list().is_err(), "{name}");
         assert!(!store.any_registered(), "{name}: refuses everyone");
         assert!(store.find("cred-1").is_err(), "{name}");
-        assert!(store.add(key("cred-9", "other")).is_err(), "{name}: nothing is added to a file that cannot be trusted");
-        assert_eq!(fs::read_to_string(PasskeyStore::path(&roots)).unwrap(), text, "{name}: the file is left as it was");
+        assert!(
+            store.add(key("cred-9", "other")).is_err(),
+            "{name}: nothing is added to a file that cannot be trusted"
+        );
+        assert_eq!(
+            fs::read_to_string(PasskeyStore::path(&roots)).unwrap(),
+            text,
+            "{name}: the file is left as it was"
+        );
     }
 }
 
@@ -123,18 +183,27 @@ fn a_file_others_can_reach_or_that_is_not_a_plain_file_is_refused() {
         let path = write(&roots, &good());
         fs::set_permissions(&path, fs::Permissions::from_mode(loose)).unwrap();
         let store = PasskeyStore::open(&roots);
-        assert!(store.list().is_err() && !store.any_registered(), "{loose:o}");
+        assert!(
+            store.list().is_err() && !store.any_registered(),
+            "{loose:o}"
+        );
     }
     let roots1 = roots("link");
     let path = write(&roots1, &good());
     let real = roots1.state.join("real.json");
     fs::rename(&path, &real).unwrap();
     symlink(&real, &path).unwrap();
-    assert!(!PasskeyStore::open(&roots1).any_registered(), "a link is not followed");
+    assert!(
+        !PasskeyStore::open(&roots1).any_registered(),
+        "a link is not followed"
+    );
     let roots2 = roots("dir");
     private_dirs(&PasskeyStore::path(&roots2));
     let store = PasskeyStore::open(&roots2);
-    assert!(store.list().is_err() && !store.any_registered(), "a directory");
+    assert!(
+        store.list().is_err() && !store.any_registered(),
+        "a directory"
+    );
 }
 
 #[test]
@@ -145,10 +214,21 @@ fn a_duplicate_credential_or_label_or_a_bad_value_is_refused_and_changes_nothing
     let before = fs::read_to_string(PasskeyStore::path(&roots)).unwrap();
     let mut bad_key = key("cred-3", "x");
     bad_key.public_key = "not valid!".into();
-    for refused in [key("cred-1", "other"), key("cred-2", "phone"), key("", "x"), key("cred-3", ""), key("cred-3", &"x".repeat(65)), key("cred 3", "x"), bad_key] {
+    for refused in [
+        key("cred-1", "other"),
+        key("cred-2", "phone"),
+        key("", "x"),
+        key("cred-3", ""),
+        key("cred-3", &"x".repeat(65)),
+        key("cred 3", "x"),
+        bad_key,
+    ] {
         assert!(store.add(refused.clone()).is_err(), "{refused:?}");
     }
-    assert_eq!(fs::read_to_string(PasskeyStore::path(&roots)).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(PasskeyStore::path(&roots)).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -176,7 +256,10 @@ fn removing_by_label_cuts_that_passkey_off_and_removing_the_last_leaves_an_empty
     let store = PasskeyStore::open(&roots);
     store.add(key("cred-1", "phone")).unwrap();
     store.add(key("cred-2", "laptop")).unwrap();
-    assert!(store.remove("tablet").is_err(), "an unknown label is an error");
+    assert!(
+        store.remove("tablet").is_err(),
+        "an unknown label is an error"
+    );
     assert_eq!(store.list().unwrap().len(), 2);
     store.remove("phone").unwrap();
     assert_eq!(store.list().unwrap(), vec![key("cred-2", "laptop")]);
@@ -185,7 +268,10 @@ fn removing_by_label_cuts_that_passkey_off_and_removing_the_last_leaves_an_empty
     assert!(!store.any_registered());
     assert_eq!(mode(&PasskeyStore::path(&roots)), 0o600);
     store.add(key("cred-3", "phone")).unwrap();
-    assert!(store.any_registered(), "a passkey can be added again after the store was emptied");
+    assert!(
+        store.any_registered(),
+        "a passkey can be added again after the store was emptied"
+    );
 }
 
 #[test]
@@ -195,13 +281,21 @@ fn a_state_directory_that_is_a_link_or_open_to_others_is_refused() {
     private_dirs(&real);
     symlink(&real, &roots.state).unwrap();
     let store = PasskeyStore::open(&roots);
-    assert!(store.list().is_err() && store.add(key("a", "one")).is_err() && !store.any_registered());
-    assert!(fs::read_dir(&real).unwrap().next().is_none(), "nothing is written through the link");
+    assert!(
+        store.list().is_err() && store.add(key("a", "one")).is_err() && !store.any_registered()
+    );
+    assert!(
+        fs::read_dir(&real).unwrap().next().is_none(),
+        "nothing is written through the link"
+    );
     fs::remove_file(&roots.state).unwrap();
     for loose in [0o770, 0o707, 0o777] {
         private_dirs(&roots.state);
         fs::set_permissions(&roots.state, fs::Permissions::from_mode(loose)).unwrap();
-        assert!(store.list().is_err() && store.add(key("a", "one")).is_err(), "{loose:o}");
+        assert!(
+            store.list().is_err() && store.add(key("a", "one")).is_err(),
+            "{loose:o}"
+        );
         assert!(!store.any_registered());
         fs::remove_dir_all(&roots.state).unwrap();
     }
@@ -211,7 +305,13 @@ fn a_state_directory_that_is_a_link_or_open_to_others_is_refused() {
 fn a_store_cannot_grow_past_the_size_it_can_be_read_back_at() {
     let roots = roots("limit");
     let store = PasskeyStore::open(&roots);
-    let big = |n: usize| Passkey { credential_id: format!("id{n}"), public_key: "A".repeat(4096), sign_count: 0, label: format!("label-{n}"), created_at: 1 };
+    let big = |n: usize| Passkey {
+        credential_id: format!("id{n}"),
+        public_key: "A".repeat(4096),
+        sign_count: 0,
+        label: format!("label-{n}"),
+        created_at: 1,
+    };
     let mut added = 0;
     for n in 0..400 {
         if store.add(big(n)).is_err() {
@@ -219,13 +319,28 @@ fn a_store_cannot_grow_past_the_size_it_can_be_read_back_at() {
         }
         added += 1;
     }
-    assert!(added > 10 && added < 400, "the limit was reached after {added}");
+    assert!(
+        added > 10 && added < 400,
+        "the limit was reached after {added}"
+    );
     let path = PasskeyStore::path(&roots);
     assert!(fs::metadata(&path).unwrap().len() <= 1 << 20);
-    assert_eq!(store.list().unwrap().len(), added, "the store is still readable and unchanged by the refused add");
+    assert_eq!(
+        store.list().unwrap().len(),
+        added,
+        "the store is still readable and unchanged by the refused add"
+    );
     assert!(store.any_registered());
-    let names: Vec<_> = fs::read_dir(&roots.state).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(names.iter().all(|n| n == "passkeys.json" || n == ".passkeys.lock"), "{names:?}");
+    let names: Vec<_> = fs::read_dir(&roots.state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| n == "passkeys.json" || n == ".passkeys.lock"),
+        "{names:?}"
+    );
 }
 
 #[test]
@@ -242,10 +357,23 @@ fn a_write_that_fails_leaves_the_store_as_it_was_and_the_lock_free() {
         return;
     }
     assert!(denied.is_err());
-    assert_eq!(fs::read_to_string(PasskeyStore::path(&roots)).unwrap(), before);
-    let names: Vec<_> = fs::read_dir(&roots.state).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(names.iter().all(|n| n == "passkeys.json" || n == ".passkeys.lock"), "{names:?}");
-    store.add(key("b", "two")).expect("the lock was released, so a later change goes through");
+    assert_eq!(
+        fs::read_to_string(PasskeyStore::path(&roots)).unwrap(),
+        before
+    );
+    let names: Vec<_> = fs::read_dir(&roots.state)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| n == "passkeys.json" || n == ".passkeys.lock"),
+        "{names:?}"
+    );
+    store
+        .add(key("b", "two"))
+        .expect("the lock was released, so a later change goes through");
     assert_eq!(store.list().unwrap().len(), 2);
 }
 
@@ -259,5 +387,8 @@ fn an_unwritable_lock_file_refuses_the_change() {
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     assert!(store.add(key("b", "two")).is_err());
-    assert_eq!(fs::read_to_string(PasskeyStore::path(&roots)).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(PasskeyStore::path(&roots)).unwrap(),
+        before
+    );
 }

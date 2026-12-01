@@ -19,7 +19,9 @@ const ALLOWED: [(&str, usize, &str); 6] = [
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -33,17 +35,31 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 /// How many times each file of every crate's `src` and `tests` names a path under the shared temp dir.
 fn shared_temp_dir_uses(workspace: &Path) -> BTreeMap<String, usize> {
     let mut files = Vec::new();
-    for krate in std::fs::read_dir(workspace.join("crates")).unwrap().flatten() {
+    for krate in std::fs::read_dir(workspace.join("crates"))
+        .unwrap()
+        .flatten()
+    {
         rust_files(&krate.path().join("src"), &mut files);
         rust_files(&krate.path().join("tests"), &mut files);
     }
-    assert!(files.len() > 100, "the scan found only {} source files, so it is not looking where the code is", files.len());
+    assert!(
+        files.len() > 100,
+        "the scan found only {} source files, so it is not looking where the code is",
+        files.len()
+    );
     files
         .into_iter()
         .filter(|path| !path.ends_with("no_shared_temp_dirs.rs")) // the guard has to name what it forbids
         .filter_map(|path| {
-            let uses = std::fs::read_to_string(&path).unwrap().matches(SHARED).count();
-            let relative = path.strip_prefix(workspace).unwrap().to_string_lossy().into_owned();
+            let uses = std::fs::read_to_string(&path)
+                .unwrap()
+                .matches(SHARED)
+                .count();
+            let relative = path
+                .strip_prefix(workspace)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             (uses > 0).then_some((relative, uses))
         })
         .collect()
@@ -52,7 +68,10 @@ fn shared_temp_dir_uses(workspace: &Path) -> BTreeMap<String, usize> {
 #[test]
 fn tests_make_their_directories_in_the_process_temp_dir_never_straight_under_the_shared_one() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let allowed: BTreeMap<String, usize> = ALLOWED.iter().map(|(path, uses, _)| (path.to_string(), *uses)).collect();
+    let allowed: BTreeMap<String, usize> = ALLOWED
+        .iter()
+        .map(|(path, uses, _)| (path.to_string(), *uses))
+        .collect();
     assert_eq!(
         shared_temp_dir_uses(&workspace),
         allowed,

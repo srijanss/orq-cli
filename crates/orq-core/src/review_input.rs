@@ -27,15 +27,26 @@ pub enum InputError {
 
 pub fn load_review_input(path: &Path) -> Result<ReviewInput, InputError> {
     let text = read_bounded(path)?;
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
-    match value.get("schema_version").and_then(serde_json::Value::as_u64) {
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
+    match value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+    {
         Some(SCHEMA_VERSION) => {}
-        other => return Err(InputError::Malformed(format!("unsupported schema_version {other:?}"))),
+        other => {
+            return Err(InputError::Malformed(format!(
+                "unsupported schema_version {other:?}"
+            )))
+        }
     }
     let rounds_observed = match value.get("rounds") {
         None => None,
         Some(rounds) => Some(
-            rounds.as_array().ok_or_else(|| InputError::Malformed("rounds is not a list".to_string()))?.len(),
+            rounds
+                .as_array()
+                .ok_or_else(|| InputError::Malformed("rounds is not a list".to_string()))?
+                .len(),
         ),
     };
     let outcome = match value.get("outcome") {
@@ -44,11 +55,18 @@ pub fn load_review_input(path: &Path) -> Result<ReviewInput, InputError> {
         Some(_) => return Err(InputError::Malformed("outcome is not text".to_string())),
     };
     let head_sha = optional_text(&value, "head_sha")?;
-    Ok(ReviewInput { rounds_observed, outcome, head_sha })
+    Ok(ReviewInput {
+        rounds_observed,
+        outcome,
+        head_sha,
+    })
 }
 
 /// An optional text field: absent or null is `None`; any other type is malformed.
-pub(crate) fn optional_text(value: &serde_json::Value, key: &str) -> Result<Option<String>, InputError> {
+pub(crate) fn optional_text(
+    value: &serde_json::Value,
+    key: &str,
+) -> Result<Option<String>, InputError> {
     match value.get(key) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
@@ -107,23 +125,37 @@ pub struct Round {
 
 /// One line of text, control characters replaced and length bounded.
 fn bounded(text: &str, limit: usize) -> String {
-    crate::review_lifecycle::plain_line(text).chars().take(limit).collect()
+    crate::review_lifecycle::plain_line(text)
+        .chars()
+        .take(limit)
+        .collect()
 }
 
-fn bounded_field(value: &serde_json::Value, key: &str, limit: usize) -> Result<Option<String>, InputError> {
+fn bounded_field(
+    value: &serde_json::Value,
+    key: &str,
+    limit: usize,
+) -> Result<Option<String>, InputError> {
     Ok(optional_text(value, key)?.map(|text| bounded(&text, limit)))
 }
 
 fn parse_finding(value: &serde_json::Value) -> Result<Finding, InputError> {
     if !value.is_object() {
-        return Err(InputError::Malformed("a finding is not an object".to_string()));
+        return Err(InputError::Malformed(
+            "a finding is not an object".to_string(),
+        ));
     }
     // The id is an identity, not display text: it is kept whole or refused, never cut or rewritten.
-    let id = optional_text(value, "id")?.filter(|id| !id.trim().is_empty()).ok_or_else(|| InputError::Malformed("a finding has no id".to_string()))?;
+    let id = optional_text(value, "id")?
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| InputError::Malformed("a finding has no id".to_string()))?;
     if id.chars().count() > MAX_FIELD_CHARS || id.chars().any(char::is_control) {
-        return Err(InputError::Malformed(format!("a finding id is longer than {MAX_FIELD_CHARS} characters or has control characters")));
+        return Err(InputError::Malformed(format!(
+            "a finding id is longer than {MAX_FIELD_CHARS} characters or has control characters"
+        )));
     }
-    let word = |key: &str| bounded_field(value, key, MAX_FIELD_CHARS).map(|w| w.map(|w| w.to_lowercase()));
+    let word =
+        |key: &str| bounded_field(value, key, MAX_FIELD_CHARS).map(|w| w.map(|w| w.to_lowercase()));
     let severity = match word("severity")?.as_deref() {
         Some("high") => Severity::High,
         Some("medium") => Severity::Medium,
@@ -144,7 +176,10 @@ fn parse_finding(value: &serde_json::Value) -> Result<Finding, InputError> {
     };
     let line = match value.get("line") {
         None | Some(serde_json::Value::Null) => None,
-        Some(line) => Some(line.as_u64().ok_or_else(|| InputError::Malformed("line is not a number".to_string()))?),
+        Some(line) => Some(
+            line.as_u64()
+                .ok_or_else(|| InputError::Malformed("line is not a number".to_string()))?,
+        ),
     };
     Ok(Finding {
         id,
@@ -170,9 +205,13 @@ fn read_bounded(path: &Path) -> Result<String, InputError> {
         _ => InputError::Inaccessible(err.to_string()),
     })?;
     let mut bytes = Vec::new();
-    file.take(MAX_REVIEW_INPUT_BYTES + 1).read_to_end(&mut bytes).map_err(|err| InputError::Inaccessible(err.to_string()))?;
+    file.take(MAX_REVIEW_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| InputError::Inaccessible(err.to_string()))?;
     if bytes.len() as u64 > MAX_REVIEW_INPUT_BYTES {
-        return Err(InputError::Malformed(format!("the review input is larger than {MAX_REVIEW_INPUT_BYTES} bytes")));
+        return Err(InputError::Malformed(format!(
+            "the review input is larger than {MAX_REVIEW_INPUT_BYTES} bytes"
+        )));
     }
     String::from_utf8(bytes).map_err(|err| InputError::Malformed(err.to_string()))
 }
@@ -180,34 +219,58 @@ fn read_bounded(path: &Path) -> Result<String, InputError> {
 /// The rounds and findings of an exported review. A file without `rounds` has none.
 pub fn load_review_findings(path: &Path) -> Result<Vec<Round>, InputError> {
     let text = read_bounded(path)?;
-    let value: serde_json::Value = serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
-    match value.get("schema_version").and_then(serde_json::Value::as_u64) {
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
+    match value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+    {
         Some(SCHEMA_VERSION) => {}
-        other => return Err(InputError::Malformed(format!("unsupported schema_version {other:?}"))),
+        other => {
+            return Err(InputError::Malformed(format!(
+                "unsupported schema_version {other:?}"
+            )))
+        }
     }
-    let Some(rounds) = value.get("rounds") else { return Ok(Vec::new()) };
-    let rounds = rounds.as_array().ok_or_else(|| InputError::Malformed("rounds is not a list".to_string()))?;
+    let Some(rounds) = value.get("rounds") else {
+        return Ok(Vec::new());
+    };
+    let rounds = rounds
+        .as_array()
+        .ok_or_else(|| InputError::Malformed("rounds is not a list".to_string()))?;
     if rounds.len() > MAX_ROUNDS {
-        return Err(InputError::Malformed(format!("more than {MAX_ROUNDS} rounds")));
+        return Err(InputError::Malformed(format!(
+            "more than {MAX_ROUNDS} rounds"
+        )));
     }
     rounds
         .iter()
         .enumerate()
         .map(|(index, round)| {
             if !round.is_object() {
-                return Err(InputError::Malformed("a round is not an object".to_string()));
+                return Err(InputError::Malformed(
+                    "a round is not an object".to_string(),
+                ));
             }
             let findings = match round.get("findings") {
                 None | Some(serde_json::Value::Null) => Vec::new(),
                 Some(list) => {
-                    let list = list.as_array().ok_or_else(|| InputError::Malformed("findings is not a list".to_string()))?;
+                    let list = list.as_array().ok_or_else(|| {
+                        InputError::Malformed("findings is not a list".to_string())
+                    })?;
                     if list.len() > MAX_FINDINGS_PER_ROUND {
-                        return Err(InputError::Malformed(format!("more than {MAX_FINDINGS_PER_ROUND} findings in a round")));
+                        return Err(InputError::Malformed(format!(
+                            "more than {MAX_FINDINGS_PER_ROUND} findings in a round"
+                        )));
                     }
                     list.iter().map(parse_finding).collect::<Result<_, _>>()?
                 }
             };
-            Ok(Round { number: index + 1, summary: bounded_field(round, "summary", MAX_SUMMARY_CHARS)?, findings })
+            Ok(Round {
+                number: index + 1,
+                summary: bounded_field(round, "summary", MAX_SUMMARY_CHARS)?,
+                findings,
+            })
         })
         .collect()
 }

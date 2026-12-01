@@ -29,7 +29,11 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn executable(path: &Path, text: &str) {
@@ -38,7 +42,8 @@ fn executable(path: &Path, text: &str) {
 }
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir().join(format!("orq-run-stop-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-run-stop-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config/orq")).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
@@ -47,12 +52,31 @@ fn world(tag: &str) -> World {
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
     let ssh = root.join("ssh");
-    executable(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n");
+    executable(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    );
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     let pidfile = root.join("child.pid");
-    World { repo, _remote: remote, state: root.join("state"), config: root.join("config"), ssh, bin: root.join("bin"), pidfile }
+    World {
+        repo,
+        _remote: remote,
+        state: root.join("state"),
+        config: root.join("config"),
+        ssh,
+        bin: root.join("bin"),
+        pidfile,
+    }
 }
 
 fn orq(w: &World) -> Command {
@@ -74,7 +98,15 @@ fn start_run(w: &World) -> Child {
     orq(w)
         .args(["run", "--repo"])
         .arg(w.repo.root())
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check"])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -86,7 +118,10 @@ fn start_run(w: &World) -> Child {
 fn started_child(w: &World, run: &mut Child) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if let Some(pid) = std::fs::read_to_string(&w.pidfile).ok().and_then(|text| text.trim().parse().ok()) {
+        if let Some(pid) = std::fs::read_to_string(&w.pidfile)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+        {
             return pid;
         }
         if let Some(status) = run.try_wait().unwrap() {
@@ -102,7 +137,9 @@ fn alive(pid: i32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Err(_) => false,
         Ok(stat) => {
-            let state = stat.rfind(')').and_then(|at| stat[at + 1..].split_whitespace().next().map(str::to_string));
+            let state = stat
+                .rfind(')')
+                .and_then(|at| stat[at + 1..].split_whitespace().next().map(str::to_string));
             !matches!(state.as_deref(), Some("Z" | "X" | "x"))
         }
     }
@@ -135,10 +172,17 @@ fn stop_and_check(w: &World, mut run: Child) {
     }
     let _ = run.kill();
     let _ = run.wait();
-    assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+    assert!(
+        stopped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
     assert!(gone, "process {child} outlived the stop");
     let events = store.events(&run_id).unwrap();
-    let failed = events.iter().find(|event| event.kind == "run.failed").expect("the stop is recorded");
+    let failed = events
+        .iter()
+        .find(|event| event.kind == "run.failed")
+        .expect("the stop is recorded");
     assert_eq!(failed.payload["reason"], "stopped by the user");
 }
 
@@ -147,9 +191,19 @@ fn stopping_a_run_ends_what_its_gate_step_started() {
     let w = world("gate");
     let script = STARTS_A_CHILD.replace("{pidfile}", &w.pidfile.display().to_string());
     std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(w.repo.root().join(".orq/run.toml"), format!("gate = [\"sh\", \"-c\", \"{script}\"]\n")).unwrap();
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
-    executable(&w.bin.join("claude"), &format!("#!/bin/sh\nexec '{}' \"$@\"\n", agent.path().display()));
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        format!("gate = [\"sh\", \"-c\", \"{script}\"]\n"),
+    )
+    .unwrap();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    executable(
+        &w.bin.join("claude"),
+        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", agent.path().display()),
+    );
 
     stop_and_check(&w, start_run(&w));
 }

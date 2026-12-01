@@ -25,25 +25,52 @@ fn open_run(drafted: Option<Value>) -> Option<Value> {
     let dir = env!("CARGO_MANIFEST_DIR");
     let selectors = ["[data-followups-drafted]", "[data-followup-drafted]", "[data-followup-drafted] a[href='/projects/alpha/features/review-followup-login-a-0123456789ab']"];
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     Some(out["frames"].as_array().unwrap().last().unwrap().clone())
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not counted"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not counted"))
 }
 
 #[test]
 fn a_run_lists_each_follow_up_it_drafted_linking_to_its_feature() {
-    let Some(frame) = open_run(Some(json!(["review-followup-login-a-0123456789ab", 7, "review-followup-login-b-0123456789ac"]))) else { return };
+    let Some(frame) = open_run(Some(json!([
+        "review-followup-login-a-0123456789ab",
+        7,
+        "review-followup-login-b-0123456789ac"
+    ]))) else {
+        return;
+    };
     let texts = texts(&frame);
-    for line in ["Follow-ups drafted", "review-followup-login-a-0123456789ab", "review-followup-login-b-0123456789ac"] {
+    for line in [
+        "Follow-ups drafted",
+        "review-followup-login-a-0123456789ab",
+        "review-followup-login-b-0123456789ac",
+    ] {
         assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
     }
     assert_eq!(count(&frame, "[data-followups-drafted]"), 1, "{frame}");

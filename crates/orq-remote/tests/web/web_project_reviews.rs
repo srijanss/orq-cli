@@ -14,8 +14,17 @@ fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -36,44 +45,113 @@ fn detail() -> Value {
 }
 
 fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(" | ")
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 // The report request is made before the project list because a child's effect runs first.
 #[test]
 fn the_reviews_tab_lists_the_projects_own_reviews_from_its_own_endpoint() {
-    let Some(out) = run("/projects/alpha/reviews", json!([list(), projects()]), json!([{"submit": TOKEN}])) else { return };
-    assert_eq!(out["requests"][0]["url"], "/api/projects/alpha/reviews", "{out}");
-    assert_eq!(out["requests"][0]["headers"]["Authorization"], format!("Bearer {TOKEN}"));
+    let Some(out) = run(
+        "/projects/alpha/reviews",
+        json!([list(), projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["requests"][0]["url"], "/api/projects/alpha/reviews",
+        "{out}"
+    );
+    assert_eq!(
+        out["requests"][0]["headers"]["Authorization"],
+        format!("Bearer {TOKEN}")
+    );
     let text = shown(&out["frames"][1]);
-    assert!(text.contains("first-feature") && text.contains("second-feature"), "{text}");
+    assert!(
+        text.contains("first-feature") && text.contains("second-feature"),
+        "{text}"
+    );
     assert!(!text.contains("not available yet"), "{text}");
 }
 
 #[test]
 fn opening_a_report_stays_under_the_project_and_back_returns_to_its_list() {
-    let Some(out) = run("/projects/alpha/reviews", json!([list(), projects(), detail()]), json!([{"submit": TOKEN}, {"click": "[data-open-run=run-1]"}, {"click": "[data-back=list]"}])) else { return };
-    assert_eq!(out["frames"][2]["settled"]["path"], "/projects/alpha/reviews/run-1", "{out}");
-    assert_eq!(out["requests"][2]["url"], "/api/projects/alpha/reviews/run-1", "{out}");
+    let Some(out) = run(
+        "/projects/alpha/reviews",
+        json!([list(), projects(), detail()]),
+        json!([{"submit": TOKEN}, {"click": "[data-open-run=run-1]"}, {"click": "[data-back=list]"}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["frames"][2]["settled"]["path"], "/projects/alpha/reviews/run-1",
+        "{out}"
+    );
+    assert_eq!(
+        out["requests"][2]["url"], "/api/projects/alpha/reviews/run-1",
+        "{out}"
+    );
     assert!(shown(&out["frames"][2]).contains("adds the thing"), "{out}");
-    assert_eq!(out["frames"][3]["settled"]["path"], "/projects/alpha/reviews", "{out}");
+    assert_eq!(
+        out["frames"][3]["settled"]["path"], "/projects/alpha/reviews",
+        "{out}"
+    );
     assert!(shown(&out["frames"][3]).contains("first-feature"), "{out}");
 }
 
 #[test]
 fn a_report_address_opens_the_report_directly_and_a_malformed_run_is_not_found() {
-    let Some(out) = run("/projects/alpha/reviews/run-1", json!([list(), detail(), projects()]), json!([{"submit": TOKEN}])) else { return };
-    assert_eq!(out["requests"][1]["url"], "/api/projects/alpha/reviews/run-1", "{out}");
+    let Some(out) = run(
+        "/projects/alpha/reviews/run-1",
+        json!([list(), detail(), projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["requests"][1]["url"], "/api/projects/alpha/reviews/run-1",
+        "{out}"
+    );
     assert!(shown(&out["frames"][1]).contains("adds the thing"), "{out}");
-    let Some(out) = run("/projects/alpha/reviews/a.b", json!([projects()]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        "/projects/alpha/reviews/a.b",
+        json!([projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
     assert!(shown(&out["frames"][1]).contains("Not found"), "{out}");
-    assert!(out["requests"].as_array().unwrap().iter().all(|r| r["url"] != "/api/projects/alpha/reviews/a.b"), "no report is asked for: {out}");
+    assert!(
+        out["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["url"] != "/api/projects/alpha/reviews/a.b"),
+        "no report is asked for: {out}"
+    );
 }
 
 #[test]
 fn the_other_sections_are_still_not_built_and_the_global_inbox_is_unchanged() {
-    let Some(out) = run("/projects/alpha/timeline", json!([projects()]), json!([{"submit": TOKEN}])) else { return };
-    assert!(shown(&out["frames"][1]).contains("not available yet"), "{out}");
-    let Some(out) = run("/reviews", json!([list()]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        "/projects/alpha/timeline",
+        json!([projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
+    assert!(
+        shown(&out["frames"][1]).contains("not available yet"),
+        "{out}"
+    );
+    let Some(out) = run("/reviews", json!([list()]), json!([{"submit": TOKEN}])) else {
+        return;
+    };
     assert_eq!(out["requests"][0]["url"], "/api/reviews", "{out}");
 }

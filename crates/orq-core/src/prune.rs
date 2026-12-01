@@ -5,7 +5,9 @@
 use std::path::{Component, Path};
 
 use crate::ownership::delete_in_root;
-use crate::retention::{assess, classify, ArtifactClass, Assessment, PrunePlan, RetentionPolicy, RunFacts};
+use crate::retention::{
+    assess, classify, ArtifactClass, Assessment, PrunePlan, RetentionPolicy, RunFacts,
+};
 use crate::storage::check_run_id;
 use crate::store::Store;
 
@@ -29,8 +31,14 @@ fn inside_run(rel: &Path, run_id: &str) -> bool {
         && rel.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn prunable(policy: &RetentionPolicy, facts: Option<RunFacts>, now: u64) -> Result<Vec<ArtifactClass>, String> {
-    let Some(facts) = facts else { return Err("the run's state can no longer be read".into()) };
+fn prunable(
+    policy: &RetentionPolicy,
+    facts: Option<RunFacts>,
+    now: u64,
+) -> Result<Vec<ArtifactClass>, String> {
+    let Some(facts) = facts else {
+        return Err("the run's state can no longer be read".into());
+    };
     match assess(policy, &facts, now) {
         Assessment::Prunable(classes) => Ok(classes),
         Assessment::Retained(why) => Err(format!("run is now retained: {}", why.describe())),
@@ -50,7 +58,9 @@ pub fn prune(
         let artifact = &candidate.artifact;
         let rel = artifact.rel.to_string_lossy().into_owned();
         if check_run_id(&artifact.run_id).is_err() || !inside_run(&artifact.rel, &artifact.run_id) {
-            report.skipped.push((rel, "path is not inside its run".into()));
+            report
+                .skipped
+                .push((rel, "path is not inside its run".into()));
             continue;
         }
         // The class comes from the path, never from the plan.
@@ -90,7 +100,9 @@ pub fn prune(
         if check_run_id(run_id).is_err() {
             continue;
         }
-        if prunable(policy, current(run_id), now).is_ok_and(|classes| classes.contains(&ArtifactClass::Metadata)) {
+        if prunable(policy, current(run_id), now)
+            .is_ok_and(|classes| classes.contains(&ArtifactClass::Metadata))
+        {
             store.remove_run_metadata(run_id)?;
             report.metadata_removed.push(run_id.clone());
         }

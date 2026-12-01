@@ -7,10 +7,19 @@ use std::process::{Command, Output, Stdio};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorktreeError {
     /// A branch name, commit id or worktree directory that is not safe to use.
-    InvalidName { what: &'static str, value: String },
-    BranchExists { branch: String },
-    PathExists { path: PathBuf },
-    Git { message: String },
+    InvalidName {
+        what: &'static str,
+        value: String,
+    },
+    BranchExists {
+        branch: String,
+    },
+    PathExists {
+        path: PathBuf,
+    },
+    Git {
+        message: String,
+    },
 }
 
 impl std::fmt::Display for WorktreeError {
@@ -37,18 +46,29 @@ pub fn create_run_worktree(
     branch: &str,
     base_sha: &str,
 ) -> Result<PathBuf, WorktreeError> {
-    let invalid = |what: &'static str, value: &str| WorktreeError::InvalidName { what, value: value.to_string() };
+    let invalid = |what: &'static str, value: &str| WorktreeError::InvalidName {
+        what,
+        value: value.to_string(),
+    };
     // A full object id, so it can never be read as an option or a ref name.
     if !matches!(base_sha.len(), 40 | 64) || !base_sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(invalid("base commit", base_sha));
     }
     // Relative, and plain components only: no `..`, root or prefix.
     let plain = !worktree_dir.as_os_str().is_empty()
-        && worktree_dir.components().all(|c| matches!(c, Component::Normal(_)));
+        && worktree_dir
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
     if !plain {
-        return Err(invalid("worktree directory", &worktree_dir.to_string_lossy()));
+        return Err(invalid(
+            "worktree directory",
+            &worktree_dir.to_string_lossy(),
+        ));
     }
-    if branch.is_empty() || branch.starts_with('-') || branch.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || branch.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return Err(invalid("branch", branch));
     }
     let head_ref = format!("refs/heads/{branch}");
@@ -61,7 +81,9 @@ pub fn create_run_worktree(
 
     // Git runs with `-C repo`, so a relative repo would be applied twice to the
     // destination; make it absolute once, here.
-    let repo = &std::path::absolute(repo).map_err(|err| WorktreeError::Git { message: err.to_string() })?;
+    let repo = &std::path::absolute(repo).map_err(|err| WorktreeError::Git {
+        message: err.to_string(),
+    })?;
     let path = repo.join(worktree_dir);
     if std::fs::symlink_metadata(&path).is_ok() {
         return Err(WorktreeError::PathExists { path });
@@ -81,33 +103,68 @@ pub fn create_run_worktree(
         }
         Ok(false)
     })()
-    .map_err(|err| WorktreeError::Git { message: err.to_string() })?;
+    .map_err(|err| WorktreeError::Git {
+        message: err.to_string(),
+    })?;
     if !inside {
-        return Err(invalid("worktree directory", &worktree_dir.to_string_lossy()));
+        return Err(invalid(
+            "worktree directory",
+            &worktree_dir.to_string_lossy(),
+        ));
     }
     let existing = git(repo, &["show-ref", "--verify", "--quiet", &head_ref])?;
     match existing.status.code() {
-        Some(0) => return Err(WorktreeError::BranchExists { branch: branch.to_string() }),
+        Some(0) => {
+            return Err(WorktreeError::BranchExists {
+                branch: branch.to_string(),
+            })
+        }
         Some(1) => {}
         _ => return Err(failure(&existing)),
     }
-    let commit = git(repo, &["rev-parse", "--verify", "--quiet", &format!("{base_sha}^{{commit}}")])?;
+    let commit = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base_sha}^{{commit}}"),
+        ],
+    )?;
     if !commit.status.success() {
-        return Err(WorktreeError::Git { message: format!("base commit {base_sha} is not in the repository") });
+        return Err(WorktreeError::Git {
+            message: format!("base commit {base_sha} is not in the repository"),
+        });
     }
 
     // Claim the destination and the branch before git touches either, so that
     // whatever this call created is provably its own and is the only thing a
     // rollback removes. `create_dir` and a create-only `update-ref` both fail
     // if another caller got there first.
-    let io_err = |err: std::io::Error| WorktreeError::Git { message: err.to_string() };
-    std::fs::create_dir_all(path.parent().expect("a destination inside the repository has a parent")).map_err(io_err)?;
+    let io_err = |err: std::io::Error| WorktreeError::Git {
+        message: err.to_string(),
+    };
+    std::fs::create_dir_all(
+        path.parent()
+            .expect("a destination inside the repository has a parent"),
+    )
+    .map_err(io_err)?;
     match std::fs::create_dir(&path) {
         Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Err(WorktreeError::PathExists { path }),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(WorktreeError::PathExists { path })
+        }
         Err(err) => return Err(io_err(err)),
     }
-    let claimed = git(repo, &[OsStr::new("update-ref"), OsStr::new(&head_ref), OsStr::new(base_sha), OsStr::new("")]);
+    let claimed = git(
+        repo,
+        &[
+            OsStr::new("update-ref"),
+            OsStr::new(&head_ref),
+            OsStr::new(base_sha),
+            OsStr::new(""),
+        ],
+    );
     let refused = match claimed {
         Ok(out) if out.status.success() => None,
         Ok(out) => Some(out),
@@ -118,12 +175,29 @@ pub fn create_run_worktree(
     };
     if let Some(out) = refused {
         let _ = std::fs::remove_dir(&path);
-        let taken = git(repo, &["show-ref", "--verify", "--quiet", &head_ref]).is_ok_and(|o| o.status.success());
-        return Err(if taken { WorktreeError::BranchExists { branch: branch.to_string() } } else { failure(&out) });
+        let taken = git(repo, &["show-ref", "--verify", "--quiet", &head_ref])
+            .is_ok_and(|o| o.status.success());
+        return Err(if taken {
+            WorktreeError::BranchExists {
+                branch: branch.to_string(),
+            }
+        } else {
+            failure(&out)
+        });
     }
 
     // The path goes to git as the bytes that were checked, never re-encoded.
-    let added = git(repo, &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--quiet"), OsStr::new("--"), path.as_os_str(), OsStr::new(branch)]);
+    let added = git(
+        repo,
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--quiet"),
+            OsStr::new("--"),
+            path.as_os_str(),
+            OsStr::new(branch),
+        ],
+    );
     // A spawn error and a non-zero exit both leave the claims in place.
     let failed = match &added {
         Ok(out) if out.status.success() => None,
@@ -133,7 +207,16 @@ pub fn create_run_worktree(
     if let Some(mut error) = failed {
         // Both the directory and the branch are this call's own: undo them,
         // registration included, and say so if any of that fails.
-        let _ = git(repo, &[OsStr::new("worktree"), OsStr::new("remove"), OsStr::new("--force"), OsStr::new("--"), path.as_os_str()]);
+        let _ = git(
+            repo,
+            &[
+                OsStr::new("worktree"),
+                OsStr::new("remove"),
+                OsStr::new("--force"),
+                OsStr::new("--"),
+                path.as_os_str(),
+            ],
+        );
         let mut leftovers = Vec::new();
         if let Err(err) = std::fs::remove_dir_all(&path) {
             if err.kind() != std::io::ErrorKind::NotFound {
@@ -157,13 +240,17 @@ pub fn create_run_worktree(
 }
 
 fn failure(output: &Output) -> WorktreeError {
-    WorktreeError::Git { message: crate::redact_urls(String::from_utf8_lossy(&output.stderr).trim()) }
+    WorktreeError::Git {
+        message: crate::redact_urls(String::from_utf8_lossy(&output.stderr).trim()),
+    }
 }
 
 fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<Output, WorktreeError> {
     #[cfg(test)]
     if tests::spawn_fails_for(args) {
-        return Err(WorktreeError::Git { message: "injected spawn failure".to_string() });
+        return Err(WorktreeError::Git {
+            message: "injected spawn failure".to_string(),
+        });
     }
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
@@ -173,7 +260,9 @@ fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<Output, WorktreeError
     command
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| WorktreeError::Git { message: err.to_string() })
+        .map_err(|err| WorktreeError::Git {
+            message: err.to_string(),
+        })
 }
 
 #[cfg(test)]
@@ -195,7 +284,12 @@ mod tests {
     }
 
     fn git_out(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -211,9 +305,19 @@ mod tests {
         let err = create_run_worktree(root, dir, "fix--spawn", &base).unwrap_err();
         FAIL_WORKTREE_ADD.set(false);
 
-        assert!(matches!(&err, WorktreeError::Git { message } if message.contains("injected")), "{err:?}");
-        assert!(!root.join(dir).exists(), "the claimed directory is released");
-        assert_eq!(git_out(root, &["branch", "--list"]), branches, "the claimed branch is released");
+        assert!(
+            matches!(&err, WorktreeError::Git { message } if message.contains("injected")),
+            "{err:?}"
+        );
+        assert!(
+            !root.join(dir).exists(),
+            "the claimed directory is released"
+        );
+        assert_eq!(
+            git_out(root, &["branch", "--list"]),
+            branches,
+            "the claimed branch is released"
+        );
         create_run_worktree(root, dir, "fix--spawn", &base).unwrap();
     }
 }

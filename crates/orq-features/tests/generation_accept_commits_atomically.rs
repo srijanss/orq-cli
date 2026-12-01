@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use orq_features::{AppendError, FeatureDraft, LoadedLedger, SaveError};
 
 fn dir(name: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-accept-{name}-{}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-accept-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -14,7 +15,11 @@ fn draft(name: &str, depends: &[&str]) -> FeatureDraft {
     FeatureDraft {
         feature_name: name.into(),
         description: None,
-        depends_on: if depends.is_empty() { None } else { Some(depends.iter().map(|d| d.to_string()).collect()) },
+        depends_on: if depends.is_empty() {
+            None
+        } else {
+            Some(depends.iter().map(|d| d.to_string()).collect())
+        },
         parallelizable: None,
         test_file: None,
         target_files: None,
@@ -22,7 +27,8 @@ fn draft(name: &str, depends: &[&str]) -> FeatureDraft {
     }
 }
 
-const EXISTING: &str = "[\n  {\"featureName\":\"base\",\"status\":\"completed\",\"cyclesCompleted\":2}\n]\n";
+const EXISTING: &str =
+    "[\n  {\"featureName\":\"base\",\"status\":\"completed\",\"cyclesCompleted\":2}\n]\n";
 
 #[test]
 fn every_accepted_candidate_is_appended_in_one_save_keeping_existing_bytes() {
@@ -31,13 +37,26 @@ fn every_accepted_candidate_is_appended_in_one_save_keeping_existing_bytes() {
     fs::write(&path, EXISTING).unwrap();
     let ledger = LoadedLedger::load(&path).unwrap();
 
-    let saved = ledger.append_many(&[draft("a", &["base"]), draft("b", &["a"])]).unwrap();
+    let saved = ledger
+        .append_many(&[draft("a", &["base"]), draft("b", &["a"])])
+        .unwrap();
 
     assert_eq!(saved.len(), 2);
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.starts_with("[\n  {\"featureName\":\"base\",\"status\":\"completed\",\"cyclesCompleted\":2},\n"), "{text}");
+    assert!(
+        text.starts_with(
+            "[\n  {\"featureName\":\"base\",\"status\":\"completed\",\"cyclesCompleted\":2},\n"
+        ),
+        "{text}"
+    );
     let entries = orq_features::load_ledger(&path).unwrap();
-    assert_eq!(entries.iter().map(|e| e.feature_name.as_str()).collect::<Vec<_>>(), ["base", "a", "b"]);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e.feature_name.as_str())
+            .collect::<Vec<_>>(),
+        ["base", "a", "b"]
+    );
 }
 
 #[test]
@@ -70,7 +89,10 @@ fn a_ledger_changed_since_load_is_a_conflict_and_nothing_is_written() {
 
     let result = ledger.append_many(&[draft("a", &[])]);
 
-    assert!(matches!(result, Err(AppendError::Save(SaveError::Conflict))));
+    assert!(matches!(
+        result,
+        Err(AppendError::Save(SaveError::Conflict))
+    ));
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
 }
 
@@ -80,14 +102,19 @@ fn an_absent_ledger_is_created_with_all_candidates_and_a_late_file_is_a_conflict
     let path = dir.join(".tdd-features.json");
     let ledger = LoadedLedger::load_or_new(&path).unwrap();
 
-    ledger.append_many(&[draft("a", &[]), draft("b", &["a"])]).unwrap();
+    ledger
+        .append_many(&[draft("a", &[]), draft("b", &["a"])])
+        .unwrap();
 
     assert_eq!(orq_features::load_ledger(&path).unwrap().len(), 2);
 
     let late = dir.join("late.json");
     let snapshot = LoadedLedger::load_or_new(&late).unwrap();
     fs::write(&late, "[]").unwrap();
-    assert!(matches!(snapshot.append_many(&[draft("a", &[])]), Err(AppendError::Save(SaveError::Conflict))));
+    assert!(matches!(
+        snapshot.append_many(&[draft("a", &[])]),
+        Err(AppendError::Save(SaveError::Conflict))
+    ));
     assert_eq!(fs::read_to_string(&late).unwrap(), "[]");
 }
 
@@ -103,5 +130,8 @@ fn a_failed_accept_keeps_the_staged_artifact_for_a_retry() {
 
     assert!(ledger.append_many(&[draft("a", &[])]).is_err());
 
-    assert_eq!(fs::read_to_string(&artifact).unwrap(), "[{\"featureName\":\"a\"}]");
+    assert_eq!(
+        fs::read_to_string(&artifact).unwrap(),
+        "[{\"featureName\":\"a\"}]"
+    );
 }

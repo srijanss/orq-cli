@@ -12,7 +12,9 @@ fn an_entry_written_as_a_positional_array_is_malformed() {
     fs::write(&path, text).unwrap();
 
     match load_ledger(&path).unwrap_err() {
-        LedgerError::Malformed { reason, position, .. } => {
+        LedgerError::Malformed {
+            reason, position, ..
+        } => {
             assert!(reason.contains("featureName"), "{reason}");
             assert_eq!(position, None);
         }

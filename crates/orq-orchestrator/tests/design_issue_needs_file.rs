@@ -9,9 +9,8 @@ use std::path::PathBuf;
 
 use orq_orchestrator::{
     drop_refused_needs, run_design_loop, CorrectionOutcome, DesignFilesNeeded, DesignLoopOutcome,
-    DesignLoopSteps,
-    DesignReview, DesignReviewOutcome, DesignVerdict, IssueNeeds, IssueStatus, NeededFile,
-    Refreeze, ReviewIssue, RunRecord, RunStore, Severity, StoreError,
+    DesignLoopSteps, DesignReview, DesignReviewOutcome, DesignVerdict, IssueNeeds, IssueStatus,
+    NeededFile, Refreeze, ReviewIssue, RunRecord, RunStore, Severity, StoreError,
 };
 
 struct World {
@@ -37,8 +36,10 @@ fn record(run_id: &str, root: &std::path::Path) -> RunRecord {
 }
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-design-needs-file-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir().join(format!(
+        "orq-design-needs-file-{}-{tag}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let store = RunStore::new(&root.join("state"));
@@ -189,8 +190,15 @@ fn a_review_whose_only_open_issue_needs_a_file_runs_no_batch_and_pauses_for_that
         reason.starts_with("the design needs files the package does not have: "),
         "{reason}"
     );
-    assert!(reason.contains("designs/landing-page/assets/signatures.svg"), "{reason}");
-    assert!(fake.batches.is_empty(), "no fix session: {:?}", fake.batches);
+    assert!(
+        reason.contains("designs/landing-page/assets/signatures.svg"),
+        "{reason}"
+    );
+    assert!(
+        fake.batches.is_empty(),
+        "no fix session: {:?}",
+        fake.batches
+    );
     assert_eq!(fake.log, ["review 1"]);
     // The run page's panel reads the request from the run's events.
     let events = w.store.events("run-1").unwrap();
@@ -208,7 +216,8 @@ fn a_review_whose_only_open_issue_needs_a_file_runs_no_batch_and_pauses_for_that
 }
 
 #[test]
-fn a_fixable_issue_goes_to_the_batch_without_the_needs_one_and_a_spent_budget_pauses_for_the_file() {
+fn a_fixable_issue_goes_to_the_batch_without_the_needs_one_and_a_spent_budget_pauses_for_the_file()
+{
     let w = world("mixed");
     let both = || {
         changes(vec![
@@ -242,7 +251,10 @@ fn a_fixable_issue_goes_to_the_batch_without_the_needs_one_and_a_spent_budget_pa
         reason.starts_with("the design needs files the package does not have: "),
         "{reason}"
     );
-    assert!(reason.contains("hero-spacing"), "the other open issue is named: {reason}");
+    assert!(
+        reason.contains("hero-spacing"),
+        "the other open issue is named: {reason}"
+    );
     assert!(!reason.contains("correction rounds"), "{reason}");
     assert_eq!(report, Some(PathBuf::from("/logs/run-1/design/report.md")));
     let _ = fs::remove_dir_all(&w.root);
@@ -281,8 +293,8 @@ fn paused_then_resumed(w: &World) {
 }
 
 #[test]
-fn resuming_after_the_file_is_added_freezes_the_package_anew_keeps_the_round_count_and_reviews_again()
-{
+fn resuming_after_the_file_is_added_freezes_the_package_anew_keeps_the_round_count_and_reviews_again(
+) {
     let w = world("resume");
     paused_then_resumed(&w);
     let mut resumed = Fake::new(vec![reviewed(DesignVerdict::Pass, Vec::new())]);
@@ -353,7 +365,10 @@ fn resuming_while_the_package_still_lacks_files_pauses_again_and_a_refused_packa
         answer: Refreeze::FilesNeeded(still.clone()),
     };
     let got = run_design_loop(&w.store, "run-2", 3, &mut resumed).unwrap();
-    let DesignLoopOutcome::FilesNeeded { reason, request, .. } = got else {
+    let DesignLoopOutcome::FilesNeeded {
+        reason, request, ..
+    } = got
+    else {
         panic!("expected a files needed pause, got {got:?}");
     };
     assert_eq!(request, still);
@@ -412,7 +427,10 @@ fn a_verification_review_that_needs_a_file_pauses_for_it_and_on_resume_the_page_
         reason.starts_with("the design needs files the package does not have: "),
         "{reason}"
     );
-    assert!(fake.batches.is_empty(), "a verification review spends no round");
+    assert!(
+        fake.batches.is_empty(),
+        "a verification review spends no round"
+    );
     assert!(w
         .store
         .events("run-1")
@@ -537,7 +555,8 @@ fn the_fix_task_of_a_round_leaves_out_an_issue_that_needs_a_file() {
     assert!(!task.contains("testimonials-signatures"), "{task}");
 }
 
-const SCHEMA: &str = include_str!("../../orq-agents/design_skills/design-review/review.schema.json");
+const SCHEMA: &str =
+    include_str!("../../orq-agents/design_skills/design-review/review.schema.json");
 const SKILL: &str = include_str!("../../orq-agents/design_skills/design-review/SKILL.md");
 
 fn answer(needs: Option<serde_json::Value>) -> String {
@@ -574,7 +593,8 @@ fn answer(needs: Option<serde_json::Value>) -> String {
 }
 
 #[test]
-fn the_review_schema_accepts_an_issue_with_needs_and_one_without_and_the_skill_says_when_to_use_it() {
+fn the_review_schema_accepts_an_issue_with_needs_and_one_without_and_the_skill_says_when_to_use_it()
+{
     let schema: serde_json::Value = serde_json::from_str(SCHEMA).unwrap();
     let issue = &schema["properties"]["issues"]["items"];
     let needs = &issue["properties"]["needs"];
@@ -624,7 +644,8 @@ fn needing(path: &str) -> DesignReview {
 }
 
 #[test]
-fn a_needs_path_that_is_absolute_has_dot_segments_or_is_outside_assets_and_the_documents_is_dropped() {
+fn a_needs_path_that_is_absolute_has_dot_segments_or_is_outside_assets_and_the_documents_is_dropped(
+) {
     for path in [
         "../secrets.txt",
         "assets/../DESIGN.md",
@@ -643,7 +664,10 @@ fn a_needs_path_that_is_absolute_has_dot_segments_or_is_outside_assets_and_the_d
         let mut review = needing(path);
         let notes = drop_refused_needs(&mut review);
         assert_eq!(review.issues.len(), 1, "the issue is kept for {path:?}");
-        assert_eq!(review.issues[0].needs, None, "needs is dropped for {path:?}");
+        assert_eq!(
+            review.issues[0].needs, None,
+            "needs is dropped for {path:?}"
+        );
         assert_eq!(notes.len(), 1, "one note for {path:?}");
         assert!(notes[0].contains("testimonials-signatures"), "{}", notes[0]);
     }
@@ -656,7 +680,10 @@ fn a_needs_path_that_is_absolute_has_dot_segments_or_is_outside_assets_and_the_d
         "tokens.css",
     ] {
         let mut review = needing(path);
-        assert!(drop_refused_needs(&mut review).is_empty(), "{path:?} is kept");
+        assert!(
+            drop_refused_needs(&mut review).is_empty(),
+            "{path:?} is kept"
+        );
         assert_eq!(review.issues[0].needs.as_ref().unwrap().path, path);
     }
 }

@@ -31,7 +31,10 @@ impl LaunchRequest {
         profiles: &ModelProfiles,
         reviewer_config: &TddReviewerConfig,
     ) -> Result<ResolvedModels, RunModelsError> {
-        let selection = RunSelection { implementer: self.implementer.as_deref(), reviewer: self.reviewer.as_deref() };
+        let selection = RunSelection {
+            implementer: self.implementer.as_deref(),
+            reviewer: self.reviewer.as_deref(),
+        };
         resolve_run_models(profiles, reviewer_config, &selection)
     }
 

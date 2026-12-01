@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use orq_features::{run_generation_cancellable, AgentProfile, GenerationError, GenerationRequest};
 
 fn dir(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-gencancel-desc-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-gencancel-desc-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -18,10 +19,19 @@ fn dir(label: &str) -> PathBuf {
 /// Whether `pid` is alive and not a zombie.
 fn running(pid: &str) -> bool {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat.rsplit(')').next().map(|rest| !rest.trim_start().starts_with('Z')).unwrap_or(true),
+        Ok(stat) => stat
+            .rsplit(')')
+            .next()
+            .map(|rest| !rest.trim_start().starts_with('Z'))
+            .unwrap_or(true),
         // A process that exits while its stat file is being read makes the read fail with
         // ESRCH ("no such process") instead of NotFound; it has stopped either way.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => false,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            false
+        }
         Err(e) => panic!("cannot inspect process {pid}: {e}"),
     }
 }
@@ -36,7 +46,15 @@ impl Drop for Descendant {
 }
 
 /// Runs `body` as the agent, cancels once it has recorded its descendant's pid.
-fn cancel_run(label: &str, body: &str) -> (Result<PathBuf, GenerationError>, Descendant, PathBuf, Duration) {
+fn cancel_run(
+    label: &str,
+    body: &str,
+) -> (
+    Result<PathBuf, GenerationError>,
+    Descendant,
+    PathBuf,
+    Duration,
+) {
     let root = dir(label);
     let pid_file = root.join("descendant.pid");
     let script = root.join("agent");
@@ -45,7 +63,10 @@ fn cancel_run(label: &str, body: &str) -> (Result<PathBuf, GenerationError>, Des
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     let spec = root.join("SPEC.md");
     fs::write(&spec, "x").unwrap();
-    let model = AgentProfile { harness: "claude".into(), model: "writer".into() };
+    let model = AgentProfile {
+        harness: "claude".into(),
+        model: "writer".into(),
+    };
     let artifacts = root.join("out");
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -73,12 +94,23 @@ fn cancel_run(label: &str, body: &str) -> (Result<PathBuf, GenerationError>, Des
         &cancel,
     );
     let elapsed = started.elapsed();
-    let pid = fs::read_to_string(&pid_file).expect("the agent recorded its descendant").trim().to_string();
+    let pid = fs::read_to_string(&pid_file)
+        .expect("the agent recorded its descendant")
+        .trim()
+        .to_string();
     (result, Descendant(pid), artifacts, elapsed)
 }
 
-fn assert_cancelled_cleanly(result: Result<PathBuf, GenerationError>, pid: &Descendant, artifacts: &PathBuf, took: Duration) {
-    assert!(matches!(result, Err(GenerationError::Cancelled)), "{result:?}");
+fn assert_cancelled_cleanly(
+    result: Result<PathBuf, GenerationError>,
+    pid: &Descendant,
+    artifacts: &PathBuf,
+    took: Duration,
+) {
+    assert!(
+        matches!(result, Err(GenerationError::Cancelled)),
+        "{result:?}"
+    );
     assert!(took < Duration::from_secs(10), "took {took:?}");
     let deadline = Instant::now() + Duration::from_secs(5);
     while running(&pid.0) && Instant::now() < deadline {
@@ -96,6 +128,7 @@ fn cancelling_a_hanging_agent_terminates_its_descendants() {
 
 #[test]
 fn cancelling_after_the_agent_exits_terminates_a_descendant_holding_stdout() {
-    let (result, pid, artifacts, took) = cancel_run("exited", "sleep 60 &\necho $! > PIDFILE\nexit 0");
+    let (result, pid, artifacts, took) =
+        cancel_run("exited", "sleep 60 &\necho $! > PIDFILE\nexit 0");
     assert_cancelled_cleanly(result, &pid, &artifacts, took);
 }

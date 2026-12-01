@@ -118,17 +118,27 @@ fn carry_tdd_config(
         let stale = keys.as_ref().is_none_or(|keys| !keys.is_empty());
         // A copy orq carried in that nobody changed since is orq's, so it follows the main checkout's.
         let source_is_file = std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file());
-        if stale && source_is_file && crate::orq_written::is_unchanged_orq_file(worktree, TDD_CONFIG) {
+        if stale
+            && source_is_file
+            && crate::orq_written::is_unchanged_orq_file(worktree, TDD_CONFIG)
+        {
             match copy_tdd_config(&source, &target) {
-                Ok(()) => notes.extend(crate::orq_written::record_orq_written_file(worktree, TDD_CONFIG)),
-                Err(err) => notes.push(format!("{TDD_CONFIG} could not be carried into the worktree again ({:?})", err.kind())),
+                Ok(()) => notes.extend(crate::orq_written::record_orq_written_file(
+                    worktree, TDD_CONFIG,
+                )),
+                Err(err) => notes.push(format!(
+                    "{TDD_CONFIG} could not be carried into the worktree again ({:?})",
+                    err.kind()
+                )),
             }
             return;
         }
         if stale {
             let which = keys.map_or("its contents".to_string(), |keys| keys.join(", "));
             notes.push(format!("the worktree's own {TDD_CONFIG} differs from the main checkout's ({which}); sessions use the main checkout's"));
-            if config_object(&source).is_some_and(|config| !config.contains_key(TEST_TIME_LIMIT_KEY)) {
+            if config_object(&source)
+                .is_some_and(|config| !config.contains_key(TEST_TIME_LIMIT_KEY))
+            {
                 notes.push(format!("the main checkout's {TDD_CONFIG} sets no {TEST_TIME_LIMIT_KEY}, so the TDD server keeps its own limit of {SERVER_TEST_TIME_LIMIT_SECONDS} seconds; set it there to give crate sweeps longer"));
             }
         }
@@ -197,7 +207,10 @@ pub fn test_time_limit_seconds(env: &[(String, String)], worktree: &Path) -> u64
     let served = env
         .iter()
         .find(|(name, _)| name == "TDD_CONFIG_PATH")
-        .map_or_else(|| worktree.join(TDD_CONFIG), |(_, path)| PathBuf::from(path));
+        .map_or_else(
+            || worktree.join(TDD_CONFIG),
+            |(_, path)| PathBuf::from(path),
+        );
     std::fs::read_to_string(served)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())

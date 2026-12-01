@@ -11,7 +11,15 @@ fn github_listing_asks_for_every_state_on_the_branch_pair() {
     let (program, args) = list_command("github", REPO, "fix--COM-02", "main").unwrap();
     assert_eq!(program, "gh");
     let joined = args.join(" ");
-    for part in ["pr list", "--repo https://github.example/o/r", "--head fix--COM-02", "--base main", "--state all", "headRefOid", "isCrossRepository"] {
+    for part in [
+        "pr list",
+        "--repo https://github.example/o/r",
+        "--head fix--COM-02",
+        "--base main",
+        "--state all",
+        "headRefOid",
+        "isCrossRepository",
+    ] {
         assert!(joined.contains(part), "{part} in {joined}");
     }
     assert!(forbidden_provider_call(&program, &args).is_none());
@@ -19,10 +27,22 @@ fn github_listing_asks_for_every_state_on_the_branch_pair() {
 
 #[test]
 fn gitlab_listing_asks_for_every_state_on_the_branch_pair() {
-    let (program, args) = list_command("gitlab", "https://gitlab.example/o/r", "fix--COM-02", "main").unwrap();
+    let (program, args) = list_command(
+        "gitlab",
+        "https://gitlab.example/o/r",
+        "fix--COM-02",
+        "main",
+    )
+    .unwrap();
     assert_eq!(program, "glab");
     let joined = args.join(" ");
-    for part in ["mr list", "--source-branch fix--COM-02", "--target-branch main", "--all", "--output json"] {
+    for part in [
+        "mr list",
+        "--source-branch fix--COM-02",
+        "--target-branch main",
+        "--all",
+        "--output json",
+    ] {
         assert!(joined.contains(part), "{part} in {joined}");
     }
     assert!(forbidden_provider_call(&program, &args).is_none());
@@ -31,7 +51,14 @@ fn gitlab_listing_asks_for_every_state_on_the_branch_pair() {
 #[test]
 fn the_pinned_https_repository_is_accepted_but_credentials_and_flags_are_not() {
     assert!(view_command("github", REPO, "7").is_ok());
-    for bad in ["https://user:pw@github.example/o/r", "https://github.example/o/r?x=1", "https://github.example/o/r#f", "--hostname=evil", "file:///etc", "https://a b/c"] {
+    for bad in [
+        "https://user:pw@github.example/o/r",
+        "https://github.example/o/r?x=1",
+        "https://github.example/o/r#f",
+        "--hostname=evil",
+        "file:///etc",
+        "https://a b/c",
+    ] {
         assert!(view_command("github", bad, "7").is_err(), "{bad}");
         assert!(list_command("github", bad, "b", "main").is_err(), "{bad}");
     }
@@ -67,9 +94,13 @@ fn gitlab_rows_use_iid_web_url_and_treat_locked_as_closed() {
 
 #[test]
 fn reviews_from_forks_do_not_review_this_branch() {
-    let gh = format!(r#"[{{"number":7,"url":"https://h/o/r/pull/7","state":"OPEN","headRefOid":"{HEAD_A}","isCrossRepository":true}}]"#);
+    let gh = format!(
+        r#"[{{"number":7,"url":"https://h/o/r/pull/7","state":"OPEN","headRefOid":"{HEAD_A}","isCrossRepository":true}}]"#
+    );
     assert!(parse_list("github", &gh).unwrap().is_empty());
-    let gl = format!(r#"[{{"iid":3,"web_url":"https://h/o/r/-/merge_requests/3","state":"opened","sha":"{HEAD_A}","source_project_id":6,"target_project_id":5}}]"#);
+    let gl = format!(
+        r#"[{{"iid":3,"web_url":"https://h/o/r/-/merge_requests/3","state":"opened","sha":"{HEAD_A}","source_project_id":6,"target_project_id":5}}]"#
+    );
     assert!(parse_list("gitlab", &gl).unwrap().is_empty());
 }
 
@@ -89,7 +120,14 @@ fn an_answer_that_cannot_be_trusted_is_unavailable() {
         r#"[{"number":7,"url":"javascript:alert(1)","state":"OPEN","headRefOid":"1111111","isCrossRepository":false}]"#,
     ];
     for bad in cases {
-        assert!(matches!(parse_list("github", bad), Err(ObservationError::Unavailable(_))), "{}", &bad[..bad.len().min(80)]);
+        assert!(
+            matches!(
+                parse_list("github", bad),
+                Err(ObservationError::Unavailable(_))
+            ),
+            "{}",
+            &bad[..bad.len().min(80)]
+        );
     }
 }
 

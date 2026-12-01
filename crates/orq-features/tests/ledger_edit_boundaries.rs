@@ -9,10 +9,16 @@ fn edit(text: &str, name: &str) -> Result<String, EditError> {
 fn shapes_that_are_not_a_feature_list_are_malformed() {
     let cases = [
         ("{ nope", "syntax error"),
-        ("{\"featureName\":\"a\",\"status\":\"draft\"}", "object root"),
+        (
+            "{\"featureName\":\"a\",\"status\":\"draft\"}",
+            "object root",
+        ),
         ("[42]", "non-object entry"),
         ("[{\"featureName\":\"a\"}]", "target without status"),
-        ("[{\"featureName\":\"a\",\"status\":7}]", "target with non-string status"),
+        (
+            "[{\"featureName\":\"a\",\"status\":7}]",
+            "target with non-string status",
+        ),
     ];
     for (text, label) in cases {
         assert_eq!(edit(text, "a"), Err(EditError::Malformed), "{label}");

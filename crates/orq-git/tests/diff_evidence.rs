@@ -17,7 +17,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
@@ -41,8 +45,15 @@ fn a_change_reports_resolved_shas_and_line_counts() {
     assert_eq!(evidence.head_sha, head);
     assert_eq!(evidence.files.len(), 2);
     let a = evidence.files.iter().find(|f| f.path == "a.txt").unwrap();
-    assert_eq!((a.added, a.deleted, a.old_path.clone()), (Some(3), Some(0), None));
-    let readme = evidence.files.iter().find(|f| f.path == "README.md").unwrap();
+    assert_eq!(
+        (a.added, a.deleted, a.old_path.clone()),
+        (Some(3), Some(0), None)
+    );
+    let readme = evidence
+        .files
+        .iter()
+        .find(|f| f.path == "README.md")
+        .unwrap();
     assert_eq!((readme.added, readme.deleted), (Some(1), Some(1)));
 }
 
@@ -70,7 +81,11 @@ fn binary_files_have_unknown_line_counts() {
 fn a_rename_names_both_paths() {
     let fixture = GitFixture::new();
     let root = fixture.root();
-    std::fs::write(root.join("old name.txt"), "stable content line\n".repeat(10)).unwrap();
+    std::fs::write(
+        root.join("old name.txt"),
+        "stable content line\n".repeat(10),
+    )
+    .unwrap();
     commit_all(root, "add");
     git(root, &["mv", "old name.txt", "new\tname.txt"]);
     commit_all(root, "rename");

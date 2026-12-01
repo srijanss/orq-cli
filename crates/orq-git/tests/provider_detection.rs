@@ -67,9 +67,15 @@ fn an_unknown_host_is_an_error_not_a_guess() {
 #[test]
 fn lookalike_hosts_never_match_a_known_provider() {
     for (url, host) in [
-        ("https://github.com.evil.example/o/r", "github.com.evil.example"),
+        (
+            "https://github.com.evil.example/o/r",
+            "github.com.evil.example",
+        ),
         ("https://notgithub.com/o/r", "notgithub.com"),
-        ("git@gitlab.com.evil.example:o/r.git", "gitlab.com.evil.example"),
+        (
+            "git@gitlab.com.evil.example:o/r.git",
+            "gitlab.com.evil.example",
+        ),
         ("https://evil.example/github.com/o/r", "evil.example"),
         ("https://github.com@evil.example/o/r", "evil.example"),
         ("https://github.com:pw@evil.example/o/r", "evil.example"),
@@ -77,7 +83,9 @@ fn lookalike_hosts_never_match_a_known_provider() {
     ] {
         assert_eq!(
             detect(url),
-            Err(ProviderError::UnknownHost { host: host.to_string() }),
+            Err(ProviderError::UnknownHost {
+                host: host.to_string()
+            }),
             "{url:?}"
         );
     }
@@ -85,10 +93,21 @@ fn lookalike_hosts_never_match_a_known_provider() {
 
 #[test]
 fn a_remote_without_a_host_is_reported_as_such() {
-    for url in ["", "   ", "/srv/git/repo.git", "../repo", "./repo.git", "file:///srv/repo.git", "https://", "https:///o/r"] {
+    for url in [
+        "",
+        "   ",
+        "/srv/git/repo.git",
+        "../repo",
+        "./repo.git",
+        "file:///srv/repo.git",
+        "https://",
+        "https:///o/r",
+    ] {
         assert_eq!(
             detect(url),
-            Err(ProviderError::NoHost { url: url.to_string() }),
+            Err(ProviderError::NoHost {
+                url: url.to_string()
+            }),
             "{url:?}"
         );
     }
@@ -96,9 +115,18 @@ fn a_remote_without_a_host_is_reported_as_such() {
 
 #[test]
 fn remote_host_extracts_the_lowercase_hostname_only() {
-    assert_eq!(remote_host("git@GitLab.com:g/r.git").as_deref(), Some("gitlab.com"));
-    assert_eq!(remote_host("ssh://u@h.example:2222/x").as_deref(), Some("h.example"));
-    assert_eq!(remote_host("https://u:p@h.example:8443/x").as_deref(), Some("h.example"));
+    assert_eq!(
+        remote_host("git@GitLab.com:g/r.git").as_deref(),
+        Some("gitlab.com")
+    );
+    assert_eq!(
+        remote_host("ssh://u@h.example:2222/x").as_deref(),
+        Some("h.example")
+    );
+    assert_eq!(
+        remote_host("https://u:p@h.example:8443/x").as_deref(),
+        Some("h.example")
+    );
     assert_eq!(remote_host("/local/path"), None);
 }
 
@@ -113,8 +141,14 @@ fn an_explicit_forge_overrides_the_url_and_even_a_missing_host() {
         detect_provider("https://bitbucket.org/o/r", &hosts, Some("glab")),
         Ok(Provider::GitLab)
     );
-    assert_eq!(detect_provider("", &hosts, Some(" GitHub ")), Ok(Provider::GitHub));
-    assert_eq!(detect_provider("/local", &hosts, Some("gitlab")), Ok(Provider::GitLab));
+    assert_eq!(
+        detect_provider("", &hosts, Some(" GitHub ")),
+        Ok(Provider::GitHub)
+    );
+    assert_eq!(
+        detect_provider("/local", &hosts, Some("gitlab")),
+        Ok(Provider::GitLab)
+    );
     // An empty override means "not set".
     assert_eq!(
         detect_provider("https://github.com/o/r", &hosts, Some("")),
@@ -125,7 +159,11 @@ fn an_explicit_forge_overrides_the_url_and_even_a_missing_host() {
 #[test]
 fn an_unrecognised_forge_is_an_error_even_when_the_url_would_match() {
     assert_eq!(
-        detect_provider("https://github.com/o/r", &ProviderHosts::default(), Some("bitbucket")),
+        detect_provider(
+            "https://github.com/o/r",
+            &ProviderHosts::default(),
+            Some("bitbucket")
+        ),
         Err(ProviderError::InvalidForge("bitbucket".to_string()))
     );
     assert_eq!(parse_forge("gh"), Ok(Provider::GitHub));
@@ -164,11 +202,17 @@ fn each_provider_names_its_cli_and_errors_explain_themselves() {
     assert_eq!(Provider::GitHub.cli(), "gh");
     assert_eq!(Provider::GitLab.cli(), "glab");
     assert_eq!(
-        ProviderError::UnknownHost { host: "x.example".to_string() }.to_string(),
+        ProviderError::UnknownHost {
+            host: "x.example".to_string()
+        }
+        .to_string(),
         "unknown git host \"x.example\": set the forge explicitly or list the host in the settings"
     );
     assert_eq!(
-        ProviderError::NoHost { url: "/srv/r.git".to_string() }.to_string(),
+        ProviderError::NoHost {
+            url: "/srv/r.git".to_string()
+        }
+        .to_string(),
         "remote \"/srv/r.git\" has no host to detect a provider from"
     );
     assert_eq!(
@@ -187,11 +231,7 @@ fn a_bracketed_host_must_be_an_ipv6_address_followed_by_nothing_or_a_numeric_por
         "ssh://[2001:db8::1/repo",
         "ssh://[]/repo",
     ] {
-        assert_eq!(
-            remote_host(url),
-            None,
-            "{url:?} should not yield a host"
-        );
+        assert_eq!(remote_host(url), None, "{url:?} should not yield a host");
     }
     let hosts = ProviderHosts {
         github: vec![],
@@ -202,9 +242,16 @@ fn a_bracketed_host_must_be_an_ipv6_address_followed_by_nothing_or_a_numeric_por
         "ssh://[2001:DB8::1]:2222/repo",
         "https://u:p@[2001:0db8:0:0:0:0:0:1]:8443/repo",
     ] {
-        assert_eq!(detect_provider(url, &hosts, None), Ok(Provider::GitLab), "{url:?}");
+        assert_eq!(
+            detect_provider(url, &hosts, None),
+            Ok(Provider::GitLab),
+            "{url:?}"
+        );
     }
-    assert_eq!(remote_host("ssh://[2001:0DB8:0:0:0:0:0:1]/r").as_deref(), Some("[2001:db8::1]"));
+    assert_eq!(
+        remote_host("ssh://[2001:0DB8:0:0:0:0:0:1]/r").as_deref(),
+        Some("[2001:db8::1]")
+    );
 }
 
 #[test]
@@ -218,8 +265,16 @@ fn an_scp_like_remote_may_have_a_bracketed_ipv6_host() {
         "[2001:db8::1]:team/repo.git",
         "git@[2001:DB8:0:0:0:0:0:1]:team/repo.git",
     ] {
-        assert_eq!(remote_host(url).as_deref(), Some("[2001:db8::1]"), "{url:?}");
-        assert_eq!(detect_provider(url, &hosts, None), Ok(Provider::GitLab), "{url:?}");
+        assert_eq!(
+            remote_host(url).as_deref(),
+            Some("[2001:db8::1]"),
+            "{url:?}"
+        );
+        assert_eq!(
+            detect_provider(url, &hosts, None),
+            Ok(Provider::GitLab),
+            "{url:?}"
+        );
     }
     for url in [
         "git@[2001:db8::1:team/repo.git",
@@ -229,7 +284,10 @@ fn an_scp_like_remote_may_have_a_bracketed_ipv6_host() {
         assert_eq!(remote_host(url), None, "{url:?}");
     }
     // Plain scp-like remotes are unaffected.
-    assert_eq!(remote_host("git@github.com:o/r.git").as_deref(), Some("github.com"));
+    assert_eq!(
+        remote_host("git@github.com:o/r.git").as_deref(),
+        Some("github.com")
+    );
 }
 
 fn no_host_url(url: &str) -> String {
@@ -242,10 +300,18 @@ fn no_host_url(url: &str) -> String {
 #[test]
 fn credentials_never_appear_in_a_no_host_error_or_its_output() {
     for (url, secret, kept) in [
-        ("https://user:secret@:443/repo.git", "secret", "https://***@:443/repo.git"),
+        (
+            "https://user:secret@:443/repo.git",
+            "secret",
+            "https://***@:443/repo.git",
+        ),
         ("https://TOKEN123@/o/r", "TOKEN123", "https://***@/o/r"),
         ("https://u:p@ss@:80/x", "p@ss", "https://***@:80/x"),
-        ("ssh://deploy:hunter2@/srv/r.git", "hunter2", "ssh://***@/srv/r.git"),
+        (
+            "ssh://deploy:hunter2@/srv/r.git",
+            "hunter2",
+            "ssh://***@/srv/r.git",
+        ),
         ("git@:o/r", "git@", "***@:o/r"),
         ("HTTPS://x:pw9@?q=1", "pw9", "HTTPS://***@?q=1"),
     ] {
@@ -256,12 +322,25 @@ fn credentials_never_appear_in_a_no_host_error_or_its_output() {
         }
     }
     // Nothing is rewritten when there is no userinfo to hide.
-    for url in ["", "   ", "/srv/git/a@b/repo.git", "file:///srv/repo.git", "https:///o/r", "../a@b", "https://:80/x@y"] {
+    for url in [
+        "",
+        "   ",
+        "/srv/git/a@b/repo.git",
+        "file:///srv/repo.git",
+        "https:///o/r",
+        "../a@b",
+        "https://:80/x@y",
+    ] {
         assert_eq!(no_host_url(url), url, "{url:?}");
     }
     // A host that is merely unknown never carries userinfo either.
     let unknown = detect("https://user:secret@bitbucket.org/o/r").unwrap_err();
-    assert_eq!(unknown, ProviderError::UnknownHost { host: "bitbucket.org".to_string() });
+    assert_eq!(
+        unknown,
+        ProviderError::UnknownHost {
+            host: "bitbucket.org".to_string()
+        }
+    );
     assert!(!format!("{unknown} {unknown:?}").contains("secret"));
 }
 
@@ -274,8 +353,14 @@ fn a_slash_before_the_scp_separator_makes_a_local_path_even_inside_brackets() {
         "./[dir]@github.com:repo.git",
     ] {
         assert_eq!(remote_host(url), None, "{url:?}");
-        assert!(matches!(detect(url), Err(ProviderError::NoHost { .. })), "{url:?}");
+        assert!(
+            matches!(detect(url), Err(ProviderError::NoHost { .. })),
+            "{url:?}"
+        );
     }
     // A slash after the separator is just the path.
-    assert_eq!(remote_host("git@[2001:db8::1]:team/repo.git").as_deref(), Some("[2001:db8::1]"));
+    assert_eq!(
+        remote_host("git@[2001:db8::1]:team/repo.git").as_deref(),
+        Some("[2001:db8::1]")
+    );
 }

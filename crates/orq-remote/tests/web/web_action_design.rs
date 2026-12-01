@@ -16,8 +16,17 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -36,7 +45,9 @@ fn ledger() -> Value {
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not asked for"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not asked for"))
 }
 
 fn last(out: &Value) -> &Value {
@@ -61,7 +72,11 @@ const RUN_SELECTORS: [&str; 12] = [
 
 #[test]
 fn run_actions_are_primary_or_danger_buttons_with_icons() {
-    let Some(out) = run(json!({"url": "/projects/alpha/orchestrations", "responses": [runs(), projects()], "steps": [{"submit": TOKEN}], "selectors": RUN_SELECTORS})) else { return };
+    let Some(out) = run(
+        json!({"url": "/projects/alpha/orchestrations", "responses": [runs(), projects()], "steps": [{"submit": TOKEN}], "selectors": RUN_SELECTORS}),
+    ) else {
+        return;
+    };
     let shown = last(&out);
     for selector in &RUN_SELECTORS[..10] {
         assert_eq!(count(shown, selector), 1, "{selector}: {out}");
@@ -71,7 +86,11 @@ fn run_actions_are_primary_or_danger_buttons_with_icons() {
 #[test]
 fn a_danger_action_asks_in_a_confirm_block_answered_by_a_danger_button() {
     let stop = vec![json!({"submit": TOKEN}), json!({"click": "[data-stop]"})];
-    let Some(out) = run(json!({"url": "/projects/alpha/orchestrations", "responses": [runs(), projects()], "steps": stop, "selectors": RUN_SELECTORS})) else { return };
+    let Some(out) = run(
+        json!({"url": "/projects/alpha/orchestrations", "responses": [runs(), projects()], "steps": stop, "selectors": RUN_SELECTORS}),
+    ) else {
+        return;
+    };
     let asked = last(&out);
     assert_eq!(count(asked, RUN_SELECTORS[10]), 1, "{out}");
     assert_eq!(count(asked, RUN_SELECTORS[11]), 1, "{out}");
@@ -79,14 +98,28 @@ fn a_danger_action_asks_in_a_confirm_block_answered_by_a_danger_button() {
 
 #[test]
 fn starting_or_promoting_a_feature_is_a_primary_button_and_its_question_a_primary_confirm() {
-    let selectors = ["button.primary-button[data-start]", "[data-start] svg", "button.primary-button[data-promote]", "[data-promote] svg", ".confirm .confirm-question + .confirm-actions button.primary-button[data-confirm]"];
+    let selectors = [
+        "button.primary-button[data-start]",
+        "[data-start] svg",
+        "button.primary-button[data-promote]",
+        "[data-promote] svg",
+        ".confirm .confirm-question + .confirm-actions button.primary-button[data-confirm]",
+    ];
     let start = vec![json!({"submit": TOKEN}), json!({"click": "[data-start]"})];
-    let Some(out) = run(json!({"url": "/projects/alpha/features/next-one", "responses": [ledger(), runs(), projects()], "steps": start, "selectors": selectors})) else { return };
+    let Some(out) = run(
+        json!({"url": "/projects/alpha/features/next-one", "responses": [ledger(), runs(), projects()], "steps": start, "selectors": selectors}),
+    ) else {
+        return;
+    };
     let shown = &out["frames"][1];
     assert_eq!(count(shown, selectors[0]), 1, "{out}");
     assert_eq!(count(shown, selectors[1]), 1, "{out}");
     assert_eq!(count(last(&out), selectors[4]), 1, "{out}");
-    let Some(out) = run(json!({"url": "/projects/alpha/features/sketch", "responses": [ledger(), runs(), projects()], "steps": [{"submit": TOKEN}], "selectors": selectors})) else { return };
+    let Some(out) = run(
+        json!({"url": "/projects/alpha/features/sketch", "responses": [ledger(), runs(), projects()], "steps": [{"submit": TOKEN}], "selectors": selectors}),
+    ) else {
+        return;
+    };
     assert_eq!(count(last(&out), selectors[2]), 1, "{out}");
     assert_eq!(count(last(&out), selectors[3]), 1, "{out}");
 }

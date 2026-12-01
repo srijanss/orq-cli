@@ -5,9 +5,15 @@ use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 
 fn open(tag: &str) -> (Store, std::path::PathBuf, StorageRoots) {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-pins-{}-{tag}", std::process::id()));
+    let base =
+        orq_test_support::process_temp_dir().join(format!("orq-pins-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     let db = roots.database();
     (Store::open(&db).unwrap(), db, roots)
@@ -15,7 +21,12 @@ fn open(tag: &str) -> (Store, std::path::PathBuf, StorageRoots) {
 
 fn has_pins_table(db: &std::path::Path) -> bool {
     let conn = rusqlite::Connection::open(db).unwrap();
-    conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_pins')", [], |row| row.get(0)).unwrap()
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_pins')",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
 }
 
 /// Puts the database back at version 6, as an Orq from before pins were removed left it (without
@@ -36,7 +47,11 @@ fn back_to_version_six(db: &std::path::Path, pins: &[&str]) {
          ALTER TABLE feature_kinds RENAME TO feature_kinds_old; \
          PRAGMA user_version = 6;").unwrap();
     for pin in pins {
-        conn.execute("INSERT INTO run_pins (run_id, pinned_at) VALUES (?1, 1)", [pin]).unwrap();
+        conn.execute(
+            "INSERT INTO run_pins (run_id, pinned_at) VALUES (?1, 1)",
+            [pin],
+        )
+        .unwrap();
     }
 }
 
@@ -79,21 +94,36 @@ fn pins_another_process_is_already_taking_are_not_counted_again() {
     let store = Store::open(&db).unwrap();
     // Another `storage status` has counted the pins and dropped the table, and not yet committed.
     let other = rusqlite::Connection::open(&db).unwrap();
-    other.execute_batch("BEGIN IMMEDIATE; DROP TABLE run_pins;").unwrap();
+    other
+        .execute_batch("BEGIN IMMEDIATE; DROP TABLE run_pins;")
+        .unwrap();
     let committer = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
         other.execute_batch("COMMIT").unwrap();
     });
     let taken = store.take_removed_pins();
     committer.join().unwrap();
-    assert_eq!(taken.unwrap(), 0, "the other process already told about these pins");
+    assert_eq!(
+        taken.unwrap(),
+        0,
+        "the other process already told about these pins"
+    );
     assert!(!has_pins_table(&db));
 }
 
 #[test]
 fn a_version_two_database_is_upgraded_keeping_its_reviews_and_no_pins_table() {
     let (store, db, roots) = open("upgrade");
-    store.save_review(&roots.data, "run-1", "p-0a1b2c3d", "F", &"a".repeat(40), br#"{"status":"current","risks":[]}"#).unwrap();
+    store
+        .save_review(
+            &roots.data,
+            "run-1",
+            "p-0a1b2c3d",
+            "F",
+            &"a".repeat(40),
+            br#"{"status":"current","risks":[]}"#,
+        )
+        .unwrap();
     drop(store);
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("ALTER TABLE project_settings RENAME TO project_settings_old; ALTER TABLE prune_journal RENAME TO prune_journal_old; ALTER TABLE review_lifecycles DROP COLUMN observed; ALTER TABLE run_queue RENAME TO run_queue_old; ALTER TABLE run_queue_paused RENAME TO run_queue_paused_old; ALTER TABLE todos RENAME TO todos_old; ALTER TABLE queue_wishes RENAME TO queue_wishes_old; ALTER TABLE push_subscriptions RENAME TO push_subscriptions_old; ALTER TABLE push_kinds RENAME TO push_kinds_old; ALTER TABLE push_projects_muted RENAME TO push_projects_muted_old; ALTER TABLE push_sent RENAME TO push_sent_old; ALTER TABLE feature_kinds RENAME TO feature_kinds_old;").unwrap();
@@ -101,5 +131,8 @@ fn a_version_two_database_is_upgraded_keeping_its_reviews_and_no_pins_table() {
     drop(conn);
     let store = Store::open(&db).unwrap();
     assert_eq!(store.all_reviews().unwrap().len(), 1);
-    assert!(!has_pins_table(&db), "the table version 3 creates is empty, so it is dropped again");
+    assert!(
+        !has_pins_table(&db),
+        "the table version 3 creates is empty, so it is dropped again"
+    );
 }

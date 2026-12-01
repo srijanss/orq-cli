@@ -1,15 +1,26 @@
 //! Sessions get one general finish rule: they finish with OK when the only thing not done is a check
 //! the gate runs anyway or an optional step, and report a problem only for what the gate cannot cover.
 
-use orq_agents::{adapter_for, ChangedCrate, ChangedCrates, FixRequest, ImplementRequest, ModelSpec, ReviewAgain};
+use orq_agents::{
+    adapter_for, ChangedCrate, ChangedCrates, FixRequest, ImplementRequest, ModelSpec, ReviewAgain,
+};
 
 const HARNESSES: [(&str, &str); 2] = [("claude", "opus"), ("pi", "team/model")];
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
-fn implement_request<'a>(harness: &str, model: &str, attended: bool, review_again: Option<ReviewAgain<'a>>) -> ImplementRequest<'a> {
+fn implement_request<'a>(
+    harness: &str,
+    model: &str,
+    attended: bool,
+    review_again: Option<ReviewAgain<'a>>,
+) -> ImplementRequest<'a> {
     ImplementRequest {
         features: &["COM-01"],
         implementer: spec(harness, model),
@@ -38,7 +49,13 @@ fn implement_request<'a>(harness: &str, model: &str, attended: bool, review_agai
 }
 
 fn prompt_of(harness: &str, request: &ImplementRequest<'_>) -> String {
-    adapter_for(harness).unwrap().implement_argv(request).unwrap().last().unwrap().clone()
+    adapter_for(harness)
+        .unwrap()
+        .implement_argv(request)
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
 }
 
 /// Every implement prompt: each harness, attended or not.
@@ -54,7 +71,8 @@ fn each_implement_prompt(check: impl Fn(&str, &str)) {
 const FINISH_WITH_OK: &str = "Finish rule: finish with OK, listing what was skipped in the notes, when the only thing not done is a check the gate runs anyway (tests, a crate suite, a build) or a step the spec marks optional.";
 
 #[test]
-fn an_implement_prompt_tells_the_session_to_finish_with_ok_when_only_a_gate_check_or_optional_step_is_left() {
+fn an_implement_prompt_tells_the_session_to_finish_with_ok_when_only_a_gate_check_or_optional_step_is_left(
+) {
     each_implement_prompt(|at, prompt| {
         assert!(prompt.contains(FINISH_WITH_OK), "{at}: {prompt}");
     });
@@ -75,11 +93,15 @@ fn an_implement_prompt_reports_a_problem_only_in_the_three_cases_the_gate_cannot
         }
         // The case-by-case wording the rule replaces is gone.
         assert!(!prompt.contains("or tests are failing"), "{at}: {prompt}");
-        assert!(!prompt.contains("If any part of this could not be done the way it was asked"), "{at}: {prompt}");
+        assert!(
+            !prompt.contains("If any part of this could not be done the way it was asked"),
+            "{at}: {prompt}"
+        );
     });
 }
 
-const LAST_ROUND_DONE: &str = "A review whose last round ended done is done, whatever happened in earlier rounds.";
+const LAST_ROUND_DONE: &str =
+    "A review whose last round ended done is done, whatever happened in earlier rounds.";
 
 #[test]
 fn an_implement_prompt_says_a_review_whose_last_round_ended_done_is_done() {
@@ -90,10 +112,22 @@ fn an_implement_prompt_says_a_review_whose_last_round_ended_done_is_done() {
 
 #[test]
 fn the_crate_suites_wording_points_to_the_finish_rule() {
-    let crates = [ChangedCrate { folder: "orq-agents".to_string(), package: "orq-agents".to_string() }];
+    let crates = [ChangedCrate {
+        folder: "orq-agents".to_string(),
+        package: "orq-agents".to_string(),
+    }];
     let base = "0123456789abcdef0123456789abcdef01234567";
     for (harness, model) in HARNESSES {
-        for changed in [ChangedCrates::Known { crates: &crates, time_limit_seconds: 1800 }, ChangedCrates::Unknown { base, time_limit_seconds: 1800 }] {
+        for changed in [
+            ChangedCrates::Known {
+                crates: &crates,
+                time_limit_seconds: 1800,
+            },
+            ChangedCrates::Unknown {
+                base,
+                time_limit_seconds: 1800,
+            },
+        ] {
             let mut request = implement_request(harness, model, false, None);
             request.changed_crates = Some(changed.clone());
             let prompt = prompt_of(harness, &request);
@@ -126,12 +160,28 @@ fn gate_fix_and_review_fix_prompts_carry_the_finish_rule() {
                 allowed_commands: &[],
                 frontend: false,
             };
-            let prompt = adapter_for(harness).unwrap().fix_argv(&fix).unwrap().last().unwrap().clone();
+            let prompt = adapter_for(harness)
+                .unwrap()
+                .fix_argv(&fix)
+                .unwrap()
+                .last()
+                .unwrap()
+                .clone();
             assert_carries_the_rule(&format!("gate fix {harness} attended={attended}"), &prompt);
 
-            let again = ReviewAgain { from: "0123456789abcdef0123456789abcdef01234567", findings: "F1 medium: a bug", failed: false };
-            let prompt = prompt_of(harness, &implement_request(harness, model, attended, Some(again)));
-            assert_carries_the_rule(&format!("review fix {harness} attended={attended}"), &prompt);
+            let again = ReviewAgain {
+                from: "0123456789abcdef0123456789abcdef01234567",
+                findings: "F1 medium: a bug",
+                failed: false,
+            };
+            let prompt = prompt_of(
+                harness,
+                &implement_request(harness, model, attended, Some(again)),
+            );
+            assert_carries_the_rule(
+                &format!("review fix {harness} attended={attended}"),
+                &prompt,
+            );
         }
     }
 }

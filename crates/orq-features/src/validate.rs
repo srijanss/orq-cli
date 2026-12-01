@@ -8,18 +8,33 @@ use crate::FeatureEntry;
 pub enum ValidationError {
     /// A featureName that is empty or only whitespace.
     BlankName,
-    DuplicateName { name: String },
-    MissingDependency { feature: String, missing: String },
-    SelfDependency { feature: String },
+    DuplicateName {
+        name: String,
+    },
+    MissingDependency {
+        feature: String,
+        missing: String,
+    },
+    SelfDependency {
+        feature: String,
+    },
     /// The features on one dependency cycle.
-    Cycle { features: Vec<String> },
+    Cycle {
+        features: Vec<String>,
+    },
 }
 
 /// Names come from the ledger file, so control characters are escaped before
 /// a message can reach a terminal.
 fn shown(name: &str) -> String {
     name.chars()
-        .flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] })
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
         .collect()
 }
 
@@ -27,13 +42,30 @@ impl std::fmt::Display for ValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ValidationError::BlankName => write!(f, "featureName must not be blank"),
-            ValidationError::DuplicateName { name } => write!(f, "featureName \"{}\" is repeated", shown(name)),
-            ValidationError::MissingDependency { feature, missing } => {
-                write!(f, "feature \"{}\" depends on \"{}\", which does not exist", shown(feature), shown(missing))
+            ValidationError::DuplicateName { name } => {
+                write!(f, "featureName \"{}\" is repeated", shown(name))
             }
-            ValidationError::SelfDependency { feature } => write!(f, "feature \"{}\" depends on itself", shown(feature)),
+            ValidationError::MissingDependency { feature, missing } => {
+                write!(
+                    f,
+                    "feature \"{}\" depends on \"{}\", which does not exist",
+                    shown(feature),
+                    shown(missing)
+                )
+            }
+            ValidationError::SelfDependency { feature } => {
+                write!(f, "feature \"{}\" depends on itself", shown(feature))
+            }
             ValidationError::Cycle { features } => {
-                write!(f, "dependency cycle among: {}", features.iter().map(|n| shown(n)).collect::<Vec<_>>().join(", "))
+                write!(
+                    f,
+                    "dependency cycle among: {}",
+                    features
+                        .iter()
+                        .map(|n| shown(n))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
         }
     }
@@ -53,7 +85,10 @@ pub fn feature_name_problem(name: &str) -> Option<String> {
     if name.starts_with('.') {
         return Some("a feature name may not start with '.'".to_string());
     }
-    let (index, bad) = name.chars().enumerate().find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))?;
+    let (index, bad) = name
+        .chars()
+        .enumerate()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))?;
     let code = format!("U+{:04X}", bad as u32);
     let shown = match bad {
         ' ' => "a space".to_string(),
@@ -84,20 +119,27 @@ pub fn validate_entries(entries: &[FeatureEntry]) -> Result<(), ValidationError>
 
 /// As [`validate_entries`], but a dependency naming a completed feature in `archived` is accepted
 /// (it is dropped on save, see [`drop_archived_dependencies`]).
-pub fn validate_entries_with_archive(entries: &[FeatureEntry], archived: &HashSet<String>) -> Result<(), ValidationError> {
+pub fn validate_entries_with_archive(
+    entries: &[FeatureEntry],
+    archived: &HashSet<String>,
+) -> Result<(), ValidationError> {
     let mut seen = HashSet::new();
     for entry in entries {
         if entry.feature_name.trim().is_empty() {
             return Err(ValidationError::BlankName);
         }
         if !seen.insert(entry.feature_name.as_str()) {
-            return Err(ValidationError::DuplicateName { name: entry.feature_name.clone() });
+            return Err(ValidationError::DuplicateName {
+                name: entry.feature_name.clone(),
+            });
         }
     }
     for entry in entries {
         for dep in &entry.depends_on {
             if dep == &entry.feature_name {
-                return Err(ValidationError::SelfDependency { feature: dep.clone() });
+                return Err(ValidationError::SelfDependency {
+                    feature: dep.clone(),
+                });
             }
             if !seen.contains(dep.as_str()) && !archived.contains(dep.as_str()) {
                 return Err(ValidationError::MissingDependency {
@@ -116,7 +158,11 @@ pub struct ExistingProblem(pub ValidationError);
 
 impl std::fmt::Display for ExistingProblem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the project's ledger has a problem in an existing entry: {}", self.0)
+        write!(
+            f,
+            "the project's ledger has a problem in an existing entry: {}",
+            self.0
+        )
     }
 }
 
@@ -145,7 +191,9 @@ pub fn validate_changed_entries(
                 first_at.insert(entry.feature_name.as_str(), index);
             }
             Some(&first) => {
-                let duplicate = ValidationError::DuplicateName { name: entry.feature_name.clone() };
+                let duplicate = ValidationError::DuplicateName {
+                    name: entry.feature_name.clone(),
+                };
                 if changed(index) || changed(first) {
                     return Err(duplicate);
                 }
@@ -158,9 +206,14 @@ pub fn validate_changed_entries(
     for (index, entry) in entries.iter().enumerate() {
         for dep in &entry.depends_on {
             let problem = if dep == &entry.feature_name {
-                ValidationError::SelfDependency { feature: dep.clone() }
+                ValidationError::SelfDependency {
+                    feature: dep.clone(),
+                }
             } else if !first_at.contains_key(dep.as_str()) && !archived.contains(dep.as_str()) {
-                ValidationError::MissingDependency { feature: entry.feature_name.clone(), missing: dep.clone() }
+                ValidationError::MissingDependency {
+                    feature: entry.feature_name.clone(),
+                    missing: dep.clone(),
+                }
             } else {
                 continue;
             };
@@ -171,7 +224,9 @@ pub fn validate_changed_entries(
         }
     }
     for members in find_cycles(entries) {
-        let cycle = ValidationError::Cycle { features: cycle_names(entries, &members) };
+        let cycle = ValidationError::Cycle {
+            features: cycle_names(entries, &members),
+        };
         if members.iter().any(|&member| changed(member)) {
             return Err(cycle);
         }
@@ -182,7 +237,10 @@ pub fn validate_changed_entries(
 
 /// For each entry, a note per dependency that names an archived feature (and no live one):
 /// "<name> is archived and completed: not needed".
-pub fn archived_dependency_notes(entries: &[FeatureEntry], archived: &HashSet<String>) -> Vec<(String, String)> {
+pub fn archived_dependency_notes(
+    entries: &[FeatureEntry],
+    archived: &HashSet<String>,
+) -> Vec<(String, String)> {
     let live: HashSet<&str> = entries.iter().map(|e| e.feature_name.as_str()).collect();
     entries
         .iter()
@@ -190,7 +248,12 @@ pub fn archived_dependency_notes(entries: &[FeatureEntry], archived: &HashSet<St
             e.depends_on
                 .iter()
                 .filter(|d| archived.contains(d.as_str()) && !live.contains(d.as_str()))
-                .map(|d| (e.feature_name.clone(), format!("{d} is archived and completed: not needed")))
+                .map(|d| {
+                    (
+                        e.feature_name.clone(),
+                        format!("{d} is archived and completed: not needed"),
+                    )
+                })
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -200,17 +263,24 @@ pub fn archived_dependency_notes(entries: &[FeatureEntry], archived: &HashSet<St
 pub fn drop_archived_dependencies(entries: &mut [FeatureEntry], archived: &HashSet<String>) {
     let live: HashSet<String> = entries.iter().map(|e| e.feature_name.clone()).collect();
     for entry in entries {
-        entry.depends_on.retain(|d| live.contains(d) || !archived.contains(d));
+        entry
+            .depends_on
+            .retain(|d| live.contains(d) || !archived.contains(d));
     }
 }
 
 /// The features of the first dependency cycle in file order, sorted by name.
 fn find_cycle(entries: &[FeatureEntry]) -> Option<Vec<String>> {
-    find_cycles(entries).first().map(|members| cycle_names(entries, members))
+    find_cycles(entries)
+        .first()
+        .map(|members| cycle_names(entries, members))
 }
 
 fn cycle_names(entries: &[FeatureEntry], members: &[usize]) -> Vec<String> {
-    let mut names: Vec<String> = members.iter().map(|&i| entries[i].feature_name.clone()).collect();
+    let mut names: Vec<String> = members
+        .iter()
+        .map(|&i| entries[i].feature_name.clone())
+        .collect();
     names.sort();
     names
 }
@@ -226,7 +296,12 @@ fn find_cycles(entries: &[FeatureEntry]) -> Vec<Vec<usize>> {
     }
     let edges: Vec<Vec<usize>> = entries
         .iter()
-        .map(|e| e.depends_on.iter().flat_map(|d| holders.get(d.as_str()).into_iter().flatten().copied()).collect())
+        .map(|e| {
+            e.depends_on
+                .iter()
+                .flat_map(|d| holders.get(d.as_str()).into_iter().flatten().copied())
+                .collect()
+        })
         .collect();
     let n = entries.len();
     let unvisited = usize::MAX;

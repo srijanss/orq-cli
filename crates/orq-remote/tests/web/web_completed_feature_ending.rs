@@ -15,8 +15,17 @@ fn run(responses: Value, steps: Value) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": RUN, "responses": responses, "steps": steps, "selectors": ["[data-step-completed-note]"]});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -39,23 +48,50 @@ fn failed_with(reason: &str) -> Value {
 
 fn shown(out: &Value) -> (Vec<String>, u64) {
     let frame = &out["frames"][1]["settled"];
-    let texts = frame["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect();
-    (texts, frame["matches"]["[data-step-completed-note]"].as_u64().unwrap())
+    let texts = frame["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect();
+    (
+        texts,
+        frame["matches"]["[data-step-completed-note]"]
+            .as_u64()
+            .unwrap(),
+    )
 }
 
 #[test]
 fn a_failure_because_the_feature_was_already_completed_is_explained_with_what_resume_does() {
     let reason = "init_feature refused: the feature is already marked 'completed'";
-    let Some(out) = run(json!([failed_with(reason), projects(), stream()]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        json!([failed_with(reason), projects(), stream()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
 
     let (texts, notes) = shown(&out);
     assert_eq!(notes, 1, "{out}");
-    assert!(texts.iter().any(|t| t.contains("already marked completed in the ledger") && t.contains("Resume puts it back")), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("already marked completed in the ledger")
+                && t.contains("Resume puts it back")),
+        "{texts:?}"
+    );
 }
 
 #[test]
 fn any_other_failure_gets_no_such_note() {
-    let Some(out) = run(json!([failed_with("the session exited"), projects(), stream()]), json!([{"submit": TOKEN}])) else { return };
+    let Some(out) = run(
+        json!([failed_with("the session exited"), projects(), stream()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
 
     assert_eq!(shown(&out).1, 0, "{out}");
 }

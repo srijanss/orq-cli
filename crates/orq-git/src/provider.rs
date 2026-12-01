@@ -77,7 +77,10 @@ pub fn remote_host(url: &str) -> Option<String> {
     let authority = match url.split_once("://") {
         Some((scheme, rest)) => {
             let scheme = scheme.to_ascii_lowercase();
-            if !matches!(scheme.as_str(), "http" | "https" | "ssh" | "git" | "git+ssh" | "ssh+git") {
+            if !matches!(
+                scheme.as_str(),
+                "http" | "https" | "ssh" | "git" | "git+ssh" | "ssh+git"
+            ) {
                 return None;
             }
             // The authority ends at the first path, query or fragment delimiter.
@@ -168,14 +171,22 @@ pub fn detect_provider(
     hosts: &ProviderHosts,
     forge_override: Option<&str>,
 ) -> Result<Provider, ProviderError> {
-    if let Some(forge) = forge_override.map(str::trim).filter(|forge| !forge.is_empty()) {
+    if let Some(forge) = forge_override
+        .map(str::trim)
+        .filter(|forge| !forge.is_empty())
+    {
         return parse_forge(forge);
     }
     let host = remote_host(remote_url).ok_or_else(|| ProviderError::NoHost {
         url: redact_userinfo(remote_url),
     })?;
-    let listed = |configured: &[String], builtin: &str| host == builtin || configured.iter().any(|h| normalize(h) == host);
-    match (listed(&hosts.github, "github.com"), listed(&hosts.gitlab, "gitlab.com")) {
+    let listed = |configured: &[String], builtin: &str| {
+        host == builtin || configured.iter().any(|h| normalize(h) == host)
+    };
+    match (
+        listed(&hosts.github, "github.com"),
+        listed(&hosts.gitlab, "gitlab.com"),
+    ) {
         (true, false) => Ok(Provider::GitHub),
         (false, true) => Ok(Provider::GitLab),
         (true, true) => Err(ProviderError::AmbiguousHost { host }),

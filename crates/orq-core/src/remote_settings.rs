@@ -42,7 +42,10 @@ pub fn version_of(text: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(version_key());
     hash.update(text.as_bytes());
-    hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn version_key() -> &'static [u8; 32] {
@@ -50,7 +53,10 @@ fn version_key() -> &'static [u8; 32] {
     KEY.get_or_init(|| {
         use std::io::Read;
         let mut key = [0u8; 32];
-        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut key)).is_err() {
+        if std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut key))
+            .is_err()
+        {
             // The standard library's hasher seeds are random per process too.
             use std::hash::{BuildHasher, Hasher};
             for (i, chunk) in key.chunks_mut(8).enumerate() {
@@ -73,16 +79,30 @@ pub fn read_config(path: &Path) -> std::io::Result<String> {
 
 /// Applies `edit` to config.toml and writes it, only while the file is still at `version`.
 /// Comments and layout outside the edited keys are kept.
-pub fn write_if_version(roots: &StorageRoots, version: &str, edit: impl FnOnce(&mut toml_edit::DocumentMut)) -> Result<(), SettingsWriteError> {
+pub fn write_if_version(
+    roots: &StorageRoots,
+    version: &str,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut),
+) -> Result<(), SettingsWriteError> {
     let failed = |why: &str| SettingsWriteError::Failed(why.to_string());
     // Held until the write lands, so no other writer slips in between the check and the rename.
-    let dir = std::fs::File::open(&roots.config).map_err(|_| failed("the settings could not be written"))?;
-    dir.lock().map_err(|_| failed("the settings could not be written"))?;
-    let text = read_config(&roots.config_file()).map_err(|_| failed("the settings could not be read"))?;
+    let dir = std::fs::File::open(&roots.config)
+        .map_err(|_| failed("the settings could not be written"))?;
+    dir.lock()
+        .map_err(|_| failed("the settings could not be written"))?;
+    let text =
+        read_config(&roots.config_file()).map_err(|_| failed("the settings could not be read"))?;
     if version_of(&text) != version {
         return Err(SettingsWriteError::Conflict);
     }
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| failed("the settings could not be read"))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|_| failed("the settings could not be read"))?;
     edit(&mut doc);
-    crate::storage::write_atomic(&roots.config, Path::new("config.toml"), doc.to_string().as_bytes()).map_err(|_| failed("the settings could not be written"))
+    crate::storage::write_atomic(
+        &roots.config,
+        Path::new("config.toml"),
+        doc.to_string().as_bytes(),
+    )
+    .map_err(|_| failed("the settings could not be written"))
 }

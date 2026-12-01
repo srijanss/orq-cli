@@ -16,7 +16,11 @@ fn orq(args: &[&str], cwd_arg: Option<&Path>, pane_dir: Option<&Path>) -> Output
 }
 
 fn inspect_json(output: &Output) -> serde_json::Value {
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).expect("stdout is JSON")
 }
 
@@ -25,8 +29,16 @@ fn inspect_reports_each_repository_independently_as_json() {
     let repo_a = GitFixture::new();
     let repo_b = GitFixture::new();
 
-    let a = inspect_json(&orq(&["project", "inspect"], Some(repo_a.nested_dir()), None));
-    let b = inspect_json(&orq(&["project", "inspect"], Some(repo_b.nested_dir()), None));
+    let a = inspect_json(&orq(
+        &["project", "inspect"],
+        Some(repo_a.nested_dir()),
+        None,
+    ));
+    let b = inspect_json(&orq(
+        &["project", "inspect"],
+        Some(repo_b.nested_dir()),
+        None,
+    ));
 
     let root_a = repo_a.root().canonicalize().unwrap();
     let root_b = repo_b.root().canonicalize().unwrap();
@@ -44,5 +56,8 @@ fn without_cwd_the_herdr_active_pane_directory_is_used() {
 
     let json = inspect_json(&orq(&["project", "inspect"], None, Some(repo.nested_dir())));
 
-    assert_eq!(json["root"], repo.root().canonicalize().unwrap().to_str().unwrap());
+    assert_eq!(
+        json["root"],
+        repo.root().canonicalize().unwrap().to_str().unwrap()
+    );
 }

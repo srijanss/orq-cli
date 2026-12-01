@@ -14,7 +14,12 @@ use serde_json::{json, Value};
 fn git_repo(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name);
     std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git").args(["init", "-q"]).current_dir(&path).status().unwrap().success());
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&path)
+        .status()
+        .unwrap()
+        .success());
     path
 }
 
@@ -25,9 +30,17 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
-    Setup { scan: base.join("code"), roots }
+    Setup {
+        scan: base.join("code"),
+        roots,
+    }
 }
 
 fn ask(setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
@@ -35,10 +48,30 @@ fn ask(setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> 
     ask_with(&provider, setup, method, path, authorization)
 }
 
-fn ask_with(provider: &StoreProjects, setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization };
-    let r = handle_with(&setup.roots, &config, "server-project", "server", &request, provider);
+fn ask_with(
+    provider: &StoreProjects,
+    setup: &Setup,
+    method: &str,
+    path: &str,
+    authorization: Option<&str>,
+) -> (u16, Value) {
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization,
+    };
+    let r = handle_with(
+        &setup.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        provider,
+    );
     (r.status, r.body)
 }
 
@@ -50,13 +83,43 @@ fn project_id(repo: &Path) -> String {
     orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
 }
 
-fn add_run(s: &Setup, run: &str, project: &str, target: &str, events: &[(&str, Option<&str>, &str)]) {
+fn add_run(
+    s: &Setup,
+    run: &str,
+    project: &str,
+    target: &str,
+    events: &[(&str, Option<&str>, &str)],
+) {
     let store = RunStore::new(&s.roots.state);
     store
-        .create(&RunRecord { run_id: run.into(), project_id: project.into(), feature_id: format!("f-{run}"), remote: String::new(), provider: String::new(), target_branch: target.into(), base_sha: "a".repeat(40), branch: format!("orq/{run}"), worktree: s.scan.join(run), repository: String::new(), profiles: Default::default(), delivery: Default::default() })
+        .create(&RunRecord {
+            run_id: run.into(),
+            project_id: project.into(),
+            feature_id: format!("f-{run}"),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: target.into(),
+            base_sha: "a".repeat(40),
+            branch: format!("orq/{run}"),
+            worktree: s.scan.join(run),
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        })
         .unwrap();
     for (n, (kind, stage, at)) in events.iter().enumerate() {
-        let event = Event { schema_version: 1, event_id: format!("{run}-{n}"), run_id: run.into(), project_id: project.into(), feature_id: format!("f-{run}"), kind: (*kind).into(), stage: stage.map(String::from), attempt: 1, occurred_at: (*at).into(), payload: json!({"reason": "secret reason"}) };
+        let event = Event {
+            schema_version: 1,
+            event_id: format!("{run}-{n}"),
+            run_id: run.into(),
+            project_id: project.into(),
+            feature_id: format!("f-{run}"),
+            kind: (*kind).into(),
+            stage: stage.map(String::from),
+            attempt: 1,
+            occurred_at: (*at).into(),
+            payload: json!({"reason": "secret reason"}),
+        };
         store.append_event(&event).unwrap();
     }
 }
@@ -65,15 +128,50 @@ fn seeded(label: &str) -> Setup {
     let s = setup(label);
     let alpha = git_repo(&s.scan, "alpha");
     let a = project_id(&alpha);
-    add_run(&s, "r1", &a, "main", &[("run.started", None, "2026-11-01T10:00:00Z"), ("run.failed", None, "2026-11-01T11:00:00Z")]);
-    add_run(&s, "r2", &a, "main", &[("run.started", None, "2026-11-02T10:00:00Z")]);
-    add_run(&s, "r3", &a, "main", &[("run.started", None, "2026-11-03T10:00:00Z"), ("run.failed", None, "2026-11-03T11:00:00Z")]);
-    add_run(&s, "r4", &a, "main", &[("run.started", None, "2026-11-04T10:00:00Z")]);
+    add_run(
+        &s,
+        "r1",
+        &a,
+        "main",
+        &[
+            ("run.started", None, "2026-11-01T10:00:00Z"),
+            ("run.failed", None, "2026-11-01T11:00:00Z"),
+        ],
+    );
+    add_run(
+        &s,
+        "r2",
+        &a,
+        "main",
+        &[("run.started", None, "2026-11-02T10:00:00Z")],
+    );
+    add_run(
+        &s,
+        "r3",
+        &a,
+        "main",
+        &[
+            ("run.started", None, "2026-11-03T10:00:00Z"),
+            ("run.failed", None, "2026-11-03T11:00:00Z"),
+        ],
+    );
+    add_run(
+        &s,
+        "r4",
+        &a,
+        "main",
+        &[("run.started", None, "2026-11-04T10:00:00Z")],
+    );
     s
 }
 
 fn ids(body: &Value) -> Vec<String> {
-    body["runs"].as_array().unwrap().iter().map(|r| r["run_id"].as_str().unwrap().to_string()).collect()
+    body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["run_id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 #[test]
@@ -82,8 +180,14 @@ fn a_page_of_runs_gives_the_next_cursor_and_the_cursor_continues_where_it_stoppe
     let (status, first) = get(&s, "/api/projects/alpha/runs?limit=3");
     assert_eq!(status, 200, "{first}");
     assert_eq!(ids(&first), ["r4", "r3", "r2"], "{first}");
-    let cursor = first["next_cursor"].as_str().expect("more runs remain").to_string();
-    let (_, second) = get(&s, &format!("/api/projects/alpha/runs?limit=3&cursor={cursor}"));
+    let cursor = first["next_cursor"]
+        .as_str()
+        .expect("more runs remain")
+        .to_string();
+    let (_, second) = get(
+        &s,
+        &format!("/api/projects/alpha/runs?limit=3&cursor={cursor}"),
+    );
     assert_eq!(ids(&second), ["r1"], "{second}");
     assert_eq!(second["next_cursor"], Value::Null, "{second}");
 }

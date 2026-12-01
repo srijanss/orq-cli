@@ -25,9 +25,18 @@ fn parses_every_field_of_the_real_ledger_shape_in_order() {
     assert_eq!(entries[0].description.as_deref(), Some("does a thing"));
     assert_eq!(entries[0].depends_on, vec!["zeroth".to_string()]);
     assert_eq!(entries[0].status.known(), Some(FeatureStatus::Completed));
-    assert_eq!(entries[0].test_file.as_deref(), Some("-p orq-core --test first"));
-    assert_eq!(entries[0].target_files, vec!["crates/orq-core/src/lib.rs".to_string()]);
-    assert_eq!(entries[0].recorded_at.as_deref(), Some("2026-10-14T01:00:00Z"));
+    assert_eq!(
+        entries[0].test_file.as_deref(),
+        Some("-p orq-core --test first")
+    );
+    assert_eq!(
+        entries[0].target_files,
+        vec!["crates/orq-core/src/lib.rs".to_string()]
+    );
+    assert_eq!(
+        entries[0].recorded_at.as_deref(),
+        Some("2026-10-14T01:00:00Z")
+    );
     assert_eq!(entries[0].cycles_completed, Some(3));
     assert_eq!(entries[1].feature_name, "second");
     assert_eq!(entries[1].description, None);
@@ -39,16 +48,34 @@ fn malformed_or_mistyped_ledgers_are_rejected_as_a_whole() {
     let valid = r#"{"featureName":"ok","status":"draft"}"#;
     let cases = [
         ("not json", "{".to_string()),
-        ("root is an object", r#"{"featureName":"a","status":"draft"}"#.to_string()),
+        (
+            "root is an object",
+            r#"{"featureName":"a","status":"draft"}"#.to_string(),
+        ),
         ("root is a string", r#""[]""#.to_string()),
         ("entry is not an object", "[1]".to_string()),
-        ("entry is a positional array", r#"[["a","draft"]]"#.to_string()),
+        (
+            "entry is a positional array",
+            r#"[["a","draft"]]"#.to_string(),
+        ),
         ("missing featureName", r#"[{"status":"draft"}]"#.to_string()),
         ("missing status", r#"[{"featureName":"a"}]"#.to_string()),
-        ("status is not a string", r#"[{"featureName":"a","status":1}]"#.to_string()),
-        ("dependsOn is not a list", r#"[{"featureName":"a","status":"draft","dependsOn":"b"}]"#.to_string()),
-        ("cyclesCompleted is negative", r#"[{"featureName":"a","status":"draft","cyclesCompleted":-1}]"#.to_string()),
-        ("one bad entry rejects the valid one", format!("[{valid},{{\"status\":\"draft\"}}]")),
+        (
+            "status is not a string",
+            r#"[{"featureName":"a","status":1}]"#.to_string(),
+        ),
+        (
+            "dependsOn is not a list",
+            r#"[{"featureName":"a","status":"draft","dependsOn":"b"}]"#.to_string(),
+        ),
+        (
+            "cyclesCompleted is negative",
+            r#"[{"featureName":"a","status":"draft","cyclesCompleted":-1}]"#.to_string(),
+        ),
+        (
+            "one bad entry rejects the valid one",
+            format!("[{valid},{{\"status\":\"draft\"}}]"),
+        ),
     ];
     for (label, text) in cases {
         assert!(parse_ledger(&text).is_err(), "{label}");

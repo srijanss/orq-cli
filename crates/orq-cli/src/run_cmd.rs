@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::{
-    agents_of, fail, find_program, group_error, herdr_running, kind_root, launch_in_herdr, ledger_error_text,
-    load_machine_run_limits, load_model_config, pi_model_listing, pipeline, printable, project_settings,
-    run_branches_from_the_target, storage, target_ahead_warning, usage_error,
+    agents_of, fail, find_program, group_error, herdr_running, kind_root, launch_in_herdr,
+    ledger_error_text, load_machine_run_limits, load_model_config, pi_model_listing, pipeline,
+    printable, project_settings, run_branches_from_the_target, storage, target_ahead_warning,
+    usage_error,
 };
 
 /// Exit codes of `orq run`, one per outcome (0 is a run that reached review_ready).
@@ -139,7 +140,9 @@ fn checked_group(text: &str) -> Result<Vec<String>, String> {
     for id in text.split(',') {
         let plain = !id.is_empty()
             && !id.starts_with('-')
-            && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '@' | '+'));
+            && id.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '@' | '+')
+            });
         if !plain {
             return Err(format!("{} is not a plain feature id", printable(id)));
         }
@@ -172,8 +175,12 @@ pub(crate) fn without_detach_flag(args: &[OsString]) -> Vec<OsString> {
 
 /// The `members` (led by the first) a resume of their newest run may take back as its agent left
 /// them: those no run that started after it took. All of them when the lead never ran.
-fn resumable_features(project: &orq_git::Project, members: &[String]) -> Result<Vec<String>, String> {
-    let root = pipeline::state_root().ok_or("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set")?;
+fn resumable_features(
+    project: &orq_git::Project,
+    members: &[String],
+) -> Result<Vec<String>, String> {
+    let root = pipeline::state_root()
+        .ok_or("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set")?;
     let store = orq_orchestrator::RunStore::new(&root);
     orq_orchestrator::resumable_members(&store, &pipeline::project_id(project), members)
 }
@@ -190,16 +197,27 @@ pub(crate) fn run(args: &[OsString]) -> ExitCode {
 /// counts a dependency `awaiting_delivery` on the session's branch as met. No lock, no pin, or a version
 /// that cannot be read is not refused for.
 fn tdd_server_below_awaiting_delivery(root: &std::path::Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(root.join(".mcpctl.lock")) else { return false };
-    let Ok(lock) = text.parse::<toml_edit::DocumentMut>() else { return false };
-    let Some(servers) = lock.get("mcp").and_then(|mcp| mcp.as_array_of_tables()) else { return false };
+    let Ok(text) = std::fs::read_to_string(root.join(".mcpctl.lock")) else {
+        return false;
+    };
+    let Ok(lock) = text.parse::<toml_edit::DocumentMut>() else {
+        return false;
+    };
+    let Some(servers) = lock.get("mcp").and_then(|mcp| mcp.as_array_of_tables()) else {
+        return false;
+    };
     let version = servers
         .iter()
         .find(|server| server.get("name").and_then(|n| n.as_str()) == Some("outside-in-tdd-mcp"))
         .and_then(|server| server.get("version").and_then(|v| v.as_str()));
     let Some(version) = version else { return false };
     // Build metadata (`+...`) does not order; a prerelease (`-...`) is below its release.
-    let version = version.trim().trim_start_matches('v').split('+').next().unwrap_or("");
+    let version = version
+        .trim()
+        .trim_start_matches('v')
+        .split('+')
+        .next()
+        .unwrap_or("");
     let (core, prerelease) = match version.split_once('-') {
         Some((core, _)) => (core, true),
         None => (version, false),
@@ -224,12 +242,22 @@ fn refuse(resuming: Option<&str>, message: &str, code: u8) -> ExitCode {
 /// not accept. Names the first frontend feature. `Ok(None)` when it may start, and always when none is frontend.
 /// A run whose design is reviewed in the session (`needs_design_agents` false) runs no design review, so its
 /// agents are not checked.
-fn frontend_design_refusal(project: &orq_git::Project, features: &[String], has_design_table: bool, needs_design_agents: bool) -> Result<Option<String>, String> {
-    let Ok(roots) = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) else {
+fn frontend_design_refusal(
+    project: &orq_git::Project,
+    features: &[String],
+    has_design_table: bool,
+    needs_design_agents: bool,
+) -> Result<Option<String>, String> {
+    let Ok(roots) = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
+    else {
         return Ok(None);
     };
-    let frontend = orq_remote::projects::frontend_features_at(&roots.database(), &kind_root(project))?;
-    let Some(feature) = features.iter().find(|feature| frontend.contains(feature.as_str())) else {
+    let frontend =
+        orq_remote::projects::frontend_features_at(&roots.database(), &kind_root(project))?;
+    let Some(feature) = features
+        .iter()
+        .find(|feature| frontend.contains(feature.as_str()))
+    else {
         return Ok(None);
     };
     let reason = if !has_design_table {
@@ -239,32 +267,57 @@ fn frontend_design_refusal(project: &orq_git::Project, features: &[String], has_
     } else {
         None
     };
-    Ok(reason.map(|reason| format!("feature {} may not start a run: {}", printable(feature), printable(&reason))))
+    Ok(reason.map(|reason| {
+        format!(
+            "feature {} may not start a run: {}",
+            printable(feature),
+            printable(&reason)
+        )
+    }))
 }
 
 /// The design agents a project with `settings` uses, checked as `orq_core::project_settings::design_agents`
 /// does; pi's models are listed only when a design role uses pi.
-pub(crate) fn checked_design_agents(settings: &orq_core::project_settings::ProjectSettings) -> Result<orq_core::project_settings::DesignAgents, String> {
-    let uses_pi = [&settings.design_reviewer, &settings.design_verifier, &settings.design_preparer]
-        .iter()
-        .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
+pub(crate) fn checked_design_agents(
+    settings: &orq_core::project_settings::ProjectSettings,
+) -> Result<orq_core::project_settings::DesignAgents, String> {
+    let uses_pi = [
+        &settings.design_reviewer,
+        &settings.design_verifier,
+        &settings.design_preparer,
+    ]
+    .iter()
+    .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
     let listing = if uses_pi {
-        find_program("pi").and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+        find_program("pi")
+            .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
     } else {
         None
     };
-    orq_core::project_settings::design_agents(settings, orq_agents::effort_levels, listing.as_deref())
+    orq_core::project_settings::design_agents(
+        settings,
+        orq_agents::effort_levels,
+        listing.as_deref(),
+    )
 }
 
 /// [`run`], for the run that resumes `resuming` when given.
 fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
-    let Some(parsed) = parse_run_args(args) else { return usage_error() };
-    if let Some(Err(reason)) = parsed.answer.as_deref().map(orq_core::store::run_queue::checked_answer) {
+    let Some(parsed) = parse_run_args(args) else {
+        return usage_error();
+    };
+    if let Some(Err(reason)) = parsed
+        .answer
+        .as_deref()
+        .map(orq_core::store::run_queue::checked_answer)
+    {
         return fail(format!("cannot resume: {reason}"));
     }
     // A group of one is the feature itself; several features run as one session on one branch.
     let group = match (parsed.group.as_deref(), parsed.feature.as_deref()) {
-        (Some(_), Some(_)) => return group_error("--group and --feature cannot be given together".to_string()),
+        (Some(_), Some(_)) => {
+            return group_error("--group and --feature cannot be given together".to_string())
+        }
         (Some(text), None) => match checked_group(text) {
             Ok(ids) => Some(ids),
             Err(reason) => return group_error(format!("--group: {reason}")),
@@ -275,10 +328,16 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Ok(delivery) => delivery,
         Err(message) => return group_error(message),
     };
-    let feature = group.as_ref().and_then(|ids| ids.first().map(String::as_str)).or(parsed.feature.as_deref());
-    let (Some(repo), Some(feature), Some(remote), Some(target)) =
-        (parsed.repo.as_deref(), feature, parsed.remote.as_deref(), parsed.target.as_deref())
-    else {
+    let feature = group
+        .as_ref()
+        .and_then(|ids| ids.first().map(String::as_str))
+        .or(parsed.feature.as_deref());
+    let (Some(repo), Some(feature), Some(remote), Some(target)) = (
+        parsed.repo.as_deref(),
+        feature,
+        parsed.remote.as_deref(),
+        parsed.target.as_deref(),
+    ) else {
         return usage_error();
     };
     let project = match orq_git::resolve_project(repo) {
@@ -300,8 +359,12 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         None
     };
     // Completed features moved to the archive still count as completed dependencies.
-    let archived = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) {
-        Ok(roots) => orq_features::archive::archived_completed_names(&roots.data, &pipeline::project_id(&project)),
+    let archived = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
+    {
+        Ok(roots) => orq_features::archive::archived_completed_names(
+            &roots.data,
+            &pipeline::project_id(&project),
+        ),
         Err(_) => Default::default(),
     };
     // The features of the run, in the order to do them: dependencies first for a group.
@@ -310,30 +373,66 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
             || orq_features::order_run_group_with_archive(&ledger, ids, &archived),
             |free| orq_features::order_resume_group_with_archive(&ledger, ids, free, &archived),
         ) {
-            Ok(ordered) => ordered.into_iter().map(|entry| entry.feature_name.clone()).collect(),
-            Err(err) => return refuse(resuming, &format!("the group may not start a run: {}", printable(&err.to_string())), EXIT_INELIGIBLE),
+            Ok(ordered) => ordered
+                .into_iter()
+                .map(|entry| entry.feature_name.clone())
+                .collect(),
+            Err(err) => {
+                return refuse(
+                    resuming,
+                    &format!(
+                        "the group may not start a run: {}",
+                        printable(&err.to_string())
+                    ),
+                    EXIT_INELIGIBLE,
+                )
+            }
         },
         None => {
             let eligible = match &free {
-                Some(free) => orq_features::check_resume_eligibility_with_archive(&ledger, feature, free, &archived),
-                None => orq_features::check_run_eligibility_with_archive(&ledger, feature, &archived),
+                Some(free) => orq_features::check_resume_eligibility_with_archive(
+                    &ledger, feature, free, &archived,
+                ),
+                None => {
+                    orq_features::check_run_eligibility_with_archive(&ledger, feature, &archived)
+                }
             };
             if let Err(err) = eligible {
-                return refuse(resuming, &format!("feature {} may not start a run: {}", printable(feature), printable(&err.to_string())), EXIT_INELIGIBLE);
+                return refuse(
+                    resuming,
+                    &format!(
+                        "feature {} may not start a run: {}",
+                        printable(feature),
+                        printable(&err.to_string())
+                    ),
+                    EXIT_INELIGIBLE,
+                );
             }
             vec![feature.to_string()]
         }
     };
     // Only the kinds a session can do start a run: chore and investigate wait for their own drafts.
     for name in &features {
-        if let Some(why) = ledger.iter().find(|entry| &entry.feature_name == name).and_then(|entry| entry.kind.not_runnable_yet()) {
-            return refuse(resuming, &format!("feature {} may not start a run: {why}", printable(name)), EXIT_INELIGIBLE);
+        if let Some(why) = ledger
+            .iter()
+            .find(|entry| &entry.feature_name == name)
+            .and_then(|entry| entry.kind.not_runnable_yet())
+        {
+            return refuse(
+                resuming,
+                &format!("feature {} may not start a run: {why}", printable(name)),
+                EXIT_INELIGIBLE,
+            );
         }
     }
     // A group member's session needs a TDD server that counts an earlier member awaiting delivery on the
     // run's branch as a met dependency.
     if features.len() > 1 && tdd_server_below_awaiting_delivery(&project.root) {
-        return refuse(resuming, "update outside-in-tdd-mcp to 0.5.0 (mcpctl) for group runs", EXIT_INELIGIBLE);
+        return refuse(
+            resuming,
+            "update outside-in-tdd-mcp to 0.5.0 (mcpctl) for group runs",
+            EXIT_INELIGIBLE,
+        );
     }
     let feature = features[0].as_str();
     let (profiles, reviewers) = match load_model_config(&project.root) {
@@ -345,7 +444,10 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Err(message) => return fail(message),
     };
     let delivery = named_delivery.unwrap_or(project_settings.delivery);
-    let project_limits = (project_settings.max_active_runs, project_settings.min_free_disk_gb);
+    let project_limits = (
+        project_settings.max_active_runs,
+        project_settings.min_free_disk_gb,
+    );
     let machine_limits = match load_machine_run_limits() {
         Ok(limits) => limits,
         Err(message) => return fail(message),
@@ -360,27 +462,47 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         implementer: parsed.implementer.as_deref(),
         reviewer: parsed.reviewer.as_deref(),
     };
-    let models = match orq_features::resolve_project_run_models(&profiles, &reviewers, &selection, &project_agents) {
+    let models = match orq_features::resolve_project_run_models(
+        &profiles,
+        &reviewers,
+        &selection,
+        &project_agents,
+    ) {
         Ok(models) => models,
         Err(err) => return refuse(resuming, &printable(&err.to_string()), EXIT_MODEL_SELECTION),
     };
     // Checked before a detached launch spawns anything, so a bad settings file is an error the
     // caller sees, not a runner that exits unseen.
-    let context = match parsed.context.as_deref().map(orq_agents::checked_context).transpose() {
+    let context = match parsed
+        .context
+        .as_deref()
+        .map(orq_agents::checked_context)
+        .transpose()
+    {
         Ok(text) => text.flatten().map(str::to_string),
         Err(err) => return fail(format!("{err}")),
     };
-    let issue = match parsed.issue.as_deref().map(orq_orchestrator::issue_number).transpose() {
+    let issue = match parsed
+        .issue
+        .as_deref()
+        .map(orq_orchestrator::issue_number)
+        .transpose()
+    {
         Ok(number) => number,
         Err(err) => return fail(format!("--issue: {err}")),
     };
-    if let Err(err) = orq_orchestrator::ReviewPeople::checked(parsed.mr_assignee.as_deref(), parsed.mr_reviewer.as_deref()) {
+    if let Err(err) = orq_orchestrator::ReviewPeople::checked(
+        parsed.mr_assignee.as_deref(),
+        parsed.mr_reviewer.as_deref(),
+    ) {
         return fail(format!("--mr-assignee/--mr-reviewer: {err}"));
     }
     if let Some(Err(reason)) = parsed.model.as_deref().map(orq_orchestrator::checked_model) {
         return fail(format!("--model: {reason}"));
     }
-    let run_settings = match orq_orchestrator::load_run_settings(&project.root, &|name| std::env::var(name).ok()) {
+    let run_settings = match orq_orchestrator::load_run_settings(&project.root, &|name| {
+        std::env::var(name).ok()
+    }) {
         Ok(settings) => settings,
         Err(err) => return fail(format!("run settings: {err}")),
     };
@@ -389,8 +511,16 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     if !parsed.resume && !parsed.publish {
         // An attended run reviewed in the session needs no design reviewer; an unattended one keeps the rounds.
         let in_session = !parsed.unattended
-            && run_settings.design.as_ref().is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session);
-        match frontend_design_refusal(&project, &features, run_settings.design.is_some(), !in_session) {
+            && run_settings
+                .design
+                .as_ref()
+                .is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session);
+        match frontend_design_refusal(
+            &project,
+            &features,
+            run_settings.design.is_some(),
+            !in_session,
+        ) {
             Ok(None) => {}
             Ok(Some(message)) => return refuse(resuming, &message, EXIT_INELIGIBLE),
             Err(message) => return fail(message),
@@ -403,7 +533,15 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         match pipeline::active_group_run(&project, &features) {
             Ok(None) => {}
             Ok(Some((busy, active))) => {
-                return refuse(resuming, &format!("feature {} already has an active run: {}", printable(&busy), printable(&active)), EXIT_BUSY);
+                return refuse(
+                    resuming,
+                    &format!(
+                        "feature {} already has an active run: {}",
+                        printable(&busy),
+                        printable(&active)
+                    ),
+                    EXIT_BUSY,
+                );
             }
             Err(message) => return fail(message),
         }
@@ -446,9 +584,17 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     };
     let busy = |active: &str| {
         let message = if features.len() > 1 {
-            format!("a feature of the group {} already has an active run: {}", printable(&features.join(",")), printable(active))
+            format!(
+                "a feature of the group {} already has an active run: {}",
+                printable(&features.join(",")),
+                printable(active)
+            )
         } else {
-            format!("feature {} already has an active run: {}", printable(feature), printable(active))
+            format!(
+                "feature {} already has an active run: {}",
+                printable(feature),
+                printable(active)
+            )
         };
         refuse(resuming, &message, EXIT_BUSY)
     };
@@ -458,7 +604,9 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         match pipeline::check(&options) {
             Ok(()) => {}
             Err(pipeline::StartError::Busy(active)) => return busy(&active),
-            Err(pipeline::StartError::Limit(message)) => return refuse(resuming, &printable(&message), EXIT_LIMIT),
+            Err(pipeline::StartError::Limit(message)) => {
+                return refuse(resuming, &printable(&message), EXIT_LIMIT)
+            }
             Err(pipeline::StartError::Refused(message) | pipeline::StartError::Other(message)) => {
                 return refuse(resuming, &printable(&message), 1)
             }
@@ -469,9 +617,13 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     if resuming.is_none() && parsed.detach {
         match pipeline::check_project_limits(&options) {
             Ok(()) => {}
-            Err(pipeline::StartError::Limit(message)) => return refuse(resuming, &printable(&message), EXIT_LIMIT),
+            Err(pipeline::StartError::Limit(message)) => {
+                return refuse(resuming, &printable(&message), EXIT_LIMIT)
+            }
             Err(pipeline::StartError::Busy(active)) => return busy(&active),
-            Err(pipeline::StartError::Refused(message) | pipeline::StartError::Other(message)) => return fail(message),
+            Err(pipeline::StartError::Refused(message) | pipeline::StartError::Other(message)) => {
+                return fail(message)
+            }
         }
     }
     if parsed.detach {
@@ -494,15 +646,22 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         return match pipeline::check(&options) {
             Ok(()) => {
                 let fresh = run_branches_from_the_target(parsed.publish, parsed.resume);
-                if let Some(warning) = fresh.then(|| target_ahead_warning(&project.root, remote, target)).flatten() {
+                if let Some(warning) = fresh
+                    .then(|| target_ahead_warning(&project.root, remote, target))
+                    .flatten()
+                {
                     eprintln!("orq: warning: {}", printable(&warning));
                 }
                 println!("state: ready");
                 ExitCode::SUCCESS
             }
             Err(pipeline::StartError::Busy(active)) => busy(&active),
-            Err(pipeline::StartError::Limit(message)) => refuse(resuming, &printable(&message), EXIT_LIMIT),
-            Err(pipeline::StartError::Refused(message)) => refuse(resuming, &printable(&message), 1),
+            Err(pipeline::StartError::Limit(message)) => {
+                refuse(resuming, &printable(&message), EXIT_LIMIT)
+            }
+            Err(pipeline::StartError::Refused(message)) => {
+                refuse(resuming, &printable(&message), 1)
+            }
             Err(pipeline::StartError::Other(message)) => fail(message),
         };
     }
@@ -517,13 +676,19 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
                 eprintln!("orq: {}", printable(detail));
             }
             ExitCode::from(match report.ending {
-                pipeline::Ending::ReviewReady | pipeline::Ending::Paused | pipeline::Ending::Merged => 0,
-                pipeline::Ending::Blocked | pipeline::Ending::NeedsReview | pipeline::Ending::DesignFilesNeeded => EXIT_BLOCKED,
+                pipeline::Ending::ReviewReady
+                | pipeline::Ending::Paused
+                | pipeline::Ending::Merged => 0,
+                pipeline::Ending::Blocked
+                | pipeline::Ending::NeedsReview
+                | pipeline::Ending::DesignFilesNeeded => EXIT_BLOCKED,
                 pipeline::Ending::Failed => EXIT_FAILED,
             })
         }
         Err(pipeline::StartError::Busy(active)) => busy(&active),
-        Err(pipeline::StartError::Limit(message)) => refuse(resuming, &printable(&message), EXIT_LIMIT),
+        Err(pipeline::StartError::Limit(message)) => {
+            refuse(resuming, &printable(&message), EXIT_LIMIT)
+        }
         Err(pipeline::StartError::Refused(message)) => refuse(resuming, &printable(&message), 1),
         Err(pipeline::StartError::Other(message)) => fail(message),
     }
@@ -536,7 +701,10 @@ fn delivery_flag(text: &str) -> Result<orq_core::project_settings::Delivery, Str
         "review" => Ok(Delivery::Review),
         "merge-local" => Ok(Delivery::MergeLocal),
         "push" => Err(orq_core::project_settings::PUSH_REMOVED.to_string()),
-        _ => Err(format!("--delivery: {} is not one of review, merge-local", printable(text))),
+        _ => Err(format!(
+            "--delivery: {} is not one of review, merge-local",
+            printable(text)
+        )),
     }
 }
 
@@ -558,7 +726,9 @@ fn reap(args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let Some(repo) = repo else { return usage_error() };
+    let Some(repo) = repo else {
+        return usage_error();
+    };
     if yes && dry {
         return usage_error();
     }
@@ -570,7 +740,8 @@ fn reap(args: &[OsString]) -> ExitCode {
         Ok(opened) => opened,
         Err(err) => return fail(err),
     };
-    let program_for = |provider: &str| pipeline::find_program(if provider == "gitlab" { "glab" } else { "gh" });
+    let program_for =
+        |provider: &str| pipeline::find_program(if provider == "gitlab" { "glab" } else { "gh" });
     let items = match orq_orchestrator::plan_reap(
         &store,
         &repo,
@@ -584,18 +755,33 @@ fn reap(args: &[OsString]) -> ExitCode {
     let mut failed = false;
     for item in &items {
         match &item.verdict {
-            orq_orchestrator::ReapVerdict::Keep(reason) => println!("keep\t{}\t{}\t{reason}", item.run_id, item.feature_id),
-            orq_orchestrator::ReapVerdict::Reap if !yes => println!("would remove\t{}\t{}\t{}", item.run_id, item.feature_id, item.branch),
+            orq_orchestrator::ReapVerdict::Keep(reason) => {
+                println!("keep\t{}\t{}\t{reason}", item.run_id, item.feature_id)
+            }
+            orq_orchestrator::ReapVerdict::Reap if !yes => println!(
+                "would remove\t{}\t{}\t{}",
+                item.run_id, item.feature_id, item.branch
+            ),
             orq_orchestrator::ReapVerdict::Reap => match orq_orchestrator::reap_run(&repo, item) {
                 Ok(()) => {
-                    println!("removed\t{}\t{}\t{}", item.run_id, item.feature_id, item.branch);
-                    match orq_orchestrator::load_run_settings(&repo, &|name| std::env::var(name).ok()) {
+                    println!(
+                        "removed\t{}\t{}\t{}",
+                        item.run_id, item.feature_id, item.branch
+                    );
+                    match orq_orchestrator::load_run_settings(&repo, &|name| {
+                        std::env::var(name).ok()
+                    }) {
                         Ok(settings) => {
-                            for note in orq_orchestrator::reap_run_databases(&repo, &item.branch, &settings) {
+                            for note in
+                                orq_orchestrator::reap_run_databases(&repo, &item.branch, &settings)
+                            {
                                 eprintln!("orq: {}: {note}", item.run_id);
                             }
                         }
-                        Err(err) => eprintln!("orq: {}: test databases not dropped, run settings: {err}", item.run_id),
+                        Err(err) => eprintln!(
+                            "orq: {}: test databases not dropped, run settings: {err}",
+                            item.run_id
+                        ),
                     }
                 }
                 Err(err) => {
@@ -605,13 +791,14 @@ fn reap(args: &[OsString]) -> ExitCode {
             },
         }
     }
-    let orphans = match orq_orchestrator::plan_orphans(&store, &repo, &pipeline::project_id(&project)) {
-        Ok(orphans) => orphans,
-        Err(err) => {
-            eprintln!("orq: orphaned refs and databases not checked: {err}");
-            return ExitCode::from(1);
-        }
-    };
+    let orphans =
+        match orq_orchestrator::plan_orphans(&store, &repo, &pipeline::project_id(&project)) {
+            Ok(orphans) => orphans,
+            Err(err) => {
+                eprintln!("orq: orphaned refs and databases not checked: {err}");
+                return ExitCode::from(1);
+            }
+        };
     for name in &orphans.refs {
         if !yes {
             println!("would remove ref\t{name}");
@@ -640,7 +827,9 @@ fn reap(args: &[OsString]) -> ExitCode {
                         eprintln!("orq: {run_id}: {note}");
                     }
                 }
-                Err(err) => eprintln!("orq: {run_id}: test databases not dropped, run settings: {err}"),
+                Err(err) => {
+                    eprintln!("orq: {run_id}: test databases not dropped, run settings: {err}")
+                }
             }
         }
     }
@@ -668,7 +857,9 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
     };
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     let store = orq_orchestrator::RunStore::new(&root);
     let project_id = pipeline::project_id(&project);
@@ -677,7 +868,13 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(err),
     };
     // A run a resume took over ended as completed, but it is shown as what happened to it.
-    let phase = |run: &orq_orchestrator::RunListing| if run.resumed_as.is_some() { "resumed" } else { run.phase.as_str() };
+    let phase = |run: &orq_orchestrator::RunListing| {
+        if run.resumed_as.is_some() {
+            "resumed"
+        } else {
+            run.phase.as_str()
+        }
+    };
     if json {
         let list: Vec<serde_json::Value> = listings
             .iter()
@@ -697,7 +894,10 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
                 })
             })
             .collect();
-        println!("{}", serde_json::json!({ "runs": list, "unreadable": unreadable }));
+        println!(
+            "{}",
+            serde_json::json!({ "runs": list, "unreadable": unreadable })
+        );
     } else {
         for run in &listings {
             let field = |value: &Option<String>| value.as_deref().unwrap_or("-").to_string();
@@ -721,7 +921,10 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
             }
         }
         if unreadable > 0 {
-            eprintln!("{unreadable} {} could not be read", if unreadable == 1 { "run" } else { "runs" });
+            eprintln!(
+                "{unreadable} {} could not be read",
+                if unreadable == 1 { "run" } else { "runs" }
+            );
         }
     }
     ExitCode::SUCCESS
@@ -737,9 +940,26 @@ mod forwarding_tests {
 
     #[test]
     fn every_option_value_survives_forwarding_even_when_spelled_like_the_detach_flag() {
-        for flag in ["--repo", "--feature", "--group", "--remote", "--target", "--implementer", "--reviewer", "--context", "--issue", "--mr-assignee", "--mr-reviewer", "--run-id"] {
+        for flag in [
+            "--repo",
+            "--feature",
+            "--group",
+            "--remote",
+            "--target",
+            "--implementer",
+            "--reviewer",
+            "--context",
+            "--issue",
+            "--mr-assignee",
+            "--mr-reviewer",
+            "--run-id",
+        ] {
             let args = os(&["run", flag, "--detach", "--detach"]);
-            assert_eq!(super::without_detach_flag(&args), os(&["run", flag, "--detach"]), "{flag}");
+            assert_eq!(
+                super::without_detach_flag(&args),
+                os(&["run", flag, "--detach"]),
+                "{flag}"
+            );
         }
     }
 }
@@ -747,9 +967,13 @@ mod forwarding_tests {
 /// `orq run pause <run>`: ask a running run to stop at its next stage boundary.
 pub(crate) fn run_pause(args: &[OsString]) -> ExitCode {
     let [run_id] = args else { return usage_error() };
-    let Some(run_id) = run_id.to_str() else { return usage_error() };
+    let Some(run_id) = run_id.to_str() else {
+        return usage_error();
+    };
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     match orq_orchestrator::request_pause(&orq_orchestrator::RunStore::new(&root), run_id) {
         Ok(()) => {
@@ -763,14 +987,28 @@ pub(crate) fn run_pause(args: &[OsString]) -> ExitCode {
 /// `orq run stop <run>`: end a live run's owner process and record the run failed, so it can be resumed.
 pub(crate) fn run_stop(args: &[OsString]) -> ExitCode {
     let [run_id] = args else { return usage_error() };
-    let Some(run_id) = run_id.to_str() else { return usage_error() };
+    let Some(run_id) = run_id.to_str() else {
+        return usage_error();
+    };
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     let store = orq_orchestrator::RunStore::new(&root);
-    match orq_orchestrator::stop_run(&store, run_id, &orq_orchestrator::owner_state, &orq_orchestrator::terminate_process, &std::thread::sleep) {
+    match orq_orchestrator::stop_run(
+        &store,
+        run_id,
+        &orq_orchestrator::owner_state,
+        &orq_orchestrator::terminate_process,
+        &std::thread::sleep,
+    ) {
         Ok(()) => {
-            println!("Stopped run {}; resume it with `orq run resume {}`.", printable(run_id), printable(run_id));
+            println!(
+                "Stopped run {}; resume it with `orq run resume {}`.",
+                printable(run_id),
+                printable(run_id)
+            );
             ExitCode::SUCCESS
         }
         Err(message) => fail(printable(&message)),
@@ -794,13 +1032,21 @@ pub(crate) fn run_discard(args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let Some(run_id) = run_id else { return usage_error() };
+    let Some(run_id) = run_id else {
+        return usage_error();
+    };
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     if !yes {
         let warning = orq_remote::discard::discard_warning(&root, run_id, &repo);
-        let warning = if warning.is_empty() { String::new() } else { format!(" ({warning})") };
+        let warning = if warning.is_empty() {
+            String::new()
+        } else {
+            format!(" ({warning})")
+        };
         return fail(format!(
             "discarding {} deletes its logs, and its worktree and branch unless they hold uncommitted work, for good{warning}; re-run with --yes to confirm",
             printable(run_id)
@@ -837,28 +1083,42 @@ fn record_and_send_need(args: &[OsString]) -> Result<(), String> {
     const USAGE: &str = "usage: orq run needs-input <run> --repo <path> [--marker <path>]";
     let (run_id, flag, repo, marker) = match args {
         [run_id, flag, repo] => (run_id, flag, repo, None),
-        [run_id, flag, repo, marker_flag, marker] if marker_flag == "--marker" => (run_id, flag, repo, Some(Path::new(marker))),
+        [run_id, flag, repo, marker_flag, marker] if marker_flag == "--marker" => {
+            (run_id, flag, repo, Some(Path::new(marker)))
+        }
         _ => return Err(USAGE.to_string()),
     };
-    let (Some(run_id), Some("--repo")) = (run_id.to_str(), flag.to_str()) else { return Err(USAGE.to_string()) };
+    let (Some(run_id), Some("--repo")) = (run_id.to_str(), flag.to_str()) else {
+        return Err(USAGE.to_string());
+    };
     let mut input = String::new();
-    std::io::stdin().take(MAX_INPUT_BYTES).read_to_string(&mut input).map_err(|err| format!("cannot read the hook's input: {err}"))?;
+    std::io::stdin()
+        .take(MAX_INPUT_BYTES)
+        .read_to_string(&mut input)
+        .map_err(|err| format!("cannot read the hook's input: {err}"))?;
     let root = pipeline::state_root().ok_or("cannot locate the Orq state directory")?;
     let store = orq_orchestrator::RunStore::new(&root);
     // The session's transcript is where its usage is summed when it ends; a hook that cannot note it is let go.
     let _ = orq_orchestrator::remember_transcript(&store, run_id, &input);
     if orq_orchestrator::question_was_answered(&input) {
-        return orq_orchestrator::record_input_given(&store, run_id).map_err(|err| format!("cannot record the answer on {run_id}: {err}"));
+        return orq_orchestrator::record_input_given(&store, run_id)
+            .map_err(|err| format!("cannot record the answer on {run_id}: {err}"));
     }
     if orq_orchestrator::prompt_was_submitted(&input) {
-        return orq_orchestrator::record_prompt_submitted(&store, run_id).map_err(|err| format!("cannot record the answer on {run_id}: {err}"));
+        return orq_orchestrator::record_prompt_submitted(&store, run_id)
+            .map_err(|err| format!("cannot record the answer on {run_id}: {err}"));
     }
     // Only a session with a marker can say it is finished, so only its stopping can be waiting.
-    let need = orq_orchestrator::parse_needs_input(&input).or_else(|| orq_orchestrator::parse_waiting(&input, marker?));
+    let need = orq_orchestrator::parse_needs_input(&input)
+        .or_else(|| orq_orchestrator::parse_waiting(&input, marker?));
     let Some(need) = need else { return Ok(()) };
-    let recorded = orq_orchestrator::record_needs_input(&store, run_id, &need).map_err(|err| format!("cannot record that {run_id} needs input: {err}"))?;
-    let Some(features) = recorded else { return Ok(()) };
-    let exe = std::env::current_exe().map_err(|err| format!("cannot find orq's own path: {err}"))?;
+    let recorded = orq_orchestrator::record_needs_input(&store, run_id, &need)
+        .map_err(|err| format!("cannot record that {run_id} needs input: {err}"))?;
+    let Some(features) = recorded else {
+        return Ok(());
+    };
+    let exe =
+        std::env::current_exe().map_err(|err| format!("cannot find orq's own path: {err}"))?;
     let mut sender = Command::new(exe);
     sender
         .args(["run", "needs-input-send", "--repo"])
@@ -870,20 +1130,29 @@ fn record_and_send_need(args: &[OsString]) -> Result<(), String> {
         .stderr(Stdio::null());
     // In a process group of its own, so closing the session's terminal does not take it down.
     std::os::unix::process::CommandExt::process_group(&mut sender, 0);
-    sender.spawn().map_err(|err| format!("cannot start the notification: {err}"))?;
+    sender
+        .spawn()
+        .map_err(|err| format!("cannot start the notification: {err}"))?;
     Ok(())
 }
 
 /// The detached half of `run needs-input`: tells the person what the session is asking.
 pub(crate) fn run_needs_input_send(args: &[OsString]) -> ExitCode {
-    let [flag_repo, repo, flag_feature, feature, flag_ending, ending] = args else { return usage_error() };
-    let (Some("--repo"), Some("--feature"), Some(feature), Some("--ending"), Some(ending)) =
-        (flag_repo.to_str(), flag_feature.to_str(), feature.to_str(), flag_ending.to_str(), ending.to_str())
-    else {
+    let [flag_repo, repo, flag_feature, feature, flag_ending, ending] = args else {
+        return usage_error();
+    };
+    let (Some("--repo"), Some("--feature"), Some(feature), Some("--ending"), Some(ending)) = (
+        flag_repo.to_str(),
+        flag_feature.to_str(),
+        feature.to_str(),
+        flag_ending.to_str(),
+        ending.to_str(),
+    ) else {
         return usage_error();
     };
     let repo = Path::new(repo);
-    let settings = match orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok()) {
+    let settings = match orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok())
+    {
         Ok(settings) => settings,
         Err(err) => return fail(format!("run settings: {err}")),
     };
@@ -894,7 +1163,9 @@ pub(crate) fn run_needs_input_send(args: &[OsString]) -> ExitCode {
 
 /// The detached half of a Claude push: the run or the notification that wanted it has moved on.
 pub(crate) fn run_push_send(args: &[OsString]) -> ExitCode {
-    let [flag_repo, repo] = args else { return usage_error() };
+    let [flag_repo, repo] = args else {
+        return usage_error();
+    };
     if flag_repo.to_str() != Some("--repo") {
         return usage_error();
     }
@@ -923,23 +1194,42 @@ pub(crate) fn run_switch(args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let (Some(run_id), Some(role), Some(profile)) = (run_id, role, profile) else { return usage_error() };
+    let (Some(run_id), Some(role), Some(profile)) = (run_id, role, profile) else {
+        return usage_error();
+    };
     if !matches!(role, "implementer" | "reviewer") {
-        return fail(format!("unknown role {}: use implementer or reviewer", printable(role)));
+        return fail(format!(
+            "unknown role {}: use implementer or reviewer",
+            printable(role)
+        ));
     }
     let (profiles, _) = match load_model_config(&repo) {
         Ok(config) => config,
         Err(message) => return fail(message),
     };
     if profiles.get(profile).is_none() {
-        return fail(format!("the profile {} is not defined in the model profiles", printable(profile)));
+        return fail(format!(
+            "the profile {} is not defined in the model profiles",
+            printable(profile)
+        ));
     }
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
-    match orq_orchestrator::request_model_switch(&orq_orchestrator::RunStore::new(&root), run_id, role, profile) {
+    match orq_orchestrator::request_model_switch(
+        &orq_orchestrator::RunStore::new(&root),
+        run_id,
+        role,
+        profile,
+    ) {
         Ok(()) => {
-            println!("Switch requested for run {}: {role} continues on {} when the run resumes.", printable(run_id), printable(profile));
+            println!(
+                "Switch requested for run {}: {role} continues on {} when the run resumes.",
+                printable(run_id),
+                printable(profile)
+            );
             ExitCode::SUCCESS
         }
         Err(message) => fail(message),
@@ -949,11 +1239,19 @@ pub(crate) fn run_switch(args: &[OsString]) -> ExitCode {
 /// This project's runs, after recording as failed every run that still reads as running but whose
 /// process is gone, with a failed or review-waiting run whose work is on its target branch in
 /// `repo` listed as merged. A run that cannot be recorded is reported on stderr and listed as it reads.
-fn list_runs_reconciled(store: &orq_orchestrator::RunStore, project_id: &str, repo: &Path) -> Result<orq_orchestrator::RunList, String> {
-    let mut list = orq_orchestrator::list_runs_report(store, project_id).map_err(|err| err.to_string())?;
+fn list_runs_reconciled(
+    store: &orq_orchestrator::RunStore,
+    project_id: &str,
+    repo: &Path,
+) -> Result<orq_orchestrator::RunList, String> {
+    let mut list =
+        orq_orchestrator::list_runs_report(store, project_id).map_err(|err| err.to_string())?;
     let mut reconciled = false;
     for run in &list.runs {
-        if matches!(run.phase, orq_orchestrator::RunPhase::Running | orq_orchestrator::RunPhase::PauseRequested) {
+        if matches!(
+            run.phase,
+            orq_orchestrator::RunPhase::Running | orq_orchestrator::RunPhase::PauseRequested
+        ) {
             match orq_orchestrator::reconcile_interrupted(store, &run.run_id, &orq_orchestrator::process_is_alive) {
                 Ok(changed) => reconciled |= changed,
                 Err(err) => eprintln!(
@@ -966,7 +1264,9 @@ fn list_runs_reconciled(store: &orq_orchestrator::RunStore, project_id: &str, re
     if reconciled {
         match orq_orchestrator::list_runs_report(store, project_id) {
             Ok(fresh) => list = fresh,
-            Err(err) => eprintln!("orq: the listing could not be refreshed after recording failed runs: {err}"),
+            Err(err) => eprintln!(
+                "orq: the listing could not be refreshed after recording failed runs: {err}"
+            ),
         }
     }
     orq_orchestrator::mark_merged_runs(store, &mut list, repo);
@@ -1004,19 +1304,37 @@ pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let (Some(run_id), true) = (run_id, set_aside) else { return usage_error() };
+    let (Some(run_id), true) = (run_id, set_aside) else {
+        return usage_error();
+    };
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     let store = orq_orchestrator::RunStore::new(&root);
     match store.events(&run_id) {
         Ok(events) if orq_orchestrator::waiting_on_dirty_checkout(&events) => {}
-        Ok(_) => return fail(format!("cannot merge {}: this run is not waiting on a dirty checkout", printable(&run_id))),
+        Ok(_) => {
+            return fail(format!(
+                "cannot merge {}: this run is not waiting on a dirty checkout",
+                printable(&run_id)
+            ))
+        }
         Err(_) => return fail(format!("cannot merge {}: no such run", printable(&run_id))),
     }
-    let mut resume: Vec<OsString> = vec![run_id.into(), "--yes".into(), "--repo".into(), repo.into_os_string()];
+    let mut resume: Vec<OsString> = vec![
+        run_id.into(),
+        "--yes".into(),
+        "--repo".into(),
+        repo.into_os_string(),
+    ];
     // The merge carries on as the resume it is, detached or in a Herdr pane when asked, as the web does.
-    for (wanted, flag) in [(no_ci_check, "--no-ci-check"), (detach, "--detach"), (in_herdr, "--in-herdr")] {
+    for (wanted, flag) in [
+        (no_ci_check, "--no-ci-check"),
+        (detach, "--detach"),
+        (in_herdr, "--in-herdr"),
+    ] {
         if wanted {
             resume.push(flag.into());
         }
@@ -1043,12 +1361,15 @@ fn person_design_issues(
         .and_then(|f| f.take(DESIGN_ISSUES_MAX + 1).read_to_string(&mut text))
         .map_err(|e| format!("cannot read the design issues file {name}: {e}"))?;
     if text.len() as u64 > DESIGN_ISSUES_MAX {
-        return Err(format!("the design issues file {name} is over {DESIGN_ISSUES_MAX} bytes"));
+        return Err(format!(
+            "the design issues file {name} is over {DESIGN_ISSUES_MAX} bytes"
+        ));
     }
     let settings = orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok())
         .ok()
         .and_then(|settings| settings.design);
-    let viewports = orq_orchestrator::design_run_viewports(&root.join("logs").join(run_id), settings.as_ref());
+    let viewports =
+        orq_orchestrator::design_run_viewports(&root.join("logs").join(run_id), settings.as_ref());
     orq_orchestrator::check_design_person_issues(store, run_id, &text, &viewports)
         .map_err(|reason| format!("the design issues file {name} is refused: {reason}"))?;
     Ok((text, viewports))
@@ -1090,23 +1411,36 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
             _ => return usage_error(),
         }
     }
-    let Some(run_id) = run_id else { return usage_error() };
+    let Some(run_id) = run_id else {
+        return usage_error();
+    };
     // A bad answer is refused before the run is read, reconciled or resumed.
     if let Some(answer) = &answer {
-        let Some(text) = answer.to_str() else { return usage_error() };
+        let Some(text) = answer.to_str() else {
+            return usage_error();
+        };
         if let Err(reason) = orq_core::store::run_queue::checked_answer(text) {
             return fail(format!("cannot resume {}: {reason}", printable(&run_id)));
         }
     }
     let Some(root) = pipeline::state_root() else {
-        return fail("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set");
+        return fail(
+            "cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set",
+        );
     };
     let store = orq_orchestrator::RunStore::new(&root);
     // A run killed mid-flight never recorded an ending: when its process is gone it is a failed run.
-    if let Err(err) = orq_orchestrator::reconcile_interrupted(&store, &run_id, &orq_orchestrator::process_is_alive) {
+    if let Err(err) = orq_orchestrator::reconcile_interrupted(
+        &store,
+        &run_id,
+        &orq_orchestrator::process_is_alive,
+    ) {
         // Only a run that does not exist is a reason not to resume; an unreadable store is the operator's problem.
         return fail(match err {
-            orq_orchestrator::StoreError::NotFound(_) | orq_orchestrator::StoreError::InvalidRunId(_) => format!("cannot resume {}: no such run", printable(&run_id)),
+            orq_orchestrator::StoreError::NotFound(_)
+            | orq_orchestrator::StoreError::InvalidRunId(_) => {
+                format!("cannot resume {}: no such run", printable(&run_id))
+            }
             other => format!("cannot read run {}: {other:?}", printable(&run_id)),
         });
     }
@@ -1115,7 +1449,13 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
         None => None,
         Some(file) => match person_design_issues(&root, &repo, &store, &run_id, file) {
             Ok(issues) => Some(issues),
-            Err(reason) => return fail(format!("cannot resume {}: {}", printable(&run_id), printable(&reason))),
+            Err(reason) => {
+                return fail(format!(
+                    "cannot resume {}: {}",
+                    printable(&run_id),
+                    printable(&reason)
+                ))
+            }
         },
     };
     let stopped = store
@@ -1135,8 +1475,16 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
         "where it stopped".to_string()
     } else {
         match orq_orchestrator::validate_checkpoint(&store, &repo, &run_id) {
-            Ok(checkpoint) => checkpoint.next_stage.unwrap_or_else(|| "the end".to_string()),
-            Err(reason) => return fail(format!("cannot resume {}: {}", printable(&run_id), printable(&reason))),
+            Ok(checkpoint) => checkpoint
+                .next_stage
+                .unwrap_or_else(|| "the end".to_string()),
+            Err(reason) => {
+                return fail(format!(
+                    "cannot resume {}: {}",
+                    printable(&run_id),
+                    printable(&reason)
+                ))
+            }
         }
     };
     let next = next.as_str();
@@ -1145,15 +1493,24 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
         if !std::io::stdin().is_terminal() {
             return fail("resuming needs confirmation: pass --yes");
         }
-        eprint!("Resume {} from {}? [y/N] ", printable(&run_id), printable(next));
+        eprint!(
+            "Resume {} from {}? [y/N] ",
+            printable(&run_id),
+            printable(next)
+        );
         let _ = std::io::stderr().flush();
         let mut answer = String::new();
-        if std::io::stdin().lock().read_line(&mut answer).is_err() || !matches!(answer.trim(), "y" | "Y" | "yes") {
+        if std::io::stdin().lock().read_line(&mut answer).is_err()
+            || !matches!(answer.trim(), "y" | "Y" | "yes")
+        {
             eprintln!("orq: not resumed");
             return ExitCode::FAILURE;
         }
     }
-    let (record, members) = match (store.load(&run_id), orq_orchestrator::run_members(&store, &run_id)) {
+    let (record, members) = match (
+        store.load(&run_id),
+        orq_orchestrator::run_members(&store, &run_id),
+    ) {
         (Ok(record), Ok(members)) => (record, members),
         (Err(err), _) => return fail(format!("cannot read the run: {err:?}")),
         (_, Err(reason)) => return fail(reason),
@@ -1166,20 +1523,40 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
         orq_orchestrator::check_group_resume_fixing(&store, &repo, &run_id, fix_conflicts)
     };
     if let Err(reason) = checked {
-        return fail(format!("cannot resume {}: {}", printable(&run_id), printable(&reason)));
+        return fail(format!(
+            "cannot resume {}: {}",
+            printable(&run_id),
+            printable(&reason)
+        ));
     }
     // A run waiting for a review decision kept its features; reviewing again starts them anew.
-    let waiting = store.events(&run_id).is_ok_and(|events| orq_orchestrator::summarize_run(&events).phase == orq_orchestrator::RunPhase::NeedsReview);
+    let waiting = store.events(&run_id).is_ok_and(|events| {
+        orq_orchestrator::summarize_run(&events).phase == orq_orchestrator::RunPhase::NeedsReview
+    });
     if waiting {
         let reopened = orq_git::resolve_project(&repo)
             .map_err(|err| format!("cannot resolve project: {err:?}"))
-            .and_then(|project| orq_features::reopen_features(&orq_features::ledger_path(&project), &members));
+            .and_then(|project| {
+                orq_features::reopen_features(&orq_features::ledger_path(&project), &members)
+            });
         if let Err(reason) = reopened {
-            return fail(format!("cannot resume {}: {}", printable(&run_id), printable(&reason)));
+            return fail(format!(
+                "cannot resume {}: {}",
+                printable(&run_id),
+                printable(&reason)
+            ));
         }
     }
     let repo_root = repo.clone();
-    let mut forwarded: Vec<OsString> = vec!["--repo".into(), repo.into_os_string(), "--remote".into(), record.remote.into(), "--target".into(), record.target_branch.into(), "--resume".into()];
+    let mut forwarded: Vec<OsString> = vec![
+        "--repo".into(),
+        repo.into_os_string(),
+        "--remote".into(),
+        record.remote.into(),
+        "--target".into(),
+        record.target_branch.into(),
+        "--resume".into(),
+    ];
     if members.len() > 1 {
         forwarded.extend(["--group".into(), members.join(",").into()]);
     } else {
@@ -1189,7 +1566,12 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     // paused run's stored profile exactly (the resumed run restores it, whatever the configuration says now).
     let events = match store.events(&run_id) {
         Ok(events) => events,
-        Err(err) => return fail(format!("cannot read the events of {}: {err}", printable(&run_id))),
+        Err(err) => {
+            return fail(format!(
+                "cannot read the events of {}: {err}",
+                printable(&run_id)
+            ))
+        }
     };
     let (known, _) = match load_model_config(&repo_root) {
         Ok(config) => config,
@@ -1203,9 +1585,17 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
             .and_then(|e| e.payload["profile"].as_str().map(str::to_string));
         if let Some(name) = requested {
             if known.get(&name).is_none() {
-                return fail(format!("cannot resume {}: the requested profile {} is no longer configured", printable(&run_id), printable(&name)));
+                return fail(format!(
+                    "cannot resume {}: the requested profile {} is no longer configured",
+                    printable(&run_id),
+                    printable(&name)
+                ));
             }
-            forwarded.extend([format!("--{role}").into(), name.into(), format!("--switch-{role}").into()]);
+            forwarded.extend([
+                format!("--{role}").into(),
+                name.into(),
+                format!("--switch-{role}").into(),
+            ]);
         }
     }
     if no_ci_check {
@@ -1232,8 +1622,14 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     // Recorded on the stopped run once every check passed: the resumed run carries it with the rest of the
     // design review step. Should the run still not start, issues given again replace these.
     if let Some((text, viewports)) = &design_issues {
-        if let Err(reason) = orq_orchestrator::record_design_person_issues(&store, &run_id, text, viewports) {
-            return fail(format!("cannot resume {}: {}", printable(&run_id), printable(&reason)));
+        if let Err(reason) =
+            orq_orchestrator::record_design_person_issues(&store, &run_id, text, viewports)
+        {
+            return fail(format!(
+                "cannot resume {}: {}",
+                printable(&run_id),
+                printable(&reason)
+            ));
         }
     }
     run_as(&forwarded, Some(&run_id))

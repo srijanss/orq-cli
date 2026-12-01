@@ -28,7 +28,11 @@ fn cbor_head(major: u8, n: u64) -> Vec<u8> {
     }
 }
 fn int(n: i64) -> Vec<u8> {
-    if n >= 0 { cbor_head(0, n as u64) } else { cbor_head(1, (-1 - n) as u64) }
+    if n >= 0 {
+        cbor_head(0, n as u64)
+    } else {
+        cbor_head(1, (-1 - n) as u64)
+    }
 }
 fn bytes(b: &[u8]) -> Vec<u8> {
     [cbor_head(2, b.len() as u64), b.to_vec()].concat()
@@ -58,10 +62,22 @@ struct Forge {
 
 impl Forge {
     fn login() -> Forge {
-        Forge { origin: format!("https://{RP}"), rp: RP.into(), flags: 0x05, count: 1, kind: "webauthn.get", flip_signature: false }
+        Forge {
+            origin: format!("https://{RP}"),
+            rp: RP.into(),
+            flags: 0x05,
+            count: 1,
+            kind: "webauthn.get",
+            flip_signature: false,
+        }
     }
     fn register() -> Forge {
-        Forge { flags: 0x45, count: 0, kind: "webauthn.create", ..Forge::login() }
+        Forge {
+            flags: 0x45,
+            count: 0,
+            kind: "webauthn.create",
+            ..Forge::login()
+        }
     }
 }
 
@@ -72,7 +88,10 @@ struct Device {
 
 impl Device {
     fn new(seed: u8) -> Device {
-        Device { signer: SigningKey::from_bytes((&[seed; 32]).into()).unwrap(), id: vec![seed; 32] }
+        Device {
+            signer: SigningKey::from_bytes((&[seed; 32]).into()).unwrap(),
+            id: vec![seed; 32],
+        }
     }
 
     fn client_data(forge: &Forge, options: &Value) -> String {
@@ -81,7 +100,13 @@ impl Device {
 
     fn register_body(&self, options: &Value, forge: &Forge) -> Vec<u8> {
         let point = self.signer.verifying_key().to_encoded_point(false);
-        let cose = map(vec![(int(1), int(2)), (int(3), int(-7)), (int(-1), int(1)), (int(-2), bytes(point.x().unwrap())), (int(-3), bytes(point.y().unwrap()))]);
+        let cose = map(vec![
+            (int(1), int(2)),
+            (int(3), int(-7)),
+            (int(-1), int(1)),
+            (int(-2), bytes(point.x().unwrap())),
+            (int(-3), bytes(point.y().unwrap())),
+        ]);
         let mut auth = Sha256::digest(forge.rp.as_bytes()).to_vec();
         auth.push(forge.flags);
         auth.extend(forge.count.to_be_bytes());
@@ -89,7 +114,11 @@ impl Device {
         auth.extend((self.id.len() as u16).to_be_bytes());
         auth.extend(&self.id);
         auth.extend(cose);
-        let attestation = map(vec![(text("fmt"), text("none")), (text("attStmt"), map(vec![])), (text("authData"), bytes(&auth))]);
+        let attestation = map(vec![
+            (text("fmt"), text("none")),
+            (text("attStmt"), map(vec![])),
+            (text("authData"), bytes(&auth)),
+        ]);
         let client = Self::client_data(forge, options);
         json!({"clientDataJSON": encode_b64url(client.as_bytes()), "attestationObject": encode_b64url(&attestation), "label": "phone"}).to_string().into_bytes()
     }
@@ -126,20 +155,54 @@ struct Rig {
 
 impl Rig {
     fn new(tag: &str) -> Rig {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-core-forged-{}-{tag}", std::process::id()));
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-core-forged-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
-        Rig { auth: PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap()), roots, config: RemoteConfig { token: TOKEN.to_string() } }
+        Rig {
+            auth: PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap()),
+            roots,
+            config: RemoteConfig {
+                token: TOKEN.to_string(),
+            },
+        }
     }
 
-    fn call(&self, method: &str, path: &str, authorization: Option<&str>, body: &[u8]) -> AuthReply {
-        let request = AuthRequest { method, path, peer: LOCAL, authorization, cookie: None, origin: None, csrf: None, body };
-        self.auth.handle(&self.roots, &self.config, &request).expect("an auth route")
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> AuthReply {
+        let request = AuthRequest {
+            method,
+            path,
+            peer: LOCAL,
+            authorization,
+            cookie: None,
+            origin: None,
+            csrf: None,
+            body,
+        };
+        self.auth
+            .handle(&self.roots, &self.config, &request)
+            .expect("an auth route")
     }
 
     fn stored(&self) -> Vec<(String, u32)> {
-        PasskeyStore::open(&self.roots).list().unwrap().into_iter().map(|k| (k.credential_id, k.sign_count)).collect()
+        PasskeyStore::open(&self.roots)
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|k| (k.credential_id, k.sign_count))
+            .collect()
     }
 
     fn begin_register(&self) -> Value {
@@ -181,10 +244,34 @@ impl Rig {
 fn forged_enrolments_store_no_passkey() {
     let device = Device::new(7);
     let cases: Vec<(&str, Forge)> = vec![
-        ("wrong origin", Forge { origin: "https://evil.example".into(), ..Forge::register() }),
-        ("wrong relying party", Forge { rp: "evil.example".into(), ..Forge::register() }),
-        ("no user verification", Forge { flags: 0x41, ..Forge::register() }),
-        ("a sign-in answer", Forge { kind: "webauthn.get", ..Forge::register() }),
+        (
+            "wrong origin",
+            Forge {
+                origin: "https://evil.example".into(),
+                ..Forge::register()
+            },
+        ),
+        (
+            "wrong relying party",
+            Forge {
+                rp: "evil.example".into(),
+                ..Forge::register()
+            },
+        ),
+        (
+            "no user verification",
+            Forge {
+                flags: 0x41,
+                ..Forge::register()
+            },
+        ),
+        (
+            "a sign-in answer",
+            Forge {
+                kind: "webauthn.get",
+                ..Forge::register()
+            },
+        ),
     ];
     for (name, forge) in cases {
         let rig = Rig::new("enrol");
@@ -226,7 +313,10 @@ fn the_token_cannot_enrol_again_once_a_passkey_exists() {
     let reply = rig.call("POST", "/auth/register/begin", Some(&bearer), b"{}");
     assert_eq!(reply.status, 401);
     let other = Device::new(8);
-    let reply = rig.finish_register(&other.register_body(&json!({"challenge": encode_b64url(&[1u8; 32])}), &Forge::register()));
+    let reply = rig.finish_register(&other.register_body(
+        &json!({"challenge": encode_b64url(&[1u8; 32])}),
+        &Forge::register(),
+    ));
     assert_eq!(reply.status, 401);
     assert_eq!(rig.stored().len(), 1);
 }
@@ -235,11 +325,46 @@ fn the_token_cannot_enrol_again_once_a_passkey_exists() {
 fn forged_sign_ins_get_no_session_and_leave_the_counter_alone() {
     let device = Device::new(7);
     let cases: Vec<(&str, Forge, Vec<u8>)> = vec![
-        ("wrong origin", Forge { origin: "https://evil.example".into(), ..Forge::login() }, device.id.clone()),
-        ("wrong relying party", Forge { rp: "evil.example".into(), ..Forge::login() }, device.id.clone()),
-        ("bad signature", Forge { flip_signature: true, ..Forge::login() }, device.id.clone()),
-        ("no user verification", Forge { flags: 0x01, ..Forge::login() }, device.id.clone()),
-        ("an enrolment answer", Forge { kind: "webauthn.create", ..Forge::login() }, device.id.clone()),
+        (
+            "wrong origin",
+            Forge {
+                origin: "https://evil.example".into(),
+                ..Forge::login()
+            },
+            device.id.clone(),
+        ),
+        (
+            "wrong relying party",
+            Forge {
+                rp: "evil.example".into(),
+                ..Forge::login()
+            },
+            device.id.clone(),
+        ),
+        (
+            "bad signature",
+            Forge {
+                flip_signature: true,
+                ..Forge::login()
+            },
+            device.id.clone(),
+        ),
+        (
+            "no user verification",
+            Forge {
+                flags: 0x01,
+                ..Forge::login()
+            },
+            device.id.clone(),
+        ),
+        (
+            "an enrolment answer",
+            Forge {
+                kind: "webauthn.create",
+                ..Forge::login()
+            },
+            device.id.clone(),
+        ),
         ("unknown credential", Forge::login(), vec![99u8; 32]),
     ];
     for (name, forge, id) in cases {
@@ -261,7 +386,14 @@ fn a_good_sign_in_cannot_be_replayed_and_a_counter_cannot_go_backwards() {
     rig.enrol(&device);
 
     let options = rig.begin_login();
-    let body = device.login_body(&device.id, &options, &Forge { count: 5, ..Forge::login() });
+    let body = device.login_body(
+        &device.id,
+        &options,
+        &Forge {
+            count: 5,
+            ..Forge::login()
+        },
+    );
     let good = rig.finish_login(&body);
     assert_eq!(good.status, 200, "{:?}", good.body);
     assert!(good.set_cookie.is_some());
@@ -273,14 +405,28 @@ fn a_good_sign_in_cannot_be_replayed_and_a_counter_cannot_go_backwards() {
     // A fresh challenge, but a counter that is not above the stored one.
     for count in [5, 4, 1] {
         let options = rig.begin_login();
-        let reply = rig.finish_login(&device.login_body(&device.id, &options, &Forge { count, ..Forge::login() }));
+        let reply = rig.finish_login(&device.login_body(
+            &device.id,
+            &options,
+            &Forge {
+                count,
+                ..Forge::login()
+            },
+        ));
         rig.refused_login(&reply);
         assert_eq!(rig.stored()[0].1, 5);
     }
 
     // And a counter that does move is still welcome.
     let options = rig.begin_login();
-    let reply = rig.finish_login(&device.login_body(&device.id, &options, &Forge { count: 6, ..Forge::login() }));
+    let reply = rig.finish_login(&device.login_body(
+        &device.id,
+        &options,
+        &Forge {
+            count: 6,
+            ..Forge::login()
+        },
+    ));
     assert_eq!(reply.status, 200);
     assert_eq!(rig.stored()[0].1, 6);
 }
@@ -295,11 +441,25 @@ fn an_expired_challenge_is_refused() {
     let challenges = Challenges::new();
     let sessions = Sessions::new(60);
     let options = passkey_login::begin(&host, &challenges, &store, 1_000).unwrap();
-    let body: Value = serde_json::from_slice(&device.login_body(&device.id, &options, &Forge::login())).unwrap();
+    let body: Value =
+        serde_json::from_slice(&device.login_body(&device.id, &options, &Forge::login())).unwrap();
     let field = |key: &str| body[key].as_str().unwrap().to_string();
-    let response = AssertionResponse { credential_id: field("id"), client_data_json: field("clientDataJSON"), authenticator_data: field("authenticatorData"), signature: field("signature") };
+    let response = AssertionResponse {
+        credential_id: field("id"),
+        client_data_json: field("clientDataJSON"),
+        authenticator_data: field("authenticatorData"),
+        signature: field("signature"),
+    };
     // A day later the same, otherwise good, answer is no use.
-    assert!(passkey_login::finish(&host, &challenges, &store, &sessions, &response, 1_000 + 24 * 60 * 60).is_err());
+    assert!(passkey_login::finish(
+        &host,
+        &challenges,
+        &store,
+        &sessions,
+        &response,
+        1_000 + 24 * 60 * 60
+    )
+    .is_err());
     assert_eq!(sessions.count(), 0);
     assert_eq!(rig.stored()[0].1, 0);
 }

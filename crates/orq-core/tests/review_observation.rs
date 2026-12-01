@@ -3,9 +3,15 @@ use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 
 fn open(tag: &str) -> Store {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-obs-{}-{tag}", std::process::id()));
+    let base =
+        orq_test_support::process_temp_dir().join(format!("orq-obs-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     Store::open(&roots.database()).unwrap()
 }
@@ -34,11 +40,23 @@ fn a_run_with_no_observed_review_has_no_observation() {
 #[test]
 fn the_observation_carries_state_time_and_error() {
     let store = open("one");
-    let before = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    store.save_lifecycle("run-1", &lifecycle(ProviderState::Merged, Some("rate limited"))).unwrap();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    store
+        .save_lifecycle(
+            "run-1",
+            &lifecycle(ProviderState::Merged, Some("rate limited")),
+        )
+        .unwrap();
     let seen = store.review_observation("run-1").unwrap().unwrap();
     assert_eq!(seen.state, ProviderState::Merged);
-    assert!(seen.observed_at >= before && seen.observed_at <= before + 60, "{}", seen.observed_at);
+    assert!(
+        seen.observed_at >= before && seen.observed_at <= before + 60,
+        "{}",
+        seen.observed_at
+    );
     assert_eq!(seen.last_error.as_deref(), Some("rate limited"));
 }
 

@@ -402,11 +402,16 @@ pub fn save_mcp_servers_setting(repo: &Path, servers: &[String]) -> Result<(), S
 /// repository at `repo`, keeping its other keys and comments, in a `[design]` table or an inline
 /// one. A file that is not valid TOML, or whose `design` is no table, is left untouched. Answers
 /// the file's text before the save, `None` when there was no file, for [`restore_private_settings`].
-pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result<Option<String>, String> {
+pub fn save_design_review_setting(
+    repo: &Path,
+    review: DesignReviewBy,
+) -> Result<Option<String>, String> {
     edit_private_settings(repo, |doc| {
         let design = doc.entry("design").or_insert_with(toml_edit::table);
         let Some(design) = design.as_table_like_mut() else {
-            return Err(format!("{PRIVATE_LABEL}: design is not a table, so it was left untouched"));
+            return Err(format!(
+                "{PRIVATE_LABEL}: design is not a table, so it was left untouched"
+            ));
         };
         design.insert("review", toml_edit::value(review.as_str()));
         Ok(())
@@ -480,9 +485,10 @@ fn edit_private_settings(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(format!("{PRIVATE_LABEL}: {:?}", err.kind())),
     };
-    let mut doc: toml_edit::DocumentMut = previous.as_deref().unwrap_or("").parse().map_err(|err| {
-        format!("{PRIVATE_LABEL} is not valid TOML and was left untouched: {err}")
-    })?;
+    let mut doc: toml_edit::DocumentMut =
+        previous.as_deref().unwrap_or("").parse().map_err(|err| {
+            format!("{PRIVATE_LABEL} is not valid TOML and was left untouched: {err}")
+        })?;
     edit(&mut doc)?;
     write_private_settings(&dir, &doc.to_string())?;
     Ok(previous)
@@ -639,7 +645,10 @@ fn read_layer(path: &Path, label: &str) -> Result<Layer, SettingsError> {
         if key == "release" || key == "after_merge" {
             // Read by the project's merge steps; checked here with their parsers so every reader of the
             // file agrees, and a bad value names the same key everywhere.
-            if item.as_value().is_some_and(|value| !value.is_inline_table()) {
+            if item
+                .as_value()
+                .is_some_and(|value| !value.is_inline_table())
+            {
                 let reason = match key {
                     "after_merge" => "after_merge must be a table: a plain after_merge value cannot sit beside the [after_merge] table of commands".to_string(),
                     _ => "release must be a table".to_string(),
@@ -899,7 +908,11 @@ fn session_form(form: &str) -> Result<String, String> {
             "{form:?} uses * other than as a last word after the command"
         ));
     }
-    if let Some(found) = command.chars().find(|c| !plain_word_char(*c)).or_else(|| words[0].contains('=').then_some('=')) {
+    if let Some(found) = command
+        .chars()
+        .find(|c| !plain_word_char(*c))
+        .or_else(|| words[0].contains('=').then_some('='))
+    {
         return Err(format!("{form:?} holds {found:?}: a form is plain words, with no quoting, escapes, globs or assignments"));
     }
     let program = words[0].rsplit('/').next().unwrap_or(words[0]);
@@ -1195,7 +1208,8 @@ fn env_layer(env: &dyn Fn(&str) -> Option<String>) -> Result<Layer, SettingsErro
         layer.gate = Some(argv(&json("ORQ_GATE", &v)?).map_err(|r| invalid("ORQ_GATE", r))?);
     }
     if let Some(v) = get("ORQ_MEMBER_GATE") {
-        layer.member_gate = Some(argv(&json("ORQ_MEMBER_GATE", &v)?).map_err(|r| invalid("ORQ_MEMBER_GATE", r))?);
+        layer.member_gate =
+            Some(argv(&json("ORQ_MEMBER_GATE", &v)?).map_err(|r| invalid("ORQ_MEMBER_GATE", r))?);
     }
     if let Some(v) = get("ORQ_SETUP") {
         layer.setup = Some(steps(&json("ORQ_SETUP", &v)?).map_err(|r| invalid("ORQ_SETUP", r))?);

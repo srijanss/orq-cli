@@ -5,7 +5,11 @@ use orq_git::resolve_project;
 use orq_test_support::GitFixture;
 
 fn git(args: &[&str], cwd: &Path) {
-    let status = Command::new("git").current_dir(cwd).args(args).status().unwrap();
+    let status = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .status()
+        .unwrap();
     assert!(status.success(), "git {args:?} failed");
 }
 
@@ -15,10 +19,19 @@ fn worktree_of_bare_clone(fixture: &GitFixture, dir_name: &str) -> std::path::Pa
     let bare = scratch.join(dir_name);
     let worktree = scratch.join(format!("wt-of-{dir_name}"));
     git(
-        &["clone", "--quiet", "--bare", fixture.root().to_str().unwrap(), bare.to_str().unwrap()],
+        &[
+            "clone",
+            "--quiet",
+            "--bare",
+            fixture.root().to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
         scratch,
     );
-    git(&["worktree", "add", "--quiet", worktree.to_str().unwrap()], &bare);
+    git(
+        &["worktree", "add", "--quiet", worktree.to_str().unwrap()],
+        &bare,
+    );
     worktree
 }
 

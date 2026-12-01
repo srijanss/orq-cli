@@ -34,11 +34,17 @@ fn parse(args: &[OsString]) -> Option<PushArgs> {
             _ => return None,
         }
     }
-    Some(PushArgs { repo: repo?, branch, yes })
+    Some(PushArgs {
+        repo: repo?,
+        branch,
+        yes,
+    })
 }
 
 pub(crate) fn push(args: &[OsString]) -> ExitCode {
-    let Some(args) = parse(args) else { return usage_error() };
+    let Some(args) = parse(args) else {
+        return usage_error();
+    };
     let project = match orq_git::resolve_project(&args.repo) {
         Ok(project) => project,
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
@@ -48,15 +54,26 @@ pub(crate) fn push(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot locate the Orq data directory: {err}")),
     };
     let root = orq_git::main_checkout_root(&project).unwrap_or_else(|| project.root.clone());
-    let settings = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok();
-    let target = args.branch.clone().or_else(|| settings.as_ref().and_then(|settings| settings.base_branch.clone())).unwrap_or_else(|| origin_head(&root));
+    let settings =
+        orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok();
+    let target = args
+        .branch
+        .clone()
+        .or_else(|| {
+            settings
+                .as_ref()
+                .and_then(|settings| settings.base_branch.clone())
+        })
+        .unwrap_or_else(|| origin_head(&root));
     let project_id = crate::pipeline::project_id(&project);
     let store = RunStore::new(&roots.state);
     let push = TargetPush {
         root: &root,
         project_id: &project_id,
         target: &target,
-        forge: settings.as_ref().and_then(|settings| settings.forge.as_deref()),
+        forge: settings
+            .as_ref()
+            .and_then(|settings| settings.forge.as_deref()),
         store: &store,
         gh: crate::pipeline::find_program("gh").unwrap_or_else(|| "gh".into()),
         fetch_limit: orq_orchestrator::TARGET_FETCH_LIMIT,
@@ -66,12 +83,29 @@ pub(crate) fn push(args: &[OsString]) -> ExitCode {
     if let Some(reason) = state.reason {
         return fail(reason);
     }
-    let Some(sha) = state.sha.clone() else { return fail("the target could not be read") };
-    let noun = if state.count == 1 { "commit" } else { "commits" };
-    println!("Push {} {noun} to {}/{target} ({}/{target}..{target}):", state.count, state.remote, state.remote);
+    let Some(sha) = state.sha.clone() else {
+        return fail("the target could not be read");
+    };
+    let noun = if state.count == 1 {
+        "commit"
+    } else {
+        "commits"
+    };
+    println!(
+        "Push {} {noun} to {}/{target} ({}/{target}..{target}):",
+        state.count, state.remote, state.remote
+    );
     for commit in state.commits.iter().take(LISTED_COMMITS) {
-        let from = commit.run.as_deref().map_or_else(|| "not from orq".to_string(), |run| format!("run {run}"));
-        println!("  {} {}  ({})", commit.short, printable(&commit.subject), printable(&from));
+        let from = commit
+            .run
+            .as_deref()
+            .map_or_else(|| "not from orq".to_string(), |run| format!("run {run}"));
+        println!(
+            "  {} {}  ({})",
+            commit.short,
+            printable(&commit.subject),
+            printable(&from)
+        );
     }
     if state.commits.len() > LISTED_COMMITS {
         println!("  and {} more", state.commits.len() - LISTED_COMMITS);
@@ -87,18 +121,35 @@ pub(crate) fn push(args: &[OsString]) -> ExitCode {
     }
 
     use orq_core::remote_audit::{record, Attempt, Outcome};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     let audit = |outcome, reason: &str| {
         let _ = std::fs::create_dir_all(&roots.state);
-        let attempt = Attempt { identity: "cli", action: "project.push_target", project: &project_id, run: None, outcome, reason: Some(reason) };
+        let attempt = Attempt {
+            identity: "cli",
+            action: "project.push_target",
+            project: &project_id,
+            run: None,
+            outcome,
+            reason: Some(reason),
+        };
         if let Err(why) = record(&roots, &attempt, now) {
             eprintln!("orq: cannot audit the push: {}", printable(&why));
         }
     };
     match orq_orchestrator::push_target(&push, &sha) {
-        TargetPushOutcome::Pushed { from, to, count, runs } => {
+        TargetPushOutcome::Pushed {
+            from,
+            to,
+            count,
+            runs,
+        } => {
             let noun = if count == 1 { "commit" } else { "commits" };
-            audit(Outcome::Allowed, &format!("pushed {target} from {from} to {to}, {count} {noun}, from cli"));
+            audit(
+                Outcome::Allowed,
+                &format!("pushed {target} from {from} to {to}, {count} {noun}, from cli"),
+            );
             println!("Pushed {count} {noun} to {}/{target}.", state.remote);
             if !runs.is_empty() {
                 println!("Recorded on {}.", runs.join(", "));

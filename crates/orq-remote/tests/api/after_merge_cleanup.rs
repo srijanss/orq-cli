@@ -500,16 +500,36 @@ fn a_branch_checked_out_in_another_checkout_is_not_deleted() {
     merge_on_forge(&s);
     mr(&s, ProviderState::Merged);
     // The run's worktree is gone, and someone has the branch checked out in a worktree of their own.
-    git(&s.repo, &["worktree", "remove", s.worktree.to_str().unwrap()]);
+    git(
+        &s.repo,
+        &["worktree", "remove", s.worktree.to_str().unwrap()],
+    );
     git(&s.repo, &["fetch", "-q", "origin"]);
     let elsewhere = s.base.join("elsewhere");
-    git(&s.repo, &["worktree", "add", "-q", elsewhere.to_str().unwrap(), &format!("orq/{RUN}")]);
+    git(
+        &s.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            elsewhere.to_str().unwrap(),
+            &format!("orq/{RUN}"),
+        ],
+    );
     let answer = clean_up(&s);
-    assert_eq!(step(&answer, "delete_branch")["state"], "skipped", "{answer}");
+    assert_eq!(
+        step(&answer, "delete_branch")["state"],
+        "skipped",
+        "{answer}"
+    );
     let reason = step(&answer, "delete_branch")["reason"].as_str().unwrap();
     assert!(reason.contains("checked out"), "{reason}");
     assert!(branch_exists(&s), "the branch is kept");
-    assert_eq!(git(&elsewhere, &["symbolic-ref", "--short", "HEAD"]), format!("orq/{RUN}"), "that checkout keeps its branch");
+    assert_eq!(
+        git(&elsewhere, &["symbolic-ref", "--short", "HEAD"]),
+        format!("orq/{RUN}"),
+        "that checkout keeps its branch"
+    );
 }
 
 #[test]
@@ -518,16 +538,30 @@ fn a_retried_pull_fast_forwards_the_runs_own_target() {
     let merged = merge_on_forge(&s);
     mr(&s, ProviderState::Merged);
     // The merge's own pull failed, and the project's warning is about another target.
-    event(&RunStore::new(&s.roots.state), "target.pulled", json!({"outcome": "fetch_failed", "message": "could not fetch origin"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "target.pulled",
+        json!({"outcome": "fetch_failed", "message": "could not fetch origin"}),
+    );
     let project = orq_git::project_id(&orq_git::resolve_project(&s.repo).unwrap());
     let warning = s.roots.state.join("target-pull").join(project);
     std::fs::create_dir_all(warning.parent().unwrap()).unwrap();
-    let release = json!({"remote": "origin", "target": "release", "message": "release could not be pulled"}).to_string();
+    let release =
+        json!({"remote": "origin", "target": "release", "message": "release could not be pulled"})
+            .to_string();
     std::fs::write(&warning, &release).unwrap();
     let answer = clean_up(&s);
     assert_eq!(step(&answer, "pull_target")["state"], "done", "{answer}");
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/main"]), merged, "the run's target, main, is pulled");
-    assert_eq!(std::fs::read_to_string(&warning).unwrap(), release, "the warning about release is kept");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/main"]),
+        merged,
+        "the run's target, main, is pulled"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&warning).unwrap(),
+        release,
+        "the warning about release is kept"
+    );
 }
 
 #[test]
@@ -590,14 +624,31 @@ fn a_second_clean_up_keeps_the_first_snapshot_and_does_not_redo_a_done_step() {
     std::fs::write(s.worktree.join("feature.txt"), "edited after the merge\n").unwrap();
     clean_up(&s);
     let answer = clean_up(&s);
-    assert_eq!(step(&answer, "complete_feature")["state"], "done", "{answer}");
+    assert_eq!(
+        step(&answer, "complete_feature")["state"],
+        "done",
+        "{answer}"
+    );
     let project = RunStore::new(&s.roots.state).load(RUN).unwrap().project_id;
     let dir = s.roots.state.join("ledger-snapshots").join(project);
-    let snapshots: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let snapshots: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     assert_eq!(snapshots.len(), 1, "{snapshots:?}");
-    assert_eq!(std::fs::read_to_string(&snapshots[0]).unwrap(), before, "the snapshot is still the ledger before the clean-up");
-    let completions = cleanup_events(&s).into_iter().filter(|(kind, _)| kind == "cleanup.complete_feature").count();
-    assert_eq!(completions, 1, "marking the feature completed is not redone");
+    assert_eq!(
+        std::fs::read_to_string(&snapshots[0]).unwrap(),
+        before,
+        "the snapshot is still the ledger before the clean-up"
+    );
+    let completions = cleanup_events(&s)
+        .into_iter()
+        .filter(|(kind, _)| kind == "cleanup.complete_feature")
+        .count();
+    assert_eq!(
+        completions, 1,
+        "marking the feature completed is not redone"
+    );
 }
 
 #[test]
@@ -700,7 +751,9 @@ fn with_after_merge_auto_the_server_cleans_up_on_its_own_and_tells() {
 #[test]
 fn a_clean_up_that_cannot_record_its_steps_stops_and_says_so() {
     use std::os::unix::fs::PermissionsExt;
-    let s = setup("cleanup-unrecorded", |settings| settings.after_merge = AfterMerge::Auto);
+    let s = setup("cleanup-unrecorded", |settings| {
+        settings.after_merge = AfterMerge::Auto
+    });
     let notes = notify_to_file(&s);
     merge_on_forge(&s);
     mr(&s, ProviderState::Merged);
@@ -708,11 +761,22 @@ fn a_clean_up_that_cannot_record_its_steps_stops_and_says_so() {
     assert!(events.is_file(), "{events:?}");
     std::fs::set_permissions(&events, std::fs::Permissions::from_mode(0o444)).unwrap();
     provider(&s).review_looked_at(RUN);
-    assert!(s.worktree.exists() && branch_exists(&s), "nothing past the first unrecorded step is done");
+    assert!(
+        s.worktree.exists() && branch_exists(&s),
+        "nothing past the first unrecorded step is done"
+    );
     let told = std::fs::read_to_string(&notes).unwrap_or_default();
-    assert!(told.contains("clean-up stopped") && told.contains("could not be recorded"), "{told:?}");
+    assert!(
+        told.contains("clean-up stopped") && told.contains("could not be recorded"),
+        "{told:?}"
+    );
 
-    let (status, body) = send_with_passkey(&s, "POST", &cleanup_path(), json!({"confirm": true}).to_string().as_bytes());
+    let (status, body) = send_with_passkey(
+        &s,
+        "POST",
+        &cleanup_path(),
+        json!({"confirm": true}).to_string().as_bytes(),
+    );
     assert_eq!(status, 500, "a pressed Clean up says it failed: {body}");
     assert!(s.worktree.exists(), "and goes no further");
     std::fs::set_permissions(&events, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -728,11 +792,26 @@ fn a_clean_up_that_cannot_read_the_runs_history_changes_nothing() {
     let mut text = std::fs::read_to_string(&events).unwrap();
     text.push_str("not an event\n");
     std::fs::write(&events, text).unwrap();
-    let (status, body) = send_with_passkey(&s, "POST", &cleanup_path(), json!({"confirm": true}).to_string().as_bytes());
+    let (status, body) = send_with_passkey(
+        &s,
+        "POST",
+        &cleanup_path(),
+        json!({"confirm": true}).to_string().as_bytes(),
+    );
     assert_eq!(status, 500, "{body}");
-    assert_eq!(std::fs::read_to_string(s.repo.join(".tdd-features.json")).unwrap(), before, "the ledger is not touched");
-    assert!(!s.roots.state.join("ledger-snapshots").exists(), "nor snapshotted");
-    assert!(s.worktree.exists() && branch_exists(&s), "nor the worktree or branch deleted");
+    assert_eq!(
+        std::fs::read_to_string(s.repo.join(".tdd-features.json")).unwrap(),
+        before,
+        "the ledger is not touched"
+    );
+    assert!(
+        !s.roots.state.join("ledger-snapshots").exists(),
+        "nor snapshotted"
+    );
+    assert!(
+        s.worktree.exists() && branch_exists(&s),
+        "nor the worktree or branch deleted"
+    );
 }
 
 #[test]
@@ -792,19 +871,49 @@ fn after_merge_is_ask_by_default_and_saved_from_the_settings() {
 #[test]
 fn turning_after_merge_to_auto_needs_a_passkey_session() {
     let s = setup("cleanup-setting-passkey", |_| {});
-    let body = |revision: &Value| json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "after_merge": "auto", "revision": revision}).to_string();
+    let body = |revision: &Value| {
+        json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "after_merge": "auto", "revision": revision}).to_string()
+    };
     let path = "/api/projects/alpha/settings";
-    let (status, reply) = send(&s, "POST", path, body(&project_settings(&s)["revision"]).as_bytes());
+    let (status, reply) = send(
+        &s,
+        "POST",
+        path,
+        body(&project_settings(&s)["revision"]).as_bytes(),
+    );
     assert_eq!(status, 403, "the token alone cannot turn it on: {reply}");
-    assert!(reply["error"].as_str().unwrap_or_default().contains("passkey"), "{reply}");
-    assert_eq!(project_settings(&s)["after_merge"], "ask", "a refused save writes nothing");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("passkey"),
+        "{reply}"
+    );
+    assert_eq!(
+        project_settings(&s)["after_merge"],
+        "ask",
+        "a refused save writes nothing"
+    );
 
-    let (status, reply) = send_with_passkey(&s, "POST", path, body(&project_settings(&s)["revision"]).as_bytes());
+    let (status, reply) = send_with_passkey(
+        &s,
+        "POST",
+        path,
+        body(&project_settings(&s)["revision"]).as_bytes(),
+    );
     assert_eq!(status, 200, "{reply}");
     assert_eq!(project_settings(&s)["after_merge"], "auto");
 
-    let (status, reply) = send(&s, "POST", path, body(&project_settings(&s)["revision"]).as_bytes());
-    assert_eq!(status, 200, "the token may save other settings while it stays on: {reply}");
+    let (status, reply) = send(
+        &s,
+        "POST",
+        path,
+        body(&project_settings(&s)["revision"]).as_bytes(),
+    );
+    assert_eq!(
+        status, 200,
+        "the token may save other settings while it stays on: {reply}"
+    );
 }
 
 /// Project alpha's dashboard card.

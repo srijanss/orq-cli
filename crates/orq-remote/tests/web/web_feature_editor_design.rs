@@ -37,13 +37,24 @@ fn run(count: u32, steps: Vec<Value>) -> Option<Value> {
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(count), projects()], "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not asked for"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not asked for"))
 }
 
 fn last(out: &Value) -> &Value {
@@ -52,14 +63,26 @@ fn last(out: &Value) -> &Value {
 
 #[test]
 fn add_is_a_primary_button_in_the_toolbar_and_the_form_is_labelled_fields_with_a_primary_save() {
-    let steps = vec![json!({"click": "[data-feature-add]"}), json!({"set": "[data-field-name]", "value": "new-one"}), json!({"click": "[data-feature-save]"})];
+    let steps = vec![
+        json!({"click": "[data-feature-add]"}),
+        json!({"set": "[data-field-name]", "value": "new-one"}),
+        json!({"click": "[data-feature-save]"}),
+    ];
     let Some(out) = run(3, steps) else { return };
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[1], SELECTORS[0]), 1, "{out}");
     assert_eq!(count(&frames[2], SELECTORS[1]), 1, "{out}");
     assert_eq!(count(&frames[2], SELECTORS[2]), 1, "{out}");
-    assert_eq!(count(&frames[2], SELECTORS[4]), 3, "a small ledger shows every feature: {out}");
-    assert_eq!(count(&frames[2], SELECTORS[5]), 0, "and needs no search: {out}");
+    assert_eq!(
+        count(&frames[2], SELECTORS[4]),
+        3,
+        "a small ledger shows every feature: {out}"
+    );
+    assert_eq!(
+        count(&frames[2], SELECTORS[5]),
+        0,
+        "and needs no search: {out}"
+    );
     assert_eq!(count(last(&out), SELECTORS[3]), 1, "{out}");
 }
 
@@ -73,11 +96,27 @@ fn a_large_ledger_offers_eight_matches_of_a_search_and_keeps_the_chosen_ones_fir
     ];
     let Some(out) = run(20, steps) else { return };
     let frames = out["frames"].as_array().unwrap();
-    assert_eq!(count(&frames[2], SELECTORS[4]), 8, "at most eight before a search: {out}");
+    assert_eq!(
+        count(&frames[2], SELECTORS[4]),
+        8,
+        "at most eight before a search: {out}"
+    );
     assert_eq!(count(&frames[2], SELECTORS[5]), 1, "{out}");
-    assert_eq!(count(&frames[3], SELECTORS[4]), 3, "f02, f12 and f20 match 2: {out}");
+    assert_eq!(
+        count(&frames[3], SELECTORS[4]),
+        3,
+        "f02, f12 and f20 match 2: {out}"
+    );
     let after = last(&out);
     assert_eq!(count(after, SELECTORS[6]), 1, "{out}");
-    assert_eq!(count(after, SELECTORS[7]), 1, "the chosen one stays while the search moves on: {out}");
-    assert_eq!(count(after, SELECTORS[4]), 9, "it and eight of f01..f09: {out}");
+    assert_eq!(
+        count(after, SELECTORS[7]),
+        1,
+        "the chosen one stays while the search moves on: {out}"
+    );
+    assert_eq!(
+        count(after, SELECTORS[4]),
+        9,
+        "it and eight of f01..f09: {out}"
+    );
 }

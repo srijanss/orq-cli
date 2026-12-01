@@ -21,6 +21,11 @@ fn numeric_boolean_and_null_records_survive_unchanged_between_objects() {
 
 #[test]
 fn a_key_body_made_of_digits_is_removed_with_the_rest_of_the_key() {
-    let out = run("{}\n\x2D----BEGIN PRIVATE KEY-----\n12345678\ntrue\nnull\n-----END PRIVATE KEY-----\n{}\n");
-    assert!(!out.contains("12345678") && !out.contains("true") && !out.contains("null"), "{out}");
+    let out = run(
+        "{}\n\x2D----BEGIN PRIVATE KEY-----\n12345678\ntrue\nnull\n-----END PRIVATE KEY-----\n{}\n",
+    );
+    assert!(
+        !out.contains("12345678") && !out.contains("true") && !out.contains("null"),
+        "{out}"
+    );
 }

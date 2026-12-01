@@ -578,7 +578,8 @@ fn many_needing_input(s: &Setup, count: usize) -> orq_remote::web_push::RunWatch
 }
 
 #[test]
-fn many_pushes_to_a_hanging_endpoint_wait_on_a_few_sends_at_a_time_and_a_burst_to_a_healthy_one_all_arrive() {
+fn many_pushes_to_a_hanging_endpoint_wait_on_a_few_sends_at_a_time_and_a_burst_to_a_healthy_one_all_arrive(
+) {
     let s = setup("dispatch-bounded", true);
     let projects = provider(&s);
     let mut watch = many_needing_input(&s, 40);
@@ -609,7 +610,8 @@ fn many_pushes_to_a_hanging_endpoint_wait_on_a_few_sends_at_a_time_and_a_burst_t
 }
 
 #[test]
-fn a_database_held_by_another_writer_does_not_delay_the_look_and_the_push_goes_out_once_it_is_free() {
+fn a_database_held_by_another_writer_does_not_delay_the_look_and_the_push_goes_out_once_it_is_free()
+{
     let s = setup("dispatch-locked", false);
     let projects = provider(&s);
     seed_run(&s, "run-1", "COM-01");
@@ -749,13 +751,19 @@ fn push_text_hides_secrets_in_a_question_or_reason_and_cuts_long_text_at_two_hun
         !body.contains(&token) && !body.contains("hunter2hunter2"),
         "{body}"
     );
-    assert!(body.contains("[REDACTED]") && body.contains("push with"), "{body}");
+    assert!(
+        body.contains("[REDACTED]") && body.contains("push with"),
+        "{body}"
+    );
     let body = body_of(&failed);
     assert!(
         !body.contains("abcdefgh12345678") && !body.contains("s3cretpass"),
         "{body}"
     );
-    assert!(body.contains("[REDACTED]") && body.contains("refused"), "{body}");
+    assert!(
+        body.contains("[REDACTED]") && body.contains("refused"),
+        "{body}"
+    );
     let body = body_of(&long);
     assert_eq!(body.chars().count(), 200, "{body}");
     assert_eq!(body, "é漢".repeat(100));
@@ -903,18 +911,40 @@ fn an_event_half_written_when_the_watch_begins_is_sent_once_it_is_whole() {
     seed_run(&s, "run-1", "COM-01");
     event(&s, "run-1", "stage.started", json!({}));
     let record = RunStore::new(&s.roots.state).load("run-1").unwrap();
-    let asked = Event { schema_version: 1, event_id: "run-1-asked".into(), run_id: "run-1".into(), project_id: record.project_id, feature_id: record.feature_id, kind: "run.needs_input".into(), stage: None, attempt: 1, occurred_at: "2026-11-20T10:00:00Z".into(), payload: json!({}) };
+    let asked = Event {
+        schema_version: 1,
+        event_id: "run-1-asked".into(),
+        run_id: "run-1".into(),
+        project_id: record.project_id,
+        feature_id: record.feature_id,
+        kind: "run.needs_input".into(),
+        stage: None,
+        attempt: 1,
+        occurred_at: "2026-11-20T10:00:00Z".into(),
+        payload: json!({}),
+    };
     let line = format!("{}\n", serde_json::to_string(&asked).unwrap());
     let (head, tail) = line.split_at(line.len() / 2);
-    let file = s.roots.state.join("runs").join("run-1").join("events.jsonl");
-    let mut events = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+    let file = s
+        .roots
+        .state
+        .join("runs")
+        .join("run-1")
+        .join("events.jsonl");
+    let mut events = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap();
     events.write_all(head.as_bytes()).unwrap();
     // The server starts while the run is part way through the line.
     let mut watch = orq_remote::web_push::RunWatch::new(&s.roots);
     events.write_all(tail.as_bytes()).unwrap();
     drop(events);
     assert_eq!(look(&projects, &mut watch), vec![1]);
-    assert_eq!(s.device.decrypt(&s.service.bodies()[0])["event"], "run-1-asked");
+    assert_eq!(
+        s.device.decrypt(&s.service.bodies()[0])["event"],
+        "run-1-asked"
+    );
 }
 
 /// The kinds the device was sent, in the order sent.

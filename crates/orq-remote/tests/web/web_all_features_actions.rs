@@ -32,15 +32,25 @@ fn run(steps: Vec<Value>) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let projects = json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}});
+    let projects =
+        json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}});
     let alpha = json!({"status": 200, "json": {"features": [feature("d1", "draft"), feature("p1", "pending")], "remote_actions": true}});
     let beta = json!({"status": 200, "json": {"features": [feature("p2", "pending")], "remote_actions": false}});
     let promoted = json!({"status": 200, "json": {"feature": "d1"}});
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": "/features", "responses": [projects.clone(), alpha.clone(), beta.clone(), promoted, alpha, beta], "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -50,26 +60,58 @@ fn count(frame: &Value, selector: &str) -> u64 {
 
 #[test]
 fn a_project_that_allows_actions_gets_marks_and_the_swipe_and_one_that_does_not_gets_none() {
-    let steps = vec![json!({"swipe": "[data-feature-row=\"p1\"]", "dx": -90}), json!({"swipe": "[data-feature-row=\"p2\"]", "dx": -90})];
+    let steps = vec![
+        json!({"swipe": "[data-feature-row=\"p1\"]", "dx": -90}),
+        json!({"swipe": "[data-feature-row=\"p2\"]", "dx": -90}),
+    ];
     let Some(out) = run(steps) else { return };
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[1], SELECTORS[0]), 1, "{out}");
     assert_eq!(count(&frames[1], SELECTORS[1]), 1, "{out}");
-    assert_eq!(count(&frames[1], SELECTORS[2]), 0, "beta has actions off: {out}");
-    assert_eq!(count(&frames[1], SELECTORS[6]), 0, "no project to add to: {out}");
+    assert_eq!(
+        count(&frames[1], SELECTORS[2]),
+        0,
+        "beta has actions off: {out}"
+    );
+    assert_eq!(
+        count(&frames[1], SELECTORS[6]),
+        0,
+        "no project to add to: {out}"
+    );
     assert_eq!(count(&frames[2], SELECTORS[3]), 1, "{out}");
-    assert_eq!(count(&frames[3], SELECTORS[4]), 0, "beta's row does not swipe: {out}");
+    assert_eq!(
+        count(&frames[3], SELECTORS[4]),
+        0,
+        "beta's row does not swipe: {out}"
+    );
 }
 
 #[test]
 fn a_marked_draft_is_promoted_in_its_own_project() {
-    let steps = vec![json!({"click": "[data-mark=\"d1\"]"}), json!({"click": "[data-promote-marked]"}), json!({"click": "[data-confirm]"})];
+    let steps = vec![
+        json!({"click": "[data-mark=\"d1\"]"}),
+        json!({"click": "[data-promote-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
     let Some(out) = run(steps) else { return };
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[2], SELECTORS[5]), 1, "{out}");
-    let texts: Vec<&str> = frames[3]["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect();
-    assert!(texts.iter().any(|t| t.contains("in alpha")), "says which project: {texts:?}");
-    let posts: Vec<&Value> = out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").collect();
+    let texts: Vec<&str> = frames[3]["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .collect();
+    assert!(
+        texts.iter().any(|t| t.contains("in alpha")),
+        "says which project: {texts:?}"
+    );
+    let posts: Vec<&Value> = out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .collect();
     assert_eq!(posts.len(), 1, "{out}");
     assert_eq!(posts[0]["url"], "/api/projects/alpha/features/d1/promote");
 }

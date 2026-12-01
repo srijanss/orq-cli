@@ -18,9 +18,19 @@ fn run(responses: Value, steps: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": LOG, "responses": responses, "steps": steps, "scroller": {"client": 30}});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let scenario =
+        json!({"url": LOG, "responses": responses, "steps": steps, "scroller": {"client": 30}});
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -43,7 +53,13 @@ fn run_page() -> Value {
 // the run again, in that order.
 fn opened(name: &str, pages: &[Value]) -> Value {
     let files = json!({"status": 200, "json": {"files": [{"name": name, "bytes": 9}]}});
-    let mut all = vec![run_page(), projects(), json!({"status": 200, "stream": [], "end": "hold"}), files.clone(), pages[0].clone()];
+    let mut all = vec![
+        run_page(),
+        projects(),
+        json!({"status": 200, "stream": [], "end": "hold"}),
+        files.clone(),
+        pages[0].clone(),
+    ];
     for page in &pages[1..] {
         all.extend([page.clone(), files.clone(), run_page()]);
     }
@@ -51,11 +67,23 @@ fn opened(name: &str, pages: &[Value]) -> Value {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn buttons(frame: &Value) -> Vec<String> {
-    frame["settled"]["buttons"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["buttons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn top(frame: &Value) -> i64 {
@@ -72,20 +100,38 @@ fn waiting(frame: &Value) -> bool {
 
 #[test]
 fn a_viewer_at_the_bottom_follows_new_lines() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(13)]), json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 70}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(13)]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 70}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     let frame = &out["frames"][3];
     assert_eq!(top(frame), 100, "the new bottom: {out}");
     assert!(!waiting(frame), "{:?}", texts(frame));
-    assert!(!buttons(frame).iter().any(|b| b == "Jump to latest"), "{:?}", buttons(frame));
+    assert!(
+        !buttons(frame).iter().any(|b| b == "Jump to latest"),
+        "{:?}",
+        buttons(frame)
+    );
 }
 
 #[test]
 fn scrolling_up_pauses_following_and_counts_the_new_lines() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(13), page(14)]), json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 70}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(13), page(14)]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 70}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     let frame = &out["frames"][4];
     assert_eq!(top(frame), 0, "the viewer's place is kept: {out}");
     assert!(says(frame, "3 new lines"), "{:?}", texts(frame));
-    assert!(buttons(frame).iter().any(|b| b == "Jump to latest"), "{:?}", buttons(frame));
+    assert!(
+        buttons(frame).iter().any(|b| b == "Jump to latest"),
+        "{:?}",
+        buttons(frame)
+    );
     let last = &out["frames"][5];
     assert!(says(last, "4 new lines"), "{:?}", texts(last));
     assert_eq!(top(last), 0, "{out}");
@@ -93,21 +139,44 @@ fn scrolling_up_pauses_following_and_counts_the_new_lines() {
 
 #[test]
 fn a_log_opened_at_the_top_is_not_following_until_the_viewer_reaches_the_bottom() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(12)]), json!([{"submit": TOKEN}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(12)]),
+        json!([{"submit": TOKEN}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     let frame = &out["frames"][2];
-    assert_eq!(top(frame), 0, "it was never scrolled, so it is not moved: {out}");
+    assert_eq!(
+        top(frame),
+        0,
+        "it was never scrolled, so it is not moved: {out}"
+    );
     assert!(says(frame, "2 new lines"), "{:?}", texts(frame));
 }
 
 #[test]
 fn one_new_line_is_singular() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(11)]), json!([{"submit": TOKEN}, {"tick": EVERY}])) else { return };
-    assert!(says(&out["frames"][2], "1 new line"), "{:?}", texts(&out["frames"][2]));
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(11)]),
+        json!([{"submit": TOKEN}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
+    assert!(
+        says(&out["frames"][2], "1 new line"),
+        "{:?}",
+        texts(&out["frames"][2])
+    );
 }
 
 #[test]
 fn jump_to_latest_scrolls_to_the_bottom_clears_the_count_and_follows_again() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(13), page(15)]), json!([{"submit": TOKEN}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(13), page(15)]),
+        json!([{"submit": TOKEN}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     let jumped = &out["frames"][3];
     assert_eq!(top(jumped), 100, "{out}");
     assert!(!waiting(jumped), "{:?}", texts(jumped));
@@ -116,16 +185,34 @@ fn jump_to_latest_scrolls_to_the_bottom_clears_the_count_and_follows_again() {
 
 #[test]
 fn scrolling_back_to_the_bottom_by_hand_clears_the_count_and_resumes_following() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(13), page(15)]), json!([{"submit": TOKEN}, {"tick": EVERY}, {"scrollto": BOX, "top": 100}, {"tick": EVERY}])) else { return };
-    assert!(!waiting(&out["frames"][3]), "{:?}", texts(&out["frames"][3]));
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(13), page(15)]),
+        json!([{"submit": TOKEN}, {"tick": EVERY}, {"scrollto": BOX, "top": 100}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
+    assert!(
+        !waiting(&out["frames"][3]),
+        "{:?}",
+        texts(&out["frames"][3])
+    );
     assert_eq!(top(&out["frames"][4]), 120, "{out}");
 }
 
 #[test]
 fn filtering_a_paused_log_down_to_a_few_lines_and_back_keeps_it_paused() {
-    let Some(out) = run(opened("stage.log", &[page(10), page(12)]), json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"set": "[data-log-filter]", "value": "line 1"}, {"set": "[data-log-filter]", "value": ""}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(10), page(12)]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"set": "[data-log-filter]", "value": "line 1"}, {"set": "[data-log-filter]", "value": ""}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     for frame in &out["frames"].as_array().unwrap()[2..5] {
-        assert!(!waiting(frame), "filtering is not new lines: {:?}", texts(frame));
+        assert!(
+            !waiting(frame),
+            "filtering is not new lines: {:?}",
+            texts(frame)
+        );
     }
     let last = &out["frames"][5];
     assert_eq!(top(last), 0, "{out}");
@@ -136,8 +223,17 @@ fn filtering_a_paused_log_down_to_a_few_lines_and_back_keeps_it_paused() {
 fn filtering_a_paused_log_to_a_shorter_but_still_scrollable_result_keeps_it_paused() {
     // Paused at 50 of 15 lines; "line 1" keeps six lines, whose largest offset is 30, so the browser
     // moves the offset there and says so with a scroll event while the result still overflows.
-    let Some(out) = run(opened("stage.log", &[page(15), page(17)]), json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 50}, {"set": "[data-log-filter]", "value": "line 1"}, {"set": "[data-log-filter]", "value": ""}, {"tick": EVERY}])) else { return };
+    let Some(out) = run(
+        opened("stage.log", &[page(15), page(17)]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 50}, {"set": "[data-log-filter]", "value": "line 1"}, {"set": "[data-log-filter]", "value": ""}, {"tick": EVERY}]),
+    ) else {
+        return;
+    };
     let last = &out["frames"][5];
-    assert!(says(last, "2 new lines"), "still paused, not following: {:?}", texts(last));
+    assert!(
+        says(last, "2 new lines"),
+        "still paused, not following: {:?}",
+        texts(last)
+    );
     assert!(top(last) < 140, "it did not jump to the new bottom: {out}");
 }

@@ -38,7 +38,12 @@ pub fn passkey(args: &[OsString]) -> ExitCode {
 fn with_store(action: impl FnOnce(&PasskeyStore) -> Result<(), String>) -> ExitCode {
     let roots = match StorageRoots::resolve(&|name| std::env::var(name).ok()) {
         Ok(roots) => roots,
-        Err(err) => return fail(format!("cannot find the storage directories: {:?}", err.kind())),
+        Err(err) => {
+            return fail(format!(
+                "cannot find the storage directories: {:?}",
+                err.kind()
+            ))
+        }
     };
     match action(&PasskeyStore::open(&roots)) {
         Ok(()) => ExitCode::SUCCESS,

@@ -43,10 +43,19 @@ pub struct ResolvedModels {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunModelsError {
-    UnknownProfile { role: &'static str, name: String },
+    UnknownProfile {
+        role: &'static str,
+        name: String,
+    },
     /// The implementer's profile names a harness no adapter exists for.
-    ImplementerHarnessUnknown { harness: String, model: String },
-    ReviewerNotAllowed { model: String, allowed: Vec<String> },
+    ImplementerHarnessUnknown {
+        harness: String,
+        model: String,
+    },
+    ReviewerNotAllowed {
+        model: String,
+        allowed: Vec<String>,
+    },
     /// The run falls back to this machine's default agent, and its table cannot be used.
     MachineDefault(ModelProfilesError),
 }
@@ -81,11 +90,18 @@ fn from_profile(profile: &ModelProfile) -> ResolvedModel {
     }
 }
 
-fn named(profiles: &ModelProfiles, role: &'static str, name: &str) -> Result<ResolvedModel, RunModelsError> {
+fn named(
+    profiles: &ModelProfiles,
+    role: &'static str,
+    name: &str,
+) -> Result<ResolvedModel, RunModelsError> {
     profiles
         .get(name)
         .map(from_profile)
-        .ok_or_else(|| RunModelsError::UnknownProfile { role, name: name.to_string() })
+        .ok_or_else(|| RunModelsError::UnknownProfile {
+            role,
+            name: name.to_string(),
+        })
 }
 
 /// Where a role's agent comes from when neither the run nor the project names one.
@@ -124,7 +140,11 @@ pub fn role_fallback(
     };
     if role == AgentRole::Reviewer {
         if let Some(default) = &reviewer_config.default_reviewer {
-            let model = ResolvedModel { harness: default.harness.clone(), model: default.model.clone(), thinking: None };
+            let model = ResolvedModel {
+                harness: default.harness.clone(),
+                model: default.model.clone(),
+                thinking: None,
+            };
             return Ok((model, FallbackSource::TddConfig));
         }
     }
@@ -139,7 +159,11 @@ pub fn role_fallback(
 }
 
 fn built_in((harness, model): (&str, &str)) -> ResolvedModel {
-    ResolvedModel { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ResolvedModel {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
 /// Resolve both roles for a run of a project with no agents of its own.
@@ -148,7 +172,12 @@ pub fn resolve_run_models(
     reviewer_config: &TddReviewerConfig,
     selection: &RunSelection<'_>,
 ) -> Result<ResolvedModels, RunModelsError> {
-    resolve_project_run_models(profiles, reviewer_config, selection, &ProjectAgents::default())
+    resolve_project_run_models(
+        profiles,
+        reviewer_config,
+        selection,
+        &ProjectAgents::default(),
+    )
 }
 
 /// Resolve both roles for a run, or say which policy refused them.
@@ -179,11 +208,17 @@ pub fn resolve_project_run_models(
     };
     if let Some(allowed) = &reviewer_config.allowed_models {
         if !allowed.contains(&reviewer.model) {
-            return Err(RunModelsError::ReviewerNotAllowed { model: reviewer.model, allowed: allowed.clone() });
+            return Err(RunModelsError::ReviewerNotAllowed {
+                model: reviewer.model,
+                allowed: allowed.clone(),
+            });
         }
     }
 
-    Ok(ResolvedModels { implementer, reviewer })
+    Ok(ResolvedModels {
+        implementer,
+        reviewer,
+    })
 }
 
 /// The profile each role is offered first when launching, `(implementer, reviewer)`: what a run
@@ -198,7 +233,10 @@ pub fn default_role_profiles(
 ) -> (Option<String>, Option<String>) {
     let matching = |agent: Option<&AgentProfile>| {
         let agent = agent?;
-        let found = profiles.profiles().iter().find(|p| p.harness == agent.harness && p.model == agent.model)?;
+        let found = profiles
+            .profiles()
+            .iter()
+            .find(|p| p.harness == agent.harness && p.model == agent.model)?;
         Some(found.name.clone())
     };
     let by_role = |role| profiles.role(role).map(|p| p.name.clone());

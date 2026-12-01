@@ -10,8 +10,10 @@ use std::process::ExitCode;
 use orq_core::review_input::{load_review_findings, load_review_input};
 use orq_core::review_intelligence::{apply_intelligence, repository_base, LinkSource};
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle, LOCAL_PROVIDER};
+use orq_core::review_report::{
+    build_report, load_test_evidence, render_markdown, ReportFile, ReportInputs,
+};
 use orq_core::review_summary::{apply_model_summary, SummaryConfig};
-use orq_core::review_report::{build_report, load_test_evidence, render_markdown, ReportFile, ReportInputs};
 use orq_core::storage::{check_run_id, save_run_file, write_atomic, RunFile, StorageRoots};
 use orq_core::store::Store;
 
@@ -25,7 +27,11 @@ pub(crate) fn review(args: &[OsString]) -> ExitCode {
         Some("build") => build(&args[1..]),
         Some("show") => show(&args[1..]),
         Some("backfill") if args.len() == 1 => backfill(),
-        Some(name) if name == "refresh" || orq_core::review_inbox::ReviewAction::parse(name).is_some() => crate::group_error(REVIEW_ACTIONS_MOVED.to_string()),
+        Some(name)
+            if name == "refresh" || orq_core::review_inbox::ReviewAction::parse(name).is_some() =>
+        {
+            crate::group_error(REVIEW_ACTIONS_MOVED.to_string())
+        }
         _ => usage_error(),
     }
 }
@@ -34,9 +40,14 @@ pub(crate) fn review(args: &[OsString]) -> ExitCode {
 /// its review, and keeps the PR/MR each run created or adopted before creation recorded it, unverified
 /// until it is looked at. Running it again changes nothing.
 fn backfill() -> ExitCode {
-    let Some(state) = pipeline::state_root() else { return fail("no state location: set XDG_STATE_HOME or HOME") };
+    let Some(state) = pipeline::state_root() else {
+        return fail("no state location: set XDG_STATE_HOME or HOME");
+    };
     let runs = orq_orchestrator::RunStore::new(&state);
-    let (merges, created) = match (orq_orchestrator::local_merges(&runs), orq_orchestrator::created_reviews(&runs)) {
+    let (merges, created) = match (
+        orq_orchestrator::local_merges(&runs),
+        orq_orchestrator::created_reviews(&runs),
+    ) {
         (Ok(merges), Ok(created)) => (merges, created),
         (Err(err), _) | (_, Err(err)) => return fail(format!("cannot read the runs: {err:?}")),
     };
@@ -65,8 +76,19 @@ pub(crate) fn record_local_merge(run_id: &str, head_sha: &str) -> Result<usize, 
 
 /// Keeps the PR/MR `run_id` just created for its pushed `head` as seen open there now, or, when it was
 /// `adopted`, as unverified, since an adopted one may already be merged.
-pub(crate) fn record_created_review(run_id: &str, provider: &str, review: &orq_orchestrator::ReviewRef, head: &str, adopted: bool) -> Result<(), String> {
-    let created = orq_core::review_inbox::CreatedReview { run_id: run_id.into(), provider: provider.into(), review_id: review.id.clone(), url: review.url.clone() };
+pub(crate) fn record_created_review(
+    run_id: &str,
+    provider: &str,
+    review: &orq_orchestrator::ReviewRef,
+    head: &str,
+    adopted: bool,
+) -> Result<(), String> {
+    let created = orq_core::review_inbox::CreatedReview {
+        run_id: run_id.into(),
+        provider: provider.into(),
+        review_id: review.id.clone(),
+        url: review.url.clone(),
+    };
     let store = review_index()?;
     if adopted {
         orq_core::review_inbox::record_adopted_review(&store, &created, head)
@@ -86,18 +108,24 @@ const SUMMARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 /// Adds the generated summary when the config enables it. Off by default; a bad config is a named gap and a
 /// failed model run changes nothing, so the report always builds.
 fn add_model_summary(roots: &StorageRoots, report: &mut serde_json::Value) {
-    let Ok(text) = std::fs::read_to_string(roots.config_file()) else { return };
+    let Ok(text) = std::fs::read_to_string(roots.config_file()) else {
+        return;
+    };
     let config = match SummaryConfig::parse(&text) {
         Ok(Some(config)) => config,
         Ok(None) => return,
         Err(err) => {
             if let Some(gaps) = report["gaps"].as_array_mut() {
-                gaps.push(serde_json::json!(format!("review_summary config ignored: {err}")));
+                gaps.push(serde_json::json!(format!(
+                    "review_summary config ignored: {err}"
+                )));
             }
             return;
         }
     };
-    let Some(program) = pipeline::find_program("claude") else { return };
+    let Some(program) = pipeline::find_program("claude") else {
+        return;
+    };
     let model = config.model.clone();
     apply_model_summary(report, &model, &|evidence| {
         let argv = orq_agents::summary_argv(&model, evidence).map_err(|err| format!("{err:?}"))?;
@@ -135,12 +163,16 @@ fn run_summary_session(program: &Path, argv: &[String], cwd: &Path) -> Result<St
         let status = loop {
             match child.try_wait().map_err(|err| err.to_string())? {
                 Some(status) => break status,
-                None if std::time::Instant::now() >= deadline => return Err("the summary session timed out".to_string()),
+                None if std::time::Instant::now() >= deadline => {
+                    return Err("the summary session timed out".to_string())
+                }
                 None => std::thread::sleep(std::time::Duration::from_millis(25)),
             }
         };
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let bytes = receiver.recv_timeout(left).map_err(|_| "the summary output did not finish in time".to_string())?;
+        let bytes = receiver
+            .recv_timeout(left)
+            .map_err(|_| "the summary output did not finish in time".to_string())?;
         if !status.success() {
             return Err(format!("the summary session exited with {status}"));
         }
@@ -167,8 +199,11 @@ fn summary_timeout() -> std::time::Duration {
 }
 
 fn roots() -> Result<StorageRoots, String> {
-    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok()).map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
-    roots.create_all().map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
+    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok())
+        .map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
+    roots
+        .create_all()
+        .map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
     Ok(roots)
 }
 
@@ -183,7 +218,8 @@ struct BuildArgs {
 
 fn parse_build(args: &[OsString]) -> Option<BuildArgs> {
     let run_id = args.first()?.to_str()?.to_string();
-    let (mut repo, mut feature, mut base, mut head, mut review_input) = (None, None, None, "HEAD".to_string(), None);
+    let (mut repo, mut feature, mut base, mut head, mut review_input) =
+        (None, None, None, "HEAD".to_string(), None);
     let mut rest = args[1..].chunks(2);
     for pair in &mut rest {
         let [flag, value] = pair else { return None };
@@ -196,11 +232,20 @@ fn parse_build(args: &[OsString]) -> Option<BuildArgs> {
             _ => return None,
         }
     }
-    Some(BuildArgs { run_id, repo: repo?, feature: feature?, base: base?, head, review_input })
+    Some(BuildArgs {
+        run_id,
+        repo: repo?,
+        feature: feature?,
+        base: base?,
+        head,
+        review_input,
+    })
 }
 
 fn build(args: &[OsString]) -> ExitCode {
-    let Some(parsed) = parse_build(args) else { return usage_error() };
+    let Some(parsed) = parse_build(args) else {
+        return usage_error();
+    };
     match publish(&parsed, Summary::IfConfigured, None) {
         Ok(path) => {
             println!("{}", path.display());
@@ -236,14 +281,20 @@ pub(crate) fn build_for_run(
     let roots = roots()?;
     let save = |file: RunFile, evidence: &serde_json::Value| {
         let bytes = serde_json::to_vec_pretty(evidence).map_err(|err| err.to_string())?;
-        save_run_file(&roots.data, run_id, file, &bytes).map_err(|err| format!("cannot store the run's {}: {err}", file.file_name()))
+        save_run_file(&roots.data, run_id, file, &bytes)
+            .map_err(|err| format!("cannot store the run's {}: {err}", file.file_name()))
     };
     let review_input = turn.write(|| {
         save(RunFile::Tests, tests)?;
         match review {
             Some(review) => {
                 save(RunFile::ReviewRounds, review)?;
-                Ok(Some(roots.runs().join(run_id).join(RunFile::ReviewRounds.file_name())))
+                Ok(Some(
+                    roots
+                        .runs()
+                        .join(run_id)
+                        .join(RunFile::ReviewRounds.file_name()),
+                ))
             }
             None => Ok(None),
         }
@@ -261,10 +312,16 @@ pub(crate) fn build_for_run(
 
 /// Builds the report, stores both copies and indexes it. Returns where the report landed.
 /// A run's build stores nothing once a later build of the run has started (see [`crate::run_evidence::ReportTurn`]).
-fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_evidence::ReportTurn>) -> Result<PathBuf, String> {
+fn publish(
+    parsed: &BuildArgs,
+    summary: Summary,
+    turn: Option<&crate::run_evidence::ReportTurn>,
+) -> Result<PathBuf, String> {
     check_run_id(&parsed.run_id).map_err(|err| format!("invalid run id: {err}"))?;
-    let project = orq_git::resolve_project(&parsed.repo).map_err(|err| format!("cannot resolve project: {err:?}"))?;
-    let diff = orq_git::diff_evidence(&project.root, &parsed.base, &parsed.head).map_err(|err| format!("cannot read the diff: {err:?}"))?;
+    let project = orq_git::resolve_project(&parsed.repo)
+        .map_err(|err| format!("cannot resolve project: {err:?}"))?;
+    let diff = orq_git::diff_evidence(&project.root, &parsed.base, &parsed.head)
+        .map_err(|err| format!("cannot read the diff: {err:?}"))?;
     let roots = roots()?;
     let project_id = pipeline::project_id(&project);
     let inputs = ReportInputs {
@@ -273,7 +330,16 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
         feature_id: parsed.feature.clone(),
         base_sha: diff.base_sha,
         head_sha: diff.head_sha.clone(),
-        files: diff.files.into_iter().map(|f| ReportFile { path: f.path, old_path: f.old_path, added: f.added, deleted: f.deleted }).collect(),
+        files: diff
+            .files
+            .into_iter()
+            .map(|f| ReportFile {
+                path: f.path,
+                old_path: f.old_path,
+                added: f.added,
+                deleted: f.deleted,
+            })
+            .collect(),
         tests: load_test_evidence(&roots.runs().join(&parsed.run_id).join("tests.json")),
         review: match &parsed.review_input {
             Some(path) => load_review_input(path),
@@ -281,7 +347,8 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
         },
         generated_at: utc_now(),
     };
-    let store = Store::open(&roots.database()).map_err(|err| format!("cannot open the review index: {err}"))?;
+    let store = Store::open(&roots.database())
+        .map_err(|err| format!("cannot open the review index: {err}"))?;
     let mut report = build_report(&inputs);
     let link_target = provider_link_target(&store, &parsed.run_id);
     let exists = |path: &str| {
@@ -294,7 +361,12 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
             .status()
             .is_ok_and(|status| status.success())
     };
-    let links = link_target.as_ref().map(|(provider, base)| LinkSource { provider, base_url: base, sha: &inputs.head_sha, exists: &exists });
+    let links = link_target.as_ref().map(|(provider, base)| LinkSource {
+        provider,
+        base_url: base,
+        sha: &inputs.head_sha,
+        exists: &exists,
+    });
     let rounds = match &parsed.review_input {
         None => Ok(Vec::new()),
         Some(path) => load_review_findings(path),
@@ -304,7 +376,9 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
         Err(err) => {
             apply_intelligence(&mut report, &inputs.files, &[], links.as_ref());
             if let Some(gaps) = report["gaps"].as_array_mut() {
-                gaps.push(serde_json::json!(format!("review findings could not be read ({err:?}), so no risks are listed")));
+                gaps.push(serde_json::json!(format!(
+                    "review findings could not be read ({err:?}), so no risks are listed"
+                )));
             }
             report["status"] = serde_json::json!("incomplete");
         }
@@ -319,11 +393,22 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
     let markdown_path = format!("runs/{}/review/{}/review.md", parsed.run_id, diff.head_sha);
     // One publisher per run and commit at a time, so a rollback can never undo
     // another build's successful publication.
-    let lock = || lock_publication(&roots.data, &parsed.run_id, &diff.head_sha).map_err(|err| format!("cannot lock the report directory: {err}"));
+    let lock = || {
+        lock_publication(&roots.data, &parsed.run_id, &diff.head_sha)
+            .map_err(|err| format!("cannot lock the report directory: {err}"))
+    };
     let store_report = |_lock: std::fs::File| {
         let previous = std::fs::read(roots.data.join(&markdown_path)).ok();
-        write_atomic(&roots.data, Path::new(&markdown_path), markdown.as_bytes()).map_err(|err| format!("cannot store the readable report: {err}"))?;
-        let record = match store.save_review(&roots.data, &parsed.run_id, &project_id, &parsed.feature, &diff.head_sha, &json) {
+        write_atomic(&roots.data, Path::new(&markdown_path), markdown.as_bytes())
+            .map_err(|err| format!("cannot store the readable report: {err}"))?;
+        let record = match store.save_review(
+            &roots.data,
+            &parsed.run_id,
+            &project_id,
+            &parsed.feature,
+            &diff.head_sha,
+            &json,
+        ) {
             Ok(record) => record,
             Err(err) => {
                 // Put the readable copy back as it was (the old one, or none).
@@ -350,13 +435,26 @@ fn publish(parsed: &BuildArgs, summary: Summary, turn: Option<&crate::run_eviden
 /// The provider and repository page of the run's associated review, when it has one.
 fn provider_link_target(store: &Store, run_id: &str) -> Option<(String, String)> {
     let lifecycles = store.lifecycles_for_run(run_id).ok()?;
-    lifecycles.iter().find_map(|l| repository_base(&l.provider, &l.url).map(|base| (l.provider.clone(), base)))
+    lifecycles
+        .iter()
+        .find_map(|l| repository_base(&l.provider, &l.url).map(|base| (l.provider.clone(), base)))
 }
 
-pub(crate) fn lock_publication(data_root: &Path, run_id: &str, head_sha: &str) -> std::io::Result<std::fs::File> {
-    let dir = data_root.join("runs").join(run_id).join("review").join(head_sha);
+pub(crate) fn lock_publication(
+    data_root: &Path,
+    run_id: &str,
+    head_sha: &str,
+) -> std::io::Result<std::fs::File> {
+    let dir = data_root
+        .join("runs")
+        .join(run_id)
+        .join("review")
+        .join(head_sha);
     std::fs::create_dir_all(&dir)?;
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(".publish.lock"))?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(".publish.lock"))?;
     file.lock()?;
     Ok(file)
 }
@@ -367,7 +465,9 @@ fn show(args: &[OsString]) -> ExitCode {
         [run, flag] if flag == "--json" => (run.to_str(), true),
         _ => return usage_error(),
     };
-    let Some(run_id) = run_id else { return usage_error() };
+    let Some(run_id) = run_id else {
+        return usage_error();
+    };
     if let Err(err) = check_run_id(run_id) {
         return fail(format!("invalid run id: {err}"));
     }
@@ -383,14 +483,24 @@ fn show(args: &[OsString]) -> ExitCode {
         Ok(records) => records,
         Err(err) => return fail(format!("cannot read the review index: {err}")),
     };
-    let Some(record) = records.last() else { return fail(format!("no review report for run {run_id}")) };
+    let Some(record) = records.last() else {
+        return fail(format!("no review report for run {run_id}"));
+    };
     let bytes = match std::fs::read(roots.data.join(&record.report_path)) {
         Ok(bytes) => bytes,
-        Err(err) => return fail(format!("cannot read the stored report for run {run_id}: {err}")),
+        Err(err) => {
+            return fail(format!(
+                "cannot read the stored report for run {run_id}: {err}"
+            ))
+        }
     };
     let report: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(report) => report,
-        Err(err) => return fail(format!("the stored report for run {run_id} is unreadable: {err}")),
+        Err(err) => {
+            return fail(format!(
+                "the stored report for run {run_id} is unreadable: {err}"
+            ))
+        }
     };
     if json {
         println!("{}", String::from_utf8_lossy(&bytes));
@@ -416,7 +526,9 @@ fn describe(lifecycle: &ReviewLifecycle) -> String {
         lifecycle.reported_head_sha,
     );
     if let (true, Some(seen)) = (lifecycle.stale, &lifecycle.observed_head_sha) {
-        text.push_str(&format!("stale: the provider shows {seen}, not the reported commit\n"));
+        text.push_str(&format!(
+            "stale: the provider shows {seen}, not the reported commit\n"
+        ));
     }
     if let Some(error) = &lifecycle.last_error {
         text.push_str(&format!("last error: {error}\n"));
@@ -427,45 +539,89 @@ fn describe(lifecycle: &ReviewLifecycle) -> String {
 /// Looks at `run_id`'s review on its provider (read-only, within 60 s) and saves what it shows on the
 /// review of the run's latest report, or why it could not be looked at. Returns the saved lifecycle and
 /// whether the look failed. Used by the server's refresher.
-pub(crate) fn refresh_lifecycle(roots: &orq_core::storage::StorageRoots, run_id: &str) -> Result<(ReviewLifecycle, bool), String> {
-    let store = Store::open(&roots.database()).map_err(|err| format!("cannot open the review index: {err}"))?;
+pub(crate) fn refresh_lifecycle(
+    roots: &orq_core::storage::StorageRoots,
+    run_id: &str,
+) -> Result<(ReviewLifecycle, bool), String> {
+    let store = Store::open(&roots.database())
+        .map_err(|err| format!("cannot open the review index: {err}"))?;
     let reported = match store.reviews_for_run(run_id) {
         Ok(records) => records.last().map(|r| r.head_sha.clone()),
         Err(err) => return Err(format!("cannot read the review index: {err}")),
     };
-    let Some(reported) = reported else { return Err(format!("no review report for run {run_id}: build one first with `orq review build`")) };
+    let Some(reported) = reported else {
+        return Err(format!(
+            "no review report for run {run_id}: build one first with `orq review build`"
+        ));
+    };
 
-    let Some(state_root) = pipeline::state_root() else { return Err("no state location: set XDG_STATE_HOME or HOME".into()) };
+    let Some(state_root) = pipeline::state_root() else {
+        return Err("no state location: set XDG_STATE_HOME or HOME".into());
+    };
     let runs = orq_orchestrator::RunStore::new(&state_root);
     let record = match runs.load(run_id) {
         Ok(record) => record,
         Err(err) => return Err(format!("cannot read run {run_id}: {err:?}")),
     };
-    let cli = if record.provider == "gitlab" { "glab" } else { "gh" };
-    let Some(program) = pipeline::find_program(cli) else { return Err(format!("{cli} is not on PATH")) };
+    let cli = if record.provider == "gitlab" {
+        "glab"
+    } else {
+        "gh"
+    };
+    let Some(program) = pipeline::find_program(cli) else {
+        return Err(format!("{cli} is not on PATH"));
+    };
     // What is kept now; the look is saved only while it still is, so a change made meanwhile (a local
     // merge, a person's action) is never replaced by what the provider showed.
-    let at_head = |store: &Store| store.lifecycles_for_run(run_id).map(|all| all.into_iter().find(|l| l.reported_head_sha == reported)).map_err(|err| format!("cannot read the provider review state: {err}"));
+    let at_head = |store: &Store| {
+        store
+            .lifecycles_for_run(run_id)
+            .map(|all| all.into_iter().find(|l| l.reported_head_sha == reported))
+            .map_err(|err| format!("cannot read the provider review state: {err}"))
+    };
     let existing = at_head(&store)?;
     // Merged or set aside here, the review is final: the provider is not asked about it again.
-    if let Some(done) = existing.as_ref().filter(|l| l.provider == LOCAL_PROVIDER && matches!(l.state, ProviderState::Merged | ProviderState::Closed)) {
+    if let Some(done) = existing.as_ref().filter(|l| {
+        l.provider == LOCAL_PROVIDER
+            && matches!(l.state, ProviderState::Merged | ProviderState::Closed)
+    }) {
         return Ok((done.clone(), false));
     }
-    let observed = match orq_orchestrator::observe_review(&runs, run_id, &program, std::time::Duration::from_secs(60)) {
+    let observed = match orq_orchestrator::observe_review(
+        &runs,
+        run_id,
+        &program,
+        std::time::Duration::from_secs(60),
+    ) {
         Ok(observed) => observed,
         Err(err) => return Err(format!("cannot look at the review: {err:?}")),
     };
 
     let (base, observation) = match observed {
         Ok(seen) => {
-            let same_review = existing.as_ref().is_some_and(|l| l.review_id == seen.review.review_id);
+            let same_review = existing
+                .as_ref()
+                .is_some_and(|l| l.review_id == seen.review.review_id);
             let base = match existing.clone() {
                 Some(l) if same_review => l,
-                _ => ReviewLifecycle::associate(&record.provider, &seen.review.review_id, &seen.review.url, &reported),
+                _ => ReviewLifecycle::associate(
+                    &record.provider,
+                    &seen.review.review_id,
+                    &seen.review.url,
+                    &reported,
+                ),
             };
             if !seen.duplicates.is_empty() {
-                let ids: Vec<&str> = seen.duplicates.iter().map(|d| d.review_id.as_str()).collect();
-                eprintln!("note: other reviews exist for this branch ({}); tracking {}", ids.join(", "), seen.review.review_id);
+                let ids: Vec<&str> = seen
+                    .duplicates
+                    .iter()
+                    .map(|d| d.review_id.as_str())
+                    .collect();
+                eprintln!(
+                    "note: other reviews exist for this branch ({}); tracking {}",
+                    ids.join(", "),
+                    seen.review.review_id
+                );
             }
             (base, Ok(seen.observation))
         }
@@ -473,7 +629,9 @@ pub(crate) fn refresh_lifecycle(roots: &orq_core::storage::StorageRoots, run_id:
             let base = match existing.clone() {
                 Some(l) => l,
                 None => match orq_orchestrator::recorded_review(&runs, run_id) {
-                    Ok(Some(r)) => ReviewLifecycle::associate(&record.provider, &r.id, &r.url, &reported),
+                    Ok(Some(r)) => {
+                        ReviewLifecycle::associate(&record.provider, &r.id, &r.url, &reported)
+                    }
                     _ => return Err(format!("the review could not be looked at: {error:?}")),
                 },
             };
@@ -482,8 +640,12 @@ pub(crate) fn refresh_lifecycle(roots: &orq_core::storage::StorageRoots, run_id:
     };
     let failed = observation.is_err();
     let next = base.apply(observation);
-    if !store.replace_lifecycle(run_id, existing.as_ref(), &next).map_err(|err| format!("cannot store the provider review state: {err}"))? {
-        let kept = at_head(&store)?.ok_or_else(|| format!("the review of run {run_id} changed while it was looked at"))?;
+    if !store
+        .replace_lifecycle(run_id, existing.as_ref(), &next)
+        .map_err(|err| format!("cannot store the provider review state: {err}"))?
+    {
+        let kept = at_head(&store)?
+            .ok_or_else(|| format!("the review of run {run_id} changed while it was looked at"))?;
         return Ok((kept, false));
     }
     Ok((next, failed))
@@ -491,7 +653,9 @@ pub(crate) fn refresh_lifecycle(roots: &orq_core::storage::StorageRoots, run_id:
 
 /// The current UTC time as RFC 3339, without a date-time dependency.
 pub(crate) fn utc_now() -> String {
-    let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let (days, rem) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     // Civil-from-days (Howard Hinnant's algorithm).
     let z = days + 719_468;
@@ -503,5 +667,10 @@ pub(crate) fn utc_now() -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }

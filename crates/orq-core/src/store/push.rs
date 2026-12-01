@@ -46,14 +46,27 @@ impl Store {
     pub fn push_subscriptions(&self) -> Result<Vec<PushSubscription>> {
         let mut statement = self.conn.prepare("SELECT id, endpoint, p256dh, auth, label, created_at FROM push_subscriptions ORDER BY id").map_err(db)?;
         let rows = statement
-            .query_map([], |row| Ok(PushSubscription { id: row.get(0)?, endpoint: row.get(1)?, p256dh: row.get(2)?, auth: row.get(3)?, label: row.get(4)?, created_at: row.get(5)? }))
+            .query_map([], |row| {
+                Ok(PushSubscription {
+                    id: row.get(0)?,
+                    endpoint: row.get(1)?,
+                    p256dh: row.get(2)?,
+                    auth: row.get(3)?,
+                    label: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
             .map_err(db)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db)
     }
 
     /// Forgets a device; says whether it was there.
     pub fn remove_push_subscription(&self, id: i64) -> Result<bool> {
-        Ok(self.conn.execute("DELETE FROM push_subscriptions WHERE id = ?1", params![id]).map_err(db)? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM push_subscriptions WHERE id = ?1", params![id])
+            .map_err(db)?
+            > 0)
     }
 
     /// Switches a notification kind on or off for every device.
@@ -74,17 +87,32 @@ impl Store {
 
     /// Each kind that was switched on or off, with which; a kind never chosen has its default.
     pub fn push_kind_choices(&self) -> Result<Vec<(String, bool)>> {
-        let mut statement = self.conn.prepare("SELECT kind, enabled FROM push_kinds ORDER BY kind").map_err(db)?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db)?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT kind, enabled FROM push_kinds ORDER BY kind")
+            .map_err(db)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db)?;
         rows.collect::<rusqlite::Result<_>>().map_err(db)
     }
 
     /// Mutes or unmutes a project (by its id).
     pub fn set_push_project_muted(&self, project_id: &str, muted: bool) -> Result<()> {
         if muted {
-            self.conn.execute("INSERT OR IGNORE INTO push_projects_muted (project_id) VALUES (?1)", params![project_id]).map_err(db)?;
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO push_projects_muted (project_id) VALUES (?1)",
+                    params![project_id],
+                )
+                .map_err(db)?;
         } else {
-            self.conn.execute("DELETE FROM push_projects_muted WHERE project_id = ?1", params![project_id]).map_err(db)?;
+            self.conn
+                .execute(
+                    "DELETE FROM push_projects_muted WHERE project_id = ?1",
+                    params![project_id],
+                )
+                .map_err(db)?;
         }
         Ok(())
     }

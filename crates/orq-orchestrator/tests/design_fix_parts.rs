@@ -430,7 +430,10 @@ fn each_part_of_a_scoped_feature_ends_with_its_scope_note_and_still_fits_the_lim
     assert!(!fake.parts.is_empty());
     for (_, part, _, task) in &fake.parts {
         assert!(task.ends_with(&note), "part {part}: {task}");
-        assert!(task.chars().count() <= DESIGN_FIX_TASK_LIMIT, "part {part} is too long");
+        assert!(
+            task.chars().count() <= DESIGN_FIX_TASK_LIMIT,
+            "part {part} is too long"
+        );
     }
     let _ = fs::remove_dir_all(&w.root);
 }

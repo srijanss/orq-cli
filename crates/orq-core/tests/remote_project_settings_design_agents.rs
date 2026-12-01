@@ -188,8 +188,15 @@ fn a_design_role_that_is_not_a_design_agent_is_refused_with_why_and_nothing_is_s
         );
     }
     assert_eq!(
-        save(&roots, &fake, json!({"design_reviewer": {"harness": "claude", "model": "made-up-model"}})),
-        (422, json!({"error": "That harness or model is not one this machine offers"})),
+        save(
+            &roots,
+            &fake,
+            json!({"design_reviewer": {"harness": "claude", "model": "made-up-model"}})
+        ),
+        (
+            422,
+            json!({"error": "That harness or model is not one this machine offers"})
+        ),
         "a claude model this machine doesn't offer"
     );
     assert_eq!(
@@ -204,11 +211,37 @@ fn a_design_role_that_is_not_a_design_agent_is_refused_with_why_and_nothing_is_s
 fn a_design_role_left_out_keeps_what_is_stored_without_checking_it_again_and_null_resets_it() {
     let roots = roots("kept");
     let mut fake = fake();
-    fake.stored = [None, Some(agent("pi", "openai/gpt-6.1-sol", Some("medium"))), Some(agent("claude", "opus", Some("high")))];
+    fake.stored = [
+        None,
+        Some(agent("pi", "openai/gpt-6.1-sol", Some("medium"))),
+        Some(agent("claude", "opus", Some("high"))),
+    ];
     assert_eq!(save(&roots, &fake, json!({})).0, 200);
-    assert_eq!(fake.listed.get(), 0, "a kept role is not checked again, so pi is not asked");
+    assert_eq!(
+        fake.listed.get(),
+        0,
+        "a kept role is not checked again, so pi is not asked"
+    );
     assert_eq!(save(&roots, &fake, json!({"design_verifier": null, "design_preparer": {"harness": "claude", "model": "sonnet"}})).0, 200);
     let saved = fake.saved.into_inner();
-    assert_eq!((saved[0].design_preparer.clone(), saved[0].design_reviewer.clone(), saved[0].design_verifier.clone()), (None, fake.stored[1].clone(), fake.stored[2].clone()));
-    assert_eq!((saved[1].design_preparer.clone(), saved[1].design_reviewer.clone(), saved[1].design_verifier.clone()), (Some(agent("claude", "sonnet", None)), fake.stored[1].clone(), None));
+    assert_eq!(
+        (
+            saved[0].design_preparer.clone(),
+            saved[0].design_reviewer.clone(),
+            saved[0].design_verifier.clone()
+        ),
+        (None, fake.stored[1].clone(), fake.stored[2].clone())
+    );
+    assert_eq!(
+        (
+            saved[1].design_preparer.clone(),
+            saved[1].design_reviewer.clone(),
+            saved[1].design_verifier.clone()
+        ),
+        (
+            Some(agent("claude", "sonnet", None)),
+            fake.stored[1].clone(),
+            None
+        )
+    );
 }

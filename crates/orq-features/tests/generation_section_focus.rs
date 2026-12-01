@@ -6,7 +6,8 @@ use orq_features::{run_generation, AgentProfile, GenerationRequest};
 use orq_test_support::FakeAgent;
 
 fn dir(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-genfocus-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-genfocus-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -17,7 +18,10 @@ fn prompt_for(label: &str, focus: Option<&str>) -> String {
     let spec = root.join("SPEC.md");
     fs::write(&spec, "# spec").unwrap();
     let agent = FakeAgent::builder().stdout("[]").build();
-    let model = AgentProfile { harness: "claude".into(), model: "writer".into() };
+    let model = AgentProfile {
+        harness: "claude".into(),
+        model: "writer".into(),
+    };
     let artifacts = dir(&format!("{label}-art"));
     run_generation(&GenerationRequest {
         program: agent.path(),
@@ -30,7 +34,11 @@ fn prompt_for(label: &str, focus: Option<&str>) -> String {
     })
     .unwrap();
     let run = agent.last_run().unwrap();
-    run.args.iter().find(|a| a.contains("featureName")).expect("prompt").clone()
+    run.args
+        .iter()
+        .find(|a| a.contains("featureName"))
+        .expect("prompt")
+        .clone()
 }
 
 #[test]

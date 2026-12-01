@@ -31,11 +31,21 @@ pub fn classify(name: &str) -> Ownership {
 /// ownership: the path must lie inside `orq_root` (lexically, with no `..`),
 /// must not be the root itself, and must not be a project or MCP file.
 pub fn may_orq_delete(orq_root: &Path, path: &Path) -> bool {
-    let Ok(inside) = path.strip_prefix(orq_root) else { return false };
-    if inside.as_os_str().is_empty() || inside.components().any(|c| !matches!(c, Component::Normal(_))) {
+    let Ok(inside) = path.strip_prefix(orq_root) else {
+        return false;
+    };
+    if inside.as_os_str().is_empty()
+        || inside
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
         return false;
     }
-    if !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| classify(name) == Ownership::Unowned) {
+    if !path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| classify(name) == Ownership::Unowned)
+    {
         return false;
     }
     // A symlinked directory between the root and the file would redirect the
@@ -73,15 +83,22 @@ pub fn delete_in_root(orq_root: &Path, rel: &Path) -> std::io::Result<()> {
             _ => return Err(denied("path must stay inside the Orq root")),
         }
     }
-    let (name, dirs) = parts.split_last().ok_or_else(|| denied("nothing to delete"))?;
-    if !name.to_str().is_some_and(|name| classify(name) == Ownership::Unowned) {
+    let (name, dirs) = parts
+        .split_last()
+        .ok_or_else(|| denied("nothing to delete"))?;
+    if !name
+        .to_str()
+        .is_some_and(|name| classify(name) == Ownership::Unowned)
+    {
         return Err(denied("tool and project files are not Orq's to delete"));
     }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     // O_NOFOLLOW only guards the last path component, and `orq/` or `orq/.`
     // would hide the root's own entry from it, so open the root's parent
     // (trusted) and then the root by name, as `Path` normalises the spelling.
-    let root_name = orq_root.file_name().ok_or_else(|| denied("the Orq root must name a directory"))?;
+    let root_name = orq_root
+        .file_name()
+        .ok_or_else(|| denied("the Orq root must name a directory"))?;
     let parent = match orq_root.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),

@@ -28,31 +28,70 @@ fn open_run(scope: Option<Value>) -> Option<Value> {
     let dir = env!("CARGO_MANIFEST_DIR");
     let selectors = [SCOPE, ".run-step [data-step-gate-scope]"];
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     Some(out["frames"][1].clone())
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not counted"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not counted"))
 }
 
 #[test]
 fn a_member_gates_step_names_the_apps_it_tested_and_the_member_it_ran_after() {
     for (scope, line) in [
-        (json!({"scope": "member", "member": "std", "apps": ["landingpage"]}), "Member gate: landingpage tests (after std)"),
-        (json!({"scope": "member", "member": "fa", "apps": ["blog", "shop"]}), "Member gate: blog, shop tests (after fa)"),
-        (json!({"scope": "member", "member": "fa", "apps": []}), "Member gate: no app tests (after fa)"),
-        (json!({"scope": "member", "member": "std"}), "Member gate (after std)"),
+        (
+            json!({"scope": "member", "member": "std", "apps": ["landingpage"]}),
+            "Member gate: landingpage tests (after std)",
+        ),
+        (
+            json!({"scope": "member", "member": "fa", "apps": ["blog", "shop"]}),
+            "Member gate: blog, shop tests (after fa)",
+        ),
+        (
+            json!({"scope": "member", "member": "fa", "apps": []}),
+            "Member gate: no app tests (after fa)",
+        ),
+        (
+            json!({"scope": "member", "member": "std"}),
+            "Member gate (after std)",
+        ),
     ] {
-        let Some(frame) = open_run(Some(scope)) else { return };
-        assert_eq!(count(&frame, ".run-step [data-step-gate-scope]"), 1, "{line}: {frame}");
-        assert!(texts(&frame).iter().any(|t| t == line), "{line}: {:?}", texts(&frame));
+        let Some(frame) = open_run(Some(scope)) else {
+            return;
+        };
+        assert_eq!(
+            count(&frame, ".run-step [data-step-gate-scope]"),
+            1,
+            "{line}: {frame}"
+        );
+        assert!(
+            texts(&frame).iter().any(|t| t == line),
+            "{line}: {:?}",
+            texts(&frame)
+        );
     }
 }
 
@@ -61,6 +100,10 @@ fn the_full_gates_step_and_a_gate_with_no_scope_say_nothing_more() {
     for scope in [Some(json!({"scope": "full"})), None] {
         let Some(frame) = open_run(scope) else { return };
         assert_eq!(count(&frame, SCOPE), 0, "{frame}");
-        assert!(!texts(&frame).iter().any(|t| t.starts_with("Member gate")), "{:?}", texts(&frame));
+        assert!(
+            !texts(&frame).iter().any(|t| t.starts_with("Member gate")),
+            "{:?}",
+            texts(&frame)
+        );
     }
 }

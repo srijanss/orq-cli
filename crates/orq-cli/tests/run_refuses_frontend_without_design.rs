@@ -23,14 +23,29 @@ struct Project {
 
 fn project(tag: &str, design_table: bool) -> Project {
     let repo = GitFixture::new();
-    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(repo.root()).args(args).status().unwrap().success());
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(repo.root())
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
     git(&["remote", "add", "origin", "git@github.com:o/r.git"]);
-    write_ledger(repo.root(), &[LedgerEntry::new("std", "pending"), LedgerEntry::new("page", "pending")]);
+    write_ledger(
+        repo.root(),
+        &[
+            LedgerEntry::new("std", "pending"),
+            LedgerEntry::new("page", "pending"),
+        ],
+    );
     if design_table {
         std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
         std::fs::write(repo.root().join(".orq/run.toml"), DESIGN_TABLE).unwrap();
     }
-    let home = orq_test_support::process_temp_dir().join(format!("orq-refuses-frontend-{}-{tag}", std::process::id()));
+    let home = orq_test_support::process_temp_dir()
+        .join(format!("orq-refuses-frontend-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join("bin")).unwrap();
     Project { repo, home }
@@ -54,7 +69,13 @@ impl Project {
     }
 
     fn mark_frontend(&self, feature: &str) {
-        let kind = self.command().args(["feature", "kind", "--repo"]).arg(self.repo.root()).args(["--id", feature, "frontend"]).output().unwrap();
+        let kind = self
+            .command()
+            .args(["feature", "kind", "--repo"])
+            .arg(self.repo.root())
+            .args(["--id", feature, "frontend"])
+            .output()
+            .unwrap();
         assert!(kind.status.success(), "{}", text(&kind.stderr));
     }
 
@@ -81,7 +102,9 @@ impl Project {
             }),
             ..Default::default()
         };
-        store.save_project_settings(&root, revision, &settings).unwrap();
+        store
+            .save_project_settings(&root, revision, &settings)
+            .unwrap();
     }
 
     /// A fake `pi` whose `--list-models` lists `openai/gpt-6.1-sol` with images and `openai/text-only` without.
@@ -97,17 +120,33 @@ impl Project {
     }
 
     fn run(&self, extra: &[&str]) -> Output {
-        self.command().args(["run", "--repo"]).arg(self.repo.root()).args(["--remote", "origin", "--target", "main"]).args(extra).output().unwrap()
+        self.command()
+            .args(["run", "--repo"])
+            .arg(self.repo.root())
+            .args(["--remote", "origin", "--target", "main"])
+            .args(extra)
+            .output()
+            .unwrap()
     }
 
     /// The runs recorded so far.
     fn runs(&self) -> usize {
-        std::fs::read_dir(self.home.join("state/orq/runs")).map(|dir| dir.count()).unwrap_or(0)
+        std::fs::read_dir(self.home.join("state/orq/runs"))
+            .map(|dir| dir.count())
+            .unwrap_or(0)
     }
 
     fn worktrees(&self) -> usize {
-        let out = Command::new("git").arg("-C").arg(self.repo.root()).args(["worktree", "list", "--porcelain"]).output().unwrap();
-        text(&out.stdout).lines().filter(|l| l.starts_with("worktree ")).count()
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(self.repo.root())
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        text(&out.stdout)
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
     }
 }
 
@@ -115,7 +154,10 @@ fn assert_refused(project: &Project, output: &Output, feature: &str, reason: &st
     let stderr = text(&output.stderr);
     assert_eq!(output.status.code(), Some(EXIT_INELIGIBLE), "{stderr}");
     assert!(stderr.contains(reason), "{stderr}");
-    assert!(stderr.contains(&format!("feature {feature} ")), "names {feature}: {stderr}");
+    assert!(
+        stderr.contains(&format!("feature {feature} ")),
+        "names {feature}: {stderr}"
+    );
     assert_eq!(project.runs(), 0, "no run is recorded: {stderr}");
     assert_eq!(project.worktrees(), 1, "no worktree is made: {stderr}");
 }
@@ -124,7 +166,10 @@ fn assert_refused(project: &Project, output: &Output, feature: &str, reason: &st
 fn a_frontend_run_without_a_design_reviewer_is_refused_before_it_is_recorded() {
     let p = project("no-reviewer", true);
     p.mark_frontend("page");
-    for extra in [&["--feature", "page", "--check"][..], &["--feature", "page", "--no-ci-check"][..]] {
+    for extra in [
+        &["--feature", "page", "--check"][..],
+        &["--feature", "page", "--no-ci-check"][..],
+    ] {
         let output = p.run(extra);
         assert_refused(&p, &output, "page", "set a design reviewer in Settings");
     }
@@ -139,7 +184,8 @@ fn a_group_with_a_frontend_member_is_refused_naming_that_member() {
 }
 
 #[test]
-fn a_frontend_run_of_a_project_without_a_design_table_is_refused_with_the_design_settings_message() {
+fn a_frontend_run_of_a_project_without_a_design_table_is_refused_with_the_design_settings_message()
+{
     let p = project("no-table", false);
     p.fake_pi();
     p.design_reviewer("openai/gpt-6.1-sol");
@@ -155,7 +201,12 @@ fn a_design_reviewer_on_a_pi_model_without_images_is_refused_with_that_reason() 
     p.design_reviewer("openai/text-only");
     p.mark_frontend("page");
     let output = p.run(&["--feature", "page", "--check"]);
-    assert_refused(&p, &output, "page", "openai/text-only doesn't accept images, which the Design");
+    assert_refused(
+        &p,
+        &output,
+        "page",
+        "openai/text-only doesn't accept images, which the Design",
+    );
 }
 
 #[test]
@@ -216,7 +267,10 @@ fn a_pi_design_reviewer_without_pi_installed_is_refused() {
     p.design_reviewer("openai/gpt-6.1-sol");
     p.mark_frontend("page");
     // The run's PATH has git and nothing else, so no pi installed on this machine is found.
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("git")).find(|git| git.is_file()).unwrap();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .unwrap();
     let only_git = p.home.join("only-git");
     std::fs::create_dir_all(&only_git).unwrap();
     std::os::unix::fs::symlink(git, only_git.join("git")).unwrap();
@@ -224,7 +278,15 @@ fn a_pi_design_reviewer_without_pi_installed_is_refused() {
         .command()
         .args(["run", "--repo"])
         .arg(p.repo.root())
-        .args(["--remote", "origin", "--target", "main", "--feature", "page", "--check"])
+        .args([
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--feature",
+            "page",
+            "--check",
+        ])
         .env("PATH", &only_git)
         .output()
         .unwrap();
@@ -239,6 +301,10 @@ fn a_pi_listing_that_never_ends_is_bounded_and_refused() {
     p.pi_script("#!/bin/sh\nexec sleep 60\n");
     let started = std::time::Instant::now();
     let output = p.run(&["--feature", "page", "--check"]);
-    assert!(started.elapsed() < std::time::Duration::from_secs(30), "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "took {:?}",
+        started.elapsed()
+    );
     assert_refused(&p, &output, "page", "pi's models could not be listed");
 }

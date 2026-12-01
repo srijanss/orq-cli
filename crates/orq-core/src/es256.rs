@@ -7,7 +7,12 @@ use p256::EncodedPoint;
 /// The public key for the 32-byte coordinates, if it is a point on P-256.
 fn key(x: &[u8], y: &[u8]) -> Option<VerifyingKey> {
     let (x, y): (&[u8; 32], &[u8; 32]) = (x.try_into().ok()?, y.try_into().ok()?);
-    VerifyingKey::from_encoded_point(&EncodedPoint::from_affine_coordinates(x.into(), y.into(), false)).ok()
+    VerifyingKey::from_encoded_point(&EncodedPoint::from_affine_coordinates(
+        x.into(),
+        y.into(),
+        false,
+    ))
+    .ok()
 }
 
 pub(crate) fn on_curve(x: &[u8], y: &[u8]) -> bool {
@@ -29,12 +34,17 @@ pub(crate) mod tests {
     use p256::ecdsa::SigningKey;
 
     pub(crate) fn hex(text: &str) -> Vec<u8> {
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
     }
 
     /// RFC 6979 A.2.5's P-256 key, used to sign in tests.
-    pub(crate) const KEY_X: &str = "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6";
-    pub(crate) const KEY_Y: &str = "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
+    pub(crate) const KEY_X: &str =
+        "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6";
+    pub(crate) const KEY_Y: &str =
+        "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299";
     const KEY_D: &str = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721";
     const R: &str = "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716";
     const S: &str = "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8";
@@ -76,7 +86,10 @@ pub(crate) mod tests {
 
     #[test]
     fn only_points_on_the_curve_count() {
-        let g = ("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5");
+        let g = (
+            "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+            "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+        );
         assert!(on_curve(&hex(g.0), &hex(g.1)) && on_curve(&hex(KEY_X), &hex(KEY_Y)));
         let mut off = hex(g.1);
         off[31] ^= 1;

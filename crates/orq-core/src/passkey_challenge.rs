@@ -31,10 +31,19 @@ impl Challenges {
     /// A new challenge as base64url text of 32 random bytes. `now` is seconds since the epoch.
     pub fn issue(&self, purpose: Purpose, now: u64) -> Result<String, String> {
         let text = random_b64url(32)?;
-        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         pending.retain(|_, (_, issued)| now.saturating_sub(*issued) < LIFETIME_SECS);
         while pending.len() >= MAX_PENDING {
-            let Some(oldest) = pending.iter().min_by_key(|(_, (_, issued))| *issued).map(|(c, _)| c.clone()) else { break };
+            let Some(oldest) = pending
+                .iter()
+                .min_by_key(|(_, (_, issued))| *issued)
+                .map(|(c, _)| c.clone())
+            else {
+                break;
+            };
             pending.remove(&oldest);
         }
         pending.insert(text.clone(), (purpose, now));
@@ -44,22 +53,32 @@ impl Challenges {
     /// Spends `challenge`: true only if it was issued for `purpose`, is not expired, and has not
     /// been spent. It is gone afterwards either way.
     pub fn spend(&self, purpose: Purpose, challenge: &str, now: u64) -> bool {
-        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match pending.remove(challenge) {
-            Some((issued_for, issued)) => issued_for == purpose && now.saturating_sub(issued) < LIFETIME_SECS,
+            Some((issued_for, issued)) => {
+                issued_for == purpose && now.saturating_sub(issued) < LIFETIME_SECS
+            }
             None => false,
         }
     }
 
     pub fn count(&self) -> usize {
-        self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 }
 
 /// `len` random bytes from the system, as unpadded base64url.
 pub fn random_b64url(len: usize) -> Result<String, String> {
     let mut bytes = vec![0u8; len];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("cannot generate random bytes: {}", e.kind()))?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("cannot generate random bytes: {}", e.kind()))?;
     Ok(encode_b64url(&bytes))
 }
 
@@ -68,7 +87,10 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 pub fn encode_b64url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 4 / 3 + 3);
     for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
         for i in 0..=chunk.len() {
             out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -85,7 +107,10 @@ pub fn decode_b64url(text: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(text.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in text.bytes() {
-        let v = ALPHABET.iter().position(|a| *a == c).ok_or("not base64url")? as u32;
+        let v = ALPHABET
+            .iter()
+            .position(|a| *a == c)
+            .ok_or("not base64url")? as u32;
         acc = acc << 6 | v;
         bits += 6;
         if bits >= 8 {
@@ -120,13 +145,19 @@ mod tests {
     #[test]
     fn a_challenge_is_random_single_use_and_for_one_purpose() {
         let c = Challenges::new();
-        let (a, b) = (c.issue(Purpose::Register, 10).unwrap(), c.issue(Purpose::Register, 10).unwrap());
+        let (a, b) = (
+            c.issue(Purpose::Register, 10).unwrap(),
+            c.issue(Purpose::Register, 10).unwrap(),
+        );
         assert_ne!(a, b);
         assert_eq!(a.len(), 43);
         assert!(c.spend(Purpose::Register, &a, 11));
         assert!(!c.spend(Purpose::Register, &a, 11), "spent once");
         assert!(!c.spend(Purpose::Login, &b, 11), "wrong purpose");
-        assert!(!c.spend(Purpose::Register, &b, 11), "and a wrong try spends it");
+        assert!(
+            !c.spend(Purpose::Register, &b, 11),
+            "and a wrong try spends it"
+        );
         assert!(!c.spend(Purpose::Register, "unknown", 11));
     }
 

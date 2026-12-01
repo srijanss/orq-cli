@@ -16,7 +16,8 @@ fn runs(args: &[&str], state_home: &Path) -> Output {
 }
 
 fn state_home(tag: &str) -> PathBuf {
-    let home = orq_test_support::process_temp_dir().join(format!("orq-runs-{}-{tag}", std::process::id()));
+    let home =
+        orq_test_support::process_temp_dir().join(format!("orq-runs-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     home
@@ -30,14 +31,28 @@ fn project_id(repo: &Path) -> String {
         .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     value["id"].as_str().unwrap().to_string()
 }
 
-fn seed(state_home: &Path, project: &str, run_id: &str, feature: &str, events: &[(&str, Option<&str>, serde_json::Value)]) {
+fn seed(
+    state_home: &Path,
+    project: &str,
+    run_id: &str,
+    feature: &str,
+    events: &[(&str, Option<&str>, serde_json::Value)],
+) {
     let store = RunStore::new(&state_home.join("orq"));
-    let profile = |model: &str| RoleProfile { harness: "claude".into(), model: model.into(), thinking: None };
+    let profile = |model: &str| RoleProfile {
+        harness: "claude".into(),
+        model: model.into(),
+        thinking: None,
+    };
     let mut profiles = BTreeMap::new();
     profiles.insert("implementer".to_string(), profile("gpt-6"));
     profiles.insert("reviewer".to_string(), profile("opus"));
@@ -80,26 +95,49 @@ fn runs_prints_one_line_per_run_of_this_project_only() {
     let fixture = GitFixture::new();
     let home = state_home("text");
     let mine = project_id(fixture.root());
-    seed(&home, &mine, "run-a", "COM-01", &[("stage.started", Some("push"), serde_json::json!({}))]);
+    seed(
+        &home,
+        &mine,
+        "run-a",
+        "COM-01",
+        &[("stage.started", Some("push"), serde_json::json!({}))],
+    );
     seed(
         &home,
         &mine,
         "run-b",
         "COM-02",
-        &[
-            ("stage.failed", Some("verify"), serde_json::json!({"reason": "tests failed"})),
-        ],
+        &[(
+            "stage.failed",
+            Some("verify"),
+            serde_json::json!({"reason": "tests failed"}),
+        )],
     );
     seed(&home, "someone-else", "run-c", "OTH-01", &[]);
 
     let out = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
-    assert!(lines[0].contains("run-a") && lines[0].contains("COM-01") && lines[0].contains("running") && lines[0].contains("push"), "{text}");
-    assert!(lines[1].contains("run-b") && lines[1].contains("failed") && lines[1].contains("tests failed"), "{text}");
+    assert!(
+        lines[0].contains("run-a")
+            && lines[0].contains("COM-01")
+            && lines[0].contains("running")
+            && lines[0].contains("push"),
+        "{text}"
+    );
+    assert!(
+        lines[1].contains("run-b")
+            && lines[1].contains("failed")
+            && lines[1].contains("tests failed"),
+        "{text}"
+    );
     assert!(!text.contains("run-c"));
 }
 
@@ -113,12 +151,23 @@ fn runs_json_lists_models_and_review_link() {
         &mine,
         "run-a",
         "COM-01",
-        &[("review.created", Some("review"), serde_json::json!({"url": "https://example.test/pr/1", "id": "1"}))],
+        &[(
+            "review.created",
+            Some("review"),
+            serde_json::json!({"url": "https://example.test/pr/1", "id": "1"}),
+        )],
     );
 
-    let out = runs(&["--repo", fixture.root().to_str().unwrap(), "--json"], &home);
+    let out = runs(
+        &["--repo", fixture.root().to_str().unwrap(), "--json"],
+        &home,
+    );
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let run = &value["runs"][0];
     assert_eq!(run["run_id"], "run-a");
@@ -173,9 +222,17 @@ fn a_corrupt_event_log_is_left_out_of_the_listing_instead_of_failing_the_command
     seed(&home, &mine, "run-a", "COM-01", &[]);
     std::fs::write(home.join("orq/runs/run-a/events.jsonl"), "not json\n").unwrap();
 
-    let out = runs(&["--repo", fixture.root().to_str().unwrap(), "--json"], &home);
+    let out = runs(
+        &["--repo", fixture.root().to_str().unwrap(), "--json"],
+        &home,
+    );
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(value["runs"].as_array().unwrap().is_empty());
     assert_eq!(value["unreadable"], 1);
@@ -191,14 +248,27 @@ fn a_corrupt_run_record_is_left_out_of_the_listing_instead_of_failing_the_comman
 
     let out = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(!String::from_utf8_lossy(&out.stdout).contains("run-a"));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("1 run could not be read"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("1 run could not be read"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn runs_without_xdg(repo: &Path, home: Option<&Path>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    command.args(["runs", "--repo"]).arg(repo).env_remove("XDG_STATE_HOME").env_remove("HERDR_ACTIVE_PANE_CWD");
+    command
+        .args(["runs", "--repo"])
+        .arg(repo)
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("HERDR_ACTIVE_PANE_CWD");
     match home {
         Some(home) => command.env("HOME", home),
         None => command.env_remove("HOME"),
@@ -226,7 +296,11 @@ fn the_state_directory_falls_back_to_home_when_xdg_state_home_is_unset() {
 
     let out = runs_without_xdg(fixture.root(), Some(&home));
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("run-a"));
 }
 
@@ -241,21 +315,43 @@ fn a_run_continued_by_a_resume_is_listed_as_resumed_with_the_run_that_continued_
         "run-a",
         "COM-01",
         &[
-            ("run.blocked", Some("implement_and_review"), serde_json::json!({"reason": "no commit"})),
-            ("run.completed", None, serde_json::json!({"ending": "blocked", "reason": "no commit"})),
-            ("run.resumed", None, serde_json::json!({"resumed_as": "run-b"})),
-            ("run.completed", None, serde_json::json!({"ending": "resumed", "reason": "continued as run-b"})),
+            (
+                "run.blocked",
+                Some("implement_and_review"),
+                serde_json::json!({"reason": "no commit"}),
+            ),
+            (
+                "run.completed",
+                None,
+                serde_json::json!({"ending": "blocked", "reason": "no commit"}),
+            ),
+            (
+                "run.resumed",
+                None,
+                serde_json::json!({"resumed_as": "run-b"}),
+            ),
+            (
+                "run.completed",
+                None,
+                serde_json::json!({"ending": "resumed", "reason": "continued as run-b"}),
+            ),
         ],
     );
 
     let text = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
     let stdout = String::from_utf8_lossy(&text.stdout).into_owned();
-    let line = stdout.lines().find(|l| l.starts_with("run-a\t")).expect(&stdout);
+    let line = stdout
+        .lines()
+        .find(|l| l.starts_with("run-a\t"))
+        .expect(&stdout);
     let fields: Vec<&str> = line.split('\t').collect();
     assert_eq!(fields[2], "resumed", "{line}");
     assert_eq!(fields[5], "continued as run-b", "{line}");
 
-    let json = runs(&["--repo", fixture.root().to_str().unwrap(), "--json"], &home);
+    let json = runs(
+        &["--repo", fixture.root().to_str().unwrap(), "--json"],
+        &home,
+    );
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     let run = &value["runs"][0];
     assert_eq!(run["phase"], "resumed", "{run}");

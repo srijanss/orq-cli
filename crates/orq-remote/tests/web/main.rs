@@ -3,12 +3,12 @@
 
 // Shared helpers, declared once. `web_deps` and `web_push_session` stay in the tests folder
 // because the other orq-remote test binaries use them too.
+mod web_cascade;
+mod web_chromium;
 #[path = "../web_deps/mod.rs"]
 mod web_deps;
 #[path = "../web_push_session/mod.rs"]
 mod web_push_session;
-mod web_cascade;
-mod web_chromium;
 
 mod web_a11y;
 mod web_accept_failure;

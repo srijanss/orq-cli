@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use orq_orchestrator::{
-    capture_design, capture_viewports, check_design_tokens, design_routes, find_chromium_in, AssignedViewport,
-    CaptureOutcome, CaptureRun, CaptureViewport, DesignManifest, DesignMode, DesignSettings,
-    ManifestFile, MissingPieces, TokenCheckStatus, Viewport,
+    capture_design, capture_viewports, check_design_tokens, design_routes, find_chromium_in,
+    AssignedViewport, CaptureOutcome, CaptureRun, CaptureViewport, DesignManifest, DesignMode,
+    DesignSettings, ManifestFile, MissingPieces, TokenCheckStatus, Viewport,
 };
 use orq_test_support::{GitFixture, TempDir};
 use serde_json::Value;
@@ -319,12 +319,22 @@ fn the_selectors_the_token_rules_name_are_measured_with_the_root_font_size() {
     .unwrap();
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
 
-    let outcome = capture(site.root(), logs.path(), &["/".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/".to_string()],
+        &browser,
+        &settings,
+    );
 
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let home = &measured["routes"]["/"];
     assert_eq!(home["document"]["root_font_size"], 16.0, "{home}");
@@ -335,33 +345,59 @@ fn the_selectors_the_token_rules_name_are_measured_with_the_root_font_size() {
     let h1 = home["selectors"]["main > h1"].as_array().unwrap();
     assert_eq!(h1[0]["styles"]["font-size"], "40px");
     assert_eq!(home["selectors"][".absent"], serde_json::json!([]));
-    assert_eq!(home["selectors"]["a["], serde_json::json!([]), "an invalid selector matches nothing");
+    assert_eq!(
+        home["selectors"]["a["],
+        serde_json::json!([]),
+        "an invalid selector matches nothing"
+    );
 }
 
 #[test]
-fn a_selector_matching_more_elements_than_the_capture_measures_leaves_the_token_check_not_assessed() {
+fn a_selector_matching_more_elements_than_the_capture_measures_leaves_the_token_check_not_assessed()
+{
     let Some(browser) = chromium() else { return };
     let site = fixture_site();
     let logs = TempDir::new("design-capture-token-selector-cap");
     let package = logs.path().join("design/package");
     std::fs::create_dir_all(&package).unwrap();
     std::fs::write(package.join("tokens.css"), ":root { --ink: #111111; }").unwrap();
-    std::fs::write(package.join("DESIGN.md"), "# Fixture\n\n## Token rules\n\nli: color --ink\n").unwrap();
+    std::fs::write(
+        package.join("DESIGN.md"),
+        "# Fixture\n\n## Token rules\n\nli: color --ink\n",
+    )
+    .unwrap();
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
 
-    let outcome = capture(site.root(), logs.path(), &["/many".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/many".to_string()],
+        &browser,
+        &settings,
+    );
 
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let many = &measured["routes"]["/many"];
     assert_eq!(many["selector_counts"]["li"], 60, "{many}");
     let check = check_design_tokens(&logs.path().join("design"), 1);
-    assert_ne!(check.status, TokenCheckStatus::Pass, "the red 60th item was never measured: {check:#?}");
+    assert_ne!(
+        check.status,
+        TokenCheckStatus::Pass,
+        "the red 60th item was never measured: {check:#?}"
+    );
     let reason = check.reason.clone().unwrap_or_default();
-    assert!(reason.contains("li") && reason.contains("/many at desktop"), "{reason}");
+    assert!(
+        reason.contains("li") && reason.contains("/many at desktop"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -378,26 +414,46 @@ fn a_broken_img_is_recorded_as_unloaded_with_its_selector_and_the_data_image_it_
     .unwrap();
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
 
-    let outcome = capture(site.root(), logs.path(), &["/images".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/images".to_string()],
+        &browser,
+        &settings,
+    );
 
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let unloaded = measured["routes"]["/images"]["unloaded_images"]
         .as_array()
         .unwrap_or_else(|| panic!("{measured}"))
         .clone();
-    assert_eq!(unloaded.len(), 2, "the loaded dot is not listed: {unloaded:?}");
+    assert_eq!(
+        unloaded.len(),
+        2,
+        "the loaded dot is not listed: {unloaded:?}"
+    );
     assert_eq!(unloaded[0]["selector"], "main > img.hero", "{unloaded:?}");
     assert_eq!(unloaded[0]["data_image"], Value::Null, "{unloaded:?}");
     assert_eq!(
         unloaded[1]["selector"], "main > section.home-brands > img:nth-of-type(2)",
         "{unloaded:?}"
     );
-    assert_eq!(unloaded[1]["data_image"], ".home-brands img", "{unloaded:?}");
-    assert!(unloaded[1]["src"].as_str().unwrap().ends_with("/media/brand.png"));
+    assert_eq!(
+        unloaded[1]["data_image"], ".home-brands img",
+        "{unloaded:?}"
+    );
+    assert!(unloaded[1]["src"]
+        .as_str()
+        .unwrap()
+        .ends_with("/media/brand.png"));
 }
 
 /// Images in sections a data image entry names by heading or label, not by selector.
@@ -425,12 +481,22 @@ fn a_data_image_entry_naming_a_section_by_its_heading_or_label_matches_its_unloa
     .unwrap();
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
 
-    let outcome = capture(site.root(), logs.path(), &["/named".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/named".to_string()],
+        &browser,
+        &settings,
+    );
 
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let unloaded = measured["routes"]["/named"]["unloaded_images"]
         .as_array()
@@ -439,7 +505,11 @@ fn a_data_image_entry_naming_a_section_by_its_heading_or_label_matches_its_unloa
     let data_images: Vec<&Value> = unloaded.iter().map(|image| &image["data_image"]).collect();
     assert_eq!(
         data_images,
-        [&Value::from("Brand logos"), &Value::from("gift cards"), &Value::Null],
+        [
+            &Value::from("Brand logos"),
+            &Value::from("gift cards"),
+            &Value::Null
+        ],
         "{unloaded:?}"
     );
 }
@@ -468,12 +538,22 @@ fn a_section_name_matches_a_section_whose_heading_is_wrapped_but_not_a_nested_se
     .unwrap();
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
 
-    let outcome = capture(site.root(), logs.path(), &["/wrapped".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/wrapped".to_string()],
+        &browser,
+        &settings,
+    );
 
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let unloaded = measured["routes"]["/wrapped"]["unloaded_images"]
         .as_array()
@@ -525,7 +605,11 @@ fn unloaded_images_past_the_limit_are_counted_with_how_many_are_not_data_images(
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     let page = &measured["routes"]["/many-images"];
     assert_eq!(
@@ -563,19 +647,32 @@ fn many_unloaded_images_in_one_container_with_unmatched_section_names_are_measur
     let settings = settings(fixture_server_command(), Duration::from_secs(30));
     let started = std::time::Instant::now();
 
-    let outcome = capture(site.root(), logs.path(), &["/wall".to_string()], &browser, &settings);
+    let outcome = capture(
+        site.root(),
+        logs.path(),
+        &["/wall".to_string()],
+        &browser,
+        &settings,
+    );
 
     let elapsed = started.elapsed();
     let CaptureOutcome::Captured(record) = outcome else {
         panic!("not captured: {outcome:?}")
     };
-    assert!(record.failures.is_empty(), "failures: {:?}", record.failures);
+    assert!(
+        record.failures.is_empty(),
+        "failures: {:?}",
+        record.failures
+    );
     let measured = read_json(&logs.path().join("design/round-1/desktop/measurements.json"));
     assert_eq!(
         measured["routes"]["/wall"]["unloaded_images_omitted"],
         serde_json::json!({"count": 19_900, "not_data_images": 19_900})
     );
-    assert!(elapsed < Duration::from_secs(30), "the capture took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "the capture took {elapsed:?}"
+    );
 }
 
 #[test]
@@ -824,7 +921,10 @@ fn the_start_command_is_given_the_runs_environment_with_its_port() {
     let start = vec![
         "sh".to_string(),
         "-c".to_string(),
-        format!("printf '%s %s' \"$DB_NAME\" \"$PORT\" > '{}'", seen.display()),
+        format!(
+            "printf '%s %s' \"$DB_NAME\" \"$PORT\" > '{}'",
+            seen.display()
+        ),
     ];
     let settings = settings(start, Duration::from_secs(5));
     let env = vec![("DB_NAME".to_string(), "shop_baseline".to_string())];

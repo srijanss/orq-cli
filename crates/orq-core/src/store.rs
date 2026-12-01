@@ -8,12 +8,14 @@ use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::project_settings::{self, AfterMerge, Delivery, ProjectAgent, ProjectSettings, SaveOutcome, StoredProjectSettings};
+use crate::project_settings::{
+    self, AfterMerge, Delivery, ProjectAgent, ProjectSettings, SaveOutcome, StoredProjectSettings,
+};
 use crate::review_lifecycle::{Gate, ProviderState, ReviewLifecycle};
 use crate::storage::{check_head_sha, check_run_id, write_atomic};
 
-pub mod run_queue;
 pub mod push;
+pub mod run_queue;
 pub mod todo;
 
 /// One stored review report, pinned to the head SHA it reviewed.
@@ -30,7 +32,8 @@ pub struct ReviewRecord {
 /// Each entry upgrades the schema by one version; entries are never edited
 /// once released, only appended. Version 3's `run_pins` belonged to run pins, which were removed:
 /// version 7 drops it in code (see [`PINS_REMOVED_VERSION`]).
-const MIGRATIONS: [&str; 17] = ["
+const MIGRATIONS: [&str; 17] = [
+    "
     CREATE TABLE reviews (
         run_id      TEXT    NOT NULL,
         project     TEXT    NOT NULL,
@@ -42,7 +45,8 @@ const MIGRATIONS: [&str; 17] = ["
     );
     CREATE INDEX reviews_by_feature ON reviews (project, feature);
     CREATE INDEX reviews_by_head_sha ON reviews (head_sha);
-", "
+",
+    "
     CREATE TABLE review_lifecycles (
         run_id            TEXT    NOT NULL,
         reported_head_sha TEXT    NOT NULL,
@@ -57,20 +61,24 @@ const MIGRATIONS: [&str; 17] = ["
         last_checked      INTEGER NOT NULL,
         PRIMARY KEY (run_id, reported_head_sha)
     );
-", "
+",
+    "
     CREATE TABLE run_pins (
         run_id    TEXT    NOT NULL PRIMARY KEY,
         pinned_at INTEGER NOT NULL
     );
-", "
+",
+    "
     CREATE TABLE prune_journal (
         rel      TEXT    NOT NULL PRIMARY KEY,
         run_id   TEXT    NOT NULL,
         begun_at INTEGER NOT NULL
     );
-", "
+",
+    "
     ALTER TABLE review_lifecycles ADD COLUMN observed INTEGER NOT NULL DEFAULT 0;
-", "
+",
+    "
     CREATE TABLE project_settings (
         project_root        TEXT    NOT NULL PRIMARY KEY,
         implementer_harness TEXT,
@@ -83,11 +91,14 @@ const MIGRATIONS: [&str; 17] = ["
         revision            INTEGER NOT NULL,
         updated_at          INTEGER NOT NULL
     );
-", "
-", "
+",
+    "
+",
+    "
     ALTER TABLE project_settings ADD COLUMN max_active_runs INTEGER;
     ALTER TABLE project_settings ADD COLUMN min_free_disk_gb INTEGER;
-", "
+",
+    "
     CREATE TABLE run_queue (
         project_root TEXT    NOT NULL,
         feature      TEXT    NOT NULL,
@@ -106,14 +117,17 @@ const MIGRATIONS: [&str; 17] = ["
     );
     ALTER TABLE project_settings ADD COLUMN queue_hours TEXT;
     ALTER TABLE project_settings ADD COLUMN queue_stop_on_failure INTEGER NOT NULL DEFAULT 0;
-", "
+",
+    "
     ALTER TABLE project_settings ADD COLUMN queue_wait_for_review INTEGER NOT NULL DEFAULT 1;
-", "
+",
+    "
     ALTER TABLE run_queue ADD COLUMN kind TEXT NOT NULL DEFAULT 'start';
     ALTER TABLE run_queue ADD COLUMN target_run TEXT;
     ALTER TABLE run_queue ADD COLUMN answer TEXT;
     ALTER TABLE run_queue ADD COLUMN skipped TEXT;
-", "
+",
+    "
     CREATE TABLE todos (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         name        TEXT    NOT NULL,
@@ -128,11 +142,14 @@ const MIGRATIONS: [&str; 17] = ["
         requested_at INTEGER NOT NULL,
         PRIMARY KEY (project_root, feature)
     );
-", "
+",
+    "
     ALTER TABLE project_settings ADD COLUMN pull_target_before_runs INTEGER NOT NULL DEFAULT 1;
-", "
+",
+    "
     ALTER TABLE project_settings ADD COLUMN after_merge TEXT NOT NULL DEFAULT 'ask';
-", "
+",
+    "
     CREATE TABLE push_subscriptions (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
         endpoint   TEXT    NOT NULL UNIQUE,
@@ -154,14 +171,16 @@ const MIGRATIONS: [&str; 17] = ["
         sent_at INTEGER NOT NULL,
         PRIMARY KEY (run_id, kind)
     );
-", "
+",
+    "
     CREATE TABLE feature_kinds (
         project_root TEXT NOT NULL,
         feature      TEXT NOT NULL,
         kind         TEXT NOT NULL,
         PRIMARY KEY (project_root, feature)
     );
-", "
+",
+    "
     ALTER TABLE project_settings ADD COLUMN design_preparer_harness TEXT;
     ALTER TABLE project_settings ADD COLUMN design_preparer_model   TEXT;
     ALTER TABLE project_settings ADD COLUMN design_preparer_effort  TEXT;
@@ -171,12 +190,16 @@ const MIGRATIONS: [&str; 17] = ["
     ALTER TABLE project_settings ADD COLUMN design_verifier_harness TEXT;
     ALTER TABLE project_settings ADD COLUMN design_verifier_model   TEXT;
     ALTER TABLE project_settings ADD COLUMN design_verifier_effort  TEXT;
-"];
+",
+];
 
 /// Whether each migration, by version, changes or drops something an older Orq reads or writes. A migration that
 /// only adds (a table, a column with a default, an index) leaves older Orq binaries using the database; one that
 /// breaks them raises the database's `compat_from`, so they are refused instead of misreading it.
-const BREAKING: [bool; MIGRATIONS.len()] = [true, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false];
+const BREAKING: [bool; MIGRATIONS.len()] = [
+    true, false, false, false, false, false, true, false, false, false, false, false, false, false,
+    false, false, false,
+];
 
 /// Which pipeline a feature runs through: the standard one, or the frontend one for a feature with a design
 /// package. A feature with no kind stored is standard.
@@ -207,7 +230,11 @@ impl FeatureKind {
 
 /// Whether migration `version` leaves an older Orq unable to use the database. An unknown version is taken as breaking.
 pub fn is_breaking(version: u32) -> bool {
-    version.checked_sub(1).and_then(|index| BREAKING.get(index as usize)).copied().unwrap_or(true)
+    version
+        .checked_sub(1)
+        .and_then(|index| BREAKING.get(index as usize))
+        .copied()
+        .unwrap_or(true)
 }
 
 /// The oldest schema an Orq must understand to use a database at `version`: that of its newest breaking migration.
@@ -264,7 +291,13 @@ fn read_marker(conn: &Connection) -> Result<Option<(u32, u32)>> {
     if !exists {
         return Ok(None);
     }
-    conn.query_row("SELECT version, compat_from FROM schema_compat WHERE only = 1", [], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(db)
+    conn.query_row(
+        "SELECT version, compat_from FROM schema_compat WHERE only = 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(db)
 }
 
 impl Store {
@@ -283,8 +316,10 @@ impl Store {
         let latest = latest.min(Self::LATEST_VERSION);
         create_private_file(path)?;
         let conn = Connection::open(path).map_err(db)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(db)?;
-        conn.pragma_update(None, "journal_mode", "WAL").map_err(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .map_err(db)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(db)?;
         let mut store = Store { conn };
         store.migrate(latest)?;
         Ok(store)
@@ -316,7 +351,10 @@ impl Store {
         }
         if version < PROJECT_SETTINGS_VERSION {
             project_key(root)?;
-            return Ok(StoredProjectSettings { settings: ProjectSettings::default(), revision: 0 });
+            return Ok(StoredProjectSettings {
+                settings: ProjectSettings::default(),
+                revision: 0,
+            });
         }
         store.project_settings_at(root, version)
     }
@@ -345,13 +383,16 @@ impl Store {
             return Ok(None);
         }
         let (_, version) = Self::open_read_only_at_any_version(path)?;
-        Ok((version < Self::LATEST_VERSION).then_some((version, compat_after(Self::LATEST_VERSION))))
+        Ok((version < Self::LATEST_VERSION)
+            .then_some((version, compat_after(Self::LATEST_VERSION))))
     }
 
     fn open_read_only_at_any_version(path: &Path) -> Result<(Store, u32)> {
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags).map_err(db)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(db)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .map_err(db)?;
         let mut store = Store { conn };
         let mut version = store.schema_version();
         if version.is_err() && !wal_may_hold_commits(path) {
@@ -361,7 +402,12 @@ impl Store {
             // With a non-empty -wal file that view could miss committed changes,
             // so the read error stands instead.
             if let Some(utf8) = path.to_str() {
-                let uri = format!("file:{}?immutable=1", utf8.replace('%', "%25").replace('?', "%3f").replace('#', "%23"));
+                let uri = format!(
+                    "file:{}?immutable=1",
+                    utf8.replace('%', "%25")
+                        .replace('?', "%3f")
+                        .replace('#', "%23")
+                );
                 let uri_flags = flags | rusqlite::OpenFlags::SQLITE_OPEN_URI;
                 if let Ok(conn) = Connection::open_with_flags(&uri, uri_flags) {
                     let fallback = Store { conn };
@@ -376,7 +422,9 @@ impl Store {
     }
 
     pub fn schema_version(&self) -> Result<u32> {
-        self.conn.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db)
+        self.conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(db)
     }
 
     /// The oldest schema version an Orq must understand to use this database, as its marker says; `None` for a
@@ -412,22 +460,40 @@ impl Store {
         }
         // The version is re-read inside the write lock so two processes
         // opening at once cannot both apply the same migration.
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
-        let current: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(db)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
+        let current: u32 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(db)?;
         if current >= latest {
             drop(tx);
-            return if current == latest { Ok(()) } else { self.check_newer(current, latest) };
+            return if current == latest {
+                Ok(())
+            } else {
+                self.check_newer(current, latest)
+            };
         }
-        for (index, migration) in MIGRATIONS.iter().enumerate().take(latest as usize).skip(current as usize) {
+        for (index, migration) in MIGRATIONS
+            .iter()
+            .enumerate()
+            .take(latest as usize)
+            .skip(current as usize)
+        {
             tx.execute_batch(migration).map_err(db)?;
             if index as u32 + 1 == PINS_REMOVED_VERSION && !has_pins(&tx)? {
                 drop_pins_table(&tx)?;
             }
-            tx.pragma_update(None, "user_version", index as u32 + 1).map_err(db)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)
+                .map_err(db)?;
         }
         tx.execute_batch(COMPAT_MARKER).map_err(db)?;
-        tx.execute("INSERT OR REPLACE INTO schema_compat (only, version, compat_from) VALUES (1, ?1, ?2)", params![latest, compat_after(latest)])
-            .map_err(db)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_compat (only, version, compat_from) VALUES (1, ?1, ?2)",
+            params![latest, compat_after(latest)],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)
     }
 
@@ -437,7 +503,10 @@ impl Store {
         check_run_id(&record.run_id)?;
         check_head_sha(&record.head_sha)?;
         check_report_path(&record.run_id, &record.report_path)?;
-        let recorded_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let recorded_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO reviews (run_id, project, feature, head_sha, report_path, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -450,14 +519,32 @@ impl Store {
     /// Writes `report` to `runs/<run_id>/review/<head_sha>/review.json` under
     /// `data_root` atomically, then indexes it. The file goes first, so the
     /// index never points at a report that was not written.
-    pub fn save_review(&self, data_root: &Path, run_id: &str, project: &str, feature: &str, head_sha: &str, report: &[u8]) -> Result<ReviewRecord> {
+    pub fn save_review(
+        &self,
+        data_root: &Path,
+        run_id: &str,
+        project: &str,
+        feature: &str,
+        head_sha: &str,
+        report: &[u8],
+    ) -> Result<ReviewRecord> {
         check_run_id(run_id)?;
         check_head_sha(head_sha)?;
         let report_path = format!("runs/{run_id}/review/{head_sha}/review.json");
         let full_path = data_root.join(&report_path);
         let previous = std::fs::read(&full_path).ok();
-        write_atomic(data_root, Path::new(&report_path), &crate::redact::redact_bytes(report))?;
-        let record = ReviewRecord { run_id: run_id.into(), project: project.into(), feature: feature.into(), head_sha: head_sha.into(), report_path };
+        write_atomic(
+            data_root,
+            Path::new(&report_path),
+            &crate::redact::redact_bytes(report),
+        )?;
+        let record = ReviewRecord {
+            run_id: run_id.into(),
+            project: project.into(),
+            feature: feature.into(),
+            head_sha: head_sha.into(),
+            report_path,
+        };
         if let Err(error) = self.record_review(&record) {
             // The index did not take the report: put the file back as it was so
             // the file and the index still describe the same report.
@@ -467,7 +554,9 @@ impl Store {
             };
             return Err(match rollback {
                 Ok(()) => error,
-                Err(undo) => Error::other(format!("{error}; and restoring the previous report failed: {undo}")),
+                Err(undo) => Error::other(format!(
+                    "{error}; and restoring the previous report failed: {undo}"
+                )),
             });
         }
         Ok(record)
@@ -481,7 +570,10 @@ impl Store {
         if let Some(observed) = &lifecycle.observed_head_sha {
             check_head_sha(observed)?;
         }
-        let checked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let checked = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let error = lifecycle.last_error.as_deref().map(crate::redact::redact);
         self.conn
             .execute(
@@ -509,12 +601,26 @@ impl Store {
     /// `expected` (`None`: nothing stored for that head yet) and that head is still the run's latest
     /// report, checked and written under one write lock. Returns whether it was stored; `false` means
     /// someone changed the lifecycle or published a newer report since it was read.
-    pub fn replace_lifecycle(&self, run_id: &str, expected: Option<&ReviewLifecycle>, next: &ReviewLifecycle) -> Result<bool> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)?;
-        if self.reviews_for_run(run_id)?.last().is_some_and(|latest| latest.head_sha != next.reported_head_sha) {
+    pub fn replace_lifecycle(
+        &self,
+        run_id: &str,
+        expected: Option<&ReviewLifecycle>,
+        next: &ReviewLifecycle,
+    ) -> Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
+        if self
+            .reviews_for_run(run_id)?
+            .last()
+            .is_some_and(|latest| latest.head_sha != next.reported_head_sha)
+        {
             return Ok(false);
         }
-        let stored = self.lifecycles_for_run(run_id)?.into_iter().rev().find(|l| l.reported_head_sha == next.reported_head_sha);
+        let stored = self
+            .lifecycles_for_run(run_id)?
+            .into_iter()
+            .rev()
+            .find(|l| l.reported_head_sha == next.reported_head_sha);
         if stored.as_ref() != expected {
             return Ok(false);
         }
@@ -552,8 +658,14 @@ impl Store {
         let mut lifecycles = Vec::new();
         for row in rows {
             let (mut lifecycle, state, gate) = row.map_err(db)?;
-            let corrupt = |what: &str, value: &str| Error::new(ErrorKind::InvalidData, format!("stored review {what} {value:?} is not recognised"));
-            lifecycle.state = ProviderState::parse(&state).ok_or_else(|| corrupt("state", &state))?;
+            let corrupt = |what: &str, value: &str| {
+                Error::new(
+                    ErrorKind::InvalidData,
+                    format!("stored review {what} {value:?} is not recognised"),
+                )
+            };
+            lifecycle.state =
+                ProviderState::parse(&state).ok_or_else(|| corrupt("state", &state))?;
             lifecycle.gate = Gate::parse(&gate).ok_or_else(|| corrupt("gate", &gate))?;
             lifecycles.push(lifecycle);
         }
@@ -562,7 +674,11 @@ impl Store {
 
     /// When the provider was last looked at for the review of `run_id` at `reported_head_sha`, in
     /// seconds since the epoch; `None` when it never was.
-    pub fn lifecycle_checked_at(&self, run_id: &str, reported_head_sha: &str) -> Result<Option<i64>> {
+    pub fn lifecycle_checked_at(
+        &self,
+        run_id: &str,
+        reported_head_sha: &str,
+    ) -> Result<Option<i64>> {
         check_run_id(run_id)?;
         self.conn
             .query_row("SELECT last_checked FROM review_lifecycles WHERE run_id = ?1 AND reported_head_sha = ?2", params![run_id, reported_head_sha], |row| row.get(0))
@@ -574,7 +690,10 @@ impl Store {
     /// set aside here, each with when the
     /// provider was last looked at, in seconds since the epoch; `None` when that time cannot be read.
     /// With `run_id`, only that run.
-    pub fn open_provider_reviews(&self, run_id: Option<&str>) -> Result<Vec<(String, Option<i64>)>> {
+    pub fn open_provider_reviews(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Vec<(String, Option<i64>)>> {
         if let Some(run_id) = run_id {
             check_run_id(run_id)?;
         }
@@ -589,12 +708,20 @@ impl Store {
                  ORDER BY l.run_id",
             )
             .map_err(db)?;
-        let rows = statement.query_map(params![crate::review_lifecycle::LOCAL_PROVIDER, run_id], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db)?;
+        let rows = statement
+            .query_map(
+                params![crate::review_lifecycle::LOCAL_PROVIDER, run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(db)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
     }
 
     /// What the provider last showed about the run's review, and when.
-    pub fn review_observation(&self, run_id: &str) -> Result<Option<crate::retention::ReviewFacts>> {
+    pub fn review_observation(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<crate::retention::ReviewFacts>> {
         check_run_id(run_id)?;
         let row = self
             .conn
@@ -605,44 +732,79 @@ impl Store {
             )
             .optional()
             .map_err(db)?;
-        let Some((state, checked, last_error)) = row else { return Ok(None) };
-        let state = ProviderState::parse(&state).ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("stored review state {:?} is not recognised", state)))?;
-        Ok(Some(crate::retention::ReviewFacts { state, observed_at: checked.max(0) as u64, last_error }))
+        let Some((state, checked, last_error)) = row else {
+            return Ok(None);
+        };
+        let state = ProviderState::parse(&state).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("stored review state {:?} is not recognised", state),
+            )
+        })?;
+        Ok(Some(crate::retention::ReviewFacts {
+            state,
+            observed_at: checked.max(0) as u64,
+            last_error,
+        }))
     }
 
     /// Records, before a file is deleted, that it is about to be.
     pub fn begin_removal(&self, run_id: &str, rel: &str) -> Result<()> {
         check_run_id(run_id)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        self.conn.execute("INSERT OR IGNORE INTO prune_journal (rel, run_id, begun_at) VALUES (?1, ?2, ?3)", params![rel, run_id, now]).map(drop).map_err(db)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO prune_journal (rel, run_id, begun_at) VALUES (?1, ?2, ?3)",
+                params![rel, run_id, now],
+            )
+            .map(drop)
+            .map_err(db)
     }
 
     /// Removals begun and not finished, as `(run id, path relative to the data root)`, sorted by path.
     pub fn pending_removals(&self) -> Result<Vec<(String, String)>> {
-        let mut statement = self.conn.prepare("SELECT run_id, rel FROM prune_journal ORDER BY rel").map_err(db)?;
-        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(db)?;
+        let mut statement = self
+            .conn
+            .prepare("SELECT run_id, rel FROM prune_journal ORDER BY rel")
+            .map_err(db)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(db)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
     }
 
     /// Completes a removal: forgets the journal entry and any report index row that named the file.
     pub fn finish_removal(&self, rel: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction().map_err(db)?;
-        tx.execute("DELETE FROM reviews WHERE report_path = ?1", params![rel]).map_err(db)?;
-        tx.execute("DELETE FROM prune_journal WHERE rel = ?1", params![rel]).map_err(db)?;
+        tx.execute("DELETE FROM reviews WHERE report_path = ?1", params![rel])
+            .map_err(db)?;
+        tx.execute("DELETE FROM prune_journal WHERE rel = ?1", params![rel])
+            .map_err(db)?;
         tx.commit().map_err(db)
     }
 
     /// Gives up on a journaled removal that could not be carried out; the file stays and so does its index row.
     pub fn abandon_removal(&self, rel: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM prune_journal WHERE rel = ?1", params![rel]).map(drop).map_err(db)
+        self.conn
+            .execute("DELETE FROM prune_journal WHERE rel = ?1", params![rel])
+            .map(drop)
+            .map_err(db)
     }
 
     /// Forgets everything the database holds about a run's reviews.
     pub fn remove_run_metadata(&self, run_id: &str) -> Result<()> {
         check_run_id(run_id)?;
         let tx = self.conn.unchecked_transaction().map_err(db)?;
-        tx.execute("DELETE FROM reviews WHERE run_id = ?1", params![run_id]).map_err(db)?;
-        tx.execute("DELETE FROM review_lifecycles WHERE run_id = ?1", params![run_id]).map_err(db)?;
+        tx.execute("DELETE FROM reviews WHERE run_id = ?1", params![run_id])
+            .map_err(db)?;
+        tx.execute(
+            "DELETE FROM review_lifecycles WHERE run_id = ?1",
+            params![run_id],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)
     }
 
@@ -661,11 +823,14 @@ impl Store {
     /// upgrade kept for them is dropped, so a later call finds none.
     /// One immediate transaction, so two callers at once serialize and only the first counts them.
     pub fn take_removed_pins(&self) -> Result<u64> {
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
         if !pins_table_exists(&tx)? {
             return Ok(0);
         }
-        let count: i64 = tx.query_row("SELECT COUNT(*) FROM run_pins", [], |row| row.get(0)).map_err(db)?;
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM run_pins", [], |row| row.get(0))
+            .map_err(db)?;
         drop_pins_table(&tx)?;
         tx.commit().map_err(db)?;
         Ok(count.max(0) as u64)
@@ -681,11 +846,31 @@ impl Store {
     /// as unset.
     fn project_settings_at(&self, root: &Path, version: u32) -> Result<StoredProjectSettings> {
         let key = project_key(root)?;
-        let limits = if version >= RUN_LIMITS_VERSION { "max_active_runs, min_free_disk_gb" } else { "NULL, NULL" };
-        let queue = if version >= RUN_QUEUE_VERSION { "queue_hours, queue_stop_on_failure" } else { "NULL, 0" };
-        let wait = if version >= QUEUE_WAIT_FOR_REVIEW_VERSION { "queue_wait_for_review" } else { "1" };
-        let pull = if version >= PULL_TARGET_VERSION { "pull_target_before_runs" } else { "1" };
-        let after_merge = if version >= AFTER_MERGE_VERSION { "after_merge" } else { "'ask'" };
+        let limits = if version >= RUN_LIMITS_VERSION {
+            "max_active_runs, min_free_disk_gb"
+        } else {
+            "NULL, NULL"
+        };
+        let queue = if version >= RUN_QUEUE_VERSION {
+            "queue_hours, queue_stop_on_failure"
+        } else {
+            "NULL, 0"
+        };
+        let wait = if version >= QUEUE_WAIT_FOR_REVIEW_VERSION {
+            "queue_wait_for_review"
+        } else {
+            "1"
+        };
+        let pull = if version >= PULL_TARGET_VERSION {
+            "pull_target_before_runs"
+        } else {
+            "1"
+        };
+        let after_merge = if version >= AFTER_MERGE_VERSION {
+            "after_merge"
+        } else {
+            "'ask'"
+        };
         let design = if version >= DESIGN_AGENTS_VERSION {
             "design_preparer_harness, design_preparer_model, design_preparer_effort, design_reviewer_harness, design_reviewer_model, design_reviewer_effort, design_verifier_harness, design_verifier_model, design_verifier_effort"
         } else {
@@ -710,29 +895,91 @@ impl Store {
             )
             .optional()
             .map_err(db)?;
-        let Some((implementer, reviewer, delivery, revision, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge)) = row else {
-            return Ok(StoredProjectSettings { settings: ProjectSettings::default(), revision: 0 });
+        let Some((
+            implementer,
+            reviewer,
+            delivery,
+            revision,
+            max_active_runs,
+            min_free_disk_gb,
+            queue_hours,
+            queue_stop_on_failure,
+            queue_wait_for_review,
+            pull_target_before_runs,
+            after_merge,
+        )) = row
+        else {
+            return Ok(StoredProjectSettings {
+                settings: ProjectSettings::default(),
+                revision: 0,
+            });
         };
-        let delivery = Delivery::parse(&delivery)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("orq.db has an unknown delivery {delivery:?} for {key}")))?;
-        let out_of_range = |field: &str, value: i64| Error::new(ErrorKind::InvalidData, format!("orq.db has {field} {value} for {key}, out of range"));
-        let max_active_runs = max_active_runs.map(|v| u8::try_from(v).map_err(|_| out_of_range("max_active_runs", v))).transpose()?;
-        let min_free_disk_gb = min_free_disk_gb.map(|v| u32::try_from(v).map_err(|_| out_of_range("min_free_disk_gb", v))).transpose()?;
-        let after_merge = AfterMerge::parse(&after_merge)
-            .ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("orq.db has an unknown after_merge {after_merge:?} for {key}")))?;
+        let delivery = Delivery::parse(&delivery).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("orq.db has an unknown delivery {delivery:?} for {key}"),
+            )
+        })?;
+        let out_of_range = |field: &str, value: i64| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("orq.db has {field} {value} for {key}, out of range"),
+            )
+        };
+        let max_active_runs = max_active_runs
+            .map(|v| u8::try_from(v).map_err(|_| out_of_range("max_active_runs", v)))
+            .transpose()?;
+        let min_free_disk_gb = min_free_disk_gb
+            .map(|v| u32::try_from(v).map_err(|_| out_of_range("min_free_disk_gb", v)))
+            .transpose()?;
+        let after_merge = AfterMerge::parse(&after_merge).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidData,
+                format!("orq.db has an unknown after_merge {after_merge:?} for {key}"),
+            )
+        })?;
         let (design_preparer, design_reviewer, design_verifier) = design_agents;
-        let settings = ProjectSettings { implementer, reviewer, delivery, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge, design_preparer, design_reviewer, design_verifier };
-        Ok(StoredProjectSettings { settings, revision: revision as u64 })
+        let settings = ProjectSettings {
+            implementer,
+            reviewer,
+            delivery,
+            max_active_runs,
+            min_free_disk_gb,
+            queue_hours,
+            queue_stop_on_failure,
+            queue_wait_for_review,
+            pull_target_before_runs,
+            after_merge,
+            design_preparer,
+            design_reviewer,
+            design_verifier,
+        };
+        Ok(StoredProjectSettings {
+            settings,
+            revision: revision as u64,
+        })
     }
 
     /// Saves a project's settings if it is still at `expected_revision`; otherwise nothing is
     /// written and the outcome is a conflict.
-    pub fn save_project_settings(&mut self, root: &Path, expected_revision: u64, settings: &ProjectSettings) -> Result<SaveOutcome> {
+    pub fn save_project_settings(
+        &mut self,
+        root: &Path,
+        expected_revision: u64,
+        settings: &ProjectSettings,
+    ) -> Result<SaveOutcome> {
         let key = project_key(root)?;
         project_settings::check(settings)?;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db)?;
         let current: u64 = tx
-            .query_row("SELECT revision FROM project_settings WHERE project_root = ?1", params![key], |row| row.get::<_, i64>(0))
+            .query_row(
+                "SELECT revision FROM project_settings WHERE project_root = ?1",
+                params![key],
+                |row| row.get::<_, i64>(0),
+            )
             .optional()
             .map_err(db)?
             .map_or(0, |revision| revision as u64);
@@ -740,8 +987,13 @@ impl Store {
             return Ok(SaveOutcome::Conflict);
         }
         let revision = current + 1;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-        let field = |agent: &Option<ProjectAgent>, pick: fn(&ProjectAgent) -> Option<&str>| agent.as_ref().and_then(pick).map(str::to_string);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let field = |agent: &Option<ProjectAgent>, pick: fn(&ProjectAgent) -> Option<&str>| {
+            agent.as_ref().and_then(pick).map(str::to_string)
+        };
         let (implementer, reviewer) = (&settings.implementer, &settings.reviewer);
         tx.execute(
             "INSERT INTO project_settings (project_root, implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, updated_at, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge,
@@ -812,7 +1064,11 @@ impl Store {
         let key = project_key(root)?;
         let kind: Option<String> = self
             .conn
-            .query_row("SELECT kind FROM feature_kinds WHERE project_root = ?1 AND feature = ?2", params![key, feature], |row| row.get(0))
+            .query_row(
+                "SELECT kind FROM feature_kinds WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(db)?;
         kind.map_or(Ok(FeatureKind::Standard), |kind| stored_kind(&kind))
@@ -821,8 +1077,17 @@ impl Store {
     /// The features of the project whose main checkout is `root` that are frontend, by name.
     pub fn frontend_features(&self, root: &Path) -> Result<Vec<String>> {
         let key = project_key(root)?;
-        let mut statement = self.conn.prepare("SELECT feature, kind FROM feature_kinds WHERE project_root = ?1 ORDER BY feature").map_err(db)?;
-        let rows = statement.query_map(params![key], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(db)?;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT feature, kind FROM feature_kinds WHERE project_root = ?1 ORDER BY feature",
+            )
+            .map_err(db)?;
+        let rows = statement
+            .query_map(params![key], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db)?;
         let mut names = Vec::new();
         for row in rows {
             let (feature, kind) = row.map_err(db)?;
@@ -861,7 +1126,13 @@ impl Store {
         let mut statement = self.conn.prepare(&sql).map_err(db)?;
         let rows = statement
             .query_map(values, |row| {
-                Ok(ReviewRecord { run_id: row.get(0)?, project: row.get(1)?, feature: row.get(2)?, head_sha: row.get(3)?, report_path: row.get(4)? })
+                Ok(ReviewRecord {
+                    run_id: row.get(0)?,
+                    project: row.get(1)?,
+                    feature: row.get(2)?,
+                    head_sha: row.get(3)?,
+                    report_path: row.get(4)?,
+                })
             })
             .map_err(db)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)
@@ -880,7 +1151,10 @@ pub(crate) fn check_report_path(run_id: &str, report_path: &str) -> Result<()> {
     if inside {
         Ok(())
     } else {
-        Err(Error::new(ErrorKind::InvalidInput, format!("report path {report_path:?} is not inside runs/{run_id}/")))
+        Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("report path {report_path:?} is not inside runs/{run_id}/"),
+        ))
     }
 }
 
@@ -889,11 +1163,23 @@ pub(crate) fn check_report_path(run_id: &str, report_path: &str) -> Result<()> {
 /// through a symlink it could name a different checkout than it appears to.
 fn project_key(root: &Path) -> Result<String> {
     use std::path::Component;
-    let refuse = || Error::new(ErrorKind::InvalidInput, format!("project root {} must be an absolute UTF-8 path without `..`", root.display()));
+    let refuse = || {
+        Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "project root {} must be an absolute UTF-8 path without `..`",
+                root.display()
+            ),
+        )
+    };
     if !root.is_absolute() || root.components().any(|part| part == Component::ParentDir) {
         return Err(refuse());
     }
-    root.components().collect::<std::path::PathBuf>().into_os_string().into_string().map_err(|_| refuse())
+    root.components()
+        .collect::<std::path::PathBuf>()
+        .into_os_string()
+        .into_string()
+        .map_err(|_| refuse())
 }
 
 /// Whether the database's -wal file may hold commits the main file lacks: it is non-empty, or
@@ -909,13 +1195,17 @@ fn wal_may_hold_commits(path: &Path) -> bool {
 
 /// A kind read back from orq.db; a word this Orq does not know is refused rather than taken as standard.
 fn stored_kind(kind: &str) -> Result<FeatureKind> {
-    FeatureKind::parse(kind).ok_or_else(|| Error::new(ErrorKind::InvalidData, format!("orq.db has an unknown feature kind {kind:?}")))
+    FeatureKind::parse(kind).ok_or_else(|| {
+        Error::new(
+            ErrorKind::InvalidData,
+            format!("orq.db has an unknown feature kind {kind:?}"),
+        )
+    })
 }
 
 fn db(error: rusqlite::Error) -> Error {
     Error::other(error)
 }
-
 
 /// Creates the database file owner-only before SQLite can create it with the
 /// process umask; the WAL and shared-memory files inherit its mode.
@@ -926,7 +1216,9 @@ fn create_private_file(path: &Path) -> Result<()> {
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         // NOFOLLOW refuses a symlinked database instead of opening its target.
-        options.mode(0o600).custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+        options
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
         let file = options.open(path)?;
         // A file that already existed keeps its old mode; tighten it
         // (fchmod fails for a file owned by someone else).
@@ -940,14 +1232,25 @@ fn create_private_file(path: &Path) -> Result<()> {
 }
 
 fn pins_table_exists(conn: &Connection) -> Result<bool> {
-    conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_pins')", [], |row| row.get(0)).map_err(db)
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'run_pins')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(db)
 }
 
 /// Whether a `run_pins` table is there with at least one pin in it.
 fn has_pins(conn: &Connection) -> Result<bool> {
-    Ok(pins_table_exists(conn)? && conn.query_row("SELECT EXISTS (SELECT 1 FROM run_pins)", [], |row| row.get(0)).map_err(db)?)
+    Ok(pins_table_exists(conn)?
+        && conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM run_pins)", [], |row| {
+                row.get(0)
+            })
+            .map_err(db)?)
 }
 
 fn drop_pins_table(conn: &Connection) -> Result<()> {
-    conn.execute_batch("DROP TABLE IF EXISTS run_pins").map_err(db)
+    conn.execute_batch("DROP TABLE IF EXISTS run_pins")
+        .map_err(db)
 }

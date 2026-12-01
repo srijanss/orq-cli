@@ -17,7 +17,10 @@ fn branch_and_worktree_follow_the_bash_orchestrator_layout() {
     );
     let custom = run_naming("feat/", "COM-02.v2_x", free).unwrap();
     assert_eq!(custom.branch, "feat/COM-02.v2_x");
-    assert_eq!(custom.worktree_dir, PathBuf::from(".claude/worktrees/feat/COM-02.v2_x"));
+    assert_eq!(
+        custom.worktree_dir,
+        PathBuf::from(".claude/worktrees/feat/COM-02.v2_x")
+    );
 }
 
 #[test]
@@ -25,12 +28,17 @@ fn a_taken_branch_or_worktree_gets_the_next_numbered_suffix() {
     let taken: HashSet<&str> = ["fix--a", "fix--a-2"].into_iter().collect();
     let naming = run_naming("fix--", "a", |n| taken.contains(n.branch.as_str())).unwrap();
     assert_eq!(naming.branch, "fix--a-3");
-    assert_eq!(naming.worktree_dir, PathBuf::from(".claude/worktrees/fix--a-3"));
+    assert_eq!(
+        naming.worktree_dir,
+        PathBuf::from(".claude/worktrees/fix--a-3")
+    );
 }
 
 #[test]
 fn feature_names_that_are_not_slugs_are_rejected() {
-    for bad in ["", "-x", ".x", "a b", "a/b", "a..b", "a.lock", "a.", "ä", "a\nb", "a~1", "a:b"] {
+    for bad in [
+        "", "-x", ".x", "a b", "a/b", "a..b", "a.lock", "a.", "ä", "a\nb", "a~1", "a:b",
+    ] {
         assert_eq!(
             run_naming("fix--", bad, free),
             Err(NamingError::InvalidFeatureName(bad.to_string())),
@@ -41,7 +49,9 @@ fn feature_names_that_are_not_slugs_are_rejected() {
 
 #[test]
 fn prefixes_that_would_make_an_unsafe_ref_or_path_are_rejected() {
-    for bad in ["/x", "-x", ".x", "a//b", "a/../b", "a/./b", "a b", "a\\b", "a~", "x/.", "a@{b"] {
+    for bad in [
+        "/x", "-x", ".x", "a//b", "a/../b", "a/./b", "a b", "a\\b", "a~", "x/.", "a@{b",
+    ] {
         assert_eq!(
             run_naming(bad, "f", free),
             Err(NamingError::InvalidPrefix(bad.to_string())),
@@ -73,7 +83,13 @@ fn an_assembled_branch_named_head_is_rejected_before_asking_if_it_is_taken() {
             "{prefix:?}+{feature:?}"
         );
     }
-    assert!(!asked.get(), "HEAD must be refused before any collision check");
+    assert!(
+        !asked.get(),
+        "HEAD must be refused before any collision check"
+    );
     assert_eq!(run_naming("", "HEADS", free).unwrap().branch, "HEADS");
-    assert_eq!(run_naming("fix--", "HEAD", free).unwrap().branch, "fix--HEAD");
+    assert_eq!(
+        run_naming("fix--", "HEAD", free).unwrap().branch,
+        "fix--HEAD"
+    );
 }

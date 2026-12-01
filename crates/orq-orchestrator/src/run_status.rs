@@ -322,7 +322,10 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
                 if unsuccessful
                     || matches!(
                         summary.phase,
-                        RunPhase::Failed | RunPhase::Blocked | RunPhase::NeedsReview | RunPhase::DesignFilesNeeded
+                        RunPhase::Failed
+                            | RunPhase::Blocked
+                            | RunPhase::NeedsReview
+                            | RunPhase::DesignFilesNeeded
                     )
                 {
                     continue;

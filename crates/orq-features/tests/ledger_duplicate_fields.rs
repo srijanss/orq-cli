@@ -14,7 +14,9 @@ fn a_repeated_field_inside_an_entry_is_malformed() {
     let error = load_ledger(&path).unwrap_err();
 
     match error {
-        LedgerError::Malformed { reason, position, .. } => {
+        LedgerError::Malformed {
+            reason, position, ..
+        } => {
             assert!(reason.contains("duplicate field"), "{reason}");
             assert_eq!(position, None);
         }

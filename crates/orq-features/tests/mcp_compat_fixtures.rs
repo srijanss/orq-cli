@@ -36,7 +36,8 @@ const MCP_LEDGER: &str = r#"[
 "#;
 
 fn fixture(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-mcp-compat-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-mcp-compat-{}-{label}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
@@ -55,9 +56,15 @@ fn mcp_produced_ledgers_load_with_unknown_statuses_kept_verbatim() {
 
     assert_eq!(entries.len(), 4);
     assert_eq!(entries[0].cycles_completed, Some(2));
-    assert_eq!(entries[0].recorded_at.as_deref(), Some("2026-10-01T09:30:00.000Z"));
+    assert_eq!(
+        entries[0].recorded_at.as_deref(),
+        Some("2026-10-01T09:30:00.000Z")
+    );
     assert_eq!(entries[1].test_file.as_deref(), Some("tests/working.rs"));
-    assert_eq!(entries[2].status, LedgerStatus::Unrecognised("blocked".into()));
+    assert_eq!(
+        entries[2].status,
+        LedgerStatus::Unrecognised("blocked".into())
+    );
 }
 
 #[test]
@@ -78,14 +85,28 @@ fn appending_keeps_every_existing_entry_and_writes_mcp_shaped_drafts() {
     assert_eq!(new["featureName"], "fresh");
     assert_eq!(new["status"], "draft");
     assert!(new["description"].is_string());
-    assert!(new["dependsOn"].as_array().unwrap().iter().all(Value::is_string));
+    assert!(new["dependsOn"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(Value::is_string));
     assert!(new["parallelizable"].is_boolean());
     for ledger_owned in ["recordedAt", "cyclesCompleted"] {
-        assert!(!new.contains_key(ledger_owned), "{ledger_owned} must never be invented");
+        assert!(
+            !new.contains_key(ledger_owned),
+            "{ledger_owned} must never be invented"
+        );
     }
     for key in new.keys() {
         assert!(
-            ["featureName", "description", "dependsOn", "status", "parallelizable"].contains(&key.as_str()),
+            [
+                "featureName",
+                "description",
+                "dependsOn",
+                "status",
+                "parallelizable"
+            ]
+            .contains(&key.as_str()),
             "unexpected property {key}"
         );
     }
@@ -96,7 +117,10 @@ fn editing_one_feature_leaves_the_others_and_unknown_fields_untouched() {
     let path = fixture("edit");
     let before = values(&path);
     let loaded = LoadedLedger::load(&path).unwrap();
-    let edits = FieldEdits { description: Some("Reworded".into()), ..Default::default() };
+    let edits = FieldEdits {
+        description: Some("Reworded".into()),
+        ..Default::default()
+    };
 
     loaded.edit_fields("plain", &edits).unwrap();
 

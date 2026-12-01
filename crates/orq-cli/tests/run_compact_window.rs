@@ -23,7 +23,11 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn world(tag: &str) -> World {
@@ -31,28 +35,54 @@ fn world(tag: &str) -> World {
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
-    let base = orq_test_support::process_temp_dir().join(format!("orq-compact-{}-{tag}", std::process::id()));
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-compact-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("config/orq")).unwrap();
     std::fs::create_dir_all(base.join("state")).unwrap();
     let ssh = base.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n").unwrap();
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    World { repo, state: base.join("state"), config: base.join("config"), ssh, base }
+    World {
+        repo,
+        state: base.join("state"),
+        config: base.join("config"),
+        ssh,
+        base,
+    }
 }
 
 fn settings(w: &World, text: &str) {
-    std::fs::write(w.repo.root().join(".orq/run.toml"), format!("gate = [\"true\"]\n{text}")).unwrap();
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        format!("gate = [\"true\"]\n{text}"),
+    )
+    .unwrap();
 }
 
 fn github() -> FakeProvider {
     FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .build()
 }
 
@@ -63,7 +93,10 @@ fn run(w: &World) -> (Output, PathBuf) {
 
 /// As `run`, but a session asked to repair a red gate runs `fix` in the worktree.
 fn run_with_fix(w: &World, fix: &str) -> (Output, PathBuf) {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let provider = github();
     let seen = w.base.join("seen");
     let bin = w.base.join("bin");
@@ -80,7 +113,15 @@ fn run_with_fix(w: &World, fix: &str) -> (Output, PathBuf) {
     let out = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "--repo"])
         .arg(w.repo.root())
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check"])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
         .env("ORQ_FORGE", "gh")
@@ -95,7 +136,9 @@ fn run_with_fix(w: &World, fix: &str) -> (Output, PathBuf) {
 }
 
 fn lines(file: &Path) -> Vec<String> {
-    std::fs::read_to_string(file).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+    std::fs::read_to_string(file)
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -105,10 +148,18 @@ fn the_implement_session_is_told_the_configured_compact_window() {
 
     let (out, seen) = run(&w);
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let seen = lines(&seen);
     assert!(!seen.is_empty());
-    assert!(seen.iter().all(|line| line == "[150000]"), "every session got the window: {seen:?}");
+    assert!(
+        seen.iter().all(|line| line == "[150000]"),
+        "every session got the window: {seen:?}"
+    );
 }
 
 #[test]
@@ -118,7 +169,12 @@ fn without_a_setting_sessions_compact_at_150000_like_the_orchestrate_script() {
 
     let (out, seen) = run(&w);
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let seen = lines(&seen);
     assert!(!seen.is_empty());
     assert!(seen.iter().all(|line| line == "[150000]"), "{seen:?}");
@@ -132,20 +188,37 @@ fn an_unusable_window_is_refused_before_anything_starts() {
     let (out, seen) = run(&w);
 
     assert_ne!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("compact_window"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("compact_window"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(lines(&seen).is_empty(), "no session was started");
 }
 
 #[test]
 fn the_repair_session_for_a_red_gate_is_told_the_window_too() {
     let w = world("repair");
-    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"test\", \"-f\", \"fixed\"]\ncompact_window = 150000\n").unwrap();
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"test\", \"-f\", \"fixed\"]\ncompact_window = 150000\n",
+    )
+    .unwrap();
     let repair = "touch fixed; git add fixed; git -c user.name=t -c user.email=t@example.com commit -q -m 'fix: repair the gate'; exit 0";
 
     let (out, seen) = run_with_fix(&w, repair);
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let seen = lines(&seen);
-    assert_eq!(seen.len(), 3, "the implement session, the repair session and the draft: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        3,
+        "the implement session, the repair session and the draft: {seen:?}"
+    );
     assert!(seen.iter().all(|line| line == "[150000]"), "{seen:?}");
 }

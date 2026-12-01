@@ -396,8 +396,18 @@ fn a_designs_folder_that_is_a_symlink_is_refused_and_nothing_is_written_through_
     let zip = zip_of(&[("DESIGN.md", b"# Design\n")]);
     let (status, body) = upload(&s, "name=home", &zip);
     assert_eq!(status, 400, "{body}");
-    assert!(body["error"].as_str().unwrap_or_default().contains("designs/ is not a folder"), "{body}");
-    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was written outside the checkout");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("designs/ is not a folder"),
+        "{body}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing was written outside the checkout"
+    );
 }
 
 #[test]
@@ -412,13 +422,35 @@ fn a_package_path_that_is_a_file_or_a_symlink_is_not_replaced() {
     for name in ["home", "linked"] {
         let (status, body) = upload(&s, &format!("name={name}&replace=1"), &zip);
         assert_eq!(status, 400, "{body}");
-        assert!(body["error"].as_str().unwrap_or_default().contains(&format!("designs/{name} is not a folder")), "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(&format!("designs/{name} is not a folder")),
+            "{body}"
+        );
     }
-    assert_eq!(std::fs::read_to_string(s.repo.join("designs/home")).unwrap(), "a file");
-    assert!(s.repo.join("designs/linked").symlink_metadata().unwrap().file_type().is_symlink());
-    let mut left: Vec<String> = std::fs::read_dir(s.repo.join("designs")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(
+        std::fs::read_to_string(s.repo.join("designs/home")).unwrap(),
+        "a file"
+    );
+    assert!(s
+        .repo
+        .join("designs/linked")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let mut left: Vec<String> = std::fs::read_dir(s.repo.join("designs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
     left.sort();
-    assert_eq!(left, ["home", "linked"], "nothing moved aside or left behind");
+    assert_eq!(
+        left,
+        ["home", "linked"],
+        "nothing moved aside or left behind"
+    );
 }
 
 #[test]
@@ -444,7 +476,10 @@ fn a_replaced_package_with_a_read_only_folder_is_still_removed() {
     let zip = zip_of(&[("DESIGN.md", b"# New\n")]);
     let (status, body) = upload(&s, "name=home&replace=1", &zip);
     assert_eq!(status, 200, "{body}");
-    assert_eq!(std::fs::read_to_string(old.join("DESIGN.md")).unwrap(), "# New\n");
+    assert_eq!(
+        std::fs::read_to_string(old.join("DESIGN.md")).unwrap(),
+        "# New\n"
+    );
     let left: Vec<String> = std::fs::read_dir(s.repo.join("designs"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())

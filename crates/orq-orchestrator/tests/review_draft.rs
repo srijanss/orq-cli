@@ -122,7 +122,10 @@ fn tasks_a_session_left_for_a_person_are_listed_under_for_you_in_the_description
     };
     w.store.append_event(&event).unwrap();
 
-    for script in ["printf 'Add the thing\\n\\nIt adds the thing.\\n'", "exit 3"] {
+    for script in [
+        "printf 'Add the thing\\n\\nIt adds the thing.\\n'",
+        "exit 3",
+    ] {
         let draft =
             draft_review_description(&w.store, "run-1", WAIT, |_| session(&w, script)).unwrap();
 
@@ -151,13 +154,38 @@ fn the_follow_ups_a_run_drafted_from_its_escalated_review_are_listed_in_the_desc
         occurred_at: "2026-12-01T10:00:00Z".to_string(),
         payload,
     };
-    let drafted = |n, names: &[&str]| event(n, "run.followups_drafted", serde_json::json!({ "features": names }));
-    w.store.append_event(&drafted(1, &["review-followup-COM-02-a-0123456789ab", "review-followup-COM-02-b-0123456789ac"])).unwrap();
+    let drafted = |n, names: &[&str]| {
+        event(
+            n,
+            "run.followups_drafted",
+            serde_json::json!({ "features": names }),
+        )
+    };
+    w.store
+        .append_event(&drafted(
+            1,
+            &[
+                "review-followup-COM-02-a-0123456789ab",
+                "review-followup-COM-02-b-0123456789ac",
+            ],
+        ))
+        .unwrap();
     // Named twice, it is listed once.
-    w.store.append_event(&drafted(2, &["review-followup-COM-02-a-0123456789ab"])).unwrap();
-    w.store.append_event(&event(3, "session.tasks_for_you", serde_json::json!({ "tasks": ["tell support"] }))).unwrap();
+    w.store
+        .append_event(&drafted(2, &["review-followup-COM-02-a-0123456789ab"]))
+        .unwrap();
+    w.store
+        .append_event(&event(
+            3,
+            "session.tasks_for_you",
+            serde_json::json!({ "tasks": ["tell support"] }),
+        ))
+        .unwrap();
 
-    for script in ["printf 'Add the thing\\n\\nIt adds the thing.\\n'", "exit 3"] {
+    for script in [
+        "printf 'Add the thing\\n\\nIt adds the thing.\\n'",
+        "exit 3",
+    ] {
         let draft =
             draft_review_description(&w.store, "run-1", WAIT, |_| session(&w, script)).unwrap();
 

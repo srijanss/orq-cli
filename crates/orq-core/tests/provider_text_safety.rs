@@ -11,7 +11,10 @@ fn clean(text: &str) -> bool {
 #[test]
 fn a_stored_error_is_one_line_without_control_characters() {
     let open = ReviewLifecycle::associate("github", "7", "https://h/o/r/pull/7", HEAD);
-    for error in [ObservationError::Unavailable(HOSTILE.to_string()), ObservationError::PermissionDenied(HOSTILE.to_string())] {
+    for error in [
+        ObservationError::Unavailable(HOSTILE.to_string()),
+        ObservationError::PermissionDenied(HOSTILE.to_string()),
+    ] {
         let next = open.apply(Err(error));
         let stored = next.last_error.unwrap();
         assert!(clean(&stored), "{stored:?}");
@@ -20,16 +23,30 @@ fn a_stored_error_is_one_line_without_control_characters() {
 
 #[test]
 fn a_failure_detail_from_stderr_has_no_control_characters() {
-    for error in [classify_failure(HOSTILE), classify_failure(&format!("HTTP 403 {HOSTILE}"))] {
-        let (ObservationError::Unavailable(detail) | ObservationError::PermissionDenied(detail)) = error;
+    for error in [
+        classify_failure(HOSTILE),
+        classify_failure(&format!("HTTP 403 {HOSTILE}")),
+    ] {
+        let (ObservationError::Unavailable(detail) | ObservationError::PermissionDenied(detail)) =
+            error;
         assert!(clean(&detail), "{detail:?}");
     }
 }
 
 #[test]
 fn a_review_address_with_control_characters_is_not_trusted() {
-    let json = format!(r#"[{{"number":7,"url":"https://h/o/r/pull/7\u001b]0;pwned\u0007","state":"OPEN","headRefOid":"{HEAD}","isCrossRepository":false}}]"#);
-    assert!(matches!(parse_list("github", &json), Err(ObservationError::Unavailable(_))));
-    let spaced = format!(r#"[{{"number":7,"url":"https://h/o/r/pull/7 \n state","state":"OPEN","headRefOid":"{HEAD}","isCrossRepository":false}}]"#);
-    assert!(matches!(parse_list("github", &spaced), Err(ObservationError::Unavailable(_))));
+    let json = format!(
+        r#"[{{"number":7,"url":"https://h/o/r/pull/7\u001b]0;pwned\u0007","state":"OPEN","headRefOid":"{HEAD}","isCrossRepository":false}}]"#
+    );
+    assert!(matches!(
+        parse_list("github", &json),
+        Err(ObservationError::Unavailable(_))
+    ));
+    let spaced = format!(
+        r#"[{{"number":7,"url":"https://h/o/r/pull/7 \n state","state":"OPEN","headRefOid":"{HEAD}","isCrossRepository":false}}]"#
+    );
+    assert!(matches!(
+        parse_list("github", &spaced),
+        Err(ObservationError::Unavailable(_))
+    ));
 }

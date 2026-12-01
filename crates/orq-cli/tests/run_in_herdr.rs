@@ -9,7 +9,8 @@ use std::process::Command;
 use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
 
 fn scratch(tag: &str) -> PathBuf {
-    let root = orq_test_support::process_temp_dir().join(format!("orq-run-in-herdr-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-run-in-herdr-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config/orq")).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
@@ -37,7 +38,13 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn a_run_started_for_the_web_while_herdr_is_running_runs_in_the_foreground_of_a_herdr_pane() {
     let repo = GitFixture::new();
-    assert!(Command::new("git").arg("-C").arg(repo.root()).args(["remote", "add", "origin", "git@github.com:o/r.git"]).status().unwrap().success());
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(repo.root())
+        .args(["remote", "add", "origin", "git@github.com:o/r.git"])
+        .status()
+        .unwrap()
+        .success());
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     let dir = scratch("pane");
     let herdr = fake_herdr(&dir);
@@ -49,7 +56,16 @@ fn a_run_started_for_the_web_while_herdr_is_running_runs_in_the_foreground_of_a_
         .current_dir(parent)
         .args(["run", "--repo"])
         .arg(relative)
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", "main", "--detach", "--in-herdr"])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--detach",
+            "--in-herdr",
+        ])
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_STATE_HOME", dir.join("state"))
         .env("HERDR_BIN_PATH", &herdr)
@@ -61,20 +77,60 @@ fn a_run_started_for_the_web_while_herdr_is_running_runs_in_the_foreground_of_a_
 
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     let stdout = text(&output.stdout);
-    let run_id = stdout.lines().find_map(|line| line.strip_prefix("run: ")).unwrap_or_else(|| panic!("no run id in {stdout}")).to_string();
+    let run_id = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("run: "))
+        .unwrap_or_else(|| panic!("no run id in {stdout}"))
+        .to_string();
     assert!(stdout.contains("state: launched"), "{stdout}");
 
     let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
     let create = calls.lines().next().unwrap();
-    assert!(create.starts_with("tab create") && create.contains("--workspace w1") && create.contains(&repo.root().display().to_string()), "{calls}");
+    assert!(
+        create.starts_with("tab create")
+            && create.contains("--workspace w1")
+            && create.contains(&repo.root().display().to_string()),
+        "{calls}"
+    );
     let command = std::fs::read_to_string(dir.join("command.txt")).unwrap();
     // The pane runs `exec sh -c <script>`; the script, unquoted, is what runs the run.
-    let quoted = command.strip_prefix("exec sh -c ").unwrap_or_else(|| panic!("{command}"));
-    let command = text(&Command::new("sh").args(["-c", &format!("printf %s {quoted}")]).output().unwrap().stdout);
-    let root = format!("'--repo' '{}'", repo.root().canonicalize().unwrap().display());
-    for wanted in [root.as_str(), "'run'", "'--feature' 'COM-01'", &format!("'--run-id' '{run_id}'"), "XDG_STATE_HOME="] {
+    let quoted = command
+        .strip_prefix("exec sh -c ")
+        .unwrap_or_else(|| panic!("{command}"));
+    let command = text(
+        &Command::new("sh")
+            .args(["-c", &format!("printf %s {quoted}")])
+            .output()
+            .unwrap()
+            .stdout,
+    );
+    let root = format!(
+        "'--repo' '{}'",
+        repo.root().canonicalize().unwrap().display()
+    );
+    for wanted in [
+        root.as_str(),
+        "'run'",
+        "'--feature' 'COM-01'",
+        &format!("'--run-id' '{run_id}'"),
+        "XDG_STATE_HOME=",
+    ] {
         assert!(command.contains(wanted), "{wanted} in {command}");
     }
-    assert!(!command.contains("--detach") && !command.contains("--in-herdr"), "the pane runs it in the foreground: {command}");
-    assert!(!dir.join("state/orq/logs").join(&run_id).join("runner.log").exists() && !dir.join("state/logs").join(&run_id).join("runner.log").exists(), "nothing runs detached");
+    assert!(
+        !command.contains("--detach") && !command.contains("--in-herdr"),
+        "the pane runs it in the foreground: {command}"
+    );
+    assert!(
+        !dir.join("state/orq/logs")
+            .join(&run_id)
+            .join("runner.log")
+            .exists()
+            && !dir
+                .join("state/logs")
+                .join(&run_id)
+                .join("runner.log")
+                .exists(),
+        "nothing runs detached"
+    );
 }

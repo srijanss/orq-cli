@@ -77,7 +77,10 @@ impl HerdrCli for HerdrBinary {
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
-        Err(failure_reason(&String::from_utf8_lossy(&output.stdout), &String::from_utf8_lossy(&output.stderr)))
+        Err(failure_reason(
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        ))
     }
 }
 
@@ -118,10 +121,23 @@ pub fn open_command_pane(
     if let Some(workspace) = workspace {
         create.extend(["--workspace".to_string(), workspace.to_string()]);
     }
-    create.extend(["--cwd".into(), text(cwd), "--label".into(), label.to_string(), "--no-focus".into()]);
-    let reply = herdr.run(&create).map_err(|err| format!("cannot open a Herdr tab: {err}"))?;
+    create.extend([
+        "--cwd".into(),
+        text(cwd),
+        "--label".into(),
+        label.to_string(),
+        "--no-focus".into(),
+    ]);
+    let reply = herdr
+        .run(&create)
+        .map_err(|err| format!("cannot open a Herdr tab: {err}"))?;
     let location = parse_location(&reply)?;
-    if let Err(err) = herdr.run(&["pane".into(), "run".into(), location.pane_id.clone(), command.to_string()]) {
+    if let Err(err) = herdr.run(&[
+        "pane".into(),
+        "run".into(),
+        location.pane_id.clone(),
+        command.to_string(),
+    ]) {
         let _ = herdr.run(&["tab".into(), "close".into(), location.tab_id.clone()]);
         return Err(format!("cannot start the command in the Herdr tab: {err}"));
     }
@@ -140,7 +156,11 @@ pub struct GridTab {
 
 impl GridTab {
     pub fn new(label: &str) -> Self {
-        GridTab { label: label.to_string(), newest: None, next_direction: "right" }
+        GridTab {
+            label: label.to_string(),
+            newest: None,
+            next_direction: "right",
+        }
     }
 }
 
@@ -170,18 +190,36 @@ pub fn open_grid_command_pane(
     let text = |value: &Path| value.to_string_lossy().into_owned();
     let command = command.to_string();
     let rename = |pane: &PaneLocation| {
-        let _ = herdr.run(&["pane".into(), "rename".into(), pane.pane_id.clone(), label.to_string()]);
+        let _ = herdr.run(&[
+            "pane".into(),
+            "rename".into(),
+            pane.pane_id.clone(),
+            label.to_string(),
+        ]);
     };
     let Some(newest) = grid.newest.clone() else {
         let mut create: Vec<String> = vec!["tab".into(), "create".into()];
         if let Some(workspace) = workspace {
             create.extend(["--workspace".to_string(), workspace.to_string()]);
         }
-        create.extend(["--cwd".into(), text(cwd), "--label".into(), grid.label.clone(), "--no-focus".into()]);
-        let reply = herdr.run(&create).map_err(|err| format!("cannot open a Herdr tab: {err}"))?;
+        create.extend([
+            "--cwd".into(),
+            text(cwd),
+            "--label".into(),
+            grid.label.clone(),
+            "--no-focus".into(),
+        ]);
+        let reply = herdr
+            .run(&create)
+            .map_err(|err| format!("cannot open a Herdr tab: {err}"))?;
         let location = parse_location(&reply)?;
         rename(&location);
-        if let Err(err) = herdr.run(&["pane".into(), "run".into(), location.pane_id.clone(), command]) {
+        if let Err(err) = herdr.run(&[
+            "pane".into(),
+            "run".into(),
+            location.pane_id.clone(),
+            command,
+        ]) {
             let _ = herdr.run(&["tab".into(), "close".into(), location.tab_id.clone()]);
             return Err(format!("cannot start the command in the Herdr tab: {err}"));
         }
@@ -189,8 +227,17 @@ pub fn open_grid_command_pane(
         return Ok(location);
     };
     let split: Vec<String> = [
-        "pane", "split", "--pane", newest.pane_id.as_str(), "--direction", grid.next_direction, "--ratio", "0.618", "--cwd",
-        text(cwd).as_str(), "--no-focus",
+        "pane",
+        "split",
+        "--pane",
+        newest.pane_id.as_str(),
+        "--direction",
+        grid.next_direction,
+        "--ratio",
+        "0.618",
+        "--cwd",
+        text(cwd).as_str(),
+        "--no-focus",
     ]
     .iter()
     .map(|part| part.to_string())
@@ -202,11 +249,20 @@ pub fn open_grid_command_pane(
         Err(_) => return open_command_pane(herdr, workspace, cwd, label, &command),
     };
     rename(&location);
-    if let Err(err) = herdr.run(&["pane".into(), "run".into(), location.pane_id.clone(), command]) {
+    if let Err(err) = herdr.run(&[
+        "pane".into(),
+        "run".into(),
+        location.pane_id.clone(),
+        command,
+    ]) {
         let _ = herdr.run(&["pane".into(), "close".into(), location.pane_id.clone()]);
         return Err(format!("cannot start the command in the Herdr pane: {err}"));
     }
-    grid.next_direction = if grid.next_direction == "right" { "down" } else { "right" };
+    grid.next_direction = if grid.next_direction == "right" {
+        "down"
+    } else {
+        "right"
+    };
     grid.newest = Some(location.clone());
     Ok(location)
 }
@@ -216,31 +272,59 @@ fn parse_split(reply: &str, near: &PaneLocation) -> Result<PaneLocation, String>
     let value: serde_json::Value = serde_json::from_str(reply).map_err(|_| bad())?;
     let pane = value.pointer("/result/pane").ok_or_else(bad)?;
     let field = |name: &str, fallback: &str| {
-        pane.get(name).and_then(|v| v.as_str()).map(str::to_string).unwrap_or_else(|| fallback.to_string())
+        pane.get(name)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| fallback.to_string())
     };
-    let pane_id = pane.get("pane_id").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(bad)?;
-    Ok(PaneLocation { workspace_id: field("workspace_id", &near.workspace_id), tab_id: field("tab_id", &near.tab_id), pane_id })
+    let pane_id = pane
+        .get("pane_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(bad)?;
+    Ok(PaneLocation {
+        workspace_id: field("workspace_id", &near.workspace_id),
+        tab_id: field("tab_id", &near.tab_id),
+        pane_id,
+    })
 }
 
 fn parse_location(reply: &str) -> Result<PaneLocation, String> {
     let bad = || "Herdr's reply did not name the new pane".to_string();
     let value: serde_json::Value = serde_json::from_str(reply).map_err(|_| bad())?;
     let pane = value.pointer("/result/root_pane").ok_or_else(bad)?;
-    let field = |name: &str| pane.get(name).and_then(|v| v.as_str()).map(str::to_string).ok_or_else(bad);
-    Ok(PaneLocation { workspace_id: field("workspace_id")?, tab_id: field("tab_id")?, pane_id: field("pane_id")? })
+    let field = |name: &str| {
+        pane.get(name)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(bad)
+    };
+    Ok(PaneLocation {
+        workspace_id: field("workspace_id")?,
+        tab_id: field("tab_id")?,
+        pane_id: field("pane_id")?,
+    })
 }
 
 /// Why a `herdr` call failed. Herdr prints its error as JSON on stdout, `code: message`; anything
 /// else falls back to the first line of stderr.
 pub fn failure_reason(stdout: &str, stderr: &str) -> String {
-    let json_error = serde_json::from_str::<serde_json::Value>(stdout).ok().and_then(|value| {
-        let error = value.get("error")?;
-        let code = error.get("code")?.as_str()?;
-        let message = error.get("message")?.as_str()?;
-        Some(format!("{code}: {message}"))
-    });
+    let json_error = serde_json::from_str::<serde_json::Value>(stdout)
+        .ok()
+        .and_then(|value| {
+            let error = value.get("error")?;
+            let code = error.get("code")?.as_str()?;
+            let message = error.get("message")?.as_str()?;
+            Some(format!("{code}: {message}"))
+        });
     json_error
-        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string))
+        .or_else(|| {
+            stderr
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "herdr failed".to_string())
 }
 
@@ -256,12 +340,22 @@ pub enum FocusOutcome {
 
 /// Shows the pane's tab, then the pane in it.
 pub fn focus_pane(herdr: &dyn HerdrCli, pane: &PaneLocation) -> FocusOutcome {
-    let steps = [["tab", "focus", pane.tab_id.as_str()], ["pane", "focus", pane.pane_id.as_str()]];
+    let steps = [
+        ["tab", "focus", pane.tab_id.as_str()],
+        ["pane", "focus", pane.pane_id.as_str()],
+    ];
     for step in steps {
         let args: Vec<String> = step.iter().map(|part| part.to_string()).collect();
         if let Err(reason) = herdr.run(&args) {
-            let gone = reason.split(':').next().is_some_and(|code| matches!(code, "tab_not_found" | "pane_not_found"));
-            return if gone { FocusOutcome::Gone(reason) } else { FocusOutcome::Failed(reason) };
+            let gone = reason
+                .split(':')
+                .next()
+                .is_some_and(|code| matches!(code, "tab_not_found" | "pane_not_found"));
+            return if gone {
+                FocusOutcome::Gone(reason)
+            } else {
+                FocusOutcome::Failed(reason)
+            };
         }
     }
     FocusOutcome::Focused

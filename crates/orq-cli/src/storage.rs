@@ -14,8 +14,11 @@ use orq_orchestrator::{collect_run_facts, collect_run_facts_for, RunStore};
 use crate::{fail, pipeline, usage_error};
 
 fn roots() -> Result<StorageRoots, String> {
-    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok()).map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
-    roots.create_all().map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
+    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok())
+        .map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
+    roots
+        .create_all()
+        .map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
     Ok(roots)
 }
 
@@ -24,21 +27,29 @@ pub(crate) fn open() -> Result<(StorageRoots, Store, RunStore), String> {
 }
 
 fn open_with(roots: StorageRoots) -> Result<(StorageRoots, Store, RunStore), String> {
-    let store = Store::open(&roots.database()).map_err(|err| format!("cannot open the Orq database: {err}"))?;
-    let state = pipeline::state_root().ok_or_else(|| "no state location: set XDG_STATE_HOME or HOME".to_string())?;
+    let store = Store::open(&roots.database())
+        .map_err(|err| format!("cannot open the Orq database: {err}"))?;
+    let state = pipeline::state_root()
+        .ok_or_else(|| "no state location: set XDG_STATE_HOME or HOME".to_string())?;
     Ok((roots, store, RunStore::new(&state)))
 }
 
 fn policy(roots: &StorageRoots) -> Result<RetentionPolicy, String> {
     match std::fs::read_to_string(roots.config_file()) {
-        Ok(text) => RetentionPolicy::parse(&text).map_err(|err| format!("{}: {err}", roots.config_file().display())),
+        Ok(text) => RetentionPolicy::parse(&text)
+            .map_err(|err| format!("{}: {err}", roots.config_file().display())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(RetentionPolicy::default()),
-        Err(err) => Err(format!("cannot read {}: {err}", roots.config_file().display())),
+        Err(err) => Err(format!(
+            "cannot read {}: {err}",
+            roots.config_file().display()
+        )),
     }
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub(crate) fn storage(args: &[OsString]) -> ExitCode {
@@ -72,7 +83,12 @@ fn status() -> Result<(), String> {
     let runs: std::collections::BTreeSet<&str> = items.iter().map(|i| i.run_id.as_str()).collect();
     let total: u64 = items.iter().map(|i| i.bytes).sum();
     println!("data: {}", roots.data.display());
-    println!("{} file(s), {} across {} run(s)", items.len(), human_bytes(total), runs.len());
+    println!(
+        "{} file(s), {} across {} run(s)",
+        items.len(),
+        human_bytes(total),
+        runs.len()
+    );
     for (class, (count, bytes)) in by_class {
         println!("  {class}: {count} file(s), {}", human_bytes(bytes));
     }
@@ -83,7 +99,10 @@ fn status() -> Result<(), String> {
         count => println!("{count} runs were pinned before pins were removed: they're now pruned like any other run"),
     }
     println!("retention: {}", policy_summary(&policy(&roots)?));
-    println!("last cleanup: {}", last_cleanup(&roots).map_or("never".to_string(), format_time));
+    println!(
+        "last cleanup: {}",
+        last_cleanup(&roots).map_or("never".to_string(), format_time)
+    );
     println!("{}", crate::worktree::status_line(&runs_store));
     Ok(())
 }
@@ -107,7 +126,11 @@ fn last_cleanup(roots: &StorageRoots) -> Option<u64> {
 /// Like `last_cleanup`, but tells "never cleaned up" (no file) from a time that cannot be read.
 fn last_cleanup_checked(roots: &StorageRoots) -> Result<Option<u64>, String> {
     match read_stamp(roots) {
-        Ok(Some(text)) => text.trim().parse().map(Some).map_err(|_| "the last-cleanup time is not a valid time; fix or remove it".to_string()),
+        Ok(Some(text)) => {
+            text.trim().parse().map(Some).map_err(|_| {
+                "the last-cleanup time is not a valid time; fix or remove it".to_string()
+            })
+        }
         Ok(None) => Ok(None),
         Err(err) => Err(format!("cannot read the last-cleanup time: {err}")),
     }
@@ -117,20 +140,30 @@ fn last_cleanup_checked(roots: &StorageRoots) -> Result<Option<u64>, String> {
 fn read_stamp(roots: &StorageRoots) -> std::io::Result<Option<String>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(cleanup_stamp(roots)) {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(cleanup_stamp(roots))
+    {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
     if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("the last-cleanup time is not a regular file"));
+        return Err(std::io::Error::other(
+            "the last-cleanup time is not a regular file",
+        ));
     }
     let mut bytes = Vec::new();
     file.take(65).read_to_end(&mut bytes)?;
     if bytes.len() > 64 {
-        return Err(std::io::Error::other("the last-cleanup time is longer than a time can be"));
+        return Err(std::io::Error::other(
+            "the last-cleanup time is longer than a time can be",
+        ));
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| std::io::Error::other("the last-cleanup time is not text"))
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| std::io::Error::other("the last-cleanup time is not text"))
 }
 
 fn record_cleanup(roots: &StorageRoots, at: u64) {
@@ -140,7 +173,11 @@ fn record_cleanup(roots: &StorageRoots, at: u64) {
 
 /// The write never follows a link planted in the data directory.
 fn record_cleanup_checked(roots: &StorageRoots, at: u64) -> std::io::Result<()> {
-    orq_core::storage::write_atomic(&roots.data, std::path::Path::new("last-cleanup"), at.to_string().as_bytes())
+    orq_core::storage::write_atomic(
+        &roots.data,
+        std::path::Path::new("last-cleanup"),
+        at.to_string().as_bytes(),
+    )
 }
 
 /// `YYYY-MM-DD HH:MM UTC` of unix seconds.
@@ -157,13 +194,23 @@ fn format_time(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rem / 3_600, rem % 3_600 / 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rem / 3_600,
+        rem % 3_600 / 60
+    )
 }
 
 fn list() -> Result<(), String> {
     let (roots, _, _) = open()?;
     for item in inventory(&roots.data).map_err(|e| e.to_string())? {
-        println!("{}  {}  {}  {}", item.run_id, item.class.as_str(), human_bytes(item.bytes), item.rel.display());
+        println!(
+            "{}  {}  {}  {}",
+            item.run_id,
+            item.class.as_str(),
+            human_bytes(item.bytes),
+            item.rel.display()
+        );
     }
     Ok(())
 }
@@ -175,8 +222,8 @@ struct PruneLock {
 
 /// Takes the one prune lock without waiting; `None` when another prune holds it.
 fn try_lock_prune(roots: &StorageRoots) -> Result<Option<PruneLock>, String> {
-    use std::os::unix::fs::OpenOptionsExt;
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
     // Never follows a link planted where the lock file goes, and never waits on a pipe planted there.
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -185,7 +232,11 @@ fn try_lock_prune(roots: &StorageRoots) -> Result<Option<PruneLock>, String> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(roots.data.join("prune.lock"))
         .map_err(|e| format!("cannot open the prune lock: {e}"))?;
-    if !file.metadata().map_err(|e| format!("cannot inspect the prune lock: {e}"))?.is_file() {
+    if !file
+        .metadata()
+        .map_err(|e| format!("cannot inspect the prune lock: {e}"))?
+        .is_file()
+    {
         return Err("the prune lock is not a regular file".to_string());
     }
     // SAFETY: the descriptor is owned by `file`, which outlives the call.
@@ -210,18 +261,27 @@ fn lock_prune(roots: &StorageRoots) -> Result<PruneLock, String> {
 fn maintain() -> Result<(), String> {
     // The common calls (off, busy, not due) stop before the database is opened.
     // Nothing is created until maintenance is known to be on.
-    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok()).map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
+    let roots = StorageRoots::resolve(&|name| std::env::var(name).ok())
+        .map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
     let text = match std::fs::read_to_string(roots.config_file()) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(err) => return Err(format!("cannot read {}: {err}", roots.config_file().display())),
+        Err(err) => {
+            return Err(format!(
+                "cannot read {}: {err}",
+                roots.config_file().display()
+            ))
+        }
     };
-    let interval = orq_core::retention::parse_maintenance_interval(&text).map_err(|err| format!("{}: {err}", roots.config_file().display()))?;
+    let interval = orq_core::retention::parse_maintenance_interval(&text)
+        .map_err(|err| format!("{}: {err}", roots.config_file().display()))?;
     let Some(interval) = interval else {
         println!("Scheduled maintenance is off.");
         return Ok(());
     };
-    roots.create_all().map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
+    roots
+        .create_all()
+        .map_err(|err| format!("cannot prepare the Orq data directory: {err}"))?;
     let Some(_lock) = try_lock_prune(&roots)? else {
         println!("Skipped: another prune is running.");
         return Ok(());
@@ -233,7 +293,8 @@ fn maintain() -> Result<(), String> {
     }
     // The attempt is recorded before anything is opened or deleted: if it cannot be, nothing is
     // removed, so a broken record can never let maintenance delete again and again.
-    record_cleanup_checked(&roots, now).map_err(|e| format!("cannot record the cleanup time ({e}); nothing was removed"))?;
+    record_cleanup_checked(&roots, now)
+        .map_err(|e| format!("cannot record the cleanup time ({e}); nothing was removed"))?;
     let (roots, store, runs) = open_with(roots)?;
     let ctx = Ctx { roots, store, runs };
     prune_now(&ctx, now)?;
@@ -243,10 +304,18 @@ fn maintain() -> Result<(), String> {
 fn run_prune(dry_run: bool) -> Result<(), String> {
     let (roots, store, runs) = open()?;
     let ctx = Ctx { roots, store, runs };
-    let _lock = if dry_run { None } else { Some(lock_prune(&ctx.roots)?) };
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(lock_prune(&ctx.roots)?)
+    };
     // A dry run changes nothing, not even the bookkeeping of an interrupted prune.
     if dry_run {
-        let pending = ctx.store.pending_removals().map_err(|e| e.to_string())?.len();
+        let pending = ctx
+            .store
+            .pending_removals()
+            .map_err(|e| e.to_string())?
+            .len();
         if pending > 0 {
             println!("{pending} removal(s) of an interrupted prune are pending; a real prune will settle them.");
         }
@@ -267,9 +336,14 @@ fn run_prune(dry_run: bool) -> Result<(), String> {
 
 /// Settles an interrupted prune, then shows and carries out the plan. The caller holds the prune lock.
 fn prune_now(ctx: &Ctx, now: u64) -> Result<(), String> {
-    let settled = reconcile(&ctx.roots.data, &ctx.store).map_err(|e| format!("cannot settle an interrupted prune: {e}"))?;
+    let settled = reconcile(&ctx.roots.data, &ctx.store)
+        .map_err(|e| format!("cannot settle an interrupted prune: {e}"))?;
     if !settled.completed.is_empty() || !settled.abandoned.is_empty() {
-        println!("Settled an interrupted prune: {} finished, {} left in place.", settled.completed.len(), settled.abandoned.len());
+        println!(
+            "Settled an interrupted prune: {} finished, {} left in place.",
+            settled.completed.len(),
+            settled.abandoned.len()
+        );
     }
     let policy = policy(&ctx.roots)?;
     let the_plan = ctx.plan(&policy, now)?;
@@ -279,7 +353,11 @@ fn prune_now(ctx: &Ctx, now: u64) -> Result<(), String> {
     let report = ctx.prune(&policy, &the_plan, now)?;
     for line in report_lines(&the_plan, &report) {
         // The CLI indents what it kept or forgot; the headline stands alone.
-        if line.starts_with("Removed ") { println!("{line}") } else { println!("  {line}") }
+        if line.starts_with("Removed ") {
+            println!("{line}")
+        } else {
+            println!("  {line}")
+        }
     }
     Ok(())
 }
@@ -291,7 +369,8 @@ pub(crate) fn open_ctx() -> Result<Ctx, String> {
 }
 
 /// `orq run pin|unpin`, which were removed.
-pub(crate) const PINS_REMOVED: &str = "run pins were removed: storage cleanup asks before removing anything";
+pub(crate) const PINS_REMOVED: &str =
+    "run pins were removed: storage cleanup asks before removing anything";
 
 /// Everything storage commands need, so the CLI and the Settings tab act on the same things.
 pub(crate) struct Ctx {
@@ -301,32 +380,77 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
-    fn plan(&self, policy: &RetentionPolicy, now: u64) -> Result<orq_core::retention::PrunePlan, String> {
+    fn plan(
+        &self,
+        policy: &RetentionPolicy,
+        now: u64,
+    ) -> Result<orq_core::retention::PrunePlan, String> {
         let facts = collect_run_facts(&self.runs, &self.store).map_err(|e| e.to_string())?;
         let items = inventory(&self.roots.data).map_err(|e| e.to_string())?;
         let mut the_plan = plan(policy, &facts, &items, now);
         // A run whose review metadata is already gone has nothing left to forget.
-        the_plan.metadata.retain(|run_id| self.store.has_run_metadata(run_id).unwrap_or(true));
+        the_plan
+            .metadata
+            .retain(|run_id| self.store.has_run_metadata(run_id).unwrap_or(true));
         Ok(the_plan)
     }
 
     /// Facts are read again per run just before its files go: the world may have moved on since the preview.
-    fn prune(&self, policy: &RetentionPolicy, the_plan: &orq_core::retention::PrunePlan, now: u64) -> Result<orq_core::prune::PruneReport, String> {
-        let current = |run_id: &str| collect_run_facts_for(&self.runs, &self.store, run_id).ok().flatten();
-        let report = prune(&self.roots.data, &self.store, policy, the_plan, now, &current).map_err(|e| e.to_string())?;
+    fn prune(
+        &self,
+        policy: &RetentionPolicy,
+        the_plan: &orq_core::retention::PrunePlan,
+        now: u64,
+    ) -> Result<orq_core::prune::PruneReport, String> {
+        let current = |run_id: &str| {
+            collect_run_facts_for(&self.runs, &self.store, run_id)
+                .ok()
+                .flatten()
+        };
+        let report = prune(
+            &self.roots.data,
+            &self.store,
+            policy,
+            the_plan,
+            now,
+            &current,
+        )
+        .map_err(|e| e.to_string())?;
         record_cleanup(&self.roots, now);
         Ok(report)
     }
 }
 
-fn report_lines(the_plan: &orq_core::retention::PrunePlan, report: &orq_core::prune::PruneReport) -> Vec<String> {
+fn report_lines(
+    the_plan: &orq_core::retention::PrunePlan,
+    report: &orq_core::prune::PruneReport,
+) -> Vec<String> {
     let mut lines = Vec::new();
     if !the_plan.candidates.is_empty() || !report.metadata_removed.is_empty() {
-        lines.push(format!("Removed {} file(s), freed {}.", report.removed.len(), human_bytes(report.freed)));
+        lines.push(format!(
+            "Removed {} file(s), freed {}.",
+            report.removed.len(),
+            human_bytes(report.freed)
+        ));
     }
-    lines.extend(report.missing.iter().map(|rel| format!("already gone: {rel}")));
-    lines.extend(report.skipped.iter().map(|(rel, why)| format!("kept {rel}: {why}")));
-    lines.extend(report.metadata_removed.iter().map(|run| format!("forgot review metadata of run {run}")));
+    lines.extend(
+        report
+            .missing
+            .iter()
+            .map(|rel| format!("already gone: {rel}")),
+    );
+    lines.extend(
+        report
+            .skipped
+            .iter()
+            .map(|(rel, why)| format!("kept {rel}: {why}")),
+    );
+    lines.extend(
+        report
+            .metadata_removed
+            .iter()
+            .map(|run| format!("forgot review metadata of run {run}")),
+    );
     lines
 }
 
@@ -335,10 +459,16 @@ pub(crate) fn ui_preview(ctx: &Ctx) -> Result<(Vec<String>, PrunePlan), String> 
     let policy = policy(&ctx.roots)?;
     let the_plan = ctx.plan(&policy, now())?;
     // Reading the journal changes nothing; only a confirmed cleanup settles it.
-    let pending = ctx.store.pending_removals().map_err(|e| e.to_string())?.len();
+    let pending = ctx
+        .store
+        .pending_removals()
+        .map_err(|e| e.to_string())?
+        .len();
     let mut lines = Vec::new();
     if pending > 0 {
-        lines.push(format!("{pending} removal(s) of an interrupted prune are pending; a cleanup will settle them."));
+        lines.push(format!(
+            "{pending} removal(s) of an interrupted prune are pending; a cleanup will settle them."
+        ));
     }
     if !the_plan.candidates.is_empty() || !the_plan.metadata.is_empty() {
         lines.extend(the_plan.render());
@@ -350,7 +480,8 @@ pub(crate) fn ui_preview(ctx: &Ctx) -> Result<(Vec<String>, PrunePlan), String> 
 /// afresh just before it goes, so the plan can only shrink, never grow.
 pub(crate) fn ui_prune(ctx: &Ctx, previewed: &PrunePlan) -> Result<Vec<String>, String> {
     let _lock = lock_prune(&ctx.roots)?;
-    reconcile(&ctx.roots.data, &ctx.store).map_err(|e| format!("cannot settle an interrupted prune: {e}"))?;
+    reconcile(&ctx.roots.data, &ctx.store)
+        .map_err(|e| format!("cannot settle an interrupted prune: {e}"))?;
     let policy = policy(&ctx.roots)?;
     let report = ctx.prune(&policy, previewed, now())?;
     Ok(report_lines(previewed, &report))
@@ -379,7 +510,13 @@ impl orq_remote::projects::StorageCleanup for WebCleanup {
     fn prune(&self, plan: &PrunePlan) -> Result<Vec<String>, orq_remote::projects::CleanupError> {
         use orq_remote::projects::CleanupError;
         let ctx = (self.open)().map_err(CleanupError::Failed)?;
-        ui_prune(&ctx, plan).map_err(|why| if why == PRUNE_BUSY { CleanupError::Refused(why) } else { CleanupError::Failed(why) })
+        ui_prune(&ctx, plan).map_err(|why| {
+            if why == PRUNE_BUSY {
+                CleanupError::Refused(why)
+            } else {
+                CleanupError::Failed(why)
+            }
+        })
     }
 }
 
@@ -389,9 +526,15 @@ mod tests {
     use orq_orchestrator::{Event, RunRecord};
 
     fn ctx(tag: &str) -> Ctx {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-storage-ui-{}-{tag}", std::process::id()));
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-storage-ui-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
         let store = Store::open(&roots.database()).unwrap();
         let runs = RunStore::new(&base.join("state/orq"));
@@ -439,7 +582,12 @@ mod tests {
         let c = ctx("preview");
         old_failed_run(&c, "old-run", 2048);
         let (lines, _) = ui_preview(&c).unwrap();
-        assert!(lines.iter().any(|l| l.contains("runs/old-run/events.jsonl")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("runs/old-run/events.jsonl")),
+            "{lines:?}"
+        );
         assert!(c.roots.data.join("runs/old-run/events.jsonl").exists());
         assert_eq!(last_cleanup(&c.roots), None, "a preview is not a cleanup");
     }
@@ -456,7 +604,12 @@ mod tests {
         old_failed_run(&c, "old-run", 2048);
         let (_, previewed) = ui_preview(&c).unwrap();
         let lines = ui_prune(&c, &previewed).unwrap();
-        assert!(lines.iter().any(|l| l.contains("Removed 1 file(s)") && l.contains("2.0 KiB")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("Removed 1 file(s)") && l.contains("2.0 KiB")),
+            "{lines:?}"
+        );
         assert!(!c.roots.data.join("runs/old-run/events.jsonl").exists());
         assert!(last_cleanup(&c.roots).is_some());
     }
@@ -470,16 +623,30 @@ mod tests {
         old_failed_run(&c, "later-run", 100);
         ui_prune(&c, &previewed).unwrap();
         assert!(!c.roots.data.join("runs/shown-run/events.jsonl").exists());
-        assert!(c.roots.data.join("runs/later-run/events.jsonl").exists(), "never shown, so never removed");
+        assert!(
+            c.roots.data.join("runs/later-run/events.jsonl").exists(),
+            "never shown, so never removed"
+        );
     }
 
     #[test]
     fn an_interrupted_prune_is_offered_for_settling_and_only_a_cleanup_settles_it() {
         let c = ctx("pending");
-        c.store.begin_removal("old-run", "runs/old-run/events.jsonl").unwrap();
+        c.store
+            .begin_removal("old-run", "runs/old-run/events.jsonl")
+            .unwrap();
         let (lines, previewed) = ui_preview(&c).unwrap();
-        assert!(lines.iter().any(|l| l.contains("1 removal(s) of an interrupted prune")), "{lines:?}");
-        assert_eq!(c.store.pending_removals().unwrap().len(), 1, "previewing leaves the journal alone");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("1 removal(s) of an interrupted prune")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            c.store.pending_removals().unwrap().len(),
+            1,
+            "previewing leaves the journal alone"
+        );
         ui_prune(&c, &previewed).unwrap();
         assert!(c.store.pending_removals().unwrap().is_empty());
     }
@@ -495,7 +662,10 @@ mod tests {
         let (_, previewed) = ui_preview(&c).unwrap();
         ui_prune(&c, &previewed).unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
-        assert!(last_cleanup(&c.roots).is_some(), "the stamp replaces the link instead");
+        assert!(
+            last_cleanup(&c.roots).is_some(),
+            "the stamp replaces the link instead"
+        );
     }
 
     #[test]
@@ -515,18 +685,33 @@ mod tests {
         let cleanup = WebCleanup::with(Box::new(move || {
             let store = Store::open(&roots.database()).map_err(|e| e.to_string())?;
             let runs = RunStore::new(&roots.state.join("orq"));
-            Ok(Ctx { roots: roots.clone(), store, runs })
+            Ok(Ctx {
+                roots: roots.clone(),
+                store,
+                runs,
+            })
         }));
         let (lines, plan) = cleanup.preview().unwrap();
-        assert!(lines.iter().any(|l| l.contains("runs/old-run/events.jsonl")), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("runs/old-run/events.jsonl")),
+            "{lines:?}"
+        );
         let held = lock_prune(&c.roots).unwrap();
         match cleanup.prune(&plan) {
-            Err(CleanupError::Refused(why)) => assert_eq!(why, "another prune is running; try again when it has finished"),
+            Err(CleanupError::Refused(why)) => assert_eq!(
+                why,
+                "another prune is running; try again when it has finished"
+            ),
             other => panic!("{other:?}"),
         }
         drop(held);
         let lines = cleanup.prune(&plan).unwrap();
-        assert!(lines.iter().any(|l| l.contains("Removed 1 file(s)")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.contains("Removed 1 file(s)")),
+            "{lines:?}"
+        );
         assert!(!c.roots.data.join("runs/old-run/events.jsonl").exists());
     }
 }

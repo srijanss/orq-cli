@@ -64,7 +64,10 @@ fn a_truncated_quoted_credential_is_redacted_to_the_end() {
 fn a_truncated_multiword_secret_is_redacted_to_the_end() {
     let out = redact_secrets(r#"password: "hunter2 and more"#);
 
-    assert!(!out.contains("hunter2") && !out.contains("and more"), "{out}");
+    assert!(
+        !out.contains("hunter2") && !out.contains("and more"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -74,5 +77,9 @@ fn adjacent_quoted_spans_are_scanned_in_linear_time() {
 
     let _ = redact_secrets(&line);
 
-    assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }

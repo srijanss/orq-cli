@@ -52,26 +52,45 @@ pub fn load_test_evidence(path: &Path) -> Result<TestEvidence, InputError> {
         ErrorKind::NotFound => InputError::Missing,
         _ => InputError::Inaccessible(err.to_string()),
     })?;
-    let value: Value = serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|err| InputError::Malformed(err.to_string()))?;
     if value.get("schema_version").and_then(Value::as_u64) != Some(1) {
-        return Err(InputError::Malformed("unsupported or missing schema_version".to_string()));
+        return Err(InputError::Malformed(
+            "unsupported or missing schema_version".to_string(),
+        ));
     }
-    let list = value.get("commands").and_then(Value::as_array).ok_or_else(|| InputError::Malformed("commands is not a list".to_string()))?;
+    let list = value
+        .get("commands")
+        .and_then(Value::as_array)
+        .ok_or_else(|| InputError::Malformed("commands is not a list".to_string()))?;
     let mut commands = Vec::new();
     for entry in list {
-        let command = entry.get("command").and_then(Value::as_str).ok_or_else(|| InputError::Malformed("command is not text".to_string()))?;
-        commands.push(TestCommand { command: command.to_string(), exit_code: entry.get("exit_code").and_then(Value::as_i64) });
+        let command = entry
+            .get("command")
+            .and_then(Value::as_str)
+            .ok_or_else(|| InputError::Malformed("command is not text".to_string()))?;
+        commands.push(TestCommand {
+            command: command.to_string(),
+            exit_code: entry.get("exit_code").and_then(Value::as_i64),
+        });
     }
     let status = if commands.is_empty() {
         TestStatus::NotRun
-    } else if commands.iter().any(|c| c.exit_code.is_some_and(|code| code != 0)) {
+    } else if commands
+        .iter()
+        .any(|c| c.exit_code.is_some_and(|code| code != 0))
+    {
         TestStatus::Failed
     } else if commands.iter().all(|c| c.exit_code == Some(0)) {
         TestStatus::Passed
     } else {
         TestStatus::Unknown
     };
-    Ok(TestEvidence { status, commands, head_sha: optional_text(&value, "head_sha")? })
+    Ok(TestEvidence {
+        status,
+        commands,
+        head_sha: optional_text(&value, "head_sha")?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +129,10 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
     // Evidence is only current for the commit it names: another commit's is
     // stale (not shown), and evidence naming no commit cannot be verified.
     let stale = |head: &Option<String>, what: &str| match head {
-        Some(named) if named != &inputs.head_sha => Some(InputError::Stale(format!("{what} belongs to commit {named}, not {}", inputs.head_sha))),
+        Some(named) if named != &inputs.head_sha => Some(InputError::Stale(format!(
+            "{what} belongs to commit {named}, not {}",
+            inputs.head_sha
+        ))),
         _ => None,
     };
     let tests_in = match &inputs.tests {
@@ -135,7 +157,10 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
                 InputError::Stale(_) => why(error),
                 _ => format!("test evidence {}", why(error)),
             });
-            (json!({"status": "unknown", "commands": [], "reason": why(error)}), false)
+            (
+                json!({"status": "unknown", "commands": [], "reason": why(error)}),
+                false,
+            )
         }
     };
     if tests_in.is_ok() && !tests_known {
@@ -160,7 +185,8 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
             json!({"status": "unavailable", "reason": why(error), "rounds_observed": null, "outcome": null})
         }
     };
-    let sum = |pick: fn(&ReportFile) -> Option<u64>| inputs.files.iter().filter_map(pick).sum::<u64>();
+    let sum =
+        |pick: fn(&ReportFile) -> Option<u64>| inputs.files.iter().filter_map(pick).sum::<u64>();
     let files: Vec<Value> = inputs
         .files
         .iter()
@@ -198,43 +224,101 @@ pub fn render_markdown(report: &Value) -> String {
     // characters are shown escaped so they can neither drive the terminal nor
     // start new report lines. The structured report keeps the originals.
     let text = |value: &Value| {
-        value.as_str().unwrap_or("-").chars().flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] }).collect::<String>()
+        value
+            .as_str()
+            .unwrap_or("-")
+            .chars()
+            .flat_map(|c| {
+                if c.is_control() {
+                    c.escape_default().collect::<Vec<_>>()
+                } else {
+                    vec![c]
+                }
+            })
+            .collect::<String>()
     };
     let mut md = String::new();
-    md.push_str(&format!("# Review report {}\n\n", text(&report["report_id"])));
+    md.push_str(&format!(
+        "# Review report {}\n\n",
+        text(&report["report_id"])
+    ));
     md.push_str(&format!("- State: {}\n", text(&report["status"])));
-    md.push_str(&format!("- Run: {} ({} / {})\n", text(&report["run_id"]), text(&report["project_id"]), text(&report["feature_id"])));
-    md.push_str(&format!("- Reviewed commit: {}\n- Base: {}\n", text(&report["head_sha"]), text(&report["base_sha"])));
-    md.push_str(&format!("- Generated: {}\n\n", text(&report["generated_at"])));
+    md.push_str(&format!(
+        "- Run: {} ({} / {})\n",
+        text(&report["run_id"]),
+        text(&report["project_id"]),
+        text(&report["feature_id"])
+    ));
+    md.push_str(&format!(
+        "- Reviewed commit: {}\n- Base: {}\n",
+        text(&report["head_sha"]),
+        text(&report["base_sha"])
+    ));
+    md.push_str(&format!(
+        "- Generated: {}\n\n",
+        text(&report["generated_at"])
+    ));
     let summary = &report["summary"];
     md.push_str(&format!(
         "## Files\n\n{} changed, +{} -{}, {} binary\n\n",
         summary["files_changed"], summary["added"], summary["deleted"], summary["binary_files"]
     ));
     for file in report["files"].as_array().into_iter().flatten() {
-        let counts = if file["binary"] == true { "binary".to_string() } else { format!("+{} -{}", file["added"], file["deleted"]) };
+        let counts = if file["binary"] == true {
+            "binary".to_string()
+        } else {
+            format!("+{} -{}", file["added"], file["deleted"])
+        };
         match file["old_path"].as_str() {
-            Some(_) => md.push_str(&format!("- {} (renamed from {}) {counts}\n", text(&file["path"]), text(&file["old_path"]))),
+            Some(_) => md.push_str(&format!(
+                "- {} (renamed from {}) {counts}\n",
+                text(&file["path"]),
+                text(&file["old_path"])
+            )),
             None => md.push_str(&format!("- {} {counts}\n", text(&file["path"]))),
         }
     }
-    md.push_str(&format!("\n## Tests\n\nStatus: {}\n", text(&report["tests"]["status"])));
+    md.push_str(&format!(
+        "\n## Tests\n\nStatus: {}\n",
+        text(&report["tests"]["status"])
+    ));
     for command in report["tests"]["commands"].as_array().into_iter().flatten() {
-        md.push_str(&format!("- `{}` exit {}\n", text(&command["command"]), command["exit_code"]));
+        md.push_str(&format!(
+            "- `{}` exit {}\n",
+            text(&command["command"]),
+            command["exit_code"]
+        ));
     }
-    md.push_str(&format!("\n## Review\n\nStatus: {}\n", text(&report["review"]["status"])));
+    md.push_str(&format!(
+        "\n## Review\n\nStatus: {}\n",
+        text(&report["review"]["status"])
+    ));
     match report["review"]["status"].as_str() {
         Some("available") => {
-            let rounds = report["review"]["rounds_observed"].as_u64().map_or("unknown".to_string(), |n| n.to_string());
-            md.push_str(&format!("- Rounds observed: {rounds}\n- Outcome: {}\n", text(&report["review"]["outcome"])));
+            let rounds = report["review"]["rounds_observed"]
+                .as_u64()
+                .map_or("unknown".to_string(), |n| n.to_string());
+            md.push_str(&format!(
+                "- Rounds observed: {rounds}\n- Outcome: {}\n",
+                text(&report["review"]["outcome"])
+            ));
         }
-        _ => md.push_str(&format!("- Reason: {}\n", text(&report["review"]["reason"]))),
+        _ => md.push_str(&format!(
+            "- Reason: {}\n",
+            text(&report["review"]["reason"])
+        )),
     }
     md.push_str("\n## Risks\n\n");
     if let Some(files) = report["file_risks"]["files"].as_array() {
         md.push_str("Files needing attention:\n");
         for file in files.iter().filter(|f| f["level"] != "low") {
-            md.push_str(&format!("- {} - {}, {} risk ({})\n", text(&file["path"]), text(&file["category"]), text(&file["level"]), text(&file["evidence"])));
+            md.push_str(&format!(
+                "- {} - {}, {} risk ({})\n",
+                text(&file["path"]),
+                text(&file["category"]),
+                text(&file["level"]),
+                text(&file["evidence"])
+            ));
         }
         md.push('\n');
     }
@@ -247,14 +331,29 @@ pub fn render_markdown(report: &Value) -> String {
                     (Some(_), None) => format!(" {}", text(&risk["file"])),
                     _ => String::new(),
                 };
-                let state = if risk["unresolved"] == true { "unresolved" } else { "resolved" };
-                let outdated = if risk["reference"] == "outdated" { ", outdated reference" } else { "" };
+                let state = if risk["unresolved"] == true {
+                    "unresolved"
+                } else {
+                    "resolved"
+                };
+                let outdated = if risk["reference"] == "outdated" {
+                    ", outdated reference"
+                } else {
+                    ""
+                };
                 md.push_str(&format!(
                     "- [{}] {} {}{place}: {} ({}; {state}{outdated})\n",
-                    text(&risk["standing"]), text(&risk["severity"]), text(&risk["category"]), text(&risk["claim"]), text(&risk["evidence"])
+                    text(&risk["standing"]),
+                    text(&risk["severity"]),
+                    text(&risk["category"]),
+                    text(&risk["claim"]),
+                    text(&risk["evidence"])
                 ));
                 if let Some(link) = risk["link"].as_str() {
-                    md.push_str(&format!("  link: {}\n", text(&Value::String(link.to_string()))));
+                    md.push_str(&format!(
+                        "  link: {}\n",
+                        text(&Value::String(link.to_string()))
+                    ));
                 }
             }
         }
@@ -271,7 +370,9 @@ pub fn render_markdown(report: &Value) -> String {
             };
             md.push_str(&format!(
                 "- {line}{}\n",
-                round["summary"].as_str().map_or(String::new(), |_| format!(" - {}", text(&round["summary"])))
+                round["summary"]
+                    .as_str()
+                    .map_or(String::new(), |_| format!(" - {}", text(&round["summary"])))
             ));
         }
     }

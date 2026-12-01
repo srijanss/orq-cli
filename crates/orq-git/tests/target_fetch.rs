@@ -17,7 +17,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
@@ -29,10 +33,23 @@ fn fixture_with_remote() -> (GitFixture, String, String) {
     let root = fixture.root();
     git(root, &["branch", "-M", "main"]);
     git(root, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
-    git(root, &["push", "--quiet", "origin", "HEAD:refs/heads/release"]);
+    git(
+        root,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/release"],
+    );
     // Advance origin/main from a second clone so the local checkout is behind.
     let clone = remote.parent().unwrap().join("other");
-    git(remote.parent().unwrap(), &["clone", "--quiet", "--branch", "main", remote.to_str().unwrap(), clone.to_str().unwrap()]);
+    git(
+        remote.parent().unwrap(),
+        &[
+            "clone",
+            "--quiet",
+            "--branch",
+            "main",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
     std::fs::write(clone.join("new.txt"), "new\n").unwrap();
     git(&clone, &["add", "new.txt"]);
     git(&clone, &["commit", "--quiet", "-m", "remote only"]);
@@ -55,10 +72,16 @@ fn the_base_is_the_fetched_remote_tip_and_the_checkout_is_left_alone() {
     assert_eq!(base, main_sha);
     assert_ne!(base, head_before, "the local HEAD is not the base");
     // The exact remote-tracking commit is what was recorded.
-    assert_eq!(git(root, &["rev-parse", "refs/remotes/origin/main"]), main_sha);
+    assert_eq!(
+        git(root, &["rev-parse", "refs/remotes/origin/main"]),
+        main_sha
+    );
 
     // Other target branches resolve independently.
-    assert_eq!(fetch_target_base(root, "origin", "release").unwrap(), release_sha);
+    assert_eq!(
+        fetch_target_base(root, "origin", "release").unwrap(),
+        release_sha
+    );
 
     assert_eq!(git(root, &["rev-parse", "HEAD"]), head_before);
     assert_eq!(git(root, &["status", "--porcelain"]), status_before);
@@ -69,7 +92,15 @@ fn configured_fetch_mappings_do_not_write_other_refs() {
     let (fixture, main_sha, _) = fixture_with_remote();
     let root = fixture.root();
     // A custom mapping that would also update an unrelated local branch.
-    git(root, &["config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/mapped"]);
+    git(
+        root,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/heads/mapped",
+        ],
+    );
 
     assert_eq!(fetch_target_base(root, "origin", "main").unwrap(), main_sha);
     assert!(git(root, &["for-each-ref", "refs/heads/mapped"]).is_empty());
@@ -80,17 +111,31 @@ fn git_failures_are_typed_and_never_echo_url_credentials() {
     let (fixture, _, _) = fixture_with_remote();
     let root = fixture.root();
     let head_before = git(root, &["rev-parse", "HEAD"]);
-    git(root, &["remote", "add", "dead", "http://user:s3cret-token@127.0.0.1:1/repo.git?access_token=abc123"]);
+    git(
+        root,
+        &[
+            "remote",
+            "add",
+            "dead",
+            "http://user:s3cret-token@127.0.0.1:1/repo.git?access_token=abc123",
+        ],
+    );
 
     let err = fetch_target_base(root, "dead", "main").unwrap_err();
     assert!(matches!(err, FetchError::Git { .. }), "{err:?}");
     let shown = format!("{err} {err:?}");
-    assert!(!shown.contains("s3cret-token") && !shown.contains("abc123"), "{shown}");
+    assert!(
+        !shown.contains("s3cret-token") && !shown.contains("abc123"),
+        "{shown}"
+    );
     assert_eq!(git(root, &["rev-parse", "HEAD"]), head_before);
 
     // Not a repository at all.
     let nowhere = root.join("no-such-dir");
-    assert!(matches!(fetch_target_base(&nowhere, "origin", "main"), Err(FetchError::Git { .. })));
+    assert!(matches!(
+        fetch_target_base(&nowhere, "origin", "main"),
+        Err(FetchError::Git { .. })
+    ));
 }
 
 #[test]
@@ -106,22 +151,41 @@ fn a_missing_remote_or_branch_is_a_typed_error_and_fetches_nothing() {
         fetch_target_base(root, "origin", "no-such-branch"),
         Err(FetchError::BranchNotFound { branch, .. }) if branch == "no-such-branch"
     ));
-    assert!(git(root, &["for-each-ref", "refs/remotes/origin/no-such-branch"]).is_empty());
+    assert!(git(
+        root,
+        &["for-each-ref", "refs/remotes/origin/no-such-branch"]
+    )
+    .is_empty());
 }
 
 #[test]
 fn names_that_could_be_read_as_options_or_refspecs_are_refused() {
     let (fixture, _, _) = fixture_with_remote();
     let root = fixture.root();
-    for bad in ["", "-x", "--upload-pack=touch /tmp/x", "a b", "a:b", "a..b", "a\nb", "refs/heads/../x"] {
+    for bad in [
+        "",
+        "-x",
+        "--upload-pack=touch /tmp/x",
+        "a b",
+        "a:b",
+        "a..b",
+        "a\nb",
+        "refs/heads/../x",
+    ] {
         assert!(
-            matches!(fetch_target_base(root, "origin", bad), Err(FetchError::InvalidName { .. })),
+            matches!(
+                fetch_target_base(root, "origin", bad),
+                Err(FetchError::InvalidName { .. })
+            ),
             "branch {bad:?}"
         );
     }
     for bad in ["", "-o", "--exec=x", "a b", "a\nb"] {
         assert!(
-            matches!(fetch_target_base(root, bad, "main"), Err(FetchError::InvalidName { .. })),
+            matches!(
+                fetch_target_base(root, bad, "main"),
+                Err(FetchError::InvalidName { .. })
+            ),
             "remote {bad:?}"
         );
     }
@@ -138,7 +202,19 @@ fn the_local_base_is_the_local_branch_tip_and_nothing_is_fetched() {
 
     assert_eq!(orq_git::local_target_base(root, "main").unwrap(), local);
     assert_ne!(local, main_sha, "the remote's newer commit is not the base");
-    assert_eq!(git(root, &["for-each-ref", "refs/remotes"]), tracking, "nothing was fetched");
-    assert_eq!(orq_git::local_target_base(root, "nope"), Err(FetchError::LocalBranchNotFound { branch: "nope".to_string() }));
-    assert!(matches!(orq_git::local_target_base(root, "--all"), Err(FetchError::InvalidName { .. })));
+    assert_eq!(
+        git(root, &["for-each-ref", "refs/remotes"]),
+        tracking,
+        "nothing was fetched"
+    );
+    assert_eq!(
+        orq_git::local_target_base(root, "nope"),
+        Err(FetchError::LocalBranchNotFound {
+            branch: "nope".to_string()
+        })
+    );
+    assert!(matches!(
+        orq_git::local_target_base(root, "--all"),
+        Err(FetchError::InvalidName { .. })
+    ));
 }

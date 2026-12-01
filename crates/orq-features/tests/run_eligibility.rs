@@ -21,8 +21,16 @@ fn ledger() -> Vec<orq_features::FeatureEntry> {
 #[test]
 fn a_pending_feature_with_completed_dependencies_may_start() {
     let ledger = ledger();
-    assert_eq!(check_run_eligibility(&ledger, "ready").unwrap().feature_name, "ready");
-    assert_eq!(check_run_eligibility(&ledger, "free").unwrap().feature_name, "free");
+    assert_eq!(
+        check_run_eligibility(&ledger, "ready")
+            .unwrap()
+            .feature_name,
+        "ready"
+    );
+    assert_eq!(
+        check_run_eligibility(&ledger, "free").unwrap().feature_name,
+        "free"
+    );
 }
 
 #[test]
@@ -75,15 +83,21 @@ fn an_unknown_feature_is_refused() {
 fn refusals_explain_themselves() {
     let ledger = ledger();
     assert_eq!(
-        check_run_eligibility(&ledger, "idea").unwrap_err().to_string(),
+        check_run_eligibility(&ledger, "idea")
+            .unwrap_err()
+            .to_string(),
         "feature is draft, only a pending feature can start a run"
     );
     assert_eq!(
-        check_run_eligibility(&ledger, "blocked").unwrap_err().to_string(),
+        check_run_eligibility(&ledger, "blocked")
+            .unwrap_err()
+            .to_string(),
         "unmet dependencies: half (in_progress), ghost (not in the ledger)"
     );
     assert_eq!(
-        check_run_eligibility(&ledger, "nope").unwrap_err().to_string(),
+        check_run_eligibility(&ledger, "nope")
+            .unwrap_err()
+            .to_string(),
         "feature not found in the ledger"
     );
 }

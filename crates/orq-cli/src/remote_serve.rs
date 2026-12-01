@@ -45,27 +45,50 @@ fn restart_command(args: &[OsString]) -> ExitCode {
     }
     let active = match active_run_ids(&roots.state) {
         Ok(active) => active,
-        Err(why) if now && !force => return fail(format!("cannot tell which runs are active, so not restarting now: {why}")),
+        Err(why) if now && !force => {
+            return fail(format!(
+                "cannot tell which runs are active, so not restarting now: {why}"
+            ))
+        }
         Err(why) => vec![why],
     };
     if now && !force && !active.is_empty() {
-        return fail(format!("not restarting now: {} active ({}); use --when-idle to wait for them, or --force", runs(active.len()), active.join(", ")));
+        return fail(format!(
+            "not restarting now: {} active ({}); use --when-idle to wait for them, or --force",
+            runs(active.len()),
+            active.join(", ")
+        ));
     }
     let installed = installed_binary();
     for server in &servers {
         if let Err(why) = restart_target(&server.exe, &installed) {
-            return fail(format!("cannot restart orq serve (pid {}): {why}", server.pid));
+            return fail(format!(
+                "cannot restart orq serve (pid {}): {why}",
+                server.pid
+            ));
         }
     }
     let signal = restart_signal(now, force);
     for server in &servers {
         // SAFETY: kill only sends a signal; the pid is a live server's, held by its lock.
         if unsafe { libc::kill(server.pid as libc::pid_t, signal) } != 0 {
-            return fail(format!("cannot signal orq serve (pid {}): {}", server.pid, std::io::Error::last_os_error()));
+            return fail(format!(
+                "cannot signal orq serve (pid {}): {}",
+                server.pid,
+                std::io::Error::last_os_error()
+            ));
         }
         match (now, active.len()) {
-            (true, _) | (false, 0) => println!("orq serve (pid {}, {}): restarting now", server.pid, server.listen),
-            (false, waiting) => println!("orq serve (pid {}, {}): restart pending, waiting for {}", server.pid, server.listen, runs(waiting)),
+            (true, _) | (false, 0) => println!(
+                "orq serve (pid {}, {}): restarting now",
+                server.pid, server.listen
+            ),
+            (false, waiting) => println!(
+                "orq serve (pid {}, {}): restart pending, waiting for {}",
+                server.pid,
+                server.listen,
+                runs(waiting)
+            ),
         }
     }
     ExitCode::SUCCESS
@@ -75,7 +98,11 @@ fn restart_command(args: &[OsString]) -> ExitCode {
 /// asks it to restart when idle (SIGUSR1), so the server looks at the runs itself when it takes the signal
 /// and waits for one that started after `--now` found none.
 fn restart_signal(now: bool, force: bool) -> libc::c_int {
-    if now && force { libc::SIGUSR2 } else { libc::SIGUSR1 }
+    if now && force {
+        libc::SIGUSR2
+    } else {
+        libc::SIGUSR1
+    }
 }
 
 /// `1 run`, `2 runs`.
@@ -100,16 +127,27 @@ fn serve_dir(roots: &orq_core::storage::StorageRoots) -> PathBuf {
 /// The servers whose files are still locked; a file no server holds is left over and removed.
 pub(crate) fn live_servers(roots: &orq_core::storage::StorageRoots) -> Vec<LiveServer> {
     use std::os::fd::AsRawFd;
-    let Ok(entries) = std::fs::read_dir(serve_dir(roots)) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(serve_dir(roots)) else {
+        return Vec::new();
+    };
     let mut live = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         // Only a real process id: 0 would signal the process group, and one past pid_t a group or every process.
-        let Some(own_pid) = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse::<libc::pid_t>().ok()).filter(|pid| *pid > 0) else { continue };
+        let Some(own_pid) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.parse::<libc::pid_t>().ok())
+            .filter(|pid| *pid > 0)
+        else {
+            continue;
+        };
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
         // SAFETY: flock on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
             let _ = std::fs::remove_file(&path);
@@ -119,26 +157,46 @@ pub(crate) fn live_servers(roots: &orq_core::storage::StorageRoots) -> Vec<LiveS
         if std::io::Error::last_os_error().raw_os_error() != Some(libc::EWOULDBLOCK) {
             continue;
         }
-        let Ok(info) = std::fs::read_to_string(&path).map_err(|_| ()).and_then(|text| serde_json::from_str::<serde_json::Value>(&text).map_err(|_| ())) else { continue };
-        let (Some(pid), Some(exe)) = (info["pid"].as_u64(), info["exe"].as_str()) else { continue };
+        let Ok(info) = std::fs::read_to_string(&path)
+            .map_err(|_| ())
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).map_err(|_| ()))
+        else {
+            continue;
+        };
+        let (Some(pid), Some(exe)) = (info["pid"].as_u64(), info["exe"].as_str()) else {
+            continue;
+        };
         // The file a server writes is named by its own pid; one that says otherwise is not that server's.
         if pid != own_pid as u64 {
             continue;
         }
-        live.push(LiveServer { pid: own_pid as u32, exe: PathBuf::from(exe), listen: info["listen"].as_str().unwrap_or_default().to_string(), unit: info["unit"].as_str().map(str::to_string) });
+        live.push(LiveServer {
+            pid: own_pid as u32,
+            exe: PathBuf::from(exe),
+            listen: info["listen"].as_str().unwrap_or_default().to_string(),
+            unit: info["unit"].as_str().map(str::to_string),
+        });
     }
     live
 }
 
 /// Writes this server's file and locks it; the lock goes with the returned file, when it is dropped or
 /// the process execs or ends. `None` when it could not be written, so `orq serve restart` will not see it.
-fn announce_server(roots: &orq_core::storage::StorageRoots, listen: &str) -> Option<(PathBuf, std::fs::File)> {
+fn announce_server(
+    roots: &orq_core::storage::StorageRoots,
+    listen: &str,
+) -> Option<(PathBuf, std::fs::File)> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
     let dir = serve_dir(roots);
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{}.json", std::process::id()));
-    let mut file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).ok()?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .ok()?;
     // SAFETY: flock on a descriptor this function owns.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return None;
@@ -153,18 +211,28 @@ fn announce_server(roots: &orq_core::storage::StorageRoots, listen: &str) -> Opt
 /// The file a restarting server leaves for the one after it, saying which build it was; per address, so
 /// the server started in its place on the same address finds it.
 fn restart_marker(roots: &orq_core::storage::StorageRoots, listen: &str) -> PathBuf {
-    let key: String = listen.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let key: String = listen
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     serve_dir(roots).join(format!("restarted-{key}.json"))
 }
 
 /// When this server was started by a restart, audits it with both builds and says so; whether it was.
 fn note_restarted(roots: &orq_core::storage::StorageRoots, listen: &str) -> bool {
     let marker = restart_marker(roots, listen);
-    let Ok(text) = std::fs::read_to_string(&marker) else { return false };
+    let Ok(text) = std::fs::read_to_string(&marker) else {
+        return false;
+    };
     let _ = std::fs::remove_file(&marker);
-    let from = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|info| info["from"].as_str().map(str::to_string)).unwrap_or_else(|| "an unknown build".into());
+    let from = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|info| info["from"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "an unknown build".into());
     let reason = format!("from {from} to orq {BUILD}");
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
     let attempt = orq_core::remote_audit::Attempt {
         identity: "orq serve",
         action: "server.restarted",
@@ -181,7 +249,14 @@ fn note_restarted(roots: &orq_core::storage::StorageRoots, listen: &str) -> bool
 }
 
 /// This build: its version, git commit and build time, as `orq --version` prints it after `orq `.
-pub(crate) const BUILD: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("ORQ_BUILD_COMMIT"), " ", env!("ORQ_BUILD_TIME"), ")");
+pub(crate) const BUILD: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("ORQ_BUILD_COMMIT"),
+    " ",
+    env!("ORQ_BUILD_TIME"),
+    ")"
+);
 
 /// What `orq remote serve`, which was removed, says instead of starting anything.
 pub const REMOTE_SERVE_REMOVED: &str = "use `orq serve` (same flags)";
@@ -198,7 +273,13 @@ struct ServeFlags {
 impl ServeFlags {
     /// Reads the flags, or the exit code of a usage error; `--upgrade-now` only when `upgrade` allows it.
     fn parse(args: &[OsString], upgrade: bool) -> Result<ServeFlags, ExitCode> {
-        let mut flags = ServeFlags { repo: None, listen: String::from(DEFAULT_LISTEN), passkey_host: None, loopback_token: true, upgrade_now: false };
+        let mut flags = ServeFlags {
+            repo: None,
+            listen: String::from(DEFAULT_LISTEN),
+            passkey_host: None,
+            loopback_token: true,
+            upgrade_now: false,
+        };
         let mut words = args.iter();
         while let Some(word) = words.next() {
             match word.to_str() {
@@ -211,7 +292,9 @@ impl ServeFlags {
                     None => return Err(usage_error()),
                 },
                 Some("--passkey-host") => match words.next().and_then(|a| a.to_str()) {
-                    Some(host) if flags.passkey_host.is_none() => flags.passkey_host = Some(host.to_string()),
+                    Some(host) if flags.passkey_host.is_none() => {
+                        flags.passkey_host = Some(host.to_string())
+                    }
                     _ => return Err(usage_error()),
                 },
                 Some("--no-loopback-token") if flags.loopback_token => flags.loopback_token = false,
@@ -220,7 +303,9 @@ impl ServeFlags {
             }
         }
         if !flags.loopback_token && flags.passkey_host.is_none() {
-            return Err(fail("--no-loopback-token only applies together with --passkey-host"));
+            return Err(fail(
+                "--no-loopback-token only applies together with --passkey-host",
+            ));
         }
         Ok(flags)
     }
@@ -229,7 +314,12 @@ impl ServeFlags {
     fn repo(&self) -> Result<PathBuf, ExitCode> {
         match &self.repo {
             Some(repo) => Ok(repo.clone()),
-            None => std::env::current_dir().map_err(|err| fail(format!("cannot read the current directory: {:?}", err.kind()))),
+            None => std::env::current_dir().map_err(|err| {
+                fail(format!(
+                    "cannot read the current directory: {:?}",
+                    err.kind()
+                ))
+            }),
         }
     }
 }
@@ -239,10 +329,21 @@ fn run(args: &[OsString]) -> ExitCode {
         Ok(flags) => flags,
         Err(code) => return code,
     };
-    let ServeFlags { listen, passkey_host, loopback_token, upgrade_now, .. } = &flags;
+    let ServeFlags {
+        listen,
+        passkey_host,
+        loopback_token,
+        upgrade_now,
+        ..
+    } = &flags;
     let (listen, upgrade_now) = (listen.clone(), *upgrade_now);
-    let auth = match passkey_host.as_deref().map(orq_core::passkey_register::PasskeyHost::from_setting) {
-        Some(Ok(host)) => Some(std::sync::Arc::new(orq_core::passkey_routes::PasskeyAuth::new(host).with_loopback_token(*loopback_token))),
+    let auth = match passkey_host
+        .as_deref()
+        .map(orq_core::passkey_register::PasskeyHost::from_setting)
+    {
+        Some(Ok(host)) => Some(std::sync::Arc::new(
+            orq_core::passkey_routes::PasskeyAuth::new(host).with_loopback_token(*loopback_token),
+        )),
         Some(Err(reason)) => return fail(reason),
         None => None,
     };
@@ -277,32 +378,46 @@ fn run(args: &[OsString]) -> ExitCode {
         Ok(listener) => listener,
         Err(err) => return fail(format!("cannot listen on {listen}: {:?}", err.kind())),
     };
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
-    let override_root = std::env::var_os("ORQ_REMOTE_PROJECTS_ROOT").map(PathBuf::from).filter(|root| root.is_absolute());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    let override_root = std::env::var_os("ORQ_REMOTE_PROJECTS_ROOT")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute());
     let scan_root = orq_remote::projects::default_root(home.as_deref(), override_root.as_deref());
     let launcher = std::env::current_exe().ok().map(|exe| {
-        let user_config = orq_features::settings_path(std::env::var_os("XDG_CONFIG_HOME").as_deref(), std::env::var_os("HOME").as_deref());
+        let user_config = orq_features::settings_path(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        );
         std::sync::Arc::new(crate::remote_launch::CliLauncher::new(exe, user_config))
     });
     let mut control = restart_control(&roots, scan_root.clone());
     if own_unit().is_some() {
         // Under the unit, this server's PATH is the one runs get: say which harness it cannot find.
         // Asked afresh each time Settings loads, so installing the harness or changing the models shows at once.
-        let (repo, path) = (project.root.clone(), std::env::var("PATH").unwrap_or_default());
+        let (repo, path) = (
+            project.root.clone(),
+            std::env::var("PATH").unwrap_or_default(),
+        );
         control = control.harness_warnings(Box::new(move || harness_warnings(&repo, &path)));
     }
     let restart = std::sync::Arc::new(control);
     let listen_key = listen.clone();
-    let mut projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root).with_server(restart.clone());
+    let mut projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root)
+        .with_server(restart.clone());
     if let Some(launcher) = launcher {
         projects = projects.with_launcher(launcher);
     }
     // The web chooses agents from the same list as the popup.
-    projects = projects.with_agent_options(std::sync::Arc::new(|| crate::agent_options(&crate::find_program)));
+    projects = projects.with_agent_options(std::sync::Arc::new(|| {
+        crate::agent_options(&crate::find_program)
+    }));
     // The web cleans up storage as the popup does: the same preview, the same prune and its lock.
     projects = projects.with_storage(std::sync::Arc::new(crate::storage::WebCleanup::new()));
     // Reports runs could not build are built again from their events, as the runs would have.
-    projects = projects.with_report_builder(std::sync::Arc::new(crate::pipeline::repair_review_report));
+    projects =
+        projects.with_report_builder(std::sync::Arc::new(crate::pipeline::repair_review_report));
     let projects = std::sync::Arc::new(projects);
     let state_roots = roots.clone();
     let state = std::sync::Arc::new(orq_remote::ServerState {
@@ -311,9 +426,19 @@ fn run(args: &[OsString]) -> ExitCode {
         project_id: crate::pipeline::project_id(&project),
         project_name: project.name.clone(),
     });
-    let reviews = orq_remote::review_refresh::ReviewRefresher::new(state_roots.clone(), std::sync::Arc::new(ProviderLook { roots: state_roots.clone(), projects: projects.clone() }));
+    let reviews = orq_remote::review_refresh::ReviewRefresher::new(
+        state_roots.clone(),
+        std::sync::Arc::new(ProviderLook {
+            roots: state_roots.clone(),
+            projects: projects.clone(),
+        }),
+    );
     let queued = projects.clone();
-    let options = orq_remote::ServerOptions { projects: Some(projects), auth: auth.clone(), reviews: Some(reviews.clone()) };
+    let options = orq_remote::ServerOptions {
+        projects: Some(projects),
+        auth: auth.clone(),
+        reviews: Some(reviews.clone()),
+    };
     let started = orq_remote::Server::start_with(listener, state, options);
     let server = match started {
         Ok(server) => server,
@@ -326,21 +451,40 @@ fn run(args: &[OsString]) -> ExitCode {
     println!("orq remote: listening on http://{}", server.addr());
     start_database_snapshots(state_roots.data.clone());
     if let Some(auth) = &auth {
-        println!("passkeys: sign in at {} (serve it over HTTPS, for example `tailscale serve --bg {}`)", auth.host().origin(), server.addr().port());
+        println!(
+            "passkeys: sign in at {} (serve it over HTTPS, for example `tailscale serve --bg {}`)",
+            auth.host().origin(),
+            server.addr().port()
+        );
     }
     let token = orq_core::remote_inbox::RemoteConfig::token_path(&state_roots);
     println!("sign in with the token stored in {}", token.display());
-    println!("read it with: cat -- {}", shell_quote(&token.display().to_string()));
+    println!(
+        "read it with: cat -- {}",
+        shell_quote(&token.display().to_string())
+    );
     let _ = std::io::Write::flush(&mut std::io::stdout());
     // Open provider reviews are looked at again while the server runs.
-    let rounds = orq_remote::review_refresh::start_rounds(reviews, orq_remote::review_refresh::ROUND_EVERY);
+    let rounds =
+        orq_remote::review_refresh::start_rounds(reviews, orq_remote::review_refresh::ROUND_EVERY);
     // What runs could not record is repaired now and on each review round.
-    let repair_rounds = orq_remote::projects::start_repair_rounds(queued.clone(), orq_remote::review_refresh::ROUND_EVERY);
+    let repair_rounds = orq_remote::projects::start_repair_rounds(
+        queued.clone(),
+        orq_remote::review_refresh::ROUND_EVERY,
+    );
     // Subscribed devices hear of the restart and of what runs record, off the runs' path.
-    let push_rounds = orq_remote::projects::start_push_rounds(queued.clone(), std::time::Duration::from_secs(5), restarted);
+    let push_rounds = orq_remote::projects::start_push_rounds(
+        queued.clone(),
+        std::time::Duration::from_secs(5),
+        restarted,
+    );
     // Queued features start on their own, but not while a restart waits for the runs to end.
     let hold = restart.clone();
-    let queue_rounds = orq_remote::projects::start_queue_rounds(queued, std::time::Duration::from_secs(5), move || orq_core::remote_inbox::ServerControl::restart_pending(&*hold));
+    let queue_rounds = orq_remote::projects::start_queue_rounds(
+        queued,
+        std::time::Duration::from_secs(5),
+        move || orq_core::remote_inbox::ServerControl::restart_pending(&*hold),
+    );
     let stop = wait_for_stop(&restart);
     // In-flight requests finish and event streams close as the server stops.
     drop(queue_rounds);
@@ -352,10 +496,18 @@ fn run(args: &[OsString]) -> ExitCode {
         let _ = std::fs::remove_file(path);
         drop(file);
     }
-    let Stop::Restart(target) = stop else { return ExitCode::SUCCESS };
+    let Stop::Restart(target) = stop else {
+        return ExitCode::SUCCESS;
+    };
     let marker = restart_marker(&state_roots, &listen_key);
-    if let Err(err) = std::fs::write(&marker, serde_json::json!({ "from": format!("orq {BUILD}") }).to_string()) {
-        eprintln!("orq serve: cannot note the restart for the next server: {:?}", err.kind());
+    if let Err(err) = std::fs::write(
+        &marker,
+        serde_json::json!({ "from": format!("orq {BUILD}") }).to_string(),
+    ) {
+        eprintln!(
+            "orq serve: cannot note the restart for the next server: {:?}",
+            err.kind()
+        );
     }
     println!("orq serve: restarting into {}", target.display());
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -370,7 +522,9 @@ fn run(args: &[OsString]) -> ExitCode {
 /// long as the server runs. A failure is reported and tried again at the next check.
 fn start_database_snapshots(data: PathBuf) {
     std::thread::spawn(move || loop {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         // A database not created yet is looked for again soon; otherwise the next check is in an hour.
         let mut wait = 3600;
         if orq_core::storage::database_snapshot_due(&data, now) {
@@ -404,7 +558,9 @@ fn wait_for_stop(restart: &RestartControl) -> Stop {
         if RESTART_WHEN_IDLE.swap(false, SeqCst) {
             asked = true;
             match orq_core::remote_inbox::ServerControl::restart_when_idle(restart) {
-                Ok(waiting) => println!("orq serve: restart pending, waiting for {}", runs(waiting)),
+                Ok(waiting) => {
+                    println!("orq serve: restart pending, waiting for {}", runs(waiting))
+                }
                 Err(why) => eprintln!("orq serve: cannot restart: {why}"),
             }
         }
@@ -412,7 +568,8 @@ fn wait_for_stop(restart: &RestartControl) -> Stop {
             asked = true;
             restart.restart_now();
         }
-        let looked_lately = last_look.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1));
+        let looked_lately =
+            last_look.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1));
         if asked || !looked_lately {
             last_look = Some(std::time::Instant::now());
             if restart.due() {
@@ -443,10 +600,18 @@ impl orq_remote::review_refresh::ReviewObserver for ProviderLook {
             self.projects.review_looked_at(run_id);
             return;
         };
-        let Ok(store) = orq_core::store::Store::open(&self.roots.database()) else { return };
-        let latest = store.lifecycles_for_run(run_id).ok().and_then(|all| all.into_iter().filter(|l| l.provider != orq_core::review_lifecycle::LOCAL_PROVIDER).last());
+        let Ok(store) = orq_core::store::Store::open(&self.roots.database()) else {
+            return;
+        };
+        let latest = store.lifecycles_for_run(run_id).ok().and_then(|all| {
+            all.into_iter()
+                .filter(|l| l.provider != orq_core::review_lifecycle::LOCAL_PROVIDER)
+                .last()
+        });
         if let Some(latest) = latest {
-            let failed = latest.apply(Err(orq_core::review_lifecycle::ObservationError::Unavailable(err)));
+            let failed = latest.apply(Err(
+                orq_core::review_lifecycle::ObservationError::Unavailable(err),
+            ));
             let _ = store.save_lifecycle(run_id, &failed);
         }
     }
@@ -478,14 +643,25 @@ extern "C" fn note_interrupt(_: libc::c_int) {
 fn install_interrupt_handlers() {
     // SAFETY: the handler only stores to an atomic flag.
     unsafe {
-        libc::signal(libc::SIGINT, note_interrupt as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGTERM, note_interrupt as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGINT,
+            note_interrupt as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            note_interrupt as *const () as libc::sighandler_t,
+        );
         // `orq serve restart` asks by signal: SIGUSR1 to restart when idle, SIGUSR2 now.
-        libc::signal(libc::SIGUSR1, note_restart_when_idle as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGUSR2, note_restart_now as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGUSR1,
+            note_restart_when_idle as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGUSR2,
+            note_restart_now as *const () as libc::sighandler_t,
+        );
     }
 }
-
 
 /// Whether `path` lies under a `target` directory, where cargo puts its builds.
 fn under_target(path: &std::path::Path) -> bool {
@@ -504,12 +680,19 @@ fn restart_target(exe: &std::path::Path, installed: &std::path::Path) -> Result<
         runnable(installed)?;
         return Ok(installed.to_path_buf());
     }
-    Err(format!("orq runs from a build under target/ ({}) and no installed orq is at {}", exe.display(), installed.display()))
+    Err(format!(
+        "orq runs from a build under target/ ({}) and no installed orq is at {}",
+        exe.display(),
+        installed.display()
+    ))
 }
 
 /// Linux names a binary replaced on disk "<path> (deleted)"; the path is what is started again.
 fn on_disk(exe: &std::path::Path) -> PathBuf {
-    match exe.to_str().and_then(|text| text.strip_suffix(" (deleted)")) {
+    match exe
+        .to_str()
+        .and_then(|text| text.strip_suffix(" (deleted)"))
+    {
         Some(stripped) => PathBuf::from(stripped),
         None => exe.to_path_buf(),
     }
@@ -520,7 +703,9 @@ fn on_disk(exe: &std::path::Path) -> PathBuf {
 fn runnable(path: &std::path::Path) -> Result<(), String> {
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_file() && executable_by_this_process(path) => Ok(()),
-        Ok(meta) if meta.is_file() => Err(format!("{} is not executable by this user", path.display())),
+        Ok(meta) if meta.is_file() => {
+            Err(format!("{} is not executable by this user", path.display()))
+        }
         Ok(_) => Err(format!("{} is not a file", path.display())),
         Err(err) => Err(format!("cannot start {}: {:?}", path.display(), err.kind())),
     }
@@ -530,7 +715,9 @@ fn runnable(path: &std::path::Path) -> Result<(), String> {
 /// owner's bits apply to the owner even when the others' allow it.
 fn executable_by_this_process(path: &std::path::Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
     // SAFETY: a valid NUL-terminated path; faccessat only reads it.
     unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
 }
@@ -542,23 +729,37 @@ fn active_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
     use orq_orchestrator::{RunPhase, StoreError};
     let store = orq_orchestrator::RunStore::new(state);
     let mut all = Vec::new();
-    for run_id in store.run_ids().map_err(|error| format!("cannot list the runs: {error:?}"))? {
+    for run_id in store
+        .run_ids()
+        .map_err(|error| format!("cannot list the runs: {error:?}"))?
+    {
         let record = match store.load(&run_id) {
             Ok(record) => record,
             Err(StoreError::NotFound(_)) | Err(StoreError::InvalidRunId(_)) => continue,
             Err(error) => return Err(format!("run {run_id} is unreadable: {error:?}")),
         };
-        let events = store.events(&run_id).map_err(|error| format!("run {run_id} is unreadable: {error:?}"))?;
+        let events = store
+            .events(&run_id)
+            .map_err(|error| format!("run {run_id} is unreadable: {error:?}"))?;
         all.push((run_id, record, events));
     }
-    let paused: std::collections::HashSet<&str> =
-        all.iter().filter(|(_, _, events)| orq_orchestrator::summarize_run(events).phase == RunPhase::Paused).map(|(run_id, _, _)| run_id.as_str()).collect();
-    Ok(orq_orchestrator::active_runs(&all).into_iter().map(|(run_id, _)| run_id).filter(|run_id| !paused.contains(run_id.as_str())).collect())
+    let paused: std::collections::HashSet<&str> = all
+        .iter()
+        .filter(|(_, _, events)| orq_orchestrator::summarize_run(events).phase == RunPhase::Paused)
+        .map(|(run_id, _, _)| run_id.as_str())
+        .collect();
+    Ok(orq_orchestrator::active_runs(&all)
+        .into_iter()
+        .map(|(run_id, _)| run_id)
+        .filter(|run_id| !paused.contains(run_id.as_str()))
+        .collect())
 }
 
 /// Where the installed orq is: `ORQ_INSTALLED_BINARY` when set (tests name a stand-in), else /usr/local/bin/orq.
 fn installed_binary() -> PathBuf {
-    std::env::var_os("ORQ_INSTALLED_BINARY").filter(|path| !path.is_empty()).map_or_else(|| PathBuf::from("/usr/local/bin/orq"), PathBuf::from)
+    std::env::var_os("ORQ_INSTALLED_BINARY")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from("/usr/local/bin/orq"), PathBuf::from)
 }
 
 /// This server's controls: it waits for the runs under `roots`, and restarts into [`restart_target`].
@@ -574,7 +775,8 @@ fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) 
         // A store that cannot be read holds the restart back: it may hide a run.
         Box::new(move || active_run_ids(&state).unwrap_or_else(|why| vec![why])),
         Box::new(move || {
-            let exe = std::env::current_exe().map_err(|err| format!("cannot find the running orq: {:?}", err.kind()))?;
+            let exe = std::env::current_exe()
+                .map_err(|err| format!("cannot find the running orq: {:?}", err.kind()))?;
             restart_target(&exe, &target_installed)
         }),
     )
@@ -611,7 +813,12 @@ pub(crate) struct RestartControl {
 }
 
 impl RestartControl {
-    pub(crate) fn new(running: String, installed: PathBuf, active: ActiveRuns, target: RestartTarget) -> Self {
+    pub(crate) fn new(
+        running: String,
+        installed: PathBuf,
+        active: ActiveRuns,
+        target: RestartTarget,
+    ) -> Self {
         RestartControl {
             running,
             installed,
@@ -646,14 +853,21 @@ impl RestartControl {
 
     /// The installed orq's version, read again only when the file changed; `None` when there is none.
     fn installed_version(&self) -> Option<String> {
-        let modified = std::fs::metadata(&self.installed).and_then(|meta| meta.modified()).ok()?;
-        let mut cached = self.installed_version.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let modified = std::fs::metadata(&self.installed)
+            .and_then(|meta| meta.modified())
+            .ok()?;
+        let mut cached = self
+            .installed_version
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((at, version)) = cached.as_ref() {
             if *at == modified {
                 return version.clone();
             }
         }
-        let version = crate::herdr_version(&self.installed.clone().into_os_string()).map(|out| out.trim().to_string()).filter(|out| !out.is_empty());
+        let version = crate::herdr_version(&self.installed.clone().into_os_string())
+            .map(|out| out.trim().to_string())
+            .filter(|out| !out.is_empty());
         *cached = Some((modified, version.clone()));
         version
     }
@@ -667,7 +881,8 @@ impl RestartControl {
     /// every merge's release and go is recorded.
     pub(crate) fn due(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.now.load(SeqCst) || (self.pending.load(SeqCst) && (self.active)().is_empty() && (self.merges)() == 0)
+        self.now.load(SeqCst)
+            || (self.pending.load(SeqCst) && (self.active)().is_empty() && (self.merges)() == 0)
     }
 
     /// The binary the restart starts.
@@ -696,7 +911,8 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
 
     fn restart_when_idle(&self) -> Result<usize, String> {
         self.target()?;
-        self.pending.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok((self.active)().len())
     }
 
@@ -722,12 +938,24 @@ fn install_command(args: &[OsString]) -> ExitCode {
         Ok(flags) => flags,
         Err(code) => return code,
     };
-    let repo = match flags.repo().and_then(|repo| repo.canonicalize().map_err(|err| fail(format!("cannot find the repository {}: {:?}", repo.display(), err.kind())))) {
+    let repo = match flags.repo().and_then(|repo| {
+        repo.canonicalize().map_err(|err| {
+            fail(format!(
+                "cannot find the repository {}: {:?}",
+                repo.display(),
+                err.kind()
+            ))
+        })
+    }) {
         Ok(repo) => repo,
         Err(code) => return code,
     };
     // What `orq serve` itself would refuse is refused here, before a unit is written that could only fail.
-    if let Some(Err(reason)) = flags.passkey_host.as_deref().map(orq_core::passkey_register::PasskeyHost::from_setting) {
+    if let Some(Err(reason)) = flags
+        .passkey_host
+        .as_deref()
+        .map(orq_core::passkey_register::PasskeyHost::from_setting)
+    {
         return fail(reason);
     }
     if let Err(err) = orq_git::resolve_project(&repo) {
@@ -745,14 +973,23 @@ fn install_command(args: &[OsString]) -> ExitCode {
         Err(err) => return fail(format!("cannot locate the Orq directories: {err}")),
     };
     // A server started by hand on the address would keep the unit's from starting; it is named, never stopped.
-    if let Some(server) = live_servers(&roots).into_iter().find(|server| server.unit.as_deref() != Some(UNIT) && same_address(&server.listen, &flags.listen)) {
+    if let Some(server) = live_servers(&roots).into_iter().find(|server| {
+        server.unit.as_deref() != Some(UNIT) && same_address(&server.listen, &flags.listen)
+    }) {
         return fail(format!("orq serve (pid {}) already listens on {}, not under systemd; stop it first (kill {}), then install again", server.pid, server.listen, server.pid));
     }
     let path = match unit_path() {
         Ok(path) => path,
         Err(code) => return code,
     };
-    let mut words: Vec<String> = vec![binary.display().to_string(), "serve".into(), "--repo".into(), repo.display().to_string(), "--listen".into(), flags.listen.clone()];
+    let mut words: Vec<String> = vec![
+        binary.display().to_string(),
+        "serve".into(),
+        "--repo".into(),
+        repo.display().to_string(),
+        "--listen".into(),
+        flags.listen.clone(),
+    ];
     if let Some(host) = &flags.passkey_host {
         words.extend(["--passkey-host".into(), host.clone()]);
         if !flags.loopback_token {
@@ -776,34 +1013,59 @@ fn install_command(args: &[OsString]) -> ExitCode {
     // An unchanged unit that is enabled and running is left alone; one an earlier install could not enable or
     // start, or that was stopped since, is enabled and started.
     if unchanged && unit_state().is_ok_and(|state| state.running()) {
-        println!("orq serve: already installed ({}), nothing changed", path.display());
+        println!(
+            "orq serve: already installed ({}), nothing changed",
+            path.display()
+        );
     } else if unchanged {
         if let Err(why) = systemctl_each(&[&["daemon-reload"], &["enable", "--now", UNIT]]) {
             return fail(why);
         }
-        println!("orq serve: {} was installed but not running; enabled and started it", path.display());
+        println!(
+            "orq serve: {} was installed but not running; enabled and started it",
+            path.display()
+        );
     } else {
-        if let Err(err) = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, &unit)) {
+        if let Err(err) = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, &unit))
+        {
             return fail(format!("cannot write {}: {:?}", path.display(), err.kind()));
         }
         // A new unit is enabled and started; a changed one is restarted, so the server runs with the new flags.
-        let calls: &[&[&str]] = if before.is_none() { &[&["daemon-reload"], &["enable", "--now", UNIT]] } else { &[&["daemon-reload"], &["enable", UNIT], &["restart", UNIT]] };
+        let calls: &[&[&str]] = if before.is_none() {
+            &[&["daemon-reload"], &["enable", "--now", UNIT]]
+        } else {
+            &[&["daemon-reload"], &["enable", UNIT], &["restart", UNIT]]
+        };
         if let Err(why) = systemctl_each(calls) {
             // The server still runs from the unit that was there, so that unit is put back: installing again
             // then sees a change and applies it, instead of taking the running server for the new one.
             if let Some(old) = &before {
                 if let Err(err) = std::fs::write(&path, old) {
-                    return fail(format!("{why}; and cannot put back the previous {}: {:?}", path.display(), err.kind()));
+                    return fail(format!(
+                        "{why}; and cannot put back the previous {}: {:?}",
+                        path.display(),
+                        err.kind()
+                    ));
                 }
                 let _ = systemctl(&["daemon-reload"]);
             }
             return fail(why);
         }
-        let done = if before.is_none() { "installed" } else { "updated" };
+        let done = if before.is_none() {
+            "installed"
+        } else {
+            "updated"
+        };
         println!("orq serve: {done} {} and started it", path.display());
     }
     if !linger_on() {
-        println!("it stops when you log out; to keep it running, run: loginctl enable-linger {}", user_name());
+        println!(
+            "it stops when you log out; to keep it running, run: loginctl enable-linger {}",
+            user_name()
+        );
     }
     ExitCode::SUCCESS
 }
@@ -823,7 +1085,11 @@ fn uninstall_command() -> ExitCode {
         return fail(why);
     }
     if let Err(err) = std::fs::remove_file(&path) {
-        return fail(format!("cannot remove {}: {:?}", path.display(), err.kind()));
+        return fail(format!(
+            "cannot remove {}: {:?}",
+            path.display(),
+            err.kind()
+        ));
     }
     if let Err(why) = systemctl(&["daemon-reload"]) {
         return fail(why);
@@ -844,21 +1110,41 @@ fn status_command() -> ExitCode {
         Err(code) => return code,
     };
     let Some(unit) = unit else {
-        println!("unit: not installed ({} is missing; `orq serve install` writes it)", path.display());
+        println!(
+            "unit: not installed ({} is missing; `orq serve install` writes it)",
+            path.display()
+        );
         println!("linger: {}", if linger_on() { "yes" } else { "no" });
         return ExitCode::SUCCESS;
     };
     println!("unit: {}", path.display());
     match unit_state() {
         Ok(state) => {
-            println!("enabled: {}", if state.enabled == "enabled" { "yes".to_string() } else { format!("no ({})", state.enabled) });
-            println!("active: {}", if state.active == "active" { "yes".to_string() } else { format!("no ({})", state.active) });
+            println!(
+                "enabled: {}",
+                if state.enabled == "enabled" {
+                    "yes".to_string()
+                } else {
+                    format!("no ({})", state.enabled)
+                }
+            );
+            println!(
+                "active: {}",
+                if state.active == "active" {
+                    "yes".to_string()
+                } else {
+                    format!("no ({})", state.active)
+                }
+            );
             println!("restarts: {}", state.restarts);
         }
         Err(why) => println!("enabled, active, restarts: unknown ({why})"),
     }
     println!("linger: {}", if linger_on() { "yes" } else { "no" });
-    println!("binary: {}", unit_binary(&unit).unwrap_or_else(|| "unknown (no ExecStart in the unit)".into()));
+    println!(
+        "binary: {}",
+        unit_binary(&unit).unwrap_or_else(|| "unknown (no ExecStart in the unit)".into())
+    );
     match systemd_path().or_else(|| unit_file_path(&unit)) {
         Some(service_path) => {
             println!("path: {service_path}");
@@ -870,7 +1156,10 @@ fn status_command() -> ExitCode {
         }
         None => println!("path: unknown (systemd's default; the unit sets none)"),
     }
-    match system_call("journalctl", &["--user", "-u", UNIT, "-n", "5", "--no-pager"]) {
+    match system_call(
+        "journalctl",
+        &["--user", "-u", UNIT, "-n", "5", "--no-pager"],
+    ) {
         Ok(lines) => {
             println!("last journal lines:");
             for line in lines.lines() {
@@ -898,9 +1187,32 @@ impl UnitState {
 
 /// Asks systemd whether the unit is enabled and active and how often it restarted.
 fn unit_state() -> Result<UnitState, String> {
-    let shown = systemctl(&["show", UNIT, "-p", "UnitFileState", "-p", "ActiveState", "-p", "NRestarts"])?;
-    let field = |name: &str| shown.lines().find_map(|line| line.strip_prefix(name).and_then(|rest| rest.strip_prefix('='))).filter(|value| !value.is_empty()).unwrap_or("unknown").to_string();
-    Ok(UnitState { enabled: field("UnitFileState"), active: field("ActiveState"), restarts: field("NRestarts") })
+    let shown = systemctl(&[
+        "show",
+        UNIT,
+        "-p",
+        "UnitFileState",
+        "-p",
+        "ActiveState",
+        "-p",
+        "NRestarts",
+    ])?;
+    let field = |name: &str| {
+        shown
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(name)
+                    .and_then(|rest| rest.strip_prefix('='))
+            })
+            .filter(|value| !value.is_empty())
+            .unwrap_or("unknown")
+            .to_string()
+    };
+    Ok(UnitState {
+        enabled: field("UnitFileState"),
+        active: field("ActiveState"),
+        restarts: field("NRestarts"),
+    })
 }
 
 /// The binary a unit written by [`unit_text`] runs: the first word of its `ExecStart`, unquoted.
@@ -911,12 +1223,18 @@ fn unit_binary(unit: &str) -> Option<String> {
 /// The project a unit written by [`unit_text`] serves: the word after `--repo` in its `ExecStart`.
 fn unit_repo(unit: &str) -> Option<String> {
     let words = unit_words(unit)?;
-    words.iter().position(|word| word == "--repo").and_then(|at| words.get(at + 1)).cloned()
+    words
+        .iter()
+        .position(|word| word == "--repo")
+        .and_then(|at| words.get(at + 1))
+        .cloned()
 }
 
 /// The words of the `ExecStart` of a unit written by [`unit_text`], each unquoted.
 fn unit_words(unit: &str) -> Option<Vec<String>> {
-    let exec = unit.lines().find_map(|line| line.strip_prefix("ExecStart="))?;
+    let exec = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart="))?;
     let mut words = Vec::new();
     let mut rest = exec;
     while let Some(quoted) = rest.trim_start().strip_prefix('"') {
@@ -955,15 +1273,23 @@ fn unquote(quoted: &str, dollar: bool) -> Option<(String, &str)> {
 
 /// The PATH the unit file gives the service: its `Environment="PATH=..."` line, unquoted.
 fn unit_file_path(unit: &str) -> Option<String> {
-    unit.lines().find_map(|line| line.strip_prefix("Environment=\"PATH=")).and_then(|quoted| unquote(quoted, false)).map(|(path, _)| path)
+    unit.lines()
+        .find_map(|line| line.strip_prefix("Environment=\"PATH="))
+        .and_then(|quoted| unquote(quoted, false))
+        .map(|(path, _)| path)
 }
 
 /// The PATH systemd gives the service, drop-ins and all: the `PATH=` in `systemctl show -p Environment`.
 /// `None` when systemd does not say.
 fn systemd_path() -> Option<String> {
     let shown = systemctl(&["show", UNIT, "-p", "Environment"]).ok()?;
-    let assignments = shown.lines().find_map(|line| line.strip_prefix("Environment="))?;
-    environment_words(assignments).into_iter().rev().find_map(|word| word.strip_prefix("PATH=").map(str::to_string))
+    let assignments = shown
+        .lines()
+        .find_map(|line| line.strip_prefix("Environment="))?;
+    environment_words(assignments)
+        .into_iter()
+        .rev()
+        .find_map(|word| word.strip_prefix("PATH=").map(str::to_string))
 }
 
 /// The assignments in systemd's `Environment=` value: separated by spaces, a word in double quotes may hold
@@ -989,7 +1315,9 @@ fn environment_words(value: &str) -> Vec<String> {
                 let escape = bytes[at];
                 at += 1;
                 let digits = |at: usize, count: usize, radix: u32| {
-                    std::str::from_utf8(bytes.get(at..at + count)?).ok().and_then(|text| u8::from_str_radix(text, radix).ok())
+                    std::str::from_utf8(bytes.get(at..at + count)?)
+                        .ok()
+                        .and_then(|text| u8::from_str_radix(text, radix).ok())
                 };
                 match escape {
                     b'a' => word.push(0x07),
@@ -1027,23 +1355,45 @@ fn environment_words(value: &str) -> Vec<String> {
 /// restarts it, so this is what makes it managed. `INVOCATION_ID` or `NOTIFY_SOCKET` alone is not enough: a
 /// shell under some other unit (a terminal's) passes them on to whatever it starts.
 pub(crate) fn own_unit() -> Option<String> {
-    let unit = std::env::var("ORQ_SYSTEMD_UNIT").ok().filter(|unit| unit == UNIT)?;
-    std::env::var_os("INVOCATION_ID").filter(|id| !id.is_empty()).map(|_| unit)
+    let unit = std::env::var("ORQ_SYSTEMD_UNIT")
+        .ok()
+        .filter(|unit| unit == UNIT)?;
+    std::env::var_os("INVOCATION_ID")
+        .filter(|id| !id.is_empty())
+        .map(|_| unit)
 }
 
 /// Whether a server listening on `listening` holds `wanted`: the same port, on the same address or with
 /// either one every address. An address that does not resolve holds nothing.
 fn same_address(listening: &str, wanted: &str) -> bool {
     use std::net::ToSocketAddrs;
-    let resolve = |address: &str| address.to_socket_addrs().map(|all| all.collect::<Vec<_>>()).unwrap_or_default();
+    let resolve = |address: &str| {
+        address
+            .to_socket_addrs()
+            .map(|all| all.collect::<Vec<_>>())
+            .unwrap_or_default()
+    };
     let (held, asked) = (resolve(listening), resolve(wanted));
-    held.iter().any(|held| asked.iter().any(|asked| held.port() == asked.port() && (held.ip() == asked.ip() || held.ip().is_unspecified() || asked.ip().is_unspecified())))
+    held.iter().any(|held| {
+        asked.iter().any(|asked| {
+            held.port() == asked.port()
+                && (held.ip() == asked.ip()
+                    || held.ip().is_unspecified()
+                    || asked.ip().is_unspecified())
+        })
+    })
 }
 
 /// The unit file: `$XDG_CONFIG_HOME/systemd/user/orq-serve.service`, or under `~/.config`; a failure without either.
 fn unit_path() -> Result<PathBuf, ExitCode> {
-    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
-    let Some(config) = absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config"))) else {
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let Some(config) =
+        absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config")))
+    else {
         return Err(fail("cannot locate the systemd user directory: neither XDG_CONFIG_HOME nor HOME is an absolute path"));
     };
     Ok(config.join("systemd/user").join(UNIT))
@@ -1054,7 +1404,11 @@ fn read_unit(path: &std::path::Path) -> Result<Option<String>, ExitCode> {
     match std::fs::read_to_string(path) {
         Ok(unit) => Ok(Some(unit)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(fail(format!("cannot read {}: {:?}", path.display(), err.kind()))),
+        Err(err) => Err(fail(format!(
+            "cannot read {}: {:?}",
+            path.display(),
+            err.kind()
+        ))),
     }
 }
 
@@ -1062,7 +1416,11 @@ fn read_unit(path: &std::path::Path) -> Result<Option<String>, ExitCode> {
 /// minutes; it stops with SIGTERM, which lets the server finish what is in flight. Only the server is stopped
 /// (`KillMode=process`): the runs it started go on, as they do when a hand-started server stops.
 fn unit_text(exec: &[String], path: &str) -> String {
-    let exec_start = exec.iter().map(|word| unit_quote(word)).collect::<Vec<_>>().join(" ");
+    let exec_start = exec
+        .iter()
+        .map(|word| unit_quote(word))
+        .collect::<Vec<_>>()
+        .join(" ");
     let path = env_quote(&format!("PATH={path}"));
     format!(
         "# Written by `orq serve install`; `orq serve uninstall` removes it.\n\
@@ -1113,11 +1471,16 @@ fn unit_quote(word: &str) -> String {
 /// it would name a folder under whatever directory a run is in, not the shell's. Each folder is kept once, at
 /// its first place. Each entry left out comes with why.
 fn service_path(shell_path: &str) -> (String, Vec<(&'static str, String)>) {
-    let runtime = std::env::var("XDG_RUNTIME_DIR").ok().filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
     let fnm_default = std::env::var_os("FNM_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/fnm")))
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share/fnm"))
+        })
         .map(|dir| dir.join("aliases/default/bin"))
         // A relative one would be read from whatever directory a run is in, so it is no default at all.
         .filter(|bin| bin.is_absolute() && bin.is_dir());
@@ -1130,8 +1493,13 @@ fn service_path(shell_path: &str) -> (String, Vec<(&'static str, String)>) {
             dropped.push(("relative", entry));
             continue;
         }
-        if let Some(runtime) = runtime.as_deref().filter(|runtime| Path::new(&entry).starts_with(runtime)) {
-            let fnm_shell = Path::new(&entry).strip_prefix(runtime).is_ok_and(|rest| rest.starts_with("fnm_multishells"));
+        if let Some(runtime) = runtime
+            .as_deref()
+            .filter(|runtime| Path::new(&entry).starts_with(runtime))
+        {
+            let fnm_shell = Path::new(&entry)
+                .strip_prefix(runtime)
+                .is_ok_and(|rest| rest.starts_with("fnm_multishells"));
             match fnm_default.as_ref().filter(|_| fnm_shell && !swapped) {
                 Some(default) => {
                     swapped = true;
@@ -1153,11 +1521,19 @@ fn service_path(shell_path: &str) -> (String, Vec<(&'static str, String)>) {
 /// The harnesses the project's runs start by default: its implementer's and its reviewer's. When its
 /// models cannot be worked out, `claude`, the one every run's implementer needs.
 fn project_harnesses(repo: &Path) -> Vec<String> {
-    let resolved = orq_git::resolve_project(repo).map_err(|err| format!("{err:?}")).and_then(|project| {
-        let (profiles, reviewers) = crate::load_model_config(&project.root)?;
-        let agents = crate::project_agents(&project)?;
-        orq_features::resolve_project_run_models(&profiles, &reviewers, &orq_features::RunSelection::default(), &agents).map_err(|err| err.to_string())
-    });
+    let resolved = orq_git::resolve_project(repo)
+        .map_err(|err| format!("{err:?}"))
+        .and_then(|project| {
+            let (profiles, reviewers) = crate::load_model_config(&project.root)?;
+            let agents = crate::project_agents(&project)?;
+            orq_features::resolve_project_run_models(
+                &profiles,
+                &reviewers,
+                &orq_features::RunSelection::default(),
+                &agents,
+            )
+            .map_err(|err| err.to_string())
+        });
     let mut harnesses = match resolved {
         Ok(models) => vec![models.implementer.harness, models.reviewer.harness],
         Err(_) => vec!["claude".to_string()],
@@ -1171,7 +1547,9 @@ pub(crate) fn harness_warnings(repo: &Path, path: &str) -> Vec<String> {
     project_harnesses(repo)
         .into_iter()
         .filter(|harness| !on_path(harness, path))
-        .map(|harness| format!("runs will fail: {harness} is not on the PATH the service gets ({path})"))
+        .map(|harness| {
+            format!("runs will fail: {harness} is not on the PATH the service gets ({path})")
+        })
         .collect()
 }
 
@@ -1179,7 +1557,8 @@ pub(crate) fn harness_warnings(repo: &Path, path: &str) -> Vec<String> {
 fn on_path(name: &str, path: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.split(':').filter(|dir| !dir.is_empty()).any(|dir| {
-        std::fs::metadata(Path::new(dir).join(name)).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        std::fs::metadata(Path::new(dir).join(name))
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     })
 }
 
@@ -1212,7 +1591,9 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
 
 /// Each `systemctl --user` call in turn, stopping at the first that fails.
 fn systemctl_each(calls: &[&[&str]]) -> Result<(), String> {
-    calls.iter().try_for_each(|call| systemctl(call).map(|_| ()))
+    calls
+        .iter()
+        .try_for_each(|call| systemctl(call).map(|_| ()))
 }
 
 /// Runs `program` with `args`, bounded by [`SYSTEM_CALL_TIMEOUT`]; its standard output when it succeeds, else
@@ -1222,7 +1603,11 @@ fn system_call(program: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// [`system_call`] bounded by `timeout`: a call still running then is killed.
-fn system_call_within(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+fn system_call_within(
+    program: &str,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
     let shown = format!("{program} {}", args.join(" "));
@@ -1244,13 +1629,25 @@ fn system_call_within(program: &str, args: &[&str], timeout: std::time::Duration
         });
         rx
     };
-    let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let out = read(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let err = read(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
     let deadline = std::time::Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
             Ok(None) | Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -1271,12 +1668,16 @@ fn system_call_within(program: &str, args: &[&str], timeout: std::time::Duration
 /// This user's name for `loginctl`: `$USER`, else the user id.
 fn user_name() -> String {
     // SAFETY: getuid cannot fail.
-    std::env::var("USER").ok().filter(|name| !name.is_empty()).unwrap_or_else(|| unsafe { libc::getuid() }.to_string())
+    std::env::var("USER")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| unsafe { libc::getuid() }.to_string())
 }
 
 /// Whether linger is on for this user, so the unit runs with no session open; unknown counts as off.
 fn linger_on() -> bool {
-    system_call("loginctl", &["show-user", &user_name(), "-p", "Linger"]).is_ok_and(|out| out.trim() == "Linger=yes")
+    system_call("loginctl", &["show-user", &user_name(), "-p", "Linger"])
+        .is_ok_and(|out| out.trim() == "Linger=yes")
 }
 
 #[cfg(test)]
@@ -1286,15 +1687,24 @@ mod restart_tests {
     #[test]
     fn a_system_tool_that_hangs_is_killed_at_the_deadline_and_one_that_is_missing_is_named() {
         let started = std::time::Instant::now();
-        let hung = system_call_within("sleep", &["30"], std::time::Duration::from_millis(200)).unwrap_err();
-        assert!(started.elapsed() < std::time::Duration::from_secs(10), "waited {:?}", started.elapsed());
+        let hung = system_call_within("sleep", &["30"], std::time::Duration::from_millis(200))
+            .unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "waited {:?}",
+            started.elapsed()
+        );
         assert_eq!(hung, "`sleep 30` did not finish within 200ms");
         let missing = system_call("orq-no-such-tool-anywhere", &["show"]).unwrap_err();
-        assert_eq!(missing, "cannot run `orq-no-such-tool-anywhere show`: NotFound");
+        assert_eq!(
+            missing,
+            "cannot run `orq-no-such-tool-anywhere show`: NotFound"
+        );
     }
 
     fn temp(tag: &str) -> PathBuf {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-restart-unit-{}-{tag}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-unit-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1304,7 +1714,12 @@ mod restart_tests {
     fn live_servers_only_names_a_pid_that_is_the_files_own_and_a_real_process_id() {
         use std::os::fd::AsRawFd;
         let base = temp("live");
-        let roots = orq_core::storage::StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         let dir = serve_dir(&roots);
         std::fs::create_dir_all(&dir).unwrap();
         // Each file held as its server holds it, so all of them look live.
@@ -1319,7 +1734,10 @@ mod restart_tests {
                 file
             })
             .collect();
-        let pids: Vec<u32> = live_servers(&roots).iter().map(|server| server.pid).collect();
+        let pids: Vec<u32> = live_servers(&roots)
+            .iter()
+            .map(|server| server.pid)
+            .collect();
         assert_eq!(pids, vec![9], "pid 0 signals a process group, a pid past pid_t wraps to one, and a pid that is not the file's own is not this server");
         drop(held);
     }
@@ -1359,7 +1777,8 @@ mod restart_tests {
     }
 
     #[test]
-    fn restart_target_is_refused_unless_it_is_an_executable_file_so_the_server_never_stops_for_nothing() {
+    fn restart_target_is_refused_unless_it_is_an_executable_file_so_the_server_never_stops_for_nothing(
+    ) {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp("unrunnable");
         let built = dir.join("repo/target/release/orq");
@@ -1368,14 +1787,26 @@ mod restart_tests {
         std::fs::write(&plain, "").unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
         let refused = restart_target(&built, &plain).unwrap_err();
-        assert!(refused.contains("not executable") && refused.contains(&plain.display().to_string()), "{refused}");
+        assert!(
+            refused.contains("not executable") && refused.contains(&plain.display().to_string()),
+            "{refused}"
+        );
         let removed = dir.join("usr/local/bin/orq");
         let refused = restart_target(&removed, &plain).unwrap_err();
-        assert!(refused.contains(&removed.display().to_string()), "an installed binary that is gone is refused: {refused}");
+        assert!(
+            refused.contains(&removed.display().to_string()),
+            "an installed binary that is gone is refused: {refused}"
+        );
         let folder = dir.join("folder/orq");
         std::fs::create_dir_all(&folder).unwrap();
-        assert!(restart_target(&folder, &plain).is_err(), "a directory is not a binary");
-        assert!(restart_target(&plain, &plain).is_err(), "nor is a file without the execute bit");
+        assert!(
+            restart_target(&folder, &plain).is_err(),
+            "a directory is not a binary"
+        );
+        assert!(
+            restart_target(&plain, &plain).is_err(),
+            "nor is a file without the execute bit"
+        );
     }
 
     #[test]
@@ -1386,17 +1817,31 @@ mod restart_tests {
         executable(&installed);
         let usr = dir.join("usr/local/bin/orq");
         executable(&usr);
-        assert_eq!(restart_target(&usr, &installed), Ok(usr.clone()), "an installed binary re-execs itself");
+        assert_eq!(
+            restart_target(&usr, &installed),
+            Ok(usr.clone()),
+            "an installed binary re-execs itself"
+        );
         let built = dir.join("repo/target/release/orq");
-        assert_eq!(restart_target(&built, &installed), Ok(installed.clone()), "a build under target/ restarts into the installed one");
+        assert_eq!(
+            restart_target(&built, &installed),
+            Ok(installed.clone()),
+            "a build under target/ restarts into the installed one"
+        );
         let deleted = PathBuf::from(format!("{} (deleted)", built.display()));
         assert_eq!(restart_target(&deleted, &installed), Ok(installed.clone()));
         let missing = dir.join("nothing/orq");
         let refused = restart_target(&built, &missing).unwrap_err();
-        assert!(refused.contains("target/") && refused.contains(&missing.display().to_string()), "{refused}");
+        assert!(
+            refused.contains("target/") && refused.contains(&missing.display().to_string()),
+            "{refused}"
+        );
         let also_built = dir.join("other/target/debug/orq");
         executable(&also_built);
-        assert!(restart_target(&built, &also_built).is_err(), "an installed path under target/ is no better");
+        assert!(
+            restart_target(&built, &also_built).is_err(),
+            "an installed path under target/ is no better"
+        );
     }
 }
 
@@ -1406,7 +1851,11 @@ mod restart_control_tests {
     use orq_core::remote_inbox::ServerControl;
     use std::sync::{Arc, Mutex};
 
-    fn control(active: Arc<Mutex<Vec<String>>>, target: Result<PathBuf, String>, installed: PathBuf) -> RestartControl {
+    fn control(
+        active: Arc<Mutex<Vec<String>>>,
+        target: Result<PathBuf, String>,
+        installed: PathBuf,
+    ) -> RestartControl {
         RestartControl::new(
             "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)".into(),
             installed,
@@ -1428,7 +1877,11 @@ mod restart_control_tests {
     #[test]
     fn restart_waits_for_active_runs_and_cancel_stops_it() {
         let active = Arc::new(Mutex::new(vec!["run-1".to_string()]));
-        let control = control(active.clone(), Ok(PathBuf::from("/usr/local/bin/orq")), PathBuf::from("/nonexistent/orq"));
+        let control = control(
+            active.clone(),
+            Ok(PathBuf::from("/usr/local/bin/orq")),
+            PathBuf::from("/nonexistent/orq"),
+        );
         assert!(!control.due(), "nothing was asked");
         assert_eq!(control.restart_when_idle(), Ok(1));
         assert!(control.restart_pending());
@@ -1443,30 +1896,48 @@ mod restart_control_tests {
 
     #[test]
     fn restart_is_refused_without_a_binary_to_start() {
-        let control = control(Arc::default(), Err("no installed orq".into()), PathBuf::from("/nonexistent/orq"));
+        let control = control(
+            Arc::default(),
+            Err("no installed orq".into()),
+            PathBuf::from("/nonexistent/orq"),
+        );
         assert_eq!(control.restart_when_idle(), Err("no installed orq".into()));
         assert!(!control.restart_pending());
     }
 
     #[test]
     fn restart_status_reads_the_installed_version_again_only_when_the_file_changes() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-restart-status-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-status-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let installed = script(&dir, "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)");
         let control = control(Arc::default(), Ok(installed.clone()), installed.clone());
         let status = control.status();
-        assert_eq!(status["running"], "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)");
-        assert_eq!(status["installed"], "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)");
+        assert_eq!(
+            status["running"],
+            "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)"
+        );
+        assert_eq!(
+            status["installed"],
+            "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)"
+        );
         assert_eq!(status["newer_installed"], false);
         assert_eq!(status["restart_pending"], false);
         std::thread::sleep(std::time::Duration::from_millis(1100));
         script(&dir, "orq 1.1.0 (bbbbbbb 2026-02-01T00:00:00Z)");
         let status = control.status();
-        assert_eq!(status["installed"], "orq 1.1.0 (bbbbbbb 2026-02-01T00:00:00Z)");
+        assert_eq!(
+            status["installed"],
+            "orq 1.1.0 (bbbbbbb 2026-02-01T00:00:00Z)"
+        );
         assert_eq!(status["newer_installed"], true);
         std::fs::remove_file(&installed).unwrap();
-        assert_eq!(control.status()["installed"], serde_json::Value::Null, "no installed orq");
+        assert_eq!(
+            control.status()["installed"],
+            serde_json::Value::Null,
+            "no installed orq"
+        );
         assert_eq!(control.status()["newer_installed"], false);
     }
 }
@@ -1494,7 +1965,11 @@ mod restart_active_tests {
             })
             .unwrap();
         for (n, kind) in kinds.iter().enumerate() {
-            let payload = if *kind == "run.completed" { serde_json::json!({"ending": "review_ready"}) } else { serde_json::json!({}) };
+            let payload = if *kind == "run.completed" {
+                serde_json::json!({"ending": "review_ready"})
+            } else {
+                serde_json::json!({})
+            };
             store
                 .append_event(&Event {
                     schema_version: 1,
@@ -1514,20 +1989,35 @@ mod restart_active_tests {
 
     #[test]
     fn restart_waits_for_running_and_pausing_runs_but_not_paused_or_ended_ones() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-restart-active-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-active-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = RunStore::new(&dir);
         run(&store, "run-gate", &["stage.started"]);
-        run(&store, "run-pausing", &["stage.started", "run.pause_requested"]);
-        run(&store, "run-paused", &["stage.started", "run.pause_requested", "run.paused"]);
+        run(
+            &store,
+            "run-pausing",
+            &["stage.started", "run.pause_requested"],
+        );
+        run(
+            &store,
+            "run-paused",
+            &["stage.started", "run.pause_requested", "run.paused"],
+        );
         run(&store, "run-done", &["stage.started", "run.completed"]);
         let mut active = active_run_ids(&dir).unwrap();
         active.sort();
-        assert_eq!(active, vec!["run-gate".to_string(), "run-pausing".to_string()]);
+        assert_eq!(
+            active,
+            vec!["run-gate".to_string(), "run-pausing".to_string()]
+        );
     }
 
     fn fresh(tag: &str) -> PathBuf {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-restart-unreadable-{}-{tag}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir().join(format!(
+            "orq-restart-unreadable-{}-{tag}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -1539,7 +2029,10 @@ mod restart_active_tests {
         std::fs::create_dir_all(dir.join("runs/run-bad")).unwrap();
         std::fs::write(dir.join("runs/run-bad/run.json"), "{ not json").unwrap();
         let why = active_run_ids(&dir).unwrap_err();
-        assert!(why.contains("run-bad") && why.contains("unreadable"), "{why}");
+        assert!(
+            why.contains("run-bad") && why.contains("unreadable"),
+            "{why}"
+        );
 
         let dir = fresh("events");
         let store = RunStore::new(&dir);
@@ -1549,18 +2042,28 @@ mod restart_active_tests {
         text.push_str("{ torn\n");
         std::fs::write(&events, text).unwrap();
         let why = active_run_ids(&dir).unwrap_err();
-        assert!(why.contains("run-torn") && why.contains("unreadable"), "{why}");
+        assert!(
+            why.contains("run-torn") && why.contains("unreadable"),
+            "{why}"
+        );
     }
 
     #[test]
     fn a_pending_restart_over_unreadable_runs_waits_and_counts_the_error_as_a_run() {
         use orq_core::remote_inbox::ServerControl;
         let base = fresh("control");
-        let roots = orq_core::storage::StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         std::fs::create_dir_all(roots.state.join("runs/run-bad")).unwrap();
         std::fs::write(roots.state.join("runs/run-bad/run.json"), "{ not json").unwrap();
         let control = restart_control(&roots, base.join("code"));
-        control.pending.store(true, std::sync::atomic::Ordering::SeqCst);
+        control
+            .pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(!control.due(), "a run it cannot read may be active");
         assert!(control.restart_pending());
         assert_eq!(control.status()["waiting_for"], 1, "{}", control.status());
@@ -1575,16 +2078,41 @@ mod restart_merge_tests {
     use std::time::{Duration, Instant};
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     /// Storage roots and a scan root holding project `alpha` on `main`, whose `.orq/run.toml` is `run_toml`.
-    fn project(tag: &str, run_toml: Option<&str>) -> (orq_core::storage::StorageRoots, PathBuf, PathBuf) {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-restart-merge-{}-{tag}", std::process::id()));
+    fn project(
+        tag: &str,
+        run_toml: Option<&str>,
+    ) -> (orq_core::storage::StorageRoots, PathBuf, PathBuf) {
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-merge-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = orq_core::storage::StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
         orq_core::store::Store::open(&roots.database()).unwrap();
         let scan = base.join("code");
@@ -1605,7 +2133,18 @@ mod restart_merge_tests {
     fn event(store: &RunStore, run: &str, kind: &str, payload: serde_json::Value) {
         let record = store.load(run).unwrap();
         let n = store.events(run).unwrap().len();
-        let event = Event { schema_version: 1, event_id: format!("{run}-{n}"), run_id: run.into(), project_id: record.project_id, feature_id: record.feature_id, kind: kind.into(), stage: Some("merge_local".into()), attempt: 1, occurred_at: format!("2026-11-25T15:42:0{n}Z"), payload };
+        let event = Event {
+            schema_version: 1,
+            event_id: format!("{run}-{n}"),
+            run_id: run.into(),
+            project_id: record.project_id,
+            feature_id: record.feature_id,
+            kind: kind.into(),
+            stage: Some("merge_local".into()),
+            attempt: 1,
+            occurred_at: format!("2026-11-25T15:42:0{n}Z"),
+            payload,
+        };
         store.append_event(&event).unwrap();
     }
 
@@ -1633,8 +2172,18 @@ mod restart_merge_tests {
     /// The run's merge lands at the checkout's HEAD and the run ends merged.
     fn merged(state: &std::path::Path, repo: &std::path::Path, run: &str) {
         let store = RunStore::new(state);
-        event(&store, run, "merge.completed", serde_json::json!({"head_sha": git(repo, &["rev-parse", "HEAD"]), "target_branch": "main"}));
-        event(&store, run, "run.completed", serde_json::json!({"ending": "merged"}));
+        event(
+            &store,
+            run,
+            "merge.completed",
+            serde_json::json!({"head_sha": git(repo, &["rev-parse", "HEAD"]), "target_branch": "main"}),
+        );
+        event(
+            &store,
+            run,
+            "run.completed",
+            serde_json::json!({"ending": "merged"}),
+        );
     }
 
     #[test]
@@ -1643,20 +2192,34 @@ mod restart_merge_tests {
         let (roots, scan, repo) = project("go", Some("[after_merge]\ncommands = [[\"true\"]]\n"));
         let control = restart_control(&roots, scan.clone());
         going(&roots.state, &repo, "run-1");
-        control.pending.store(true, std::sync::atomic::Ordering::SeqCst);
+        control
+            .pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(!control.due(), "a run is active");
         merged(&roots.state, &repo, "run-1");
         assert!(!control.due(), "the merge has not had its go");
         assert_eq!(control.status()["waiting_for"], 0, "{}", control.status());
-        assert_eq!(control.status()["waiting_for_releases"], 1, "{}", control.status());
-        orq_remote::projects::StoreProjects::new(roots.clone(), scan).queue_round(&orq_remote::projects::QueueRound { minute_of_day: 720, restart_pending: true });
+        assert_eq!(
+            control.status()["waiting_for_releases"],
+            1,
+            "{}",
+            control.status()
+        );
+        orq_remote::projects::StoreProjects::new(roots.clone(), scan).queue_round(
+            &orq_remote::projects::QueueRound {
+                minute_of_day: 720,
+                restart_pending: true,
+            },
+        );
         let until = Instant::now() + Duration::from_secs(10);
         while !control.due() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(control.due(), "the go recorded its commands");
         let events = RunStore::new(&roots.state).events("run-1").unwrap();
-        assert!(events.iter().any(|event| event.kind == "after_merge.commands"));
+        assert!(events
+            .iter()
+            .any(|event| event.kind == "after_merge.commands"));
     }
 
     #[test]
@@ -1664,7 +2227,9 @@ mod restart_merge_tests {
         let (roots, scan, repo) = project("none", None);
         let control = restart_control(&roots, scan);
         going(&roots.state, &repo, "run-1");
-        control.pending.store(true, std::sync::atomic::Ordering::SeqCst);
+        control
+            .pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         assert!(!control.due(), "a run is active");
         merged(&roots.state, &repo, "run-1");
         assert!(control.due());
@@ -1676,9 +2241,21 @@ mod restart_build_tests {
     #[test]
     fn restart_build_names_the_version_commit_and_build_time() {
         let build = super::BUILD;
-        let rest = build.strip_prefix(concat!(env!("CARGO_PKG_VERSION"), " (")).unwrap_or_else(|| panic!("{build}"));
-        let (commit, time) = rest.strip_suffix(')').and_then(|rest| rest.split_once(' ')).unwrap_or_else(|| panic!("{build}"));
-        assert!(commit == "unknown" || (commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())), "{build}");
-        assert!(time.len() == 20 && time.ends_with('Z') && time.as_bytes()[10] == b'T', "{build}");
+        let rest = build
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), " ("))
+            .unwrap_or_else(|| panic!("{build}"));
+        let (commit, time) = rest
+            .strip_suffix(')')
+            .and_then(|rest| rest.split_once(' '))
+            .unwrap_or_else(|| panic!("{build}"));
+        assert!(
+            commit == "unknown"
+                || (commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())),
+            "{build}"
+        );
+        assert!(
+            time.len() == 20 && time.ends_with('Z') && time.as_bytes()[10] == b'T',
+            "{build}"
+        );
     }
 }

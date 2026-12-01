@@ -6,7 +6,8 @@ use serde_json::Value;
 const SHA: &str = "773a1660000000000000000000000000000000bb";
 
 fn parse(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("not valid JSON ({e}): {}", String::from_utf8_lossy(bytes)))
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|e| panic!("not valid JSON ({e}): {}", String::from_utf8_lossy(bytes)))
 }
 
 #[test]
@@ -22,7 +23,11 @@ fn a_secret_behind_escaped_quotes_is_removed_and_the_json_stays_valid() {
 
 #[test]
 fn a_truncated_private_key_inside_a_string_cannot_eat_the_rest_of_the_document() {
-    let report = format!(r#"{{"log":"{}\nMIIEowIBAAKCAQEA","after":"still here"}}"#, "\x2D----BEGIN RSA PRIVATE KEY-----").into_bytes();
+    let report = format!(
+        r#"{{"log":"{}\nMIIEowIBAAKCAQEA","after":"still here"}}"#,
+        "\x2D----BEGIN RSA PRIVATE KEY-----"
+    )
+    .into_bytes();
     let out = redact_bytes(&report);
     assert!(!String::from_utf8_lossy(&out).contains("MIIEowIBAAKCAQEA"));
     assert_eq!(parse(&out)["after"], "still here");
@@ -46,7 +51,10 @@ fn every_record_of_a_jsonl_log_stays_a_record() {
     let log = b"{\"msg\":\"clone https://u:pa55w0rd@example.com/r.git\"}\n{\"msg\":\"ok\"}\nnot json at all password=hunter2hunter2\n";
     let out = redact_bytes(log);
     let text = String::from_utf8(out).unwrap();
-    assert!(!text.contains("pa55w0rd") && !text.contains("hunter2hunter2"), "{text}");
+    assert!(
+        !text.contains("pa55w0rd") && !text.contains("hunter2hunter2"),
+        "{text}"
+    );
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), 3);
     parse(lines[0].as_bytes());
@@ -55,17 +63,26 @@ fn every_record_of_a_jsonl_log_stays_a_record() {
 
 #[test]
 fn stored_reports_and_run_files_remain_parseable() {
-    let root = orq_test_support::process_temp_dir().join(format!("orq-redact-json-{}", std::process::id()));
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-redact-json-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let store = Store::open(&root.join("orq.db")).unwrap();
     let report = br#"{"findings":[{"note":"password=\"hunter2hunter2\""}]}"#;
-    let saved = store.save_review(&root, "r1", "alpha", "login", SHA, report).unwrap();
+    let saved = store
+        .save_review(&root, "r1", "alpha", "login", SHA, report)
+        .unwrap();
     let stored = std::fs::read(root.join(&saved.report_path)).unwrap();
     assert!(!String::from_utf8_lossy(&stored).contains("hunter2hunter2"));
     parse(&stored);
 
-    save_run_file(&root, "r1", RunFile::Handoff, br#"{"cmd":"x --token=\"abcd1234efgh\""}"#).unwrap();
+    save_run_file(
+        &root,
+        "r1",
+        RunFile::Handoff,
+        br#"{"cmd":"x --token=\"abcd1234efgh\""}"#,
+    )
+    .unwrap();
     let handoff = std::fs::read(root.join("runs/r1/handoff.json")).unwrap();
     assert!(!String::from_utf8_lossy(&handoff).contains("abcd1234efgh"));
     parse(&handoff);

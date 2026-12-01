@@ -17,17 +17,38 @@ mod web_signin_token_fallback {
             return None;
         }
         let dir = env!("CARGO_MANIFEST_DIR");
-        let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new("node")
+            .arg(format!("{dir}/tests/web_react_harness.mjs"))
+            .arg(format!("{dir}/web/app.react.js"))
+            .arg(scenario.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         Some(serde_json::from_slice(&output.stdout).unwrap())
     }
 
     fn shown(frame: &Value) -> String {
-        frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(" | ")
+        frame["settled"]["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     fn buttons(frame: &Value) -> Vec<String> {
-        frame["settled"]["buttons"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+        frame["settled"]["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.as_str())
+            .map(String::from)
+            .collect()
     }
 
     fn inputs(frame: &Value) -> usize {
@@ -44,13 +65,36 @@ mod web_signin_token_fallback {
             "url": "/reviews", "token": TOKEN, "auth": {"passkeys": true, "signed_in": false}, "webauthn": {"secure": true, "api": true},
             "responses": [inbox()], "steps": [{"click": TOKEN_OPTION}, {"submit": TOKEN}]
         });
-        let Some(out) = run_with(scenario) else { return };
+        let Some(out) = run_with(scenario) else {
+            return;
+        };
         let first = &out["frames"][0];
-        assert!(buttons(first).iter().any(|b| b.contains("Sign in with a passkey")), "{out}");
-        assert!(buttons(first).iter().any(|b| b == "Use the access token instead"), "{out}");
-        assert_eq!(inputs(first), 0, "no token field before it is asked for: {out}");
-        assert_eq!(inputs(&out["frames"][1]), 1, "pressing it shows the token field: {out}");
-        assert!(shown(&out["frames"][2]).contains("alpha"), "signed in with the token: {out}");
+        assert!(
+            buttons(first)
+                .iter()
+                .any(|b| b.contains("Sign in with a passkey")),
+            "{out}"
+        );
+        assert!(
+            buttons(first)
+                .iter()
+                .any(|b| b == "Use the access token instead"),
+            "{out}"
+        );
+        assert_eq!(
+            inputs(first),
+            0,
+            "no token field before it is asked for: {out}"
+        );
+        assert_eq!(
+            inputs(&out["frames"][1]),
+            1,
+            "pressing it shows the token field: {out}"
+        );
+        assert!(
+            shown(&out["frames"][2]).contains("alpha"),
+            "signed in with the token: {out}"
+        );
     }
 
     const FAILED: &str = "Could not sign in with a passkey.";
@@ -64,23 +108,46 @@ mod web_signin_token_fallback {
     }
 
     #[test]
-    fn a_failed_passkey_sign_in_shows_the_failure_and_the_token_option_and_keeps_the_note_by_the_token_field() {
-        let Some(out) = failed_passkey(json!([{"click": "button"}, {"click": TOKEN_OPTION}, {"submit": TOKEN}])) else { return };
+    fn a_failed_passkey_sign_in_shows_the_failure_and_the_token_option_and_keeps_the_note_by_the_token_field(
+    ) {
+        let Some(out) = failed_passkey(
+            json!([{"click": "button"}, {"click": TOKEN_OPTION}, {"submit": TOKEN}]),
+        ) else {
+            return;
+        };
         let failed = &out["frames"][1];
         assert!(shown(failed).contains(FAILED), "{out}");
-        assert!(buttons(failed).iter().any(|b| b == "Use the access token instead"), "the token option: {out}");
-        assert!(buttons(failed).iter().any(|b| b.contains("Sign in with a passkey")), "retry is still possible: {out}");
+        assert!(
+            buttons(failed)
+                .iter()
+                .any(|b| b == "Use the access token instead"),
+            "the token option: {out}"
+        );
+        assert!(
+            buttons(failed)
+                .iter()
+                .any(|b| b.contains("Sign in with a passkey")),
+            "retry is still possible: {out}"
+        );
         let asked = &out["frames"][2];
         assert_eq!(inputs(asked), 1, "the token field: {out}");
-        assert!(shown(asked).contains(FAILED), "the failure note stays by the token field: {out}");
-        assert!(shown(&out["frames"][3]).contains("alpha"), "signed in with the token: {out}");
+        assert!(
+            shown(asked).contains(FAILED),
+            "the failure note stays by the token field: {out}"
+        );
+        assert!(
+            shown(&out["frames"][3]).contains("alpha"),
+            "signed in with the token: {out}"
+        );
     }
 
     const ALERTS: &str = ".signin [role=alert]";
     const PLAIN_ALERTS: &str = ".signin [role=alert]:not(.error-text)";
 
     fn css() -> String {
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap().to_lowercase()
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
+            .unwrap()
+            .to_lowercase()
     }
 
     #[test]
@@ -94,20 +161,33 @@ mod web_signin_token_fallback {
             "url": "/reviews", "token": TOKEN, "auth": {"passkeys": true, "signed_in": false},
             "webauthn": {"secure": true, "api": true, "cancel": true},
             "responses": [], "steps": [{"click": "button"}, {"click": TOKEN_OPTION}], "selectors": [ALERTS, PLAIN_ALERTS]
-        })) else { return };
+        })) else {
+            return;
+        };
         for frame in [&failed["frames"][1], &failed["frames"][2]] {
             assert!(shown(frame).contains(FAILED), "{failed}");
-            assert_eq!(frame["settled"]["matches"][ALERTS], 2, "the failure note and the token message: {failed}");
-            assert_eq!(frame["settled"]["matches"][PLAIN_ALERTS], 0, "every alert is red: {failed}");
+            assert_eq!(
+                frame["settled"]["matches"][ALERTS], 2,
+                "the failure note and the token message: {failed}"
+            );
+            assert_eq!(
+                frame["settled"]["matches"][PLAIN_ALERTS], 0,
+                "every alert is red: {failed}"
+            );
         }
 
         let Some(unreachable) = run_with(json!({
             "url": "/dashboard", "token": TOKEN, "webauthn": {"secure": true, "api": true},
             "auth_failures": {"/auth/status": "reject"}, "responses": [], "steps": [], "selectors": [ALERTS, PLAIN_ALERTS]
-        })) else { return };
+        })) else {
+            return;
+        };
         let frame = &unreachable["frames"][0];
         assert!(shown(frame).contains("Can't reach orq"), "{unreachable}");
         assert_eq!(frame["settled"]["matches"][ALERTS], 1, "{unreachable}");
-        assert_eq!(frame["settled"]["matches"][PLAIN_ALERTS], 0, "{unreachable}");
+        assert_eq!(
+            frame["settled"]["matches"][PLAIN_ALERTS], 0,
+            "{unreachable}"
+        );
     }
 }

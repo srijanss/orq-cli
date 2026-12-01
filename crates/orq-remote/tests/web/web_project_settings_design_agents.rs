@@ -203,26 +203,65 @@ fn a_save_that_leaves_the_design_roles_out_keeps_them_and_only_null_resets_one()
     let alpha = git_repo(&s.scan, "alpha");
     let reviewer = json!({"harness": "pi", "model": "openai/gpt-6.1-terra", "effort": "medium"});
     let verifier = json!({"harness": "claude", "model": "opus", "effort": "high"});
-    let (status, body) = save(&s, "alpha", json!({"design_reviewer": reviewer, "design_verifier": verifier}));
+    let (status, body) = save(
+        &s,
+        "alpha",
+        json!({"design_reviewer": reviewer, "design_verifier": verifier}),
+    );
     assert_eq!(status, 200, "{body}");
 
     // An older page knows no design role, so it saves the rest of the settings without them.
     let mut older = s.clone_without_pi();
-    let (status, body) = save(&older, "alpha", json!({"delivery": "merge_local", "revision": 1}));
+    let (status, body) = save(
+        &older,
+        "alpha",
+        json!({"delivery": "merge_local", "revision": 1}),
+    );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["settings"]["delivery"], "merge_local");
-    assert_eq!(body["settings"]["design_reviewer"], reviewer, "kept without asking pi again: {body}");
+    assert_eq!(
+        body["settings"]["design_reviewer"], reviewer,
+        "kept without asking pi again: {body}"
+    );
     assert_eq!(body["settings"]["design_verifier"], verifier);
     assert_eq!(body["settings"]["design_preparer"], Value::Null);
-    let stored = Store::open(&s.roots.database()).unwrap().project_settings(&alpha).unwrap();
-    assert_eq!(stored.settings.design_reviewer.as_ref().map(|agent| agent.model.as_str()), Some("openai/gpt-6.1-terra"));
-    assert_eq!(stored.settings.design_verifier.as_ref().map(|agent| agent.model.as_str()), Some("opus"));
+    let stored = Store::open(&s.roots.database())
+        .unwrap()
+        .project_settings(&alpha)
+        .unwrap();
+    assert_eq!(
+        stored
+            .settings
+            .design_reviewer
+            .as_ref()
+            .map(|agent| agent.model.as_str()),
+        Some("openai/gpt-6.1-terra")
+    );
+    assert_eq!(
+        stored
+            .settings
+            .design_verifier
+            .as_ref()
+            .map(|agent| agent.model.as_str()),
+        Some("opus")
+    );
 
     older.pi = s.pi.clone();
-    let (status, body) = save(&older, "alpha", json!({"design_verifier": null, "revision": 2}));
+    let (status, body) = save(
+        &older,
+        "alpha",
+        json!({"design_verifier": null, "revision": 2}),
+    );
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["settings"]["design_verifier"], Value::Null, "null resets: {body}");
-    assert_eq!(body["settings"]["design_reviewer"], reviewer, "the role left out is kept: {body}");
+    assert_eq!(
+        body["settings"]["design_verifier"],
+        Value::Null,
+        "null resets: {body}"
+    );
+    assert_eq!(
+        body["settings"]["design_reviewer"], reviewer,
+        "the role left out is kept: {body}"
+    );
 }
 
 /// Points the setup at a fake pi running `script`, and saves a pi design reviewer with it.
@@ -230,7 +269,11 @@ fn save_with_pi(s: &mut Setup, name: &str, script: &str) -> ((u16, Value), std::
     s.pi = s.roots.data.join(name);
     orq_test_support::write_executable(&s.pi, script);
     let started = std::time::Instant::now();
-    let answer = save(s, "alpha", json!({"design_reviewer": {"harness": "pi", "model": "openai/gpt-6.1-sol", "effort": "medium"}}));
+    let answer = save(
+        s,
+        "alpha",
+        json!({"design_reviewer": {"harness": "pi", "model": "openai/gpt-6.1-sol", "effort": "medium"}}),
+    );
     (answer, started.elapsed())
 }
 
@@ -239,22 +282,44 @@ fn a_pi_whose_descendant_keeps_its_output_open_is_given_up_on_and_the_descendant
     let mut s = setup("design-agents-pi-descendant");
     let alpha = git_repo(&s.scan, "alpha");
     let pid_file = s.roots.data.join("descendant.pid");
-    let script = format!("#!/bin/sh\nsleep 60 &\necho $! > '{}'\ncat <<'EOF'\n{PI_MODELS}EOF\n", pid_file.display());
+    let script = format!(
+        "#!/bin/sh\nsleep 60 &\necho $! > '{}'\ncat <<'EOF'\n{PI_MODELS}EOF\n",
+        pid_file.display()
+    );
     let (answer, took) = save_with_pi(&mut s, "pi-descendant", &script);
-    assert_eq!(answer, (422, json!({"error": "pi's models could not be listed"})));
-    assert!(took < std::time::Duration::from_secs(10), "given up on in bounded time: {took:?}");
-    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    assert_eq!(
+        answer,
+        (422, json!({"error": "pi's models could not be listed"}))
+    );
+    assert!(
+        took < std::time::Duration::from_secs(10),
+        "given up on in bounded time: {took:?}"
+    );
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     // The orphaned descendant may stay a zombie until whoever adopted it reaps it, so a zombie counts as stopped.
     let gone = (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(20));
         process_stopped(pid)
     });
     assert!(gone, "the descendant holding pi's output was stopped");
-    assert_eq!(Store::open(&s.roots.database()).unwrap().project_settings(&alpha).unwrap().revision, 0, "nothing saved");
+    assert_eq!(
+        Store::open(&s.roots.database())
+            .unwrap()
+            .project_settings(&alpha)
+            .unwrap()
+            .revision,
+        0,
+        "nothing saved"
+    );
 }
 
 #[test]
-fn a_pi_that_hangs_says_too_much_or_fails_after_a_good_table_is_refused_in_bounded_time_and_nothing_is_saved() {
+fn a_pi_that_hangs_says_too_much_or_fails_after_a_good_table_is_refused_in_bounded_time_and_nothing_is_saved(
+) {
     let mut s = setup("design-agents-pi-failures");
     let alpha = git_repo(&s.scan, "alpha");
     let cases = [
@@ -265,30 +330,55 @@ fn a_pi_that_hangs_says_too_much_or_fails_after_a_good_table_is_refused_in_bound
     ];
     for (name, script, within) in cases {
         let (answer, took) = save_with_pi(&mut s, name, &script);
-        assert_eq!(answer, (422, json!({"error": "pi's models could not be listed"})), "{name}");
-        assert!(took < std::time::Duration::from_secs(within), "{name} took {took:?}");
+        assert_eq!(
+            answer,
+            (422, json!({"error": "pi's models could not be listed"})),
+            "{name}"
+        );
+        assert!(
+            took < std::time::Duration::from_secs(within),
+            "{name} took {took:?}"
+        );
     }
-    assert_eq!(Store::open(&s.roots.database()).unwrap().project_settings(&alpha).unwrap().revision, 0, "nothing saved");
+    assert_eq!(
+        Store::open(&s.roots.database())
+            .unwrap()
+            .project_settings(&alpha)
+            .unwrap()
+            .revision,
+        0,
+        "nothing saved"
+    );
 }
 
 /// Whether process `pid` no longer runs: it is gone, or a zombie (state `Z`, or `X` while being reaped).
 fn process_stopped(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return true };
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true;
+    };
     // The state follows the command name, which is in parentheses and may itself hold spaces or parentheses.
-    let state = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next());
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next());
     matches!(state, Some("Z" | "X") | None)
 }
 
 #[test]
 fn a_zombie_counts_as_stopped_and_a_running_process_does_not() {
     let mut running = Command::new("sleep").arg("60").spawn().unwrap();
-    assert!(!process_stopped(running.id()), "a sleeping process is running");
+    assert!(
+        !process_stopped(running.id()),
+        "a sleeping process is running"
+    );
     let mut zombie = Command::new("true").spawn().unwrap();
     let pid = zombie.id();
     // Not yet waited for, so once it exits it stays a zombie.
     let became = (0..100).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')))
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        })
     });
     assert!(became, "the child became a zombie");
     assert!(process_stopped(pid), "a zombie counts as stopped");
@@ -300,7 +390,11 @@ fn a_zombie_counts_as_stopped_and_a_running_process_does_not() {
 impl Setup {
     /// The same machine, but pi can't be run, so a save that asked pi for its models would be refused.
     fn clone_without_pi(&self) -> Setup {
-        Setup { scan: self.scan.clone(), roots: self.roots.clone(), pi: self.roots.data.join("no-such-pi") }
+        Setup {
+            scan: self.scan.clone(),
+            roots: self.roots.clone(),
+            pi: self.roots.data.join("no-such-pi"),
+        }
     }
 }
 
@@ -422,7 +516,8 @@ const GROUP: &str = "[data-design-agents]";
 const ROWS: &str = "[data-design-agents] [data-setting-row]";
 const LABELS: &str = "[data-design-agents] [data-setting-label]";
 const HARNESSES: &str = "[data-design-agents] [data-role-harness]";
-const HELP: &str = "Used only by frontend features. The implementer and reviewer above build and review the code.";
+const HELP: &str =
+    "Used only by frontend features. The implementer and reviewer above build and review the code.";
 
 fn page_settings(design_reviewer: Value) -> Value {
     json!({"settings": {

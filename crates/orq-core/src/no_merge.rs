@@ -7,21 +7,55 @@ use std::path::Path;
 
 const PROVIDER_PROGRAMS: [&str; 2] = ["gh", "glab"];
 const FORBIDDEN_SUBCOMMANDS: [&str; 2] = ["merge", "approve"];
-const FORBIDDEN_FLAGS: [&str; 6] =
-    ["--approve", "--auto", "--admin", "--enable-auto-merge", "--auto-merge", "--when-pipeline-succeeds"];
+const FORBIDDEN_FLAGS: [&str; 6] = [
+    "--approve",
+    "--auto",
+    "--admin",
+    "--enable-auto-merge",
+    "--auto-merge",
+    "--when-pipeline-succeeds",
+];
 const FORBIDDEN_API_SUFFIXES: [&str; 3] = ["/merge", "/approve", "/auto-merge"];
-const FORBIDDEN_GRAPHQL: [&str; 4] = ["mergepullrequest", "enablepullrequestautomerge", "approvepullrequest", "automerge"];
+const FORBIDDEN_GRAPHQL: [&str; 4] = [
+    "mergepullrequest",
+    "enablepullrequestautomerge",
+    "approvepullrequest",
+    "automerge",
+];
 /// Flags of the provider CLIs whose next argument is a value, not a subcommand.
-const VALUE_FLAGS: [&str; 8] = ["--repo", "-R", "--hostname", "-H", "--method", "-X", "--header", "-F"];
+const VALUE_FLAGS: [&str; 8] = [
+    "--repo",
+    "-R",
+    "--hostname",
+    "-H",
+    "--method",
+    "-X",
+    "--header",
+    "-F",
+];
 
 /// Options of the push command whose next argument is their value.
 const PUSH_VALUE_OPTIONS: [&str; 5] = ["-o", "--push-option", "--receive-pack", "--exec", "--repo"];
 
 /// Options that take no value and cannot change which refs are pushed.
 const PUSH_PLAIN_OPTIONS: [&str; 17] = [
-    "--set-upstream", "--force", "--force-with-lease", "--no-follow-tags", "--follow-tags", "--dry-run", "--verbose",
-    "--quiet", "--no-verify", "--verify", "--atomic", "--progress", "--tags", "--delete", "--porcelain",
-    "--mirror", "--all",
+    "--set-upstream",
+    "--force",
+    "--force-with-lease",
+    "--no-follow-tags",
+    "--follow-tags",
+    "--dry-run",
+    "--verbose",
+    "--quiet",
+    "--no-verify",
+    "--verify",
+    "--atomic",
+    "--progress",
+    "--tags",
+    "--delete",
+    "--porcelain",
+    "--mirror",
+    "--all",
 ];
 /// Single-letter forms of the plain options, which may be clustered (`-fu`).
 const PUSH_PLAIN_SHORT: &str = "ufnvqd";
@@ -42,7 +76,10 @@ fn known_push_option(arg: &str) -> bool {
 }
 
 fn program_name(program: &str) -> &str {
-    Path::new(program).file_name().and_then(|name| name.to_str()).unwrap_or(program)
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
 }
 
 /// Whether a short-option cluster (without its dash) contains `a`. Parsing stops
@@ -87,7 +124,11 @@ pub fn forbidden_provider_call(program: &str, args: &[String]) -> Option<&'stati
         }
         positionals.push(arg.as_str());
     }
-    if positionals.get(1).is_some_and(|sub| FORBIDDEN_SUBCOMMANDS.contains(sub)) && matches!(positionals[0], "pr" | "mr") {
+    if positionals
+        .get(1)
+        .is_some_and(|sub| FORBIDDEN_SUBCOMMANDS.contains(sub))
+        && matches!(positionals[0], "pr" | "mr")
+    {
         return Some("a provider subcommand that merges or approves");
     }
     // `-a` is the short form of `gh pr review --approve`, alone or clustered (`-ab`).
@@ -97,7 +138,10 @@ pub fn forbidden_provider_call(program: &str, args: &[String]) -> Option<&'stati
     if positionals.first() == Some(&"api") {
         for arg in &positionals[1..] {
             let path = arg.split('?').next().unwrap_or(arg).trim_end_matches('/');
-            if FORBIDDEN_API_SUFFIXES.iter().any(|suffix| path.ends_with(suffix)) {
+            if FORBIDDEN_API_SUFFIXES
+                .iter()
+                .any(|suffix| path.ends_with(suffix))
+            {
                 return Some("a provider API endpoint that merges or approves");
             }
         }
@@ -105,7 +149,11 @@ pub fn forbidden_provider_call(program: &str, args: &[String]) -> Option<&'stati
     // Only a GraphQL mutation can merge; titles, bodies and queries may mention the words freely.
     if positionals.first() == Some(&"api") && positionals.contains(&"graphql") {
         let joined = args.join(" ").to_lowercase();
-        if joined.contains("mutation") && FORBIDDEN_GRAPHQL.iter().any(|needle| joined.contains(needle)) {
+        if joined.contains("mutation")
+            && FORBIDDEN_GRAPHQL
+                .iter()
+                .any(|needle| joined.contains(needle))
+        {
             return Some("a provider GraphQL mutation that merges or approves");
         }
     }
@@ -119,16 +167,23 @@ pub fn forbidden_provider_call(program: &str, args: &[String]) -> Option<&'stati
 /// is the only option accepted, so nothing can force, delete, mirror or push tags or more refs. Only that command path calls this; every other push
 /// goes through [`forbidden_git_push`], which keeps refusing target branches.
 pub fn allowed_target_push(args: &[String], sha: &str, branch: &str) -> Result<(), &'static str> {
-    let commit_id = (sha.len() == 40 || sha.len() == 64) && sha.chars().all(|c| c.is_ascii_hexdigit());
+    let commit_id =
+        (sha.len() == 40 || sha.len() == 64) && sha.chars().all(|c| c.is_ascii_hexdigit());
     if !commit_id {
         return Err("the commit to push is not a commit id");
     }
-    let plain_branch = !branch.is_empty() && !branch.starts_with('-') && branch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
+    let plain_branch = !branch.is_empty()
+        && !branch.starts_with('-')
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'));
     if !plain_branch {
         return Err("the branch to push is not a plain branch name");
     }
     let [push, no_follow_tags, remote, refspec] = args else {
-        return Err("a target push is --no-follow-tags, one remote and one refspec, with no other options");
+        return Err(
+            "a target push is --no-follow-tags, one remote and one refspec, with no other options",
+        );
     };
     if push != "push" {
         return Err("not a push");
@@ -136,11 +191,18 @@ pub fn allowed_target_push(args: &[String], sha: &str, branch: &str) -> Result<(
     if no_follow_tags != "--no-follow-tags" {
         return Err("a target push sends no tags along");
     }
-    if remote.is_empty() || remote.starts_with('-') || !remote.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+    if remote.is_empty()
+        || remote.starts_with('-')
+        || !remote
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return Err("a target push names its remote plainly");
     }
     if *refspec != format!("{sha}:refs/heads/{branch}") {
-        return Err("a target push updates only the branch, from the confirmed commit, without force");
+        return Err(
+            "a target push updates only the branch, from the confirmed commit, without force",
+        );
     }
     Ok(())
 }
@@ -185,7 +247,9 @@ pub fn forbidden_git_push(args: &[String], protected: &[String]) -> Option<&'sta
         }
         explicit += 1;
         let destination = refspec.rsplit(':').next().unwrap_or(refspec);
-        let branch = destination.strip_prefix("refs/heads/").unwrap_or(destination);
+        let branch = destination
+            .strip_prefix("refs/heads/")
+            .unwrap_or(destination);
         if protected.iter().any(|name| name == branch) {
             return Some("a push to a protected target branch");
         }

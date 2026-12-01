@@ -23,7 +23,14 @@ impl LedgerKind {
 
     /// The kind `text` names; `None` for any other text.
     pub fn parse(text: &str) -> Option<Self> {
-        [LedgerKind::Tdd, LedgerKind::Refactor, LedgerKind::Chore, LedgerKind::Investigate].into_iter().find(|kind| kind.as_str() == text)
+        [
+            LedgerKind::Tdd,
+            LedgerKind::Refactor,
+            LedgerKind::Chore,
+            LedgerKind::Investigate,
+        ]
+        .into_iter()
+        .find(|kind| kind.as_str() == text)
     }
 
     /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: `tdd`,
@@ -54,7 +61,10 @@ pub struct FeatureDraft {
 
 impl FeatureDraft {
     pub fn new(feature_name: impl Into<String>) -> Self {
-        FeatureDraft { feature_name: feature_name.into(), ..Default::default() }
+        FeatureDraft {
+            feature_name: feature_name.into(),
+            ..Default::default()
+        }
     }
 
     /// The entry as compact JSON, with status `draft`, in ledger key order.
@@ -79,7 +89,10 @@ impl FeatureDraft {
         if let Some(parallelizable) = self.parallelizable {
             fields.push(("parallelizable", json!(parallelizable)));
         }
-        let body: Vec<String> = fields.iter().map(|(key, value)| format!("\"{key}\":{value}")).collect();
+        let body: Vec<String> = fields
+            .iter()
+            .map(|(key, value)| format!("\"{key}\":{value}"))
+            .collect();
         format!("{{{}}}", body.join(","))
     }
 }

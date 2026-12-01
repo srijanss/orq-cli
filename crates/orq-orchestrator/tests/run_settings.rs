@@ -276,7 +276,10 @@ fn the_people_for_a_review_request_come_from_the_files_and_the_environment() {
 fn the_member_gate_comes_from_the_files_or_the_environment_in_the_gates_argv_form() {
     let r = repo("membergate");
     assert_eq!(load_run_settings(&r, &no_env).unwrap().member_gate, None);
-    shared(&r, "gate = [\"just\", \"ci\"]\nmember_gate = [\"just\", \"quick\"]\n");
+    shared(
+        &r,
+        "gate = [\"just\", \"ci\"]\nmember_gate = [\"just\", \"quick\"]\n",
+    );
     let s = load_run_settings(&r, &no_env).unwrap();
     assert_eq!(
         (s.gate, s.member_gate),

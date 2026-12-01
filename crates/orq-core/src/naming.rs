@@ -40,7 +40,10 @@ impl std::fmt::Display for NamingError {
             ),
             NamingError::InvalidPrefix(prefix) => write!(f, "invalid branch prefix: {prefix:?}"),
             NamingError::NoFreeName(base) => {
-                write!(f, "no free branch or worktree name for {base:?} (tried up to -{MAX_SUFFIX})")
+                write!(
+                    f,
+                    "no free branch or worktree name for {base:?} (tried up to -{MAX_SUFFIX})"
+                )
             }
         }
     }
@@ -62,7 +65,9 @@ fn valid_component(component: &str) -> bool {
 }
 
 fn valid_feature_name(name: &str) -> bool {
-    name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+    name.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphanumeric())
         && !name.ends_with('.')
         && valid_component(name)
 }

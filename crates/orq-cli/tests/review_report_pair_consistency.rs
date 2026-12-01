@@ -9,19 +9,34 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir().join(format!("orq-review-pair-{}-{tag}", std::process::id()));
+        let home = orq_test_support::process_temp_dir()
+            .join(format!("orq-review-pair-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Sandbox { home }
     }
 
     fn report_dir(&self, run: &str, head: &str) -> PathBuf {
-        self.home.join("data/orq/runs").join(run).join("review").join(head)
+        self.home
+            .join("data/orq/runs")
+            .join(run)
+            .join("review")
+            .join(head)
     }
 
     fn build(&self, run: &str, repo: &Path, head: &str, feature: &str) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(["review", "build", run, "--repo", repo.to_str().unwrap(), "--feature", feature, "--base", head]);
+        command.args([
+            "review",
+            "build",
+            run,
+            "--repo",
+            repo.to_str().unwrap(),
+            "--feature",
+            feature,
+            "--base",
+            head,
+        ]);
         command.env("HOME", &self.home);
         command.env("XDG_DATA_HOME", self.home.join("data"));
         command.env("XDG_STATE_HOME", self.home.join("state"));
@@ -33,7 +48,12 @@ impl Sandbox {
 }
 
 fn head_of(repo: &Path) -> String {
-    let output = Command::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output().unwrap();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -42,7 +62,10 @@ fn a_failed_rebuild_leaves_the_published_pair_unchanged() {
     let sandbox = Sandbox::new("rebuild");
     let fixture = GitFixture::new();
     let head = head_of(fixture.root());
-    assert!(sandbox.build("run-8", fixture.root(), &head, "first").status.success());
+    assert!(sandbox
+        .build("run-8", fixture.root(), &head, "first")
+        .status
+        .success());
     let dir = sandbox.report_dir("run-8", &head);
     let markdown_before = std::fs::read_to_string(dir.join("review.md")).unwrap();
 
@@ -52,7 +75,10 @@ fn a_failed_rebuild_leaves_the_published_pair_unchanged() {
 
     let failed = sandbox.build("run-8", fixture.root(), &head, "second");
     assert!(!failed.status.success());
-    assert_eq!(std::fs::read_to_string(dir.join("review.md")).unwrap(), markdown_before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("review.md")).unwrap(),
+        markdown_before
+    );
 }
 
 #[test]

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use orq_core::storage::write_atomic;
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-storage-write-{}-{tag}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-storage-write-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -12,17 +13,44 @@ fn scratch(tag: &str) -> PathBuf {
 #[test]
 fn a_write_creates_parents_and_leaves_an_owner_only_file_with_no_temporaries() {
     let root = scratch("basic");
-    write_atomic(&root, Path::new("runs/r1/review/abc/review.json"), b"{\"v\":1}").unwrap();
-    write_atomic(&root, Path::new("runs/r1/review/abc/review.json"), b"{\"v\":2}").unwrap();
+    write_atomic(
+        &root,
+        Path::new("runs/r1/review/abc/review.json"),
+        b"{\"v\":1}",
+    )
+    .unwrap();
+    write_atomic(
+        &root,
+        Path::new("runs/r1/review/abc/review.json"),
+        b"{\"v\":2}",
+    )
+    .unwrap();
     let file = root.join("runs/r1/review/abc/review.json");
     assert_eq!(std::fs::read(&file).unwrap(), b"{\"v\":2}");
-    let names: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("review.json")], "no temporary file may remain");
+    let names: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("review.json")],
+        "no temporary file may remain"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(file.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
     }
 }
 
@@ -35,7 +63,11 @@ fn every_directory_created_for_a_deeply_nested_write_is_owner_only_and_reachable
     let mut dir = root.clone();
     for part in ["a", "b", "c", "d"] {
         dir.push(part);
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "{dir:?}");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700,
+            "{dir:?}"
+        );
     }
     assert_eq!(std::fs::read(dir.join("file.txt")).unwrap(), b"x");
 }
@@ -60,23 +92,43 @@ fn a_failed_rename_reports_the_error_and_leaves_no_temporary_file() {
     // The destination is an existing directory, so the final rename cannot succeed.
     std::fs::create_dir_all(root.join("out/report.json")).unwrap();
     assert!(write_atomic(&root, Path::new("out/report.json"), b"x").is_err());
-    assert!(root.join("out/report.json").is_dir(), "the existing directory must be intact");
-    let names: Vec<_> = std::fs::read_dir(root.join("out")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names, vec![std::ffi::OsString::from("report.json")], "the temporary file must be cleaned up");
+    assert!(
+        root.join("out/report.json").is_dir(),
+        "the existing directory must be intact"
+    );
+    let names: Vec<_> = std::fs::read_dir(root.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("report.json")],
+        "the temporary file must be cleaned up"
+    );
 }
 
 #[test]
 fn paths_that_escape_the_root_are_refused() {
     let root = scratch("escape");
-    for bad in ["../outside.txt", "/abs/outside.txt", "a/../../outside.txt", "", "."] {
-        assert!(write_atomic(&root, Path::new(bad), b"x").is_err(), "{bad:?} must be refused");
+    for bad in [
+        "../outside.txt",
+        "/abs/outside.txt",
+        "a/../../outside.txt",
+        "",
+        ".",
+    ] {
+        assert!(
+            write_atomic(&root, Path::new(bad), b"x").is_err(),
+            "{bad:?} must be refused"
+        );
     }
     assert!(!root.parent().unwrap().join("outside.txt").exists());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_symlinked_directory_is_never_followed_and_a_symlinked_target_is_replaced_not_written_through() {
+fn a_symlinked_directory_is_never_followed_and_a_symlinked_target_is_replaced_not_written_through()
+{
     let root = scratch("symlink");
     let elsewhere = scratch("symlink-elsewhere");
     std::os::unix::fs::symlink(&elsewhere, root.join("link")).unwrap();
@@ -87,7 +139,11 @@ fn a_symlinked_directory_is_never_followed_and_a_symlinked_target_is_replaced_no
     std::fs::write(&victim, b"keep").unwrap();
     std::os::unix::fs::symlink(&victim, root.join("target.txt")).unwrap();
     write_atomic(&root, Path::new("target.txt"), b"new").unwrap();
-    assert_eq!(std::fs::read(&victim).unwrap(), b"keep", "the symlink's target must be untouched");
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"keep",
+        "the symlink's target must be untouched"
+    );
     assert_eq!(std::fs::read(root.join("target.txt")).unwrap(), b"new");
 }
 
@@ -106,6 +162,13 @@ fn concurrent_writers_never_leave_a_partial_file() {
         }
     });
     let content = std::fs::read(root.join("shared/report.json")).unwrap();
-    assert!(payloads.contains(&content), "the file must be exactly one writer's payload");
-    assert_eq!(std::fs::read_dir(root.join("shared")).unwrap().count(), 1, "no temporary file may remain");
+    assert!(
+        payloads.contains(&content),
+        "the file must be exactly one writer's payload"
+    );
+    assert_eq!(
+        std::fs::read_dir(root.join("shared")).unwrap().count(),
+        1,
+        "no temporary file may remain"
+    );
 }

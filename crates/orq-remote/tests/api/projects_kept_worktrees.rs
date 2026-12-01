@@ -19,13 +19,24 @@ use serde_json::{json, Value};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .arg("-C")
         .arg(dir)
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -35,14 +46,23 @@ struct World {
 }
 
 fn world(tag: &str) -> World {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-remote-kept-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-remote-kept-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let code = base.join("code");
     std::fs::create_dir_all(&code).unwrap();
-    World { roots, code: code.canonicalize().unwrap() }
+    World {
+        roots,
+        code: code.canonicalize().unwrap(),
+    }
 }
 
 impl World {
@@ -50,7 +70,11 @@ impl World {
         let repo = self.code.join(name);
         std::fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join(".gitignore"), ".claude/settings.local.json\n.claude/worktrees/\n").unwrap();
+        std::fs::write(
+            repo.join(".gitignore"),
+            ".claude/settings.local.json\n.claude/worktrees/\n",
+        )
+        .unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "base"]);
         repo
@@ -59,7 +83,17 @@ impl World {
     /// A worktree on `branch`, recorded as `run`, that cleanup kept; `commit` puts a commit on it.
     fn kept(&self, repo: &Path, run: &str, branch: &str, commit: bool) -> PathBuf {
         let path = repo.join(".claude/worktrees").join(branch);
-        git(repo, &["worktree", "add", "-q", "-b", branch, path.to_str().unwrap()]);
+        git(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                branch,
+                path.to_str().unwrap(),
+            ],
+        );
         if commit {
             std::fs::write(path.join("b.txt"), "b\n").unwrap();
             git(&path, &["add", "."]);
@@ -103,9 +137,24 @@ impl World {
     }
 
     fn send(&self, provider: &StoreProjects, method: &str, path: &str, body: &str) -> (u16, Value) {
-        let config = RemoteConfig { token: "tok".into() };
-        let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-        let r = handle_with_body(&self.roots, &config, "p", "p", &request, body.as_bytes(), provider);
+        let config = RemoteConfig {
+            token: "tok".into(),
+        };
+        let request = Request {
+            method,
+            path,
+            peer: "127.0.0.1".parse().unwrap(),
+            authorization: Some("Bearer tok"),
+        };
+        let r = handle_with_body(
+            &self.roots,
+            &config,
+            "p",
+            "p",
+            &request,
+            body.as_bytes(),
+            provider,
+        );
         (r.status, r.body)
     }
 
@@ -117,8 +166,18 @@ impl World {
 }
 
 fn version_of(listed: &Value, project: &str, branch: &str) -> String {
-    let group = listed["projects"].as_array().unwrap().iter().find(|g| g["id"] == project).unwrap();
-    let entry = group["worktrees"].as_array().unwrap().iter().find(|w| w["branch"] == branch).unwrap();
+    let group = listed["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == project)
+        .unwrap();
+    let entry = group["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["branch"] == branch)
+        .unwrap();
     entry["version"].as_str().unwrap().to_string()
 }
 
@@ -151,7 +210,10 @@ fn the_kept_worktrees_of_two_projects_are_listed_grouped_with_their_totals() {
     let b = &groups[1]["worktrees"][0];
     assert_eq!(b["commits"], 1);
     assert_eq!(b["safe"], false);
-    assert!(!listed.to_string().contains(w.code.to_str().unwrap()), "no path on this machine is shown: {listed}");
+    assert!(
+        !listed.to_string().contains(w.code.to_str().unwrap()),
+        "no path on this machine is shown: {listed}"
+    );
 }
 
 #[test]
@@ -163,18 +225,44 @@ fn a_delete_removes_one_worktree_and_a_stale_or_unsafe_one_is_refused() {
     let provider = w.provider();
     let listed = w.listed(&provider);
 
-    let (status, body) = w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--B/delete", &json!({ "version": version_of(&listed, "alpha", "fix--B") }).to_string());
+    let (status, body) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/alpha/fix--B/delete",
+        &json!({ "version": version_of(&listed, "alpha", "fix--B") }).to_string(),
+    );
     assert_eq!(status, 409, "{body}");
     assert!(ahead.exists());
-    let (status, body) = w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--A/delete", &json!({ "version": "stale" }).to_string());
-    assert_eq!((status, body["error"].as_str()), (409, Some("the worktree changed since you opened it; nothing was deleted")));
+    let (status, body) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/alpha/fix--A/delete",
+        &json!({ "version": "stale" }).to_string(),
+    );
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (
+            409,
+            Some("the worktree changed since you opened it; nothing was deleted")
+        )
+    );
     assert!(merged.exists());
 
-    let (status, body) = w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--A/delete", &json!({ "version": version_of(&listed, "alpha", "fix--A") }).to_string());
+    let (status, body) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/alpha/fix--A/delete",
+        &json!({ "version": version_of(&listed, "alpha", "fix--A") }).to_string(),
+    );
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["branch"], "fix--A");
     assert!(!merged.exists());
-    let (status, _) = w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--B/delete", &json!({ "version": version_of(&listed, "alpha", "fix--B"), "force": true }).to_string());
+    let (status, _) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/alpha/fix--B/delete",
+        &json!({ "version": version_of(&listed, "alpha", "fix--B"), "force": true }).to_string(),
+    );
     assert_eq!(status, 200);
     assert!(!ahead.exists());
     assert_eq!(w.listed(&provider)["count"], 0);
@@ -193,7 +281,12 @@ fn delete_merged_removes_only_the_safe_ones_and_reports_each() {
     let item = |project: &str, branch: &str| json!({ "project": project, "branch": branch, "version": version_of(&listed, project, branch) });
 
     let body = json!({ "worktrees": [item("alpha", "fix--A"), item("beta", "fix--C"), item("beta", "fix--B")] }).to_string();
-    let (status, answer) = w.send(&provider, "POST", "/api/storage/worktrees/delete-merged", &body);
+    let (status, answer) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/delete-merged",
+        &body,
+    );
 
     assert_eq!(status, 200, "{answer}");
     let results = answer["results"].as_array().unwrap();
@@ -212,14 +305,62 @@ fn an_unknown_project_or_branch_is_not_found_and_actions_off_hide_it() {
     w.kept(&alpha, "run-1", "fix--A", false);
     let provider = w.provider();
     let body = json!({ "version": "v" }).to_string();
-    assert_eq!(w.send(&provider, "POST", "/api/storage/worktrees/nope/fix--A/delete", &body).0, 404);
-    assert_eq!(w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--Nope/delete", &body).0, 404);
-    assert_eq!(w.send(&provider, "POST", "/api/storage/worktrees/alpha/delete", &body).0, 404);
-    assert_eq!(w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--A/delete", r#"{"other":1}"#).0, 400);
+    assert_eq!(
+        w.send(
+            &provider,
+            "POST",
+            "/api/storage/worktrees/nope/fix--A/delete",
+            &body
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        w.send(
+            &provider,
+            "POST",
+            "/api/storage/worktrees/alpha/fix--Nope/delete",
+            &body
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        w.send(
+            &provider,
+            "POST",
+            "/api/storage/worktrees/alpha/delete",
+            &body
+        )
+        .0,
+        404
+    );
+    assert_eq!(
+        w.send(
+            &provider,
+            "POST",
+            "/api/storage/worktrees/alpha/fix--A/delete",
+            r#"{"other":1}"#
+        )
+        .0,
+        400
+    );
 
     std::fs::write(w.roots.config_file(), "remote_actions = false\n").unwrap();
-    assert_eq!(w.send(&provider, "GET", "/api/storage/worktrees", "").0, 404);
-    assert_eq!(w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--A/delete", &body).0, 404);
+    assert_eq!(
+        w.send(&provider, "GET", "/api/storage/worktrees", "").0,
+        404
+    );
+    assert_eq!(
+        w.send(
+            &provider,
+            "POST",
+            "/api/storage/worktrees/alpha/fix--A/delete",
+            &body
+        )
+        .0,
+        404
+    );
 }
 
 #[test]
@@ -229,7 +370,12 @@ fn a_branch_with_a_slash_is_the_path_after_the_project() {
     let path = w.kept(&alpha, "run-1", "fix--team/A", false);
     let provider = w.provider();
     let version = version_of(&w.listed(&provider), "alpha", "fix--team/A");
-    let (status, body) = w.send(&provider, "POST", "/api/storage/worktrees/alpha/fix--team/A/delete", &json!({ "version": version }).to_string());
+    let (status, body) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/alpha/fix--team/A/delete",
+        &json!({ "version": version }).to_string(),
+    );
     assert_eq!(status, 200, "{body}");
     assert!(!path.exists());
 }
@@ -240,9 +386,24 @@ fn a_delete_without_the_session_csrf_token_is_refused_before_anything_is_deleted
     let alpha = w.project("alpha");
     let path = w.kept(&alpha, "run-1", "fix--A", false);
     let token = "kept-worktrees-test-token-0123456789";
-    let state = Arc::new(ServerState { roots: w.roots.clone(), config: RemoteConfig { token: token.into() }, project_id: "p".into(), project_name: "p".into() });
-    let auth = Arc::new(PasskeyAuth::new(PasskeyHost::from_setting("box.tail1234.ts.net").unwrap()));
-    let server = Server::start_with_auth(TcpListener::bind("127.0.0.1:0").unwrap(), state, Arc::new(w.provider()), auth).unwrap();
+    let state = Arc::new(ServerState {
+        roots: w.roots.clone(),
+        config: RemoteConfig {
+            token: token.into(),
+        },
+        project_id: "p".into(),
+        project_name: "p".into(),
+    });
+    let auth = Arc::new(PasskeyAuth::new(
+        PasskeyHost::from_setting("box.tail1234.ts.net").unwrap(),
+    ));
+    let server = Server::start_with_auth(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        state,
+        Arc::new(w.provider()),
+        auth,
+    )
+    .unwrap();
 
     let body = br#"{"version":"v","force":true}"#;
     let mut stream = TcpStream::connect(server.addr()).unwrap();
@@ -255,6 +416,9 @@ fn a_delete_without_the_session_csrf_token_is_refused_before_anything_is_deleted
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
 
-    assert!(answer.lines().next().unwrap_or("").contains("403"), "{answer}");
+    assert!(
+        answer.lines().next().unwrap_or("").contains("403"),
+        "{answer}"
+    );
     assert!(path.exists());
 }

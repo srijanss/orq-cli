@@ -16,7 +16,9 @@ impl ProjectsProvider for Fake {
 
     fn feature_fields(&self, id: &str, feature: &str) -> Result<Option<Value>, String> {
         match (id, feature) {
-            ("p-1", "f-1") => Ok(Some(json!({"fields": {"name": "f-1", "description": "One", "depends_on": ["f-0"], "parallelizable": true, "test_file": "tests/one.rs", "target_files": ["src/one.rs"]}, "version": "abc123"}))),
+            ("p-1", "f-1") => Ok(Some(
+                json!({"fields": {"name": "f-1", "description": "One", "depends_on": ["f-0"], "parallelizable": true, "test_file": "tests/one.rs", "target_files": ["src/one.rs"]}, "version": "abc123"}),
+            )),
             ("p-1", "broken") => Err("could not read /home/someone/ledger.json".into()),
             _ => Ok(None),
         }
@@ -24,9 +26,15 @@ impl ProjectsProvider for Fake {
 }
 
 fn roots(tag: &str, actions: bool) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-featurefields-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-featurefields-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     if actions {
         std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
@@ -35,8 +43,15 @@ fn roots(tag: &str, actions: bool) -> StorageRoots {
 }
 
 fn get(roots: &StorageRoots, method: &str, path: &str) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
     let r = handle_with_body(roots, &config, "p", "p", &request, b"", &Fake);
     (r.status, r.body)
 }
@@ -50,16 +65,32 @@ fn with_actions_on_the_fields_and_the_version_are_read_and_nothing_is_audited() 
     assert_eq!(body["fields"]["depends_on"], json!(["f-0"]));
     assert_eq!(body["fields"]["target_files"], json!(["src/one.rs"]));
     assert_eq!(body["version"], "abc123");
-    assert_eq!(get(&roots, "GET", "/api/projects/p-1/features/nope/fields").0, 404);
-    assert_eq!(get(&roots, "GET", "/api/projects/p-2/features/f-1/fields").0, 404);
-    assert_eq!(get(&roots, "GET", "/api/projects/p-1/features/broken/fields"), (500, json!({"error": "the feature could not be read"})), "a path on this machine is never shown");
-    assert!(remote_audit::read(&roots, 20).unwrap().is_empty(), "a read is not audited");
+    assert_eq!(
+        get(&roots, "GET", "/api/projects/p-1/features/nope/fields").0,
+        404
+    );
+    assert_eq!(
+        get(&roots, "GET", "/api/projects/p-2/features/f-1/fields").0,
+        404
+    );
+    assert_eq!(
+        get(&roots, "GET", "/api/projects/p-1/features/broken/fields"),
+        (500, json!({"error": "the feature could not be read"})),
+        "a path on this machine is never shown"
+    );
+    assert!(
+        remote_audit::read(&roots, 20).unwrap().is_empty(),
+        "a read is not audited"
+    );
 }
 
 #[test]
 fn with_actions_off_it_is_not_there_and_no_write_method_reads_it() {
     let roots = roots("off", false);
-    assert_eq!(get(&roots, "GET", "/api/projects/p-1/features/f-1/fields").0, 404);
+    assert_eq!(
+        get(&roots, "GET", "/api/projects/p-1/features/f-1/fields").0,
+        404
+    );
     let roots = self::roots("on-write", true);
     for method in ["PUT", "DELETE", "PATCH", "POST"] {
         let (status, _) = get(&roots, method, "/api/projects/p-1/features/f-1/fields");

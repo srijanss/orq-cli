@@ -79,7 +79,11 @@ fn a_dotenv_file_the_worktree_already_has_is_left_alone_and_a_missing_one_is_not
 fn the_tdd_server_is_pointed_at_the_main_checkouts_files_even_when_the_worktree_has_its_own() {
     let (repo, worktree) = checkout("tdd-paths");
     // A config that sets its own test time limit, so orq's copy adds nothing the server would miss.
-    fs::write(repo.root().join(".tdd-config.json"), "{\"maxAdapterTimeoutSeconds\":2400}").unwrap();
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\":2400}",
+    )
+    .unwrap();
     fs::write(repo.root().join(".tdd-features.json"), "{}").unwrap();
     fs::write(worktree.join(".tdd-features.json"), "{}").unwrap();
 

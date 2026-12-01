@@ -11,7 +11,8 @@ const ORIGINAL: &str = r#"[{"featureName":"a","status":"draft"}]"#;
 const UPDATED: &str = r#"[{"featureName":"a","status":"pending"}]"#;
 
 fn scratch(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-lock-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-lock-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
@@ -28,13 +29,21 @@ fn lock_path(ledger: &Path) -> PathBuf {
 /// Takes the advisory lock the way the TDD MCP does: an exclusive flock on the
 /// sibling `.lock` file.
 fn hold(ledger: &Path) -> File {
-    let file = OpenOptions::new().create(true).write(true).open(lock_path(ledger)).unwrap();
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(lock_path(ledger))
+        .unwrap();
     file.lock().unwrap();
     file
 }
 
 fn is_free(ledger: &Path) -> bool {
-    let file = OpenOptions::new().create(true).write(true).open(lock_path(ledger)).unwrap();
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(lock_path(ledger))
+        .unwrap();
     match file.try_lock() {
         Ok(()) => true,
         Err(TryLockError::WouldBlock) => false,
@@ -66,7 +75,9 @@ fn a_lock_released_during_the_wait_lets_the_save_go_through() {
         drop(held);
     });
 
-    loaded.save_waiting(UPDATED, Duration::from_secs(5)).unwrap();
+    loaded
+        .save_waiting(UPDATED, Duration::from_secs(5))
+        .unwrap();
 
     releaser.join().unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), UPDATED);
@@ -122,14 +133,19 @@ fn the_lock_is_released_after_success_conflict_and_io_failure() {
 fn a_fifo_in_the_lock_path_is_an_io_error_not_a_hang() {
     let path = scratch("fifo");
     let loaded = LoadedLedger::load(&path).unwrap();
-    let status = std::process::Command::new("mkfifo").arg(lock_path(&path)).status().unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(lock_path(&path))
+        .status()
+        .unwrap();
     assert!(status.success());
 
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(loaded.save_waiting(UPDATED, Duration::from_millis(100)));
     });
-    let result = rx.recv_timeout(Duration::from_secs(3)).expect("save hung on a FIFO lock path");
+    let result = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("save hung on a FIFO lock path");
 
     assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), ORIGINAL);
@@ -155,7 +171,10 @@ fn a_fifo_with_a_reader_attached_is_refused_by_the_descriptor_check() {
     use std::os::unix::fs::OpenOptionsExt;
     let path = scratch("fifo-reader");
     let loaded = LoadedLedger::load(&path).unwrap();
-    let status = std::process::Command::new("mkfifo").arg(lock_path(&path)).status().unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(lock_path(&path))
+        .status()
+        .unwrap();
     assert!(status.success());
     // With a reader attached the write-only open succeeds at the OS level.
     let _reader = fs::OpenOptions::new()
@@ -168,7 +187,9 @@ fn a_fifo_with_a_reader_attached_is_refused_by_the_descriptor_check() {
     thread::spawn(move || {
         let _ = tx.send(loaded.save_waiting(UPDATED, Duration::from_millis(100)));
     });
-    let result = rx.recv_timeout(Duration::from_secs(3)).expect("save hung on a FIFO lock path");
+    let result = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("save hung on a FIFO lock path");
 
     match result {
         Err(SaveError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput),

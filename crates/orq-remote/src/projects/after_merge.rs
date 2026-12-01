@@ -95,7 +95,9 @@ fn declared(root: &Path) -> Option<Result<AfterMergeCommands, String>> {
 /// may get a go.
 pub(super) fn watch(state: &Path, root: &Path, run: &str) {
     let key = (state.to_path_buf(), run.to_string());
-    if locked(&SEEN).contains(&key) || (declared(root).is_none() && declared_release(root).is_none()) {
+    if locked(&SEEN).contains(&key)
+        || (declared(root).is_none() && declared_release(root).is_none())
+    {
         return;
     }
     locked(&SEEN).insert(key);
@@ -104,7 +106,13 @@ pub(super) fn watch(state: &Path, root: &Path, run: &str) {
 /// A round settled `run` in the project at `root`: when its merge landed after it was watched, start its go.
 ///
 /// `env` is called only when the project releases on merge.
-pub(super) fn settled(state: &Path, runs: &RunStore, root: &Path, run: &str, env: &dyn Fn() -> Env) {
+pub(super) fn settled(
+    state: &Path,
+    runs: &RunStore,
+    root: &Path,
+    run: &str,
+    env: &dyn Fn() -> Env,
+) {
     if !locked(&SEEN).remove(&(state.to_path_buf(), run.to_string())) {
         return;
     }
@@ -115,20 +123,37 @@ pub(super) fn settled(state: &Path, runs: &RunStore, root: &Path, run: &str, env
 
 /// The go `run`'s merge gets in the project at `root`, recording what is wrong or already done on the run;
 /// `None` when it needs none. Its release is made only `with_release`.
-fn job_for(state: &Path, runs: &RunStore, root: &Path, run: &str, with_release: bool, env: &dyn Fn() -> Env) -> Option<Job> {
+fn job_for(
+    state: &Path,
+    runs: &RunStore,
+    root: &Path,
+    run: &str,
+    with_release: bool,
+    env: &dyn Fn() -> Env,
+) -> Option<Job> {
     let (Ok(record), Ok(events)) = (runs.load(run), runs.events(run)) else {
         return None;
     };
     if record.delivery != Delivery::MergeLocal {
         return None;
     }
-    let had = |kinds: &[&str]| events.iter().any(|event| kinds.contains(&event.kind.as_str()));
-    let merged = events.iter().rev().filter(|event| event.kind == "merge.completed").find_map(|event| event.payload["head_sha"].as_str().map(str::to_string))?;
+    let had = |kinds: &[&str]| {
+        events
+            .iter()
+            .any(|event| kinds.contains(&event.kind.as_str()))
+    };
+    let merged = events
+        .iter()
+        .rev()
+        .filter(|event| event.kind == "merge.completed")
+        .find_map(|event| event.payload["head_sha"].as_str().map(str::to_string))?;
     let release = if !with_release || had(&[RELEASE_CREATED, RELEASE_REFUSED, RELEASE_SKIPPED]) {
         None
     } else {
         match declared_release(root) {
-            Some(Ok(settings)) if settings.release_on_merge == ReleaseOnMerge::Auto => Some((settings, env())),
+            Some(Ok(settings)) if settings.release_on_merge == ReleaseOnMerge::Auto => {
+                Some((settings, env()))
+            }
             Some(Err(why)) => {
                 let why = format!("the [release] settings are wrong: {}", redact(&why));
                 refused(runs, &record.project_id, run, &merged, &why, &env().roots);
@@ -221,7 +246,9 @@ impl Unsettled {
 fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
     let runs = RunStore::new(state);
     let mut found: HashMap<String, Vec<Unsettled>> = HashMap::new();
-    let Ok(ids) = runs.run_ids() else { return found };
+    let Ok(ids) = runs.run_ids() else {
+        return found;
+    };
     for run in ids {
         if locked(&IN_FLIGHT).contains(&(state.to_path_buf(), run.clone())) {
             continue;
@@ -232,16 +259,29 @@ fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
         if record.delivery != Delivery::MergeLocal {
             continue;
         }
-        let ended_merged = events.iter().rev().find(|event| event.kind == "run.completed").is_some_and(|event| event.payload["ending"] == "merged");
+        let ended_merged = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "run.completed")
+            .is_some_and(|event| event.payload["ending"] == "merged");
         if !ended_merged {
             continue;
         }
-        let had = |kinds: &[&str]| events.iter().any(|event| kinds.contains(&event.kind.as_str()));
+        let had = |kinds: &[&str]| {
+            events
+                .iter()
+                .any(|event| kinds.contains(&event.kind.as_str()))
+        };
         let commands_done = had(&[STARTED, COMMANDS]);
         // A go that ended normally ran its release first. A wrong [after_merge] is recorded before the
         // release runs, and an interrupted go stopped before it may have, so neither settles it.
-        let ended_normally = events.iter().any(|event| event.kind == COMMANDS && event.payload["interrupted"] != true && event.payload.get("error").is_none());
-        let release_done = had(&[RELEASE_CREATED, RELEASE_REFUSED, RELEASE_SKIPPED]) || ended_normally;
+        let ended_normally = events.iter().any(|event| {
+            event.kind == COMMANDS
+                && event.payload["interrupted"] != true
+                && event.payload.get("error").is_none()
+        });
+        let release_done =
+            had(&[RELEASE_CREATED, RELEASE_REFUSED, RELEASE_SKIPPED]) || ended_normally;
         if commands_done && release_done {
             continue;
         }
@@ -249,11 +289,23 @@ fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
             .iter()
             .rev()
             .filter(|event| event.kind == "merge.completed")
-            .find_map(|event| Some((event.payload["head_sha"].as_str()?.to_string(), event.occurred_at.clone())))
+            .find_map(|event| {
+                Some((
+                    event.payload["head_sha"].as_str()?.to_string(),
+                    event.occurred_at.clone(),
+                ))
+            })
         else {
             continue;
         };
-        found.entry(record.project_id).or_default().push(Unsettled { run, branch: record.target_branch, merged, at, commands_done, release_done });
+        found.entry(record.project_id).or_default().push(Unsettled {
+            run,
+            branch: record.target_branch,
+            merged,
+            at,
+            commands_done,
+            release_done,
+        });
     }
     found
 }
@@ -299,7 +351,9 @@ fn project_roots(projects: &super::super::StoreProjects) -> HashMap<String, Path
 fn released_by(root: &Path, branch: &str, merged: &str) -> Option<String> {
     let range = format!("{merged}..refs/heads/{branch}");
     let subjects = git(root, &["log", "--reverse", "--format=%s", &range])?;
-    let subject = subjects.lines().find(|subject| subject.starts_with("chore(release)"))?;
+    let subject = subjects
+        .lines()
+        .find(|subject| subject.starts_with("chore(release)"))?;
     subject.split_whitespace().last().map(str::to_string)
 }
 
@@ -317,13 +371,18 @@ impl super::super::StoreProjects {
         } else {
             let roots = project_roots(self);
             let owing = |(project, merges): (&String, &Vec<Unsettled>)| {
-                let Some(root) = roots.get(project) else { return 0 };
+                let Some(root) = roots.get(project) else {
+                    return 0;
+                };
                 let wants = wants(root);
                 merges.iter().filter(|merge| merge.owes(&wants)).count()
             };
             unsettled.iter().map(owing).sum()
         };
-        let held = locked(&IN_FLIGHT).iter().filter(|(root, _)| root == state).count();
+        let held = locked(&IN_FLIGHT)
+            .iter()
+            .filter(|(root, _)| root == state)
+            .count();
         held + waiting
     }
 
@@ -356,15 +415,35 @@ impl super::super::StoreProjects {
                     kept.push(merge.run);
                     continue;
                 }
-                let on_target = git(root, &["merge-base", "--is-ancestor", &merge.merged, &format!("refs/heads/{}", merge.branch)]).is_some();
+                let on_target = git(
+                    root,
+                    &[
+                        "merge-base",
+                        "--is-ancestor",
+                        &merge.merged,
+                        &format!("refs/heads/{}", merge.branch),
+                    ],
+                )
+                .is_some();
                 let reason = if !on_target {
                     Some(format!("not on {}", merge.branch))
                 } else {
-                    released_by(root, &merge.branch, &merge.merged).map(|version| format!("released by {version}"))
+                    released_by(root, &merge.branch, &merge.merged)
+                        .map(|version| format!("released by {version}"))
                 };
                 match reason {
-                    Some(reason) if merge.commands_done => append(&runs, &merge.run, RELEASE_SKIPPED, json!({"merged": merge.merged, "reason": redact(&reason)})),
-                    Some(reason) => append(&runs, &merge.run, COMMANDS, json!({"ran": false, "ok": false, "merged": merge.merged, "reason": redact(&reason), "commands": []})),
+                    Some(reason) if merge.commands_done => append(
+                        &runs,
+                        &merge.run,
+                        RELEASE_SKIPPED,
+                        json!({"merged": merge.merged, "reason": redact(&reason)}),
+                    ),
+                    Some(reason) => append(
+                        &runs,
+                        &merge.run,
+                        COMMANDS,
+                        json!({"ran": false, "ok": false, "merged": merge.merged, "reason": redact(&reason), "commands": []}),
+                    ),
                     None => kept.push(merge.run),
                 }
             }
@@ -374,7 +453,11 @@ impl super::super::StoreProjects {
             };
             let env = || self.release_env(root, &settings);
             let newest = kept.len().saturating_sub(1);
-            let jobs = kept.iter().enumerate().filter_map(|(at, run)| job_for(state, &runs, root, run, at == newest, &env)).collect();
+            let jobs = kept
+                .iter()
+                .enumerate()
+                .filter_map(|(at, run)| job_for(state, &runs, root, run, at == newest, &env))
+                .collect();
             enqueue(root, jobs);
         }
     }
@@ -428,18 +511,37 @@ fn go_once(root: &Path, batch: &[Job]) {
     for job in batch {
         if let Some((settings, env)) = &job.release {
             let runs = RunStore::new(&job.state);
-            let merge = release::Merge { root, branch: &job.branch, base: &job.base, merged: &job.merged, feature: &job.feature, run: &job.run };
+            let merge = release::Merge {
+                root,
+                branch: &job.branch,
+                base: &job.base,
+                merged: &job.merged,
+                feature: &job.feature,
+                run: &job.run,
+            };
             match release::release(env, settings, &merge) {
                 Ok(made) => created(&runs, job, &made, &env.roots),
-                Err(why) => refused(&runs, &job.project, &job.run, &job.merged, &redact(&why), &env.roots),
+                Err(why) => refused(
+                    &runs,
+                    &job.project,
+                    &job.run,
+                    &job.merged,
+                    &redact(&why),
+                    &env.roots,
+                ),
             }
             if let Some(go) = locked(&GOES).get_mut(root) {
                 go.releasing = go.releasing.saturating_sub(1);
             }
         }
     }
-    let with_commands: Vec<&Job> = batch.iter().filter(|job| !job.commands.is_empty()).collect();
-    let Some(newest) = with_commands.last().copied() else { return };
+    let with_commands: Vec<&Job> = batch
+        .iter()
+        .filter(|job| !job.commands.is_empty())
+        .collect();
+    let Some(newest) = with_commands.last().copied() else {
+        return;
+    };
     let skipped = checkout_problem(root, &newest.branch, &newest.merged);
     let (results, ok) = match &skipped {
         Some(_) => (
@@ -466,24 +568,68 @@ fn go_once(root: &Path, batch: &[Job]) {
 }
 
 /// Records that `job`'s release was made, on the run and in the audit log.
-fn created(runs: &RunStore, job: &Job, made: &release::Created, roots: &orq_core::storage::StorageRoots) {
+fn created(
+    runs: &RunStore,
+    job: &Job,
+    made: &release::Created,
+    roots: &orq_core::storage::StorageRoots,
+) {
     let payload = json!({
         "version": made.version, "from": made.from, "level": made.level, "proposed": made.proposed,
         "reason": made.reason, "decided_by": made.decided_by, "merged": job.merged, "commit": made.commit,
     });
     append(runs, &job.run, RELEASE_CREATED, payload);
-    audit(roots, &job.project, &job.run, orq_core::remote_audit::Outcome::Allowed, &format!("released {}", made.version));
+    audit(
+        roots,
+        &job.project,
+        &job.run,
+        orq_core::remote_audit::Outcome::Allowed,
+        &format!("released {}", made.version),
+    );
 }
 
 /// Records that the release of `run`'s merge was refused for `why` (already redacted).
-fn refused(runs: &RunStore, project: &str, run: &str, merged: &str, why: &str, roots: &orq_core::storage::StorageRoots) {
-    append(runs, run, RELEASE_REFUSED, json!({"why": why, "merged": merged}));
-    audit(roots, project, run, orq_core::remote_audit::Outcome::Refused, why);
+fn refused(
+    runs: &RunStore,
+    project: &str,
+    run: &str,
+    merged: &str,
+    why: &str,
+    roots: &orq_core::storage::StorageRoots,
+) {
+    append(
+        runs,
+        run,
+        RELEASE_REFUSED,
+        json!({"why": why, "merged": merged}),
+    );
+    audit(
+        roots,
+        project,
+        run,
+        orq_core::remote_audit::Outcome::Refused,
+        why,
+    );
 }
 
-fn audit(roots: &orq_core::storage::StorageRoots, project: &str, run: &str, outcome: orq_core::remote_audit::Outcome, reason: &str) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    let attempt = orq_core::remote_audit::Attempt { identity: "orq serve", action: "project.release", project, run: Some(run), outcome, reason: Some(reason) };
+fn audit(
+    roots: &orq_core::storage::StorageRoots,
+    project: &str,
+    run: &str,
+    outcome: orq_core::remote_audit::Outcome,
+    reason: &str,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let attempt = orq_core::remote_audit::Attempt {
+        identity: "orq serve",
+        action: "project.release",
+        project,
+        run: Some(run),
+        outcome,
+        reason: Some(reason),
+    };
     if let Err(error) = orq_core::remote_audit::record(roots, &attempt, now) {
         eprintln!("orq: cannot audit the release of {run}: {error}");
     }
@@ -523,7 +669,24 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
 /// Whether `word` is a flag (`--name`, not `--name=value`) that names a credential, so the word after it is one.
 fn credential_flag(word: &str) -> bool {
     let name = word.to_ascii_lowercase();
-    name.starts_with('-') && !name.contains('=') && ["password", "passwd", "token", "secret", "api-key", "api_key", "apikey", "credential", "auth", "private-key", "private_key", "privatekey"].iter().any(|part| name.contains(part))
+    name.starts_with('-')
+        && !name.contains('=')
+        && [
+            "password",
+            "passwd",
+            "token",
+            "secret",
+            "api-key",
+            "api_key",
+            "apikey",
+            "credential",
+            "auth",
+            "private-key",
+            "private_key",
+            "privatekey",
+        ]
+        .iter()
+        .any(|part| name.contains(part))
 }
 
 /// `argv` as an event may hold it: the value after a credential flag is replaced whatever it looks like,
@@ -600,23 +763,56 @@ mod tests {
     use orq_orchestrator::RunRecord;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     fn event(runs: &RunStore, run: &str, kind: &str, payload: Value) {
         let record = runs.load(run).unwrap();
         let n = runs.events(run).unwrap().len();
-        let event = Event { schema_version: 1, event_id: format!("{run}-{n}"), run_id: run.into(), project_id: record.project_id, feature_id: record.feature_id, kind: kind.into(), stage: None, attempt: 1, occurred_at: format!("2026-11-25T15:42:0{n}Z"), payload };
+        let event = Event {
+            schema_version: 1,
+            event_id: format!("{run}-{n}"),
+            run_id: run.into(),
+            project_id: record.project_id,
+            feature_id: record.feature_id,
+            kind: kind.into(),
+            stage: None,
+            attempt: 1,
+            occurred_at: format!("2026-11-25T15:42:0{n}Z"),
+            payload,
+        };
         runs.append_event(&event).unwrap();
     }
 
     /// A server over project `alpha` with one `[after_merge]` command, and its run `run-1` merged at HEAD.
     fn merged_project(tag: &str) -> (super::super::super::StoreProjects, PathBuf, PathBuf) {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-after-merge-unit-{}-{tag}", std::process::id()));
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-after-merge-unit-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = orq_core::storage::StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
         let scan = base.join("code");
         std::fs::create_dir_all(scan.join("alpha")).unwrap();
@@ -626,7 +822,11 @@ mod tests {
         git(&repo, &["add", ".gitignore"]);
         git(&repo, &["commit", "-q", "-m", "start"]);
         std::fs::create_dir_all(repo.join(".orq")).unwrap();
-        std::fs::write(repo.join(".orq/run.toml"), "[after_merge]\ncommands = [[\"true\"]]\n").unwrap();
+        std::fs::write(
+            repo.join(".orq/run.toml"),
+            "[after_merge]\ncommands = [[\"true\"]]\n",
+        )
+        .unwrap();
         let runs = RunStore::new(&roots.state);
         let head = git(&repo, &["rev-parse", "HEAD"]);
         let record = RunRecord {
@@ -644,30 +844,66 @@ mod tests {
             profiles: Default::default(),
         };
         runs.create(&record).unwrap();
-        event(&runs, "run-1", "merge.completed", json!({"head_sha": head, "target_branch": "main"}));
+        event(
+            &runs,
+            "run-1",
+            "merge.completed",
+            json!({"head_sha": head, "target_branch": "main"}),
+        );
         event(&runs, "run-1", "run.completed", json!({"ending": "merged"}));
         let state = roots.state.clone();
-        (super::super::super::StoreProjects::new(roots, scan), state, repo)
+        (
+            super::super::super::StoreProjects::new(roots, scan),
+            state,
+            repo,
+        )
     }
 
     #[test]
     fn a_merge_whose_go_is_made_but_not_yet_queued_still_counts_as_unsettled() {
         let (projects, state, repo) = merged_project("made");
         assert_eq!(projects.merges_unsettled(), 1);
-        let job = job_for(&state, &RunStore::new(&state), &repo, "run-1", false, &|| unreachable!("no release"));
+        let job = job_for(
+            &state,
+            &RunStore::new(&state),
+            &repo,
+            "run-1",
+            false,
+            &|| unreachable!("no release"),
+        );
         assert!(job.is_some());
-        assert!(RunStore::new(&state).events("run-1").unwrap().iter().any(|event| event.kind == STARTED));
-        assert_eq!(projects.merges_unsettled(), 1, "the go is made and the merge started, but nothing holds it yet");
+        assert!(RunStore::new(&state)
+            .events("run-1")
+            .unwrap()
+            .iter()
+            .any(|event| event.kind == STARTED));
+        assert_eq!(
+            projects.merges_unsettled(),
+            1,
+            "the go is made and the merge started, but nothing holds it yet"
+        );
     }
 
     #[test]
     fn a_wrong_after_merge_recorded_before_the_release_leaves_the_release_owed() {
         let (_projects, state, _repo) = merged_project("wrong");
         let runs = RunStore::new(&state);
-        event(&runs, "run-1", COMMANDS, json!({"ran": false, "ok": false, "merged": "abc", "error": "wrong", "commands": []}));
+        event(
+            &runs,
+            "run-1",
+            COMMANDS,
+            json!({"ran": false, "ok": false, "merged": "abc", "error": "wrong", "commands": []}),
+        );
         let found = unsettled_runs(&state);
-        let merge = found.values().flatten().find(|merge| merge.run == "run-1").expect("still unsettled");
+        let merge = found
+            .values()
+            .flatten()
+            .find(|merge| merge.run == "run-1")
+            .expect("still unsettled");
         assert!(merge.commands_done);
-        assert!(!merge.release_done, "the error was written before the release ran");
+        assert!(
+            !merge.release_done,
+            "the error was written before the release ran"
+        );
     }
 }

@@ -12,9 +12,15 @@ const OURS: &str = "orq-cli-0a1b2c3d";
 const THEIRS: &str = "other-app-99887766";
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-inbox-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-inbox-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
@@ -44,36 +50,88 @@ fn risk(severity: &str) -> serde_json::Value {
 
 fn save(roots: &StorageRoots, run: &str, project: &str, feature: &str, head: &str, body: Vec<u8>) {
     let store = Store::open(&roots.database()).unwrap();
-    store.save_review(&roots.data, run, project, feature, head, &body).unwrap();
+    store
+        .save_review(&roots.data, run, project, feature, head, &body)
+        .unwrap();
 }
 
 #[test]
 fn the_inbox_lists_every_project_with_its_status_risk_and_staleness() {
     let roots = roots("rows");
-    save(&roots, "run-1", OURS, "COM-01", HEAD_A, report("current", json!([risk("low"), risk("high")])));
-    save(&roots, "run-2", THEIRS, "APP-07", HEAD_A, report("incomplete", json!([])));
+    save(
+        &roots,
+        "run-1",
+        OURS,
+        "COM-01",
+        HEAD_A,
+        report("current", json!([risk("low"), risk("high")])),
+    );
+    save(
+        &roots,
+        "run-2",
+        THEIRS,
+        "APP-07",
+        HEAD_A,
+        report("incomplete", json!([])),
+    );
     let store = Store::open(&roots.database()).unwrap();
     let mut open = ReviewLifecycle::associate("github", "7", "https://example.test/7", HEAD_A);
-    open = open.apply(Ok(Observation { state: ProviderState::Open, head_sha: HEAD_B.into() }));
+    open = open.apply(Ok(Observation {
+        state: ProviderState::Open,
+        head_sha: HEAD_B.into(),
+    }));
     store.save_lifecycle("run-1", &open).unwrap();
 
     let rows = inbox(&roots, OURS, "orq-cli").unwrap();
     assert_eq!(rows.len(), 2);
     let ours = rows.iter().find(|r| r.run_id == "run-1").unwrap();
-    assert_eq!((ours.feature.as_str(), ours.project.as_str(), ours.risk.as_str(), ours.stale), ("COM-01", "orq-cli", "high", true));
+    assert_eq!(
+        (
+            ours.feature.as_str(),
+            ours.project.as_str(),
+            ours.risk.as_str(),
+            ours.stale
+        ),
+        ("COM-01", "orq-cli", "high", true)
+    );
     assert_eq!(ours.status, "open");
     let theirs = rows.iter().find(|r| r.run_id == "run-2").unwrap();
-    assert_eq!((theirs.project.as_str(), theirs.status.as_str(), theirs.risk.as_str(), theirs.stale), ("other-app", "draft", "-", false));
+    assert_eq!(
+        (
+            theirs.project.as_str(),
+            theirs.status.as_str(),
+            theirs.risk.as_str(),
+            theirs.stale
+        ),
+        ("other-app", "draft", "-", false)
+    );
 }
 
 #[test]
 fn a_run_with_several_reports_shows_only_the_latest() {
     let roots = roots("latest");
-    save(&roots, "run-1", OURS, "COM-01", HEAD_A, report("incomplete", json!([risk("high")])));
-    save(&roots, "run-1", OURS, "COM-01", HEAD_B, report("current", json!([])));
+    save(
+        &roots,
+        "run-1",
+        OURS,
+        "COM-01",
+        HEAD_A,
+        report("incomplete", json!([risk("high")])),
+    );
+    save(
+        &roots,
+        "run-1",
+        OURS,
+        "COM-01",
+        HEAD_B,
+        report("current", json!([])),
+    );
     let rows = inbox(&roots, OURS, "orq-cli").unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].status.as_str(), rows[0].risk.as_str()), ("ready", "-"));
+    assert_eq!(
+        (rows[0].status.as_str(), rows[0].risk.as_str()),
+        ("ready", "-")
+    );
 }
 
 #[test]
@@ -86,11 +144,23 @@ fn no_database_means_an_empty_inbox_and_none_is_created() {
 #[test]
 fn an_unreadable_report_still_lists_the_review_and_the_detail_says_why() {
     let roots = roots("broken");
-    save(&roots, "run-1", OURS, "COM-01", HEAD_A, report("current", json!([])));
-    let path: PathBuf = roots.data.join(format!("runs/run-1/review/{HEAD_A}/review.json"));
+    save(
+        &roots,
+        "run-1",
+        OURS,
+        "COM-01",
+        HEAD_A,
+        report("current", json!([])),
+    );
+    let path: PathBuf = roots
+        .data
+        .join(format!("runs/run-1/review/{HEAD_A}/review.json"));
     std::fs::write(&path, b"{ not json").unwrap();
     let rows = inbox(&roots, OURS, "orq-cli").unwrap();
-    assert_eq!((rows[0].status.as_str(), rows[0].risk.as_str()), ("unreadable", "-"));
+    assert_eq!(
+        (rows[0].status.as_str(), rows[0].risk.as_str()),
+        ("unreadable", "-")
+    );
     let err = detail(&roots, "run-1").unwrap_err();
     assert!(err.contains("run-1") && err.contains("unreadable"), "{err}");
 }
@@ -98,15 +168,49 @@ fn an_unreadable_report_still_lists_the_review_and_the_detail_says_why() {
 #[test]
 fn the_detail_has_a_section_for_each_part_of_the_report() {
     let roots = roots("detail");
-    save(&roots, "run-1", OURS, "COM-01", HEAD_A, report("incomplete", json!([risk("high")])));
+    save(
+        &roots,
+        "run-1",
+        OURS,
+        "COM-01",
+        HEAD_A,
+        report("incomplete", json!([risk("high")])),
+    );
     let d = detail(&roots, "run-1").unwrap();
     let all = |lines: &Vec<String>| lines.join("\n");
-    assert!(all(&d.summary).contains("2 files changed") && all(&d.summary).contains("+10 -3"), "{:?}", d.summary);
-    assert!(all(&d.summary).contains("test evidence is not bound to a commit"), "{:?}", d.summary);
-    assert!(all(&d.risks).contains("high") && all(&d.risks).contains("src/a.rs:4") && all(&d.risks).contains("token logged"), "{:?}", d.risks);
-    assert!(all(&d.files).contains("src/a.rs  +10 -3") && all(&d.files).contains("logo.png  binary"), "{:?}", d.files);
-    assert!(all(&d.tests).contains("passed") && all(&d.tests).contains("cargo test"), "{:?}", d.tests);
-    assert!(all(&d.rounds).contains("round 1: looked at auth") && all(&d.rounds).contains("round 2: no summary recorded"), "{:?}", d.rounds);
+    assert!(
+        all(&d.summary).contains("2 files changed") && all(&d.summary).contains("+10 -3"),
+        "{:?}",
+        d.summary
+    );
+    assert!(
+        all(&d.summary).contains("test evidence is not bound to a commit"),
+        "{:?}",
+        d.summary
+    );
+    assert!(
+        all(&d.risks).contains("high")
+            && all(&d.risks).contains("src/a.rs:4")
+            && all(&d.risks).contains("token logged"),
+        "{:?}",
+        d.risks
+    );
+    assert!(
+        all(&d.files).contains("src/a.rs  +10 -3") && all(&d.files).contains("logo.png  binary"),
+        "{:?}",
+        d.files
+    );
+    assert!(
+        all(&d.tests).contains("passed") && all(&d.tests).contains("cargo test"),
+        "{:?}",
+        d.tests
+    );
+    assert!(
+        all(&d.rounds).contains("round 1: looked at auth")
+            && all(&d.rounds).contains("round 2: no summary recorded"),
+        "{:?}",
+        d.rounds
+    );
 }
 
 #[test]

@@ -13,5 +13,8 @@ fn a_local_ledger_that_cannot_be_inspected_does_not_fall_back_to_the_main_checko
 
     let project = resolve_project(&worktree).unwrap();
 
-    assert_eq!(ledger_path(&project), project.root.join(".tdd-features.json"));
+    assert_eq!(
+        ledger_path(&project),
+        project.root.join(".tdd-features.json")
+    );
 }

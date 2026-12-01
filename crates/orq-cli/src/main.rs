@@ -25,10 +25,13 @@ use features_cmd::{
     kind_root, ledger_error_text, project_inspect,
 };
 use run_cmd::{
-    checked_design_agents, run, run_discard, run_merge, run_needs_input, run_needs_input_send, run_pause,
-    run_push_send, run_resume, run_stop, run_switch, runs, without_detach_flag, RUN_VALUE_FLAGS,
+    checked_design_agents, run, run_discard, run_merge, run_needs_input, run_needs_input_send,
+    run_pause, run_push_send, run_resume, run_stop, run_switch, runs, without_detach_flag,
+    RUN_VALUE_FLAGS,
 };
-use settings_cmd::{agents_of, load_machine_run_limits, load_model_config, models, project_agents, project_settings};
+use settings_cmd::{
+    agents_of, load_machine_run_limits, load_model_config, models, project_agents, project_settings,
+};
 
 const USAGE: &str = "usage: orq --version | orq project inspect [--cwd <path>] | orq features --repo <path> | orq features archive --repo <path> [--keep <N>] [--dry-run] | orq feature set-status --repo <path> --id <name> --status pending [--reopen] | orq feature add --repo <path> --name <name> [--description <text>] [--depends-on <name>]... [--parallelizable yes|no] [--test-file <path>] [--target-file <path>]... | orq feature edit --repo <path> --name <name> [same field flags as add] | orq feature kind --repo <path> --id <name> frontend|standard | orq models --repo <path> | orq runs --repo <path> [--json] | orq review build <run-id> --repo <path> --feature <id> --base <rev> [--head <rev>] [--review-input <file>] | orq review show <run-id> [--json] | orq review backfill | orq storage status|list|prune [--dry-run]|maintain | orq snapshots list [--project <path>] | orq snapshots diff <snapshot> [--repo <path>] | orq snapshots restore <snapshot> [--repo <path>] [--yes] | orq queue list [--json]|add <feature>...|remove <feature>|pause|resume --repo <path> | orq worktree list|remove --repo <path> [<branch>] [--yes] [--force] | orq push --repo <path> [--branch <target>] [--yes] |orq run merge <run-id> --set-aside [--no-ci-check] [--detach [--in-herdr]] [--repo <path>] | orq run --repo <path> (--feature <id> | --group <id,id,...>) --remote <name> --target <branch> [--delivery review|merge-local] [--detach [--in-herdr] | --check] | orq serve [--repo <path>] [--listen <addr:port>] [--passkey-host <name> [--no-loopback-token]] [--upgrade-now] | orq serve restart (--when-idle | --now [--force]) | orq serve install [--repo <path>] [--listen <addr:port>] [--passkey-host <name> [--no-loopback-token]] | orq serve status | orq serve uninstall | orq remote passkey list | orq remote passkey remove <label> | orq doctor herdr [--cwd <path>] | orq design review --repo <path> --feature <name> | orq design benchmark --repo <path> --cases <dir> [--agent <harness>/<model>[:effort]] [--repeat <1-5>]";
 
@@ -47,7 +50,9 @@ fn main() -> ExitCode {
         (Some("models"), _) => models(&args[1..]),
         (Some("runs"), _) => runs(&args[1..]),
         (Some("review"), _) => review::review(&args[1..]),
-        (Some("remote"), Some("serve")) => group_error(remote_serve::REMOTE_SERVE_REMOVED.to_string()),
+        (Some("remote"), Some("serve")) => {
+            group_error(remote_serve::REMOTE_SERVE_REMOVED.to_string())
+        }
         (Some("remote"), Some("passkey")) => remote_passkey::passkey(&args[2..]),
         (Some("serve"), _) => remote_serve::serve_plain(&args[1..]),
         (Some("feature"), Some("set-status")) => feature_set_status(&args[2..]),
@@ -67,7 +72,13 @@ fn main() -> ExitCode {
         (Some("run"), Some("needs-input")) => run_needs_input(&args[2..]),
         (Some("run"), Some("needs-input-send")) => run_needs_input_send(&args[2..]),
         (Some("run"), Some("push-send")) => run_push_send(&args[2..]),
-        (Some("run"), Some("resume")) if args.get(2).is_some_and(|a| !a.to_string_lossy().starts_with("-")) => run_resume(&args[2..], false),
+        (Some("run"), Some("resume"))
+            if args
+                .get(2)
+                .is_some_and(|a| !a.to_string_lossy().starts_with("-")) =>
+        {
+            run_resume(&args[2..], false)
+        }
         (Some("run"), Some("merge")) => run_merge(&args[2..]),
         (Some("run"), _) => run(&args[1..]),
         (Some("doctor"), Some("herdr")) => doctor_herdr(&args[2..]),
@@ -86,7 +97,13 @@ fn usage_error() -> ExitCode {
 /// control characters are shown escaped and never reach the terminal raw.
 fn printable(text: &str) -> String {
     text.chars()
-        .flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] })
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
         .collect()
 }
 
@@ -114,7 +131,11 @@ fn launch_cwd(explicit: Option<&Path>) -> Result<PathBuf, ExitCode> {
     let process_cwd = if explicit.is_none() && pane_cwd.is_none() {
         match std::env::current_dir() {
             Ok(dir) => dir,
-            Err(err) => return Err(fail(format!("cannot determine the working directory: {err}"))),
+            Err(err) => {
+                return Err(fail(format!(
+                    "cannot determine the working directory: {err}"
+                )))
+            }
         }
     } else {
         PathBuf::new() // never consulted: a higher-priority source is present
@@ -134,7 +155,11 @@ fn launch_cwd_error_text(err: &orq_herdr::LaunchCwdError) -> String {
     match err {
         Empty { source: s } => format!("invalid working directory: {} is empty", source(s)),
         NotFound { source: s, path } => {
-            format!("invalid working directory: {} names {}, which is not a directory", source(s), path.display())
+            format!(
+                "invalid working directory: {} names {}, which is not a directory",
+                source(s),
+                path.display()
+            )
         }
     }
 }
@@ -170,7 +195,9 @@ fn read_capped(reader: impl std::io::Read, cap: u64) -> Option<Vec<u8>> {
 /// process's end; whatever is still running then is killed. Empty when it
 /// cannot be listed, in which case the picker falls back to free text.
 fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Vec<String> {
-    pi_model_listing(program, timeout).map(|listing| parse_pi_models(&listing)).unwrap_or_default()
+    pi_model_listing(program, timeout)
+        .map(|listing| parse_pi_models(&listing))
+        .unwrap_or_default()
 }
 
 /// The output of `pi --list-models`, as [`list_pi_models`] runs it; `None` when it cannot be listed.
@@ -235,13 +262,17 @@ fn design_review(args: &[OsString]) -> ExitCode {
         Err(err) => return refuse(format!("cannot resolve project: {err:?}")),
     };
     let env = |name: &str| std::env::var(name).ok();
-    let design = match orq_orchestrator::load_run_settings(&project.root, &env) {
-        Ok(settings) => match settings.design {
-            Some(design) => design,
-            None => return refuse("this project has no design settings: add a [design] table to .orq/run.toml".to_string()),
-        },
-        Err(err) => return refuse(err.to_string()),
-    };
+    let design =
+        match orq_orchestrator::load_run_settings(&project.root, &env) {
+            Ok(settings) => match settings.design {
+                Some(design) => design,
+                None => return refuse(
+                    "this project has no design settings: add a [design] table to .orq/run.toml"
+                        .to_string(),
+                ),
+            },
+            Err(err) => return refuse(err.to_string()),
+        };
     let settings = match project_settings(&project) {
         Ok(settings) => settings,
         Err(err) => return refuse(err),
@@ -261,7 +292,10 @@ fn design_review(args: &[OsString]) -> ExitCode {
         Ok(roots) => roots,
         Err(err) => return refuse(format!("cannot locate the Orq data directory: {err}")),
     };
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let run_id = format!("design-review-{since}-{}", std::process::id());
     let run_logs = roots.logs().join(&run_id);
     if let Err(err) = std::fs::create_dir_all(&run_logs) {
@@ -287,7 +321,10 @@ fn design_review(args: &[OsString]) -> ExitCode {
         Some(reason) => println!("{}: {}", outcome.verdict.as_str(), printable(reason)),
         None => println!("{}", outcome.verdict.as_str()),
     }
-    println!("report: {}", printable(&outcome.report.display().to_string()));
+    println!(
+        "report: {}",
+        printable(&outcome.report.display().to_string())
+    );
     ExitCode::from(outcome.verdict.exit_code())
 }
 
@@ -305,7 +342,9 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
     let (mut repo, mut cases, mut agent_flag, mut repeat) = (None, None, None, 1u32);
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
-        let Some(value) = rest.next() else { return usage_error() };
+        let Some(value) = rest.next() else {
+            return usage_error();
+        };
         match flag.to_str() {
             Some("--repo") if repo.is_none() => repo = Some(PathBuf::from(value)),
             Some("--cases") if cases.is_none() => cases = Some(PathBuf::from(value)),
@@ -316,12 +355,19 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
             // Its range is the benchmark's to refuse.
             Some("--repeat") => match value.to_str().and_then(|n| n.parse::<u32>().ok()) {
                 Some(n) => repeat = n,
-                None => return refuse(format!("--repeat must be a number, not {:?}", value.to_string_lossy())),
+                None => {
+                    return refuse(format!(
+                        "--repeat must be a number, not {:?}",
+                        value.to_string_lossy()
+                    ))
+                }
             },
             _ => return usage_error(),
         }
     }
-    let (Some(repo), Some(cases)) = (repo, cases) else { return usage_error() };
+    let (Some(repo), Some(cases)) = (repo, cases) else {
+        return usage_error();
+    };
     let project = match orq_git::resolve_project(&repo) {
         Ok(project) => project,
         Err(err) => return refuse(format!("cannot resolve project: {err:?}")),
@@ -329,7 +375,11 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
     let chosen = match agent_flag {
         Some(flag) => match parse_agent_flag(&flag) {
             Some(agent) => agent,
-            None => return refuse(format!("--agent must be <harness>/<model>[:effort], not {flag:?}")),
+            None => {
+                return refuse(format!(
+                    "--agent must be <harness>/<model>[:effort], not {flag:?}"
+                ))
+            }
         },
         None => match project_settings(&project) {
             Ok(settings) => match settings.design_reviewer {
@@ -340,12 +390,18 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
         },
     };
     let listing = if chosen.harness == "pi" {
-        find_program("pi").and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+        find_program("pi")
+            .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
     } else {
         None
     };
     let levels = orq_agents::effort_levels(&chosen.harness);
-    if let Some(refusal) = orq_core::project_settings::design_agent_refusal("design reviewer", &chosen, levels, listing.as_deref()) {
+    if let Some(refusal) = orq_core::project_settings::design_agent_refusal(
+        "design reviewer",
+        &chosen,
+        levels,
+        listing.as_deref(),
+    ) {
         return refuse(refusal);
     }
     let reviewer = orq_orchestrator::DesignAgent {
@@ -359,11 +415,18 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
         Ok(roots) => roots,
         Err(err) => return refuse(format!("cannot locate the Orq data directory: {err}")),
     };
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let benchmarks = roots.state.join("design-benchmarks");
     // The process id keeps two benchmarks started in the same second apart; the benchmark makes the
     // folder itself and refuses one that exists.
-    let output = benchmarks.join(format!("{}-{}", orq_core::storage::utc_stamp(since), std::process::id()));
+    let output = benchmarks.join(format!(
+        "{}-{}",
+        orq_core::storage::utc_stamp(since),
+        std::process::id()
+    ));
     let run = orq_orchestrator::DesignBenchmarkRun {
         cases: &cases,
         output: &output,
@@ -376,7 +439,10 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
     match orq_orchestrator::run_design_benchmark(&run) {
         Ok(outcome) => {
             println!("{}", printable(&outcome.summary));
-            println!("report: {}", printable(&outcome.report.display().to_string()));
+            println!(
+                "report: {}",
+                printable(&outcome.report.display().to_string())
+            );
             ExitCode::SUCCESS
         }
         Err(why) => refuse(why),
@@ -407,10 +473,20 @@ fn parse_agent_flag(flag: &str) -> Option<orq_core::project_settings::ProjectAge
 fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<String>)> {
     let mut options = Vec::new();
     if find("claude").is_some() {
-        options.push(("claude".to_string(), vec!["opus".to_string(), "sonnet".to_string(), "haiku".to_string()]));
+        options.push((
+            "claude".to_string(),
+            vec![
+                "opus".to_string(),
+                "sonnet".to_string(),
+                "haiku".to_string(),
+            ],
+        ));
     }
     if let Some(program) = find("pi") {
-        options.push(("pi".to_string(), list_pi_models(&program, std::time::Duration::from_secs(5))));
+        options.push((
+            "pi".to_string(),
+            list_pi_models(&program, std::time::Duration::from_secs(5)),
+        ));
     }
     options
 }
@@ -420,10 +496,14 @@ fn find_program(harness: &str) -> Option<PathBuf> {
         return None;
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(harness)).find(|candidate| {
-        use std::os::unix::fs::PermissionsExt;
-        candidate.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(harness))
+        .find(|candidate| {
+            use std::os::unix::fs::PermissionsExt;
+            candidate
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// The run id `orq run --detach` printed, or the first line it gave as the reason it failed.
@@ -435,7 +515,11 @@ fn launch_outcome(success: bool, stdout: &str, stderr: &str) -> Result<String, S
             .map(str::to_string)
             .ok_or_else(|| "the run started but reported no run id".to_string());
     }
-    let reason = stderr.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("orq run failed");
+    let reason = stderr
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("orq run failed");
     Err(printable(reason.trim_start_matches("orq: ")))
 }
 
@@ -468,10 +552,17 @@ fn with_repo(args: &[OsString], root: &Path) -> Vec<OsString> {
 /// out in full. State takes a relative location from the launcher's directory `cwd`; settings read
 /// only an absolute one, else HOME's, and a pane is told none when the launcher reads none.
 fn pane_env(env: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Vec<(&'static str, OsString)> {
-    let set = |name: &str| env(name).filter(|value| !value.is_empty()).map(PathBuf::from);
-    let state = set("XDG_STATE_HOME").or_else(|| set("HOME").map(|home| home.join(".local/state"))).map(|state| cwd.join(state));
-    let config = orq_features::settings_path(env("XDG_CONFIG_HOME").as_deref(), env("HOME").as_deref())
-        .and_then(|path| path.parent().and_then(Path::parent).map(Path::to_path_buf));
+    let set = |name: &str| {
+        env(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let state = set("XDG_STATE_HOME")
+        .or_else(|| set("HOME").map(|home| home.join(".local/state")))
+        .map(|state| cwd.join(state));
+    let config =
+        orq_features::settings_path(env("XDG_CONFIG_HOME").as_deref(), env("HOME").as_deref())
+            .and_then(|path| path.parent().and_then(Path::parent).map(Path::to_path_buf));
     [("XDG_STATE_HOME", state), ("XDG_CONFIG_HOME", config)]
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?.into_os_string())))
@@ -500,13 +591,31 @@ fn launch_in_herdr(repo: &Path, forwarded: &[OsString]) -> ExitCode {
     let mut args = vec![OsString::from("run")];
     args.extend(with_repo(forwarded, repo));
     // The pane's shell is not this process's, so it is given the state and config locations.
-    let env = pane_env(&|name| std::env::var_os(name), &std::env::current_dir().unwrap_or_default());
-    let env: Vec<(&str, &std::ffi::OsStr)> = env.iter().map(|(name, value)| (*name, value.as_os_str())).collect();
+    let env = pane_env(
+        &|name| std::env::var_os(name),
+        &std::env::current_dir().unwrap_or_default(),
+    );
+    let env: Vec<(&str, &std::ffi::OsStr)> = env
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
     let command = foreground_command(&exe, &args, &run_id, &env);
-    let workspace = std::env::var("HERDR_WORKSPACE_ID").ok().filter(|id| !id.is_empty());
+    let workspace = std::env::var("HERDR_WORKSPACE_ID")
+        .ok()
+        .filter(|id| !id.is_empty());
     let detach = |_reason: &str| pipeline::launch_detached(forwarded).map(|(id, _)| id);
     let store = orq_orchestrator::RunStore::new(&root);
-    match start_in_pane_or_detached(&orq_herdr::HerdrBinary, &store, workspace.as_deref(), repo, &run_id, &command, REGISTRATION_WAIT, None, detach) {
+    match start_in_pane_or_detached(
+        &orq_herdr::HerdrBinary,
+        &store,
+        workspace.as_deref(),
+        repo,
+        &run_id,
+        &command,
+        REGISTRATION_WAIT,
+        None,
+        detach,
+    ) {
         Ok(outcome) => {
             let (id, note) = match outcome.split_once(" (") {
                 Some((id, note)) => (id, Some(note.strip_suffix(')').unwrap_or(note))),
@@ -537,12 +646,18 @@ fn record_opened_pane(
     wait: std::time::Duration,
     meanwhile: &str,
 ) -> Result<(), String> {
-    let pane = orq_orchestrator::PaneRef { workspace_id: pane.workspace_id, tab_id: pane.tab_id, pane_id: pane.pane_id };
+    let pane = orq_orchestrator::PaneRef {
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        pane_id: pane.pane_id,
+    };
     let deadline = std::time::Instant::now() + wait;
     loop {
         match orq_orchestrator::record_pane(store, run_id, &pane) {
             Ok(()) => return Ok(()),
-            Err(orq_orchestrator::StoreError::NotFound(_)) if std::time::Instant::now() < deadline => {
+            Err(orq_orchestrator::StoreError::NotFound(_))
+                if std::time::Instant::now() < deadline =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             Err(orq_orchestrator::StoreError::NotFound(_)) if !wait.is_zero() => {
@@ -552,7 +667,9 @@ fn record_opened_pane(
                 ));
             }
             Err(err) => {
-                return Err(format!("the Herdr tab opened but the pane is not recorded on the run: {err}"));
+                return Err(format!(
+                    "the Herdr tab opened but the pane is not recorded on the run: {err}"
+                ));
             }
         }
     }
@@ -567,17 +684,28 @@ fn sh_quote(text: &str) -> String {
 /// <run_id>` with `env` set, then a prompt that keeps the pane open until Enter so the run's last
 /// words stay readable. It runs under `sh`, whatever shell the pane has, and `exec` makes that `sh`
 /// replace the pane's shell, so the pane closes once Enter is pressed.
-fn foreground_command(exe: &Path, args: &[OsString], run_id: &str, env: &[(&str, &std::ffi::OsStr)]) -> String {
+fn foreground_command(
+    exe: &Path,
+    args: &[OsString],
+    run_id: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> String {
     let mut words: Vec<String> = Vec::new();
     if !env.is_empty() {
         words.push("env".to_string());
-        words.extend(env.iter().map(|(name, value)| format!("{name}={}", sh_quote(&value.to_string_lossy()))));
+        words.extend(
+            env.iter()
+                .map(|(name, value)| format!("{name}={}", sh_quote(&value.to_string_lossy()))),
+        );
     }
     words.push(sh_quote(&exe.to_string_lossy()));
     words.extend(args.iter().map(|arg| sh_quote(&arg.to_string_lossy())));
     words.push(sh_quote("--run-id"));
     words.push(sh_quote(run_id));
-    let script = format!("{}; printf '\\n[orq run ended; press Enter to close the pane]\\n'; read _", words.join(" "));
+    let script = format!(
+        "{}; printf '\\n[orq run ended; press Enter to close the pane]\\n'; read _",
+        words.join(" ")
+    );
     format!("exec sh -c {}", sh_quote(&script))
 }
 
@@ -631,7 +759,10 @@ fn start_in_pane_or_detached(
 }
 
 /// The run `detach` starts when no pane opened, its id followed by why there is no pane.
-fn detached_without_pane(reason: &str, detach: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+fn detached_without_pane(
+    reason: &str,
+    detach: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<String, String> {
     let run_id = detach(reason)?;
     Ok(format!("{run_id} (no Herdr pane: {})", printable(reason)))
 }
@@ -643,7 +774,11 @@ fn describe_wait(wait: std::time::Duration) -> String {
     } else if wait.subsec_millis() == 0 {
         format!("{}s", wait.as_secs())
     } else {
-        format!("{}.{}s", wait.as_secs(), format!("{:03}", wait.subsec_millis()).trim_end_matches('0'))
+        format!(
+            "{}.{}s",
+            wait.as_secs(),
+            format!("{:03}", wait.subsec_millis()).trim_end_matches('0')
+        )
     }
 }
 
@@ -682,8 +817,11 @@ fn target_ahead_warning(repo: &Path, remote: &str, target: &str) -> Option<Strin
 
 /// The configured base branch (settings file or `ORQ_BASE_BRANCH`), else the remote's default.
 fn configured_target_branch(repo: &Path) -> Result<String, String> {
-    let settings = orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok()).map_err(|err| format!("run settings: {err}"))?;
-    Ok(settings.base_branch.unwrap_or_else(|| default_target_branch(repo)))
+    let settings = orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok())
+        .map_err(|err| format!("run settings: {err}"))?;
+    Ok(settings
+        .base_branch
+        .unwrap_or_else(|| default_target_branch(repo)))
 }
 
 /// The grid tab the launches of one batch share.
@@ -704,7 +842,10 @@ mod launch_tests {
 
         assert_eq!(
             super::parse_pi_models(table),
-            vec!["claude-bridge/claude-fable-5".to_string(), "openai/gpt-6-astra".to_string()]
+            vec![
+                "claude-bridge/claude-fable-5".to_string(),
+                "openai/gpt-6-astra".to_string()
+            ]
         );
     }
 
@@ -712,18 +853,28 @@ mod launch_tests {
 
     #[test]
     fn a_hanging_model_listing_is_bounded_and_yields_no_models() {
-        let agent = orq_test_support::FakeAgent::builder().stdout(TABLE).hang().build();
+        let agent = orq_test_support::FakeAgent::builder()
+            .stdout(TABLE)
+            .hang()
+            .build();
         let started = std::time::Instant::now();
 
         let models = super::list_pi_models(agent.path(), std::time::Duration::from_millis(300));
 
         assert!(models.is_empty(), "{models:?}");
-        assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
     fn a_failed_model_listing_offers_no_models() {
-        let agent = orq_test_support::FakeAgent::builder().stdout(TABLE).exit_code(2).build();
+        let agent = orq_test_support::FakeAgent::builder()
+            .stdout(TABLE)
+            .exit_code(2)
+            .build();
 
         let models = super::list_pi_models(agent.path(), std::time::Duration::from_secs(5));
 
@@ -760,25 +911,58 @@ mod launch_tests {
     #[test]
     fn agent_options_offer_claudes_three_aliases_and_the_models_pi_lists_for_the_harnesses_found() {
         let agent = orq_test_support::FakeAgent::builder().stdout(TABLE).build();
-        let programs = [("claude", agent.path().to_path_buf()), ("pi", agent.path().to_path_buf())];
-        let find = |name: &str| programs.iter().find(|(n, _)| *n == name).map(|(_, p)| p.clone());
+        let programs = [
+            ("claude", agent.path().to_path_buf()),
+            ("pi", agent.path().to_path_buf()),
+        ];
+        let find = |name: &str| {
+            programs
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, p)| p.clone())
+        };
 
         let options = super::agent_options(&find);
 
         // haiku is offered so Draft with orq's claude/haiku default is one this machine offers.
-        assert_eq!(options, vec![("claude".to_string(), vec!["opus".to_string(), "sonnet".to_string(), "haiku".to_string()]), ("pi".to_string(), vec!["openai/gpt-6-astra".to_string()])]);
+        assert_eq!(
+            options,
+            vec![
+                (
+                    "claude".to_string(),
+                    vec![
+                        "opus".to_string(),
+                        "sonnet".to_string(),
+                        "haiku".to_string()
+                    ]
+                ),
+                ("pi".to_string(), vec!["openai/gpt-6-astra".to_string()])
+            ]
+        );
         assert!(super::agent_options(&|_: &str| None).is_empty());
     }
 
     #[test]
     fn launch_output_gives_the_run_id_or_the_first_reason_line() {
-        assert_eq!(crate::launch_outcome(true, "run: run-9\nlog: /x\nstate: launched\n", ""), Ok("run-9".to_string()));
-        assert!(crate::launch_outcome(true, "state: launched\n", "").unwrap_err().contains("no run id"));
         assert_eq!(
-            crate::launch_outcome(false, "", "\norq: feature a already has an active run: run-1\nmore\n"),
+            crate::launch_outcome(true, "run: run-9\nlog: /x\nstate: launched\n", ""),
+            Ok("run-9".to_string())
+        );
+        assert!(crate::launch_outcome(true, "state: launched\n", "")
+            .unwrap_err()
+            .contains("no run id"));
+        assert_eq!(
+            crate::launch_outcome(
+                false,
+                "",
+                "\norq: feature a already has an active run: run-1\nmore\n"
+            ),
             Err("feature a already has an active run: run-1".to_string())
         );
-        assert_eq!(crate::launch_outcome(false, "", "  \n"), Err("orq run failed".to_string()));
+        assert_eq!(
+            crate::launch_outcome(false, "", "  \n"),
+            Err("orq run failed".to_string())
+        );
     }
 
     #[test]
@@ -787,11 +971,20 @@ mod launch_tests {
         assert_eq!(crate::default_target_branch(fixture.root()), "main");
 
         let git = |args: &[&str]| {
-            let ok = std::process::Command::new("git").arg("-C").arg(fixture.root()).args(args).status().unwrap();
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(fixture.root())
+                .args(args)
+                .status()
+                .unwrap();
             assert!(ok.success(), "{args:?}");
         };
         git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
-        git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ]);
 
         assert_eq!(crate::default_target_branch(fixture.root()), "trunk");
     }
@@ -799,11 +992,24 @@ mod launch_tests {
     fn a_configured_base_branch_beats_the_remotes_default() {
         let fixture = orq_test_support::GitFixture::new();
         std::fs::create_dir_all(fixture.root().join(".orq")).unwrap();
-        std::fs::write(fixture.root().join(".orq/run.toml"), "base_branch = \"develop\"\n").unwrap();
-        assert_eq!(crate::configured_target_branch(fixture.root()), Ok("develop".to_string()));
+        std::fs::write(
+            fixture.root().join(".orq/run.toml"),
+            "base_branch = \"develop\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::configured_target_branch(fixture.root()),
+            Ok("develop".to_string())
+        );
 
-        std::fs::write(fixture.root().join(".orq/run.toml"), "base_branch = \"-x\"\n").unwrap();
-        assert!(crate::configured_target_branch(fixture.root()).unwrap_err().contains("base_branch"));
+        std::fs::write(
+            fixture.root().join(".orq/run.toml"),
+            "base_branch = \"-x\"\n",
+        )
+        .unwrap();
+        assert!(crate::configured_target_branch(fixture.root())
+            .unwrap_err()
+            .contains("base_branch"));
     }
 
     struct FakeHerdr {
@@ -825,68 +1031,169 @@ mod launch_tests {
     /// outside Herdr has none, so its runs stay detached.
     #[test]
     fn herdr_counts_as_running_only_when_its_socket_is_named() {
-        let with = |value: Option<&'static str>| move |name: &str| (name == "HERDR_SOCKET_PATH").then_some(value).flatten().map(str::to_string);
+        let with = |value: Option<&'static str>| {
+            move |name: &str| {
+                (name == "HERDR_SOCKET_PATH")
+                    .then_some(value)
+                    .flatten()
+                    .map(str::to_string)
+            }
+        };
         assert!(crate::herdr_running(&with(Some("/run/herdr.sock"))));
         assert!(!crate::herdr_running(&with(Some(""))));
         assert!(!crate::herdr_running(&with(None)));
-        let in_herdr: Vec<std::ffi::OsString> = ["--feature", "F", "--detach", "--in-herdr", "--context", "--in-herdr"].iter().map(Into::into).collect();
-        let kept: Vec<std::ffi::OsString> = ["--feature", "F", "--context", "--in-herdr"].iter().map(Into::into).collect();
-        assert_eq!(crate::without_detach_flag(&in_herdr), kept, "a value spelled like the flag is kept");
+        let in_herdr: Vec<std::ffi::OsString> = [
+            "--feature",
+            "F",
+            "--detach",
+            "--in-herdr",
+            "--context",
+            "--in-herdr",
+        ]
+        .iter()
+        .map(Into::into)
+        .collect();
+        let kept: Vec<std::ffi::OsString> = ["--feature", "F", "--context", "--in-herdr"]
+            .iter()
+            .map(Into::into)
+            .collect();
+        assert_eq!(
+            crate::without_detach_flag(&in_herdr),
+            kept,
+            "a value spelled like the flag is kept"
+        );
     }
 
     /// A pane starts elsewhere than the launch, so the run it starts names the repository absolutely.
     #[test]
     fn the_run_a_pane_starts_names_the_resolved_repository_in_place_of_the_given_one() {
-        let os = |words: &[&str]| words.iter().map(Into::into).collect::<Vec<std::ffi::OsString>>();
+        let os = |words: &[&str]| {
+            words
+                .iter()
+                .map(Into::into)
+                .collect::<Vec<std::ffi::OsString>>()
+        };
         let root = std::path::Path::new("/abs/repo");
         assert_eq!(
-            crate::with_repo(&os(&["--context", "--repo", "--repo", "./repo", "--feature", "F"]), root),
-            os(&["--context", "--repo", "--repo", "/abs/repo", "--feature", "F"])
+            crate::with_repo(
+                &os(&["--context", "--repo", "--repo", "./repo", "--feature", "F"]),
+                root
+            ),
+            os(&[
+                "--context",
+                "--repo",
+                "--repo",
+                "/abs/repo",
+                "--feature",
+                "F"
+            ])
         );
-        assert_eq!(crate::with_repo(&os(&["--feature", "F"]), root), os(&["--feature", "F", "--repo", "/abs/repo"]));
+        assert_eq!(
+            crate::with_repo(&os(&["--feature", "F"]), root),
+            os(&["--feature", "F", "--repo", "/abs/repo"])
+        );
     }
 
     /// The pane's shell has Herdr's environment, not the launcher's, so it is always told where the
     /// launcher's state and config are, its HOME-based defaults included.
     #[test]
     fn a_pane_is_told_the_launchers_effective_state_and_config_locations() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
         let os = |text: &str| std::ffi::OsString::from(text);
         assert_eq!(
-            crate::pane_env(&env(&[("HOME", "/h"), ("XDG_STATE_HOME", "/s"), ("XDG_CONFIG_HOME", "/c")]), std::path::Path::new("/launch")),
+            crate::pane_env(
+                &env(&[
+                    ("HOME", "/h"),
+                    ("XDG_STATE_HOME", "/s"),
+                    ("XDG_CONFIG_HOME", "/c")
+                ]),
+                std::path::Path::new("/launch")
+            ),
             vec![("XDG_STATE_HOME", os("/s")), ("XDG_CONFIG_HOME", os("/c"))]
         );
         assert_eq!(
-            crate::pane_env(&env(&[("HOME", "/h"), ("XDG_STATE_HOME", "")]), std::path::Path::new("/launch")),
-            vec![("XDG_STATE_HOME", os("/h/.local/state")), ("XDG_CONFIG_HOME", os("/h/.config"))]
+            crate::pane_env(
+                &env(&[("HOME", "/h"), ("XDG_STATE_HOME", "")]),
+                std::path::Path::new("/launch")
+            ),
+            vec![
+                ("XDG_STATE_HOME", os("/h/.local/state")),
+                ("XDG_CONFIG_HOME", os("/h/.config"))
+            ]
         );
-        assert_eq!(crate::pane_env(&env(&[]), std::path::Path::new("/launch")), vec![]);
+        assert_eq!(
+            crate::pane_env(&env(&[]), std::path::Path::new("/launch")),
+            vec![]
+        );
     }
 
     #[test]
     fn a_pane_is_told_no_config_location_when_the_launcher_reads_none() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
-        let found = crate::pane_env(&env(&[("XDG_CONFIG_HOME", "cf"), ("XDG_STATE_HOME", "/s")]), std::path::Path::new("/launch"));
-        assert_eq!(found, vec![("XDG_STATE_HOME", std::ffi::OsString::from("/s"))]);
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let found = crate::pane_env(
+            &env(&[("XDG_CONFIG_HOME", "cf"), ("XDG_STATE_HOME", "/s")]),
+            std::path::Path::new("/launch"),
+        );
+        assert_eq!(
+            found,
+            vec![("XDG_STATE_HOME", std::ffi::OsString::from("/s"))]
+        );
     }
 
     #[test]
     fn a_pane_is_told_relative_locations_as_the_launcher_reads_them() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| std::ffi::OsString::from(v));
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
         let os = |text: &str| std::ffi::OsString::from(text);
         let cwd = std::path::Path::new("/launch");
         // Settings ignore a relative XDG_CONFIG_HOME and read HOME's; state takes it from the launcher's directory.
         assert_eq!(
-            crate::pane_env(&env(&[("HOME", "/h"), ("XDG_STATE_HOME", "st"), ("XDG_CONFIG_HOME", "cf")]), cwd),
-            vec![("XDG_STATE_HOME", os("/launch/st")), ("XDG_CONFIG_HOME", os("/h/.config"))]
+            crate::pane_env(
+                &env(&[
+                    ("HOME", "/h"),
+                    ("XDG_STATE_HOME", "st"),
+                    ("XDG_CONFIG_HOME", "cf")
+                ]),
+                cwd
+            ),
+            vec![
+                ("XDG_STATE_HOME", os("/launch/st")),
+                ("XDG_CONFIG_HOME", os("/h/.config"))
+            ]
         );
         // A relative HOME gives settings nothing to read, and state a place under the launcher's directory.
-        assert_eq!(crate::pane_env(&env(&[("HOME", "h")]), cwd), vec![("XDG_STATE_HOME", os("/launch/h/.local/state"))]);
+        assert_eq!(
+            crate::pane_env(&env(&[("HOME", "h")]), cwd),
+            vec![("XDG_STATE_HOME", os("/launch/h/.local/state"))]
+        );
     }
 
     #[test]
     fn a_foreground_launch_runs_orq_in_a_herdr_pane_records_the_pane_and_keeps_it_open_after() {
-        let args: Vec<std::ffi::OsString> = ["run", "--repo", "/my repo's", "--feature", "COM-01"].iter().map(Into::into).collect();
+        let args: Vec<std::ffi::OsString> = ["run", "--repo", "/my repo's", "--feature", "COM-01"]
+            .iter()
+            .map(Into::into)
+            .collect();
         let command = crate::foreground_command(
             std::path::Path::new("/bin/o rq"),
             &args,
@@ -896,15 +1203,25 @@ mod launch_tests {
         // Whatever shell the pane runs, the script runs under sh, and sh replaces the pane's shell, so
         // the pane closes when the script ends instead of returning to a prompt.
         assert!(command.starts_with("exec sh -c '"), "{command}");
-        let script = std::process::Command::new("sh").args(["-c", &format!("printf %s {}", &command["exec sh -c ".len()..])]).output().unwrap();
+        let script = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &format!("printf %s {}", &command["exec sh -c ".len()..]),
+            ])
+            .output()
+            .unwrap();
         let script = String::from_utf8(script.stdout).unwrap();
         assert!(
             script.starts_with("env XDG_STATE_HOME='/st ate' '/bin/o rq' 'run' '--repo' '/my repo'\\''s' '--feature' 'COM-01' '--run-id' 'run-5'"),
             "{script}"
         );
-        assert!(script.contains("press Enter") && script.trim_end().ends_with("read _"), "{script}");
+        assert!(
+            script.contains("press Enter") && script.trim_end().ends_with("read _"),
+            "{script}"
+        );
 
-        let root = orq_test_support::process_temp_dir().join(format!("orq-foreground-pane-{}", std::process::id()));
+        let root = orq_test_support::process_temp_dir()
+            .join(format!("orq-foreground-pane-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = orq_orchestrator::RunStore::new(&root);
         let record = orq_orchestrator::RunRecord {
@@ -922,25 +1239,52 @@ mod launch_tests {
             profiles: Default::default(),
         };
         store.create(&record).unwrap();
-        let herdr = FakeHerdr { calls: Default::default(), fail: false };
+        let herdr = FakeHerdr {
+            calls: Default::default(),
+            fail: false,
+        };
 
-        crate::launch_in_pane(&herdr, &store, Some("w1"), std::path::Path::new("/repo"), "run-5", &command, std::time::Duration::ZERO, None)
+        crate::launch_in_pane(
+            &herdr,
+            &store,
+            Some("w1"),
+            std::path::Path::new("/repo"),
+            "run-5",
+            &command,
+            std::time::Duration::ZERO,
+            None,
+        )
+        .unwrap();
+
+        let pane = orq_orchestrator::run_pane(&store, "run-5")
+            .unwrap()
             .unwrap();
-
-        let pane = orq_orchestrator::run_pane(&store, "run-5").unwrap().unwrap();
         assert_eq!(pane.pane_id, "w1:p5");
         let calls = herdr.calls.borrow();
         assert!(calls[0].contains(&"orq run-5".to_string()), "{calls:?}");
         assert_eq!(calls[1].last(), Some(&command), "{calls:?}");
 
-        let down = FakeHerdr { calls: Default::default(), fail: true };
-        let err = crate::launch_in_pane(&down, &store, Some("w1"), std::path::Path::new("/repo"), "run-5", &command, std::time::Duration::ZERO, None)
-            .unwrap_err();
+        let down = FakeHerdr {
+            calls: Default::default(),
+            fail: true,
+        };
+        let err = crate::launch_in_pane(
+            &down,
+            &store,
+            Some("w1"),
+            std::path::Path::new("/repo"),
+            "run-5",
+            &command,
+            std::time::Duration::ZERO,
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("herdr is not running"), "{err}");
     }
 
     fn foreground_launch_fix_store(tag: &str) -> orq_orchestrator::RunStore {
-        let root = orq_test_support::process_temp_dir().join(format!("orq-foreground-fix-{tag}-{}", std::process::id()));
+        let root = orq_test_support::process_temp_dir()
+            .join(format!("orq-foreground-fix-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         orq_orchestrator::RunStore::new(&root)
     }
@@ -964,17 +1308,22 @@ mod launch_tests {
 
     #[test]
     fn foreground_launch_fix_run_ids_made_by_one_process_within_a_second_all_differ() {
-        let ids: std::collections::BTreeSet<String> = (0..50).map(|_| crate::pipeline::new_run_id()).collect();
+        let ids: std::collections::BTreeSet<String> =
+            (0..50).map(|_| crate::pipeline::new_run_id()).collect();
         assert_eq!(ids.len(), 50, "{ids:?}");
     }
 
     #[test]
     fn foreground_launch_fix_a_slow_registration_leaves_the_shared_grid_free_for_other_launches() {
-        let root = orq_test_support::process_temp_dir().join(format!("orq-foreground-fix-grid-{}", std::process::id()));
+        let root = orq_test_support::process_temp_dir()
+            .join(format!("orq-foreground-fix-grid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = orq_orchestrator::RunStore::new(&root);
         let grid = std::sync::Arc::new(std::sync::Mutex::new(orq_herdr::GridTab::new("orq runs")));
-        let herdr = FakeHerdr { calls: Default::default(), fail: false };
+        let herdr = FakeHerdr {
+            calls: Default::default(),
+            fail: false,
+        };
         // Another launch of the batch takes the grid while this one waits for its run to register,
         // and only then does the run register.
         let other = {
@@ -982,7 +1331,9 @@ mod launch_tests {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let _held = grid.lock().unwrap();
-                orq_orchestrator::RunStore::new(&root).create(&foreground_launch_fix_record("run-g")).unwrap();
+                orq_orchestrator::RunStore::new(&root)
+                    .create(&foreground_launch_fix_record("run-g"))
+                    .unwrap();
             })
         };
 
@@ -999,7 +1350,13 @@ mod launch_tests {
 
         other.join().unwrap();
         assert_eq!(outcome, Ok(None));
-        assert_eq!(orq_orchestrator::run_pane(&store, "run-g").unwrap().unwrap().pane_id, "w1:p5");
+        assert_eq!(
+            orq_orchestrator::run_pane(&store, "run-g")
+                .unwrap()
+                .unwrap()
+                .pane_id,
+            "w1:p5"
+        );
     }
 
     #[test]
@@ -1014,31 +1371,87 @@ mod launch_tests {
         };
 
         // The run registers: its pane is recorded and nothing else starts.
-        store.create(&foreground_launch_fix_record("run-r")).unwrap();
-        let up = FakeHerdr { calls: Default::default(), fail: false };
-        assert_eq!(crate::start_in_pane_or_detached(&up, &store, Some("w1"), repo, "run-r", "true", wait, None, detach), Ok("run-r".to_string()));
+        store
+            .create(&foreground_launch_fix_record("run-r"))
+            .unwrap();
+        let up = FakeHerdr {
+            calls: Default::default(),
+            fail: false,
+        };
+        assert_eq!(
+            crate::start_in_pane_or_detached(
+                &up,
+                &store,
+                Some("w1"),
+                repo,
+                "run-r",
+                "true",
+                wait,
+                None,
+                detach
+            ),
+            Ok("run-r".to_string())
+        );
         assert!(detached.borrow().is_empty());
 
         // The pane opened but the run never registered: the pane may still be running it, so a
         // detached run would be a second run of the feature.
-        let opened = crate::start_in_pane_or_detached(&up, &store, Some("w1"), repo, "run-late", "true", wait, None, detach).unwrap();
-        assert!(opened.starts_with("run-late (") && opened.contains("did not register within 100ms"), "{opened}");
+        let opened = crate::start_in_pane_or_detached(
+            &up,
+            &store,
+            Some("w1"),
+            repo,
+            "run-late",
+            "true",
+            wait,
+            None,
+            detach,
+        )
+        .unwrap();
+        assert!(
+            opened.starts_with("run-late (") && opened.contains("did not register within 100ms"),
+            "{opened}"
+        );
         assert!(detached.borrow().is_empty(), "{:?}", detached.borrow());
 
         // No pane opened, so nothing started: the run goes detached, and says why.
-        let down = FakeHerdr { calls: Default::default(), fail: true };
-        let fallback = crate::start_in_pane_or_detached(&down, &store, Some("w1"), repo, "run-x", "true", wait, None, detach).unwrap();
-        assert_eq!(fallback, "run-d (no Herdr pane: cannot open a Herdr tab: herdr is not running)");
-        assert_eq!(detached.borrow().as_slice(), ["cannot open a Herdr tab: herdr is not running"]);
+        let down = FakeHerdr {
+            calls: Default::default(),
+            fail: true,
+        };
+        let fallback = crate::start_in_pane_or_detached(
+            &down,
+            &store,
+            Some("w1"),
+            repo,
+            "run-x",
+            "true",
+            wait,
+            None,
+            detach,
+        )
+        .unwrap();
+        assert_eq!(
+            fallback,
+            "run-d (no Herdr pane: cannot open a Herdr tab: herdr is not running)"
+        );
+        assert_eq!(
+            detached.borrow().as_slice(),
+            ["cannot open a Herdr tab: herdr is not running"]
+        );
     }
 
     #[test]
     fn the_pane_waits_for_the_runner_to_register_the_run_and_says_when_it_never_does() {
-        let root = orq_test_support::process_temp_dir().join(format!("orq-attach-late-{}", std::process::id()));
+        let root = orq_test_support::process_temp_dir()
+            .join(format!("orq-attach-late-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = orq_orchestrator::RunStore::new(&root);
         let repo = std::path::Path::new("/repo");
-        let herdr = FakeHerdr { calls: Default::default(), fail: false };
+        let herdr = FakeHerdr {
+            calls: Default::default(),
+            fail: false,
+        };
 
         let late = std::thread::spawn({
             let root = root.clone();
@@ -1058,37 +1471,87 @@ mod launch_tests {
                     repository: String::new(),
                     profiles: Default::default(),
                 };
-                orq_orchestrator::RunStore::new(&root).create(&record).unwrap();
+                orq_orchestrator::RunStore::new(&root)
+                    .create(&record)
+                    .unwrap();
             }
         });
-        let outcome = crate::launch_in_pane(&herdr, &store, Some("w1"), repo, "run-3", "true", std::time::Duration::from_secs(10), None);
+        let outcome = crate::launch_in_pane(
+            &herdr,
+            &store,
+            Some("w1"),
+            repo,
+            "run-3",
+            "true",
+            std::time::Duration::from_secs(10),
+            None,
+        );
         late.join().unwrap();
         assert_eq!(outcome, Ok(None));
-        assert!(orq_orchestrator::run_pane(&store, "run-3").unwrap().is_some());
-
-        let reason = crate::launch_in_pane(&herdr, &store, Some("w1"), repo, "run-never", "true", std::time::Duration::from_millis(200), None)
+        assert!(orq_orchestrator::run_pane(&store, "run-3")
             .unwrap()
-            .expect("an unregistered run's pane is not recorded");
-        assert!(reason.contains("opened") && reason.contains("did not register within 200ms"), "{reason}");
+            .is_some());
+
+        let reason = crate::launch_in_pane(
+            &herdr,
+            &store,
+            Some("w1"),
+            repo,
+            "run-never",
+            "true",
+            std::time::Duration::from_millis(200),
+            None,
+        )
+        .unwrap()
+        .expect("an unregistered run's pane is not recorded");
+        assert!(
+            reason.contains("opened") && reason.contains("did not register within 200ms"),
+            "{reason}"
+        );
     }
 
     #[test]
     fn a_registration_wait_that_runs_out_tells_the_user_the_bound_and_where_the_run_shows() {
-        let root = orq_test_support::process_temp_dir().join(format!("orq-attach-bound-{}", std::process::id()));
+        let root = orq_test_support::process_temp_dir()
+            .join(format!("orq-attach-bound-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let store = orq_orchestrator::RunStore::new(&root);
         let repo = std::path::Path::new("/repo");
-        let herdr = FakeHerdr { calls: Default::default(), fail: false };
+        let herdr = FakeHerdr {
+            calls: Default::default(),
+            fail: false,
+        };
 
-        let reason = crate::launch_in_pane(&herdr, &store, Some("w1"), repo, "run-x", "true", std::time::Duration::from_millis(200), None)
-            .unwrap()
-            .expect("an unregistered run's pane is not recorded");
+        let reason = crate::launch_in_pane(
+            &herdr,
+            &store,
+            Some("w1"),
+            repo,
+            "run-x",
+            "true",
+            std::time::Duration::from_millis(200),
+            None,
+        )
+        .unwrap()
+        .expect("an unregistered run's pane is not recorded");
 
-        assert!(reason.contains("within 200ms"), "the bound is named: {reason}");
-        assert!(reason.contains("the tab shows how the run went"), "{reason}");
+        assert!(
+            reason.contains("within 200ms"),
+            "the bound is named: {reason}"
+        );
+        assert!(
+            reason.contains("the tab shows how the run went"),
+            "{reason}"
+        );
         assert!(reason.contains("run-x"), "{reason}");
-        assert_eq!(crate::describe_wait(std::time::Duration::from_secs(10)), "10s");
-        assert_eq!(crate::describe_wait(std::time::Duration::from_millis(1500)), "1.5s");
+        assert_eq!(
+            crate::describe_wait(std::time::Duration::from_secs(10)),
+            "10s"
+        );
+        assert_eq!(
+            crate::describe_wait(std::time::Duration::from_millis(1500)),
+            "1.5s"
+        );
     }
 }
 
@@ -1099,7 +1562,13 @@ mod target_warning_tests {
     #[test]
     fn only_a_fresh_run_branches_from_the_target() {
         assert!(run_branches_from_the_target(false, false));
-        assert!(!run_branches_from_the_target(true, false), "a publish delivers the checked-out branch");
-        assert!(!run_branches_from_the_target(false, true), "a resume carries on the run's own branch");
+        assert!(
+            !run_branches_from_the_target(true, false),
+            "a publish delivers the checked-out branch"
+        );
+        assert!(
+            !run_branches_from_the_target(false, true),
+            "a resume carries on the run's own branch"
+        );
     }
 }

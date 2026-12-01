@@ -24,9 +24,19 @@ fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let scenario =
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS});
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -42,7 +52,13 @@ fn timeline() -> Value {
 fn logs(next: Value) -> Vec<Value> {
     let files = json!({"status": 200, "json": {"files": [{"name": "implement.log", "bytes": 9}]}});
     let page = json!({"status": 200, "json": {"name": "implement.log", "lines": ["one", "two"], "next_cursor": next, "truncated": false}});
-    vec![timeline(), projects(), json!({"status": 200, "stream": [], "end": "hold"}), files, page]
+    vec![
+        timeline(),
+        projects(),
+        json!({"status": 200, "stream": [], "end": "hold"}),
+        files,
+        page,
+    ]
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -54,31 +70,59 @@ fn last(out: &Value) -> &Value {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 #[test]
 fn a_log_of_one_page_shows_no_pager_but_keeps_its_count_and_download() {
-    let Some(out) = run(RUN, json!(logs(Value::Null)), json!([{"submit": TOKEN}, {"click": "button[data-run-tab=logs]"}])) else { return };
+    let Some(out) = run(
+        RUN,
+        json!(logs(Value::Null)),
+        json!([{"submit": TOKEN}, {"click": "button[data-run-tab=logs]"}]),
+    ) else {
+        return;
+    };
     let shown = last(&out);
     assert_eq!(count(shown, "[data-log-prev]"), 0, "{out}");
     assert_eq!(count(shown, "[data-more=lines]"), 0, "{out}");
     assert_eq!(count(shown, "[data-log-download]"), 1, "{out}");
     assert!(texts(shown).iter().any(|t| t == "2 of 2 lines"), "{out}");
-    assert!(!texts(shown).iter().any(|t| t.starts_with("Page ")), "{out}");
+    assert!(
+        !texts(shown).iter().any(|t| t.starts_with("Page ")),
+        "{out}"
+    );
 }
 
 #[test]
 fn a_longer_log_and_a_long_feature_list_share_one_pager_with_chevrons() {
-    let Some(out) = run(RUN, json!(logs(json!("2"))), json!([{"submit": TOKEN}, {"click": "button[data-run-tab=logs]"}])) else { return };
+    let Some(out) = run(
+        RUN,
+        json!(logs(json!("2"))),
+        json!([{"submit": TOKEN}, {"click": "button[data-run-tab=logs]"}]),
+    ) else {
+        return;
+    };
     let shown = last(&out);
     assert_eq!(count(shown, SELECTORS[2]), 1, "{out}");
     assert_eq!(count(shown, SELECTORS[3]), 1, "{out}");
     assert!(texts(shown).iter().any(|t| t == "Previous"), "{out}");
 
     let feature = |n: u32| json!({"name": format!("f{n:02}"), "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
-    let many = json!({"status": 200, "json": {"features": (1..=12).map(feature).collect::<Vec<_>>()}});
-    let Some(out) = run("/projects/alpha/features", json!([many, projects()]), json!([{"submit": TOKEN}])) else { return };
+    let many =
+        json!({"status": 200, "json": {"features": (1..=12).map(feature).collect::<Vec<_>>()}});
+    let Some(out) = run(
+        "/projects/alpha/features",
+        json!([many, projects()]),
+        json!([{"submit": TOKEN}]),
+    ) else {
+        return;
+    };
     assert_eq!(count(last(&out), SELECTORS[0]), 1, "{out}");
     assert_eq!(count(last(&out), SELECTORS[1]), 1, "{out}");
 }
@@ -86,6 +130,9 @@ fn a_longer_log_and_a_long_feature_list_share_one_pager_with_chevrons() {
 #[test]
 fn every_button_takes_the_page_font() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let rule = css.lines().find(|line| line.starts_with("button {") && line.contains("background")).expect("the base button rule");
+    let rule = css
+        .lines()
+        .find(|line| line.starts_with("button {") && line.contains("background"))
+        .expect("the base button rule");
     assert!(rule.contains("font: inherit"), "{rule}");
 }

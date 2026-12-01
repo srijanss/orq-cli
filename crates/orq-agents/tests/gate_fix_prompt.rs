@@ -7,7 +7,11 @@ const HARNESSES: [(&str, &str); 2] = [("claude", "opus"), ("pi", "team/model")];
 const MARKER: &str = "/logs/gate-fix.done";
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
 /// Every fix prompt: each harness, attended or not, with or without an exit marker.
@@ -23,7 +27,13 @@ fn each_fix_prompt(check: impl Fn(&str, bool, Option<&str>, &str)) {
                     allowed_commands: &[],
                     frontend: false,
                 };
-                let prompt = adapter_for(harness).unwrap().fix_argv(&fix).unwrap().last().unwrap().clone();
+                let prompt = adapter_for(harness)
+                    .unwrap()
+                    .fix_argv(&fix)
+                    .unwrap()
+                    .last()
+                    .unwrap()
+                    .clone();
                 check(harness, attended, marker, &prompt);
             }
         }
@@ -56,7 +66,13 @@ fn implement_prompt(harness: &str, model: &str) -> String {
         chore_features: &[],
         feature_specs: &[],
     };
-    adapter_for(harness).unwrap().implement_argv(&request).unwrap().last().unwrap().clone()
+    adapter_for(harness)
+        .unwrap()
+        .implement_argv(&request)
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone()
 }
 
 const RUNS_AGAIN: &str = "orq runs the whole gate again itself as soon as this session ends";
@@ -64,8 +80,14 @@ const RUNS_AGAIN: &str = "orq runs the whole gate again itself as soon as this s
 #[test]
 fn a_fix_session_is_told_orq_runs_the_gate_again_once_it_ends_and_an_implement_session_is_not() {
     each_fix_prompt(|harness, attended, marker, prompt| {
-        assert!(prompt.contains(RUNS_AGAIN), "{harness} attended={attended} marker={marker:?}: {prompt}");
-        assert!(prompt.contains("as many times as its fix attempts allow"), "{harness} attended={attended} marker={marker:?}: {prompt}");
+        assert!(
+            prompt.contains(RUNS_AGAIN),
+            "{harness} attended={attended} marker={marker:?}: {prompt}"
+        );
+        assert!(
+            prompt.contains("as many times as its fix attempts allow"),
+            "{harness} attended={attended} marker={marker:?}: {prompt}"
+        );
     });
     for (harness, model) in HARNESSES {
         let prompt = implement_prompt(harness, model);
@@ -77,15 +99,25 @@ fn a_fix_session_is_told_orq_runs_the_gate_again_once_it_ends_and_an_implement_s
 fn a_fix_session_is_told_it_need_not_run_the_whole_gate_and_never_asks_the_user_to_run_it() {
     each_fix_prompt(|harness, attended, marker, prompt| {
         let at = format!("{harness} attended={attended} marker={marker:?}: {prompt}");
-        assert!(prompt.contains("You do not need to run the whole gate, or the full suite, to finish"), "{at}");
+        assert!(
+            prompt.contains("You do not need to run the whole gate, or the full suite, to finish"),
+            "{at}"
+        );
         assert!(prompt.contains("run the failing tests, or the tests for what you changed, the way you can (run_tests or your allowed commands)"), "{at}");
-        assert!(prompt.contains("If you cannot run them, say so in your notes and finish anyway"), "{at}");
-        assert!(prompt.contains("Never wait for the user, or ask them, to run the gate"), "{at}");
+        assert!(
+            prompt.contains("If you cannot run them, say so in your notes and finish anyway"),
+            "{at}"
+        );
+        assert!(
+            prompt.contains("Never wait for the user, or ask them, to run the gate"),
+            "{at}"
+        );
     });
 }
 
 #[test]
-fn a_fix_session_with_a_marker_writes_it_once_the_fix_is_committed_without_waiting_for_a_gate_run() {
+fn a_fix_session_with_a_marker_writes_it_once_the_fix_is_committed_without_waiting_for_a_gate_run()
+{
     each_fix_prompt(|harness, attended, marker, prompt| {
         let at = format!("{harness} attended={attended} marker={marker:?}: {prompt}");
         let sentence = "Final step, once the fix is committed and nothing is left to do or ask, without waiting for a gate run: create the empty file /logs/gate-fix.done and then stop.";

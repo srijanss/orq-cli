@@ -36,9 +36,24 @@ pub fn binary() -> Option<PathBuf> {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("chromium_headless_shell-"))
-            .flat_map(|entry| std::fs::read_dir(entry.path()).into_iter().flatten().flatten())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("chrome-headless-shell-linux-"))
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("chromium_headless_shell-")
+            })
+            .flat_map(|entry| {
+                std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+            })
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("chrome-headless-shell-linux-")
+            })
             .map(|entry| entry.path().join("chrome-headless-shell"))
             .filter(|path| path.is_file())
             .collect();
@@ -62,11 +77,21 @@ pub struct Reply {
 }
 
 pub fn get(path: &str, body: Value) -> Reply {
-    Reply { method: "GET", path: path.to_string(), status: 200, body }
+    Reply {
+        method: "GET",
+        path: path.to_string(),
+        status: 200,
+        body,
+    }
 }
 
 pub fn post(path: &str, body: Value) -> Reply {
-    Reply { method: "POST", path: path.to_string(), status: 200, body }
+    Reply {
+        method: "POST",
+        path: path.to_string(),
+        status: 200,
+        body,
+    }
 }
 
 struct Served {
@@ -86,15 +111,26 @@ fn page(steps: &Value, init: &str) -> String {
     let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
     let index = std::fs::read_to_string(web.join("index.html")).unwrap();
     let keep = format!("<script>try {{ sessionStorage.setItem(\"orq.token\", \"layout-test-token-0123456789abcdef\"); }} catch (e) {{}}</script><script>{init}</script>");
-    let probe = format!("<pre id=\"result\"></pre><script>window.__steps = {};</script><script>{}</script>", steps, PROBE);
-    index.replacen("<link rel=\"stylesheet\"", &format!("{keep}\n<link rel=\"stylesheet\""), 1).replacen("</body>", &format!("{probe}\n</body>"), 1)
+    let probe = format!(
+        "<pre id=\"result\"></pre><script>window.__steps = {};</script><script>{}</script>",
+        steps, PROBE
+    );
+    index
+        .replacen(
+            "<link rel=\"stylesheet\"",
+            &format!("{keep}\n<link rel=\"stylesheet\""),
+            1,
+        )
+        .replacen("</body>", &format!("{probe}\n</body>"), 1)
 }
 
 fn respond(mut stream: TcpStream, served: &Served, steps: &Value) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
-        let Ok(read) = stream.read(&mut chunk) else { return };
+        let Ok(read) = stream.read(&mut chunk) else {
+            return;
+        };
         if read == 0 {
             return;
         }
@@ -106,10 +142,16 @@ fn respond(mut stream: TcpStream, served: &Served, steps: &Value) {
     let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
     let length: usize = head
         .lines()
-        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+        .find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap_or(0))
+        })
         .unwrap_or(0);
     while buffer.len() < head_end + length {
-        let Ok(read) = stream.read(&mut chunk) else { return };
+        let Ok(read) = stream.read(&mut chunk) else {
+            return;
+        };
         if read == 0 {
             break;
         }
@@ -122,20 +164,54 @@ fn respond(mut stream: TcpStream, served: &Served, steps: &Value) {
     let (status, kind, body): (u16, &str, Vec<u8>) = if target == "/app.css" {
         (200, "text/css", std::fs::read(web.join("app.css")).unwrap())
     } else if target == "/app.react.js" {
-        (200, "text/javascript", std::fs::read(web.join("app.react.js")).unwrap())
+        (
+            200,
+            "text/javascript",
+            std::fs::read(web.join("app.react.js")).unwrap(),
+        )
     } else if target.starts_with("/auth/") || target.starts_with("/api") {
-        match served.replies.iter().find(|reply| reply.method == method && matches(&reply.path, &target)) {
-            Some(reply) => (reply.status, "application/json", reply.body.to_string().into_bytes()),
-            None if target == "/auth/status" => (200, "application/json", json!({"passkeys": true, "signed_in": false}).to_string().into_bytes()),
+        match served
+            .replies
+            .iter()
+            .find(|reply| reply.method == method && matches(&reply.path, &target))
+        {
+            Some(reply) => (
+                reply.status,
+                "application/json",
+                reply.body.to_string().into_bytes(),
+            ),
+            None if target == "/auth/status" => (
+                200,
+                "application/json",
+                json!({"passkeys": true, "signed_in": false})
+                    .to_string()
+                    .into_bytes(),
+            ),
             None => {
-                served.unanswered.lock().unwrap().push(format!("{method} {target}"));
-                (404, "application/json", json!({"error": "not found"}).to_string().into_bytes())
+                served
+                    .unanswered
+                    .lock()
+                    .unwrap()
+                    .push(format!("{method} {target}"));
+                (
+                    404,
+                    "application/json",
+                    json!({"error": "not found"}).to_string().into_bytes(),
+                )
             }
         }
-    } else if target == "/sw.js" || target.starts_with("/icons/") || target.starts_with("/manifest") || target.starts_with("/favicon") {
+    } else if target == "/sw.js"
+        || target.starts_with("/icons/")
+        || target.starts_with("/manifest")
+        || target.starts_with("/favicon")
+    {
         (404, "text/plain", b"not found".to_vec())
     } else {
-        (200, "text/html; charset=utf-8", page(steps, &served.init).into_bytes())
+        (
+            200,
+            "text/html; charset=utf-8",
+            page(steps, &served.init).into_bytes(),
+        )
     };
     let reason = if status == 200 { "OK" } else { "Other" };
     let _ = stream.write_all(format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
@@ -156,13 +232,34 @@ pub struct Measured {
 /// each `styles` selector to every match's computed values of those properties; `tokens` maps each custom
 /// property to the colour it resolves to as a `color` (`rgb(...)`), on the page's root; `evals` maps each
 /// `eval` name to what its body returned once the steps ran (`{"thrown": message}` if it threw).
-pub fn measure(chromium: &Path, width: u32, path: &str, replies: &[Reply], steps: Value) -> Measured {
+pub fn measure(
+    chromium: &Path,
+    width: u32,
+    path: &str,
+    replies: &[Reply],
+    steps: Value,
+) -> Measured {
     measure_with(chromium, width, path, replies, steps, "")
 }
 
 /// As `measure`, with `init` run as a script before the page's own.
-pub fn measure_with(chromium: &Path, width: u32, path: &str, replies: &[Reply], steps: Value, init: &str) -> Measured {
-    measure_within(chromium, width, path, replies, steps, init, std::time::Duration::from_secs(60))
+pub fn measure_with(
+    chromium: &Path,
+    width: u32,
+    path: &str,
+    replies: &[Reply],
+    steps: Value,
+    init: &str,
+) -> Measured {
+    measure_within(
+        chromium,
+        width,
+        path,
+        replies,
+        steps,
+        init,
+        std::time::Duration::from_secs(60),
+    )
 }
 
 /// A child's output pipe: readable, with a descriptor to poll.
@@ -186,10 +283,16 @@ fn stop_group(child: &std::process::Child) {
 pub const OUTPUT_LEFT_OPEN: &str = "exited, but its output was still open at the deadline";
 
 /// Output of a browser run that ended, and whose output closed, before the deadline; otherwise why not.
-fn run_until(mut command: Command, deadline: std::time::Duration) -> Result<std::process::Output, String> {
+fn run_until(
+    mut command: Command,
+    deadline: std::time::Duration,
+) -> Result<std::process::Output, String> {
     use std::os::unix::process::CommandExt;
     let started = std::time::Instant::now();
-    command.process_group(0).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    command
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     // A browser script another test thread has just written can be briefly busy (ETXTBSY) while a
     // fork elsewhere still holds its write handle; try again for a moment before giving up.
     let mut tries = 0;
@@ -205,10 +308,19 @@ fn run_until(mut command: Command, deadline: std::time::Duration) -> Result<std:
     };
     // Both pipes are read here, without threads, so when this returns they are closed and nothing
     // keeps reading for a helper that outlived the browser.
-    let mut pipes: Vec<Box<dyn ReadFd>> = vec![Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+    let mut pipes: Vec<Box<dyn ReadFd>> = vec![
+        Box::new(child.stdout.take().unwrap()),
+        Box::new(child.stderr.take().unwrap()),
+    ];
     for pipe in &pipes {
         // SAFETY: fcntl on a descriptor this function owns; only adds O_NONBLOCK.
-        unsafe { libc::fcntl(pipe.fd(), libc::F_SETFL, libc::fcntl(pipe.fd(), libc::F_GETFL) | libc::O_NONBLOCK) };
+        unsafe {
+            libc::fcntl(
+                pipe.fd(),
+                libc::F_SETFL,
+                libc::fcntl(pipe.fd(), libc::F_GETFL) | libc::O_NONBLOCK,
+            )
+        };
     }
     let mut outputs = [Vec::new(), Vec::new()];
     let mut open = [true, true];
@@ -223,7 +335,14 @@ fn run_until(mut command: Command, deadline: std::time::Duration) -> Result<std:
                 stop_group(&child);
             }
         }
-        let mut polled: Vec<libc::pollfd> = pipes.iter().map(|pipe| libc::pollfd { fd: pipe.fd(), events: libc::POLLIN, revents: 0 }).collect();
+        let mut polled: Vec<libc::pollfd> = pipes
+            .iter()
+            .map(|pipe| libc::pollfd {
+                fd: pipe.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
         // SAFETY: `polled` is a live array of pollfd of the given length.
         unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, 20) };
         for (index, pipe) in pipes.iter_mut().enumerate() {
@@ -255,13 +374,29 @@ fn run_until(mut command: Command, deadline: std::time::Duration) -> Result<std:
         return Err(OUTPUT_LEFT_OPEN.to_string());
     }
     let [stdout, stderr] = outputs;
-    Ok(std::process::Output { status, stdout, stderr })
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
 }
 
-pub fn measure_within(chromium: &Path, width: u32, path: &str, replies: &[Reply], steps: Value, init: &str, deadline: std::time::Duration) -> Measured {
+pub fn measure_within(
+    chromium: &Path,
+    width: u32,
+    path: &str,
+    replies: &[Reply],
+    steps: Value,
+    init: &str,
+    deadline: std::time::Duration,
+) -> Measured {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let served = Arc::new(Served { replies: replies.to_vec(), init: init.to_string(), unanswered: Mutex::new(Vec::new()) });
+    let served = Arc::new(Served {
+        replies: replies.to_vec(),
+        init: init.to_string(),
+        unanswered: Mutex::new(Vec::new()),
+    });
     let steps = Arc::new(steps);
     listener.set_nonblocking(true).unwrap();
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -283,7 +418,14 @@ pub fn measure_within(chromium: &Path, width: u32, path: &str, replies: &[Reply]
     let profile = orq_test_support::process_temp_dir().join(format!("orq-chromium-{port}"));
     let mut command = Command::new(chromium);
     command
-        .args(["--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--disable-dev-shm-usage"])
+        .args([
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--disable-dev-shm-usage",
+        ])
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg(format!("--window-size={width},800"))
         .arg("--virtual-time-budget=8000")
@@ -296,11 +438,19 @@ pub fn measure_within(chromium: &Path, width: u32, path: &str, replies: &[Reply]
     let unanswered = served.unanswered.lock().unwrap().clone();
     let output = match output {
         Ok(output) => output,
-        Err(why) => return Measured { result: json!({"error": format!("{} {why}", chromium.display())}), unanswered },
+        Err(why) => {
+            return Measured {
+                result: json!({"error": format!("{} {why}", chromium.display())}),
+                unanswered,
+            }
+        }
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Measured { result: json!({"error": format!("{} did not start: {} exit, {}", chromium.display(), output.status, stderr.trim())}), unanswered };
+        return Measured {
+            result: json!({"error": format!("{} did not start: {} exit, {}", chromium.display(), output.status, stderr.trim())}),
+            unanswered,
+        };
     }
     let dom = String::from_utf8_lossy(&output.stdout);
     let text = dom
@@ -315,7 +465,10 @@ pub fn measure_within(chromium: &Path, width: u32, path: &str, replies: &[Reply]
     let result: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({"error": "no result", "stderr": String::from_utf8_lossy(&output.stderr).lines().rev().take(5).collect::<Vec<_>>()}));
     if result.get("error").is_none() && result["clientWidth"].as_u64() != Some(u64::from(width)) {
         let error = format!("the viewport is {} px wide, not the {width} px asked for, so the page was not measured at that width", result["clientWidth"]);
-        return Measured { result: json!({"error": error, "measured": result}), unanswered };
+        return Measured {
+            result: json!({"error": error, "measured": result}),
+            unanswered,
+        };
     }
     Measured { result, unanswered }
 }

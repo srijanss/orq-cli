@@ -25,7 +25,10 @@ fn replaces_the_bytes_keeps_the_mode_and_leaves_no_temp_file() {
     write_ledger_atomic(&path, "[\n]\n").unwrap();
 
     assert_eq!(fs::read_to_string(&path).unwrap(), "[\n]\n");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     assert_eq!(names(&dir), vec![".tdd-features.json".to_string()]);
 }
 
@@ -39,9 +42,15 @@ fn a_symlinked_ledger_is_written_through_to_its_target() {
 
     write_ledger_atomic(&link, "[1]").unwrap();
 
-    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
     assert_eq!(fs::read_to_string(&target).unwrap(), "[1]");
-    assert_eq!(names(&dir), vec![".tdd-features.json".to_string(), "real.json".to_string()]);
+    assert_eq!(
+        names(&dir),
+        vec![".tdd-features.json".to_string(), "real.json".to_string()]
+    );
 }
 
 #[test]
@@ -78,12 +87,16 @@ fn a_failed_write_to_a_regular_ledger_keeps_its_bytes_and_mode() {
     }
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     assert_eq!(names(&dir), vec![".tdd-features.json".to_string()]);
 }
 
 fn tempfile_dir(label: &str) -> std::path::PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-atomic-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-atomic-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

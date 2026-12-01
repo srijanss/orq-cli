@@ -373,14 +373,25 @@ fn the_settings_server_card_says_the_releases_a_pending_restart_waits_for() {
 }
 
 #[test]
-fn a_merge_whose_go_was_interrupted_before_its_release_gets_the_release_and_not_the_commands_again() {
+fn a_merge_whose_go_was_interrupted_before_its_release_gets_the_release_and_not_the_commands_again()
+{
     // The server stopped after the go started and before the release was made: the next round closed
     // the go as interrupted. The release is still owed; the commands are not run again.
     let s = setup("interrupted-release", RELEASING);
     let merged = merged_unseen(&s, "run-1-COM-01", "feat: the thing");
     let store = RunStore::new(&s.roots.state);
-    event(&store, "run-1-COM-01", "after_merge.started", json!({"merged": merged, "commands": 1}));
-    event(&store, "run-1-COM-01", "after_merge.commands", json!({"ran": false, "ok": false, "interrupted": true, "merged": merged, "reason": "interrupted: the server stopped before the commands finished", "commands": []}));
+    event(
+        &store,
+        "run-1-COM-01",
+        "after_merge.started",
+        json!({"merged": merged, "commands": 1}),
+    );
+    event(
+        &store,
+        "run-1-COM-01",
+        "after_merge.commands",
+        json!({"ran": false, "ok": false, "interrupted": true, "merged": merged, "reason": "interrupted: the server stopped before the commands finished", "commands": []}),
+    );
     assert_eq!(provider(&s).merges_unsettled(), 1, "its release is owed");
     round(&s);
     let created = wait_for(&s, "run-1-COM-01", "release.created").expect("the release was made");
@@ -393,7 +404,10 @@ fn a_merge_whose_go_was_interrupted_before_its_release_gets_the_release_and_not_
     round(&s);
     settle_time();
     assert!(order(&s).is_empty(), "the commands are not run again");
-    assert_eq!(events_of(&s, "run-1-COM-01", "after_merge.commands").len(), 1);
+    assert_eq!(
+        events_of(&s, "run-1-COM-01", "after_merge.commands").len(),
+        1
+    );
     assert_eq!(events_of(&s, "run-1-COM-01", "release.created").len(), 1);
 }
 
@@ -404,7 +418,12 @@ fn a_merge_whose_after_merge_was_wrong_and_whose_release_never_ran_still_gets_th
     let s = setup("wrong-after-merge-release", RELEASING);
     let merged = merged_unseen(&s, "run-1-COM-01", "feat: the thing");
     let store = RunStore::new(&s.roots.state);
-    event(&store, "run-1-COM-01", "after_merge.commands", json!({"ran": false, "ok": false, "merged": merged, "error": "the [after_merge] settings are wrong", "commands": []}));
+    event(
+        &store,
+        "run-1-COM-01",
+        "after_merge.commands",
+        json!({"ran": false, "ok": false, "merged": merged, "error": "the [after_merge] settings are wrong", "commands": []}),
+    );
     assert_eq!(provider(&s).merges_unsettled(), 1, "its release is owed");
     round(&s);
     let created = wait_for(&s, "run-1-COM-01", "release.created").expect("the release was made");
@@ -417,7 +436,10 @@ fn a_merge_whose_after_merge_was_wrong_and_whose_release_never_ran_still_gets_th
     round(&s);
     settle_time();
     assert!(order(&s).is_empty(), "the commands are not run");
-    assert_eq!(events_of(&s, "run-1-COM-01", "after_merge.commands").len(), 1);
+    assert_eq!(
+        events_of(&s, "run-1-COM-01", "after_merge.commands").len(),
+        1
+    );
     assert_eq!(events_of(&s, "run-1-COM-01", "release.created").len(), 1);
 }
 

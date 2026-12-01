@@ -282,8 +282,14 @@ fn resumed(w: &World, from: &str, run_id: &str) -> RunRecord {
     w.store.create(&record).unwrap();
     let logs = w.root.join("logs");
     fs::create_dir_all(logs.join(from)).unwrap();
-    orq_orchestrator::carry_design(&w.store, &record, from, &logs.join(from), &logs.join(run_id))
-        .unwrap();
+    orq_orchestrator::carry_design(
+        &w.store,
+        &record,
+        from,
+        &logs.join(from),
+        &logs.join(run_id),
+    )
+    .unwrap();
     record
 }
 
@@ -298,12 +304,18 @@ fn issues_recorded_on_the_stopped_run_reach_the_resumed_run_which_runs_one_extra
     let second = resumed(&w, "run-1", "run-2");
     let mut steps = Fake::new("fix-1", vec![changes()]);
     let got = run_design_loop(&w.store, "run-2", 1, &mut steps).unwrap();
-    assert!(matches!(got, DesignLoopOutcome::NeedsReview { .. }), "{got:?}");
+    assert!(
+        matches!(got, DesignLoopOutcome::NeedsReview { .. }),
+        "{got:?}"
+    );
     assert_eq!(steps.parts.len(), 1, "one extra batch");
     let (batch, part) = &steps.parts[0];
     assert_eq!(*batch, 2);
     assert_eq!(
-        part.issues.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+        part.issues
+            .iter()
+            .map(|i| i.id.as_str())
+            .collect::<Vec<_>>(),
         ["person-1", "person-2", "hero-size"]
     );
     assert_eq!(
@@ -311,13 +323,22 @@ fn issues_recorded_on_the_stopped_run_reach_the_resumed_run_which_runs_one_extra
         ["person-1", "person-2"],
         "the review after it is given the person's issues"
     );
-    record_run_completed(&w.store, &second, "needs_review", Some("still requires changes")).unwrap();
+    record_run_completed(
+        &w.store,
+        &second,
+        "needs_review",
+        Some("still requires changes"),
+    )
+    .unwrap();
 
     // A plain resume of that run gets no extra round again, but its reviews still keep the issues.
     resumed(&w, "run-2", "run-3");
     let mut plain = Fake::new("fix-2", vec![changes()]);
     let got = run_design_loop(&w.store, "run-3", 1, &mut plain).unwrap();
-    assert!(matches!(got, DesignLoopOutcome::NeedsReview { .. }), "{got:?}");
+    assert!(
+        matches!(got, DesignLoopOutcome::NeedsReview { .. }),
+        "{got:?}"
+    );
     assert!(plain.parts.is_empty(), "{:?}", plain.parts);
     let _ = fs::remove_dir_all(&w.root);
 }
@@ -606,7 +627,11 @@ fn a_minor_person_issue_left_open_or_regressed_keeps_the_page_from_passing() {
         // The reviewer asks for changes: orq does not turn it into a pass.
         r.answer(vec![reported("person-1", status)]);
         let got = r.review(std::slice::from_ref(&given));
-        assert_eq!(got.verdict, DesignVerdict::ChangesRequired, "{status}: {got:?}");
+        assert_eq!(
+            got.verdict,
+            DesignVerdict::ChangesRequired,
+            "{status}: {got:?}"
+        );
         // The reviewer calls it a pass: orq refuses it.
         r.answer_with("pass", vec![reported("person-1", status)]);
         let got = r.review(std::slice::from_ref(&given));

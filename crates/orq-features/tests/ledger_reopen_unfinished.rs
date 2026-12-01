@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use orq_features::reopen_unfinished_features;
 
 fn dir(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-reopen-unfinished-{}-{tag}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir().join(format!(
+        "orq-reopen-unfinished-{}-{tag}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -26,5 +29,8 @@ fn reopen_unfinished_only_the_named_completed_features_go_back_to_in_progress() 
     let reopened = reopen_unfinished_features(&path, &names(&["a", "b", "d", "missing"])).unwrap();
 
     assert_eq!(reopened, names(&["a"]));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before.replacen("\"completed\", \"extra\"", "\"in_progress\", \"extra\"", 1));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before.replacen("\"completed\", \"extra\"", "\"in_progress\", \"extra\"", 1)
+    );
 }

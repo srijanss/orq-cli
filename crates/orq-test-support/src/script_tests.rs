@@ -24,7 +24,9 @@ fn a_busy_script_is_tried_again() {
 fn a_script_that_cannot_be_started_for_another_reason_is_a_failure_naming_the_file_and_why() {
     // As on a noexec filesystem.
     let denied = Err(std::io::Error::from_raw_os_error(EACCES));
-    let Probe::Failed(message) = probe_verdict(Path::new("/t/tool"), denied) else { panic!("not a failure") };
+    let Probe::Failed(message) = probe_verdict(Path::new("/t/tool"), denied) else {
+        panic!("not a failure")
+    };
     assert!(message.contains("/t/tool"), "{message}");
     assert!(message.contains("PermissionDenied"), "{message}");
 }
@@ -32,7 +34,9 @@ fn a_script_that_cannot_be_started_for_another_reason_is_a_failure_naming_the_fi
 #[test]
 fn a_probe_that_exits_non_zero_is_a_failure_naming_the_file_and_the_status() {
     // As when `#!/usr/bin/env bash` finds no bash (env exits 127).
-    let Probe::Failed(message) = probe_verdict(Path::new("/t/tool"), exited(127)) else { panic!("not a failure") };
+    let Probe::Failed(message) = probe_verdict(Path::new("/t/tool"), exited(127)) else {
+        panic!("not a failure")
+    };
     assert!(message.contains("/t/tool"), "{message}");
     assert!(message.contains("127"), "{message}");
 }

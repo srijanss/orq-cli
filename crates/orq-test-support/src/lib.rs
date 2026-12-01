@@ -42,7 +42,9 @@ pub struct TempDir {
 
 impl TempDir {
     pub fn new(prefix: &str) -> Self {
-        TempDir { path: private_dir(prefix) }
+        TempDir {
+            path: private_dir(prefix),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -81,7 +83,9 @@ pub struct TempHome {
 
 impl TempHome {
     pub fn new() -> Self {
-        TempHome { dir: TempDir::new("orq-home") }
+        TempHome {
+            dir: TempDir::new("orq-home"),
+        }
     }
 
     /// The temporary HOME.
@@ -153,8 +157,14 @@ pub fn in_own_process_with_env(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> 
         .expect("run the test in its own process");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{name} failed in its own process:\n{stdout}\n{stderr}");
-    assert!(stdout.contains("1 passed"), "{name} did not run in its own process:\n{stdout}\n{stderr}");
+    assert!(
+        output.status.success(),
+        "{name} failed in its own process:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "{name} did not run in its own process:\n{stdout}\n{stderr}"
+    );
     true
 }
 
@@ -187,16 +197,31 @@ pub fn orq_binary() -> PathBuf {
     static BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BINARY
         .get_or_init(|| {
-            if let Some(path) = std::env::var_os("CARGO_BIN_EXE_orq").map(PathBuf::from).filter(|path| path.is_file()) {
+            if let Some(path) = std::env::var_os("CARGO_BIN_EXE_orq")
+                .map(PathBuf::from)
+                .filter(|path| path.is_file())
+            {
                 return path;
             }
             let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
             let output = Command::new(cargo)
-                .args(["build", "--quiet", "-p", "orq-cli", "--bin", "orq", "--message-format=json"])
+                .args([
+                    "build",
+                    "--quiet",
+                    "-p",
+                    "orq-cli",
+                    "--bin",
+                    "orq",
+                    "--message-format=json",
+                ])
                 .current_dir(env!("CARGO_MANIFEST_DIR"))
                 .output()
                 .expect("run cargo build for the orq binary");
-            assert!(output.status.success(), "cargo build -p orq-cli --bin orq failed: {}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "cargo build -p orq-cli --bin orq failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             String::from_utf8_lossy(&output.stdout)
                 .lines()
                 .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -246,7 +271,9 @@ fn locked_process_root() -> (PathBuf, fs::File) {
         match sweep::publish(&staged, &dir) {
             sweep::Published::Done => return (dir, lock),
             sweep::Published::Taken => continue,
-            sweep::Published::Failed(error) => panic!("publish private temp dir {staged:?} as {dir:?}: {error}"),
+            sweep::Published::Failed(error) => {
+                panic!("publish private temp dir {staged:?} as {dir:?}: {error}")
+            }
         }
     }
     panic!("cannot find an unused name for {staged:?}");
@@ -266,13 +293,21 @@ fn process_gone(pid: i32) -> bool {
 /// when its lock is free too, and the lock is held while it is removed.
 fn sweep_roots_of_gone_processes(temp: &Path) {
     use std::os::unix::fs::MetadataExt;
-    let Ok(entries) = fs::read_dir(temp) else { return };
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
     // SAFETY: getuid cannot fail.
     let me = unsafe { getuid() };
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
         // A symlink or another user's entry is never followed or removed.
-        let metadata = || fs::symlink_metadata(entry.path()).ok().map(|metadata| (metadata.is_dir(), metadata.uid()));
+        let metadata = || {
+            fs::symlink_metadata(entry.path())
+                .ok()
+                .map(|metadata| (metadata.is_dir(), metadata.uid()))
+        };
         if sweep::sweepable(&name, metadata, me, process_gone) {
             if let Some(_lock) = try_lock(&entry.path()) {
                 let _ = fs::remove_dir_all(entry.path());
@@ -344,7 +379,10 @@ impl GitFixture {
     pub fn add_linked_worktree(&self, name: &str) -> PathBuf {
         let path = self.base.join(format!("worktree-{name}"));
         let path_arg = path.to_str().expect("utf-8 fixture path");
-        run_git(&self.root, &["worktree", "add", "--quiet", "-b", name, path_arg]);
+        run_git(
+            &self.root,
+            &["worktree", "add", "--quiet", "-b", name, path_arg],
+        );
         path
     }
 

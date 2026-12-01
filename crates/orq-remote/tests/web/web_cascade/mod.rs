@@ -5,7 +5,9 @@
 use std::path::Path;
 
 pub fn read(path: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap().to_lowercase()
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+        .unwrap()
+        .to_lowercase()
 }
 
 pub fn css() -> String {
@@ -47,7 +49,11 @@ pub fn parse(css: &str, media: Option<&str>) -> Vec<Rule> {
             rules.push(Rule {
                 media: media.map(str::to_string),
                 selectors: head.split(',').map(|s| s.trim().to_string()).collect(),
-                declarations: inner.split(';').filter_map(|d| d.split_once(':')).map(|(p, v)| (p.trim().to_string(), v.trim().to_string())).collect(),
+                declarations: inner
+                    .split(';')
+                    .filter_map(|d| d.split_once(':'))
+                    .map(|(p, v)| (p.trim().to_string(), v.trim().to_string()))
+                    .collect(),
             });
         }
         at = close + 1;
@@ -64,8 +70,14 @@ pub fn applies(media: &Option<String>, width: f64) -> bool {
     }
     condition.split(" and ").all(|part| {
         let part = part.trim().trim_start_matches('(').trim_end_matches(')');
-        let (feature, value) = part.split_once(':').unwrap_or_else(|| panic!("media condition {condition:?} is not understood"));
-        let px: f64 = value.trim().strip_suffix("px").and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("media condition {condition:?} is not understood"));
+        let (feature, value) = part
+            .split_once(':')
+            .unwrap_or_else(|| panic!("media condition {condition:?} is not understood"));
+        let px: f64 = value
+            .trim()
+            .strip_suffix("px")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("media condition {condition:?} is not understood"));
         match feature.trim() {
             "max-width" => width <= px,
             "min-width" => width >= px,
@@ -76,7 +88,10 @@ pub fn applies(media: &Option<String>, width: f64) -> bool {
 
 /// The last compound selector (the part that names the element itself).
 pub fn subject(selector: &str) -> &str {
-    selector.rsplit([' ', '>', '+', '~']).next().unwrap_or(selector)
+    selector
+        .rsplit([' ', '>', '+', '~'])
+        .next()
+        .unwrap_or(selector)
 }
 
 /// Whether a rule's selector can match an element that `target` (a class or a tag) names. A
@@ -84,7 +99,10 @@ pub fn subject(selector: &str) -> &str {
 pub fn can_match(selector: &str, target: &str) -> bool {
     let compound = subject(selector);
     if let Some(class) = target.strip_prefix('.') {
-        compound.split('.').skip(1).any(|c| c.split([':', '[', '#']).next() == Some(class))
+        compound
+            .split('.')
+            .skip(1)
+            .any(|c| c.split([':', '[', '#']).next() == Some(class))
     } else {
         compound.split(['.', ':', '[', '#']).next() == Some(target)
     }
@@ -97,13 +115,22 @@ pub fn can_match(selector: &str, target: &str) -> bool {
 /// to be there. Classes inside a pseudo-class such as `:not(.x)` are not required.
 pub fn matches_element(selector: &str, element: &str) -> bool {
     let classes = |compound: &str| -> Vec<String> {
-        own_names(compound).split('.').skip(1).map(|c| c.split(['[', '#']).next().unwrap_or("").to_string()).collect()
+        own_names(compound)
+            .split('.')
+            .skip(1)
+            .map(|c| c.split(['[', '#']).next().unwrap_or("").to_string())
+            .collect()
     };
     let has_id = |compound: &str| own_names(compound).contains('#');
     let (element_compounds, _) = compounds(element);
     let (rule_compounds, has_sibling) = compounds(selector);
-    let (Some(tag), Some(rule_subject)) = (element_compounds.last(), rule_compounds.last()) else { return false };
-    let ancestors: Vec<String> = element_compounds[..element_compounds.len() - 1].iter().flat_map(|c| classes(c)).collect();
+    let (Some(tag), Some(rule_subject)) = (element_compounds.last(), rule_compounds.last()) else {
+        return false;
+    };
+    let ancestors: Vec<String> = element_compounds[..element_compounds.len() - 1]
+        .iter()
+        .flat_map(|c| classes(c))
+        .collect();
     if rule_subject.split(['.', ':', '[', '#']).next() != Some(tag.as_str()) {
         return false;
     }
@@ -114,7 +141,10 @@ pub fn matches_element(selector: &str, element: &str) -> bool {
     // A representative element has ancestors but no known siblings, so whether this applies is unknown.
     assert!(!has_sibling, "{selector:?} reaches {element:?} through a sibling combinator, which this resolver cannot decide");
     // An ancestor class or ID the element does not sit under rules it out too.
-    if !rule_compounds[..rule_compounds.len() - 1].iter().all(|c| !has_id(c) && classes(c).iter().all(|class| ancestors.contains(class))) {
+    if !rule_compounds[..rule_compounds.len() - 1]
+        .iter()
+        .all(|c| !has_id(c) && classes(c).iter().all(|class| ancestors.contains(class)))
+    {
         return false;
     }
     // Only a selector that could still reach the element is left; it has no known attributes,
@@ -182,7 +212,10 @@ fn without_field_exclusions(compound: &str) -> String {
     let compound = compound.replace(['"', '\''], "");
     let (mut out, mut depth, mut rest) = (String::new(), 0usize, compound.as_str());
     while let Some(c) = rest.chars().next() {
-        if let Some(exclusion) = EXCLUSIONS.iter().find(|e| depth == 0 && rest.starts_with(**e)) {
+        if let Some(exclusion) = EXCLUSIONS
+            .iter()
+            .find(|e| depth == 0 && rest.starts_with(**e))
+        {
             rest = &rest[exclusion.len()..];
             continue;
         }
@@ -220,9 +253,20 @@ fn compounds(selector: &str) -> (Vec<String>, bool) {
 /// (ids, classes/attributes/pseudo-classes, tags) as one comparable number.
 pub fn specificity(selector: &str) -> usize {
     let mut score = 0;
-    for compound in selector.split([' ', '>', '+', '~']).filter(|c| !c.is_empty()) {
-        score += compound.matches('#').count() * 10_000 + (compound.matches('.').count() + compound.matches('[').count() + compound.matches(':').count()) * 100;
-        if compound.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+    for compound in selector
+        .split([' ', '>', '+', '~'])
+        .filter(|c| !c.is_empty())
+    {
+        score += compound.matches('#').count() * 10_000
+            + (compound.matches('.').count()
+                + compound.matches('[').count()
+                + compound.matches(':').count())
+                * 100;
+        if compound
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        {
             score += 1;
         }
     }
@@ -246,15 +290,22 @@ pub fn effective_at(css: &str, target: &str, property: &str, width: f64) -> Stri
             }
         }
     }
-    best.unwrap_or_else(|| panic!("no {property} for {target} at {width}px")).1
+    best.unwrap_or_else(|| panic!("no {property} for {target} at {width}px"))
+        .1
 }
 
 pub const WIDTHS: [f64; 3] = [320.0, 360.0, 430.0];
 
 /// The value on every phone width, which must be one value.
 pub fn effective(css: &str, target: &str, property: &str) -> String {
-    let values: Vec<String> = WIDTHS.iter().map(|w| effective_at(css, target, property, *w)).collect();
-    assert!(values.iter().all(|v| *v == values[0]), "{target} {property} differs between phone widths: {values:?}");
+    let values: Vec<String> = WIDTHS
+        .iter()
+        .map(|w| effective_at(css, target, property, *w))
+        .collect();
+    assert!(
+        values.iter().all(|v| *v == values[0]),
+        "{target} {property} differs between phone widths: {values:?}"
+    );
     values[0].clone()
 }
 
@@ -264,7 +315,9 @@ pub fn strip_comments(css: &str) -> String {
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
-        rest = rest[start + 2..].split_once("*/").map_or("", |(_, after)| after);
+        rest = rest[start + 2..]
+            .split_once("*/")
+            .map_or("", |(_, after)| after);
     }
     out.push_str(rest);
     out

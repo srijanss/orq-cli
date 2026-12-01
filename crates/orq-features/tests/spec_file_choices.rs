@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use orq_features::spec_file_choices;
 
 fn repo(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-choices-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-choices-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -28,7 +29,10 @@ fn markdown_files_are_listed_relative_with_spec_first_and_noise_skipped() {
 
     let choices = spec_file_choices(&root);
 
-    assert_eq!(choices, ["SPEC.md", "b.md", "docs/deep/more.markdown", "docs/mvp2.md"]);
+    assert_eq!(
+        choices,
+        ["SPEC.md", "b.md", "docs/deep/more.markdown", "docs/mvp2.md"]
+    );
 }
 
 #[test]

@@ -19,12 +19,16 @@ pub struct UnmetDependency {
 pub enum Ineligible {
     NotFound,
     /// Only a `pending` feature can start; carries the actual status text.
-    NotPending { status: String },
+    NotPending {
+        status: String,
+    },
     /// Every `dependsOn` entry that is not `completed`, in ledger order.
     UnmetDependencies(Vec<UnmetDependency>),
     /// A resume takes a feature only as its agent may have left it: `pending`, `in_progress` or
     /// `completed`; carries the actual status text.
-    NotResumable { status: String },
+    NotResumable {
+        status: String,
+    },
     /// A later run took the feature: that run's work, not this one's, is what its status says.
     TakenByLaterRun,
 }
@@ -34,7 +38,10 @@ impl std::fmt::Display for Ineligible {
         match self {
             Ineligible::NotFound => write!(f, "feature not found in the ledger"),
             Ineligible::NotPending { status } => {
-                write!(f, "feature is {status}, only a pending feature can start a run")
+                write!(
+                    f,
+                    "feature is {status}, only a pending feature can start a run"
+                )
             }
             Ineligible::UnmetDependencies(unmet) => {
                 write!(f, "unmet dependencies: ")?;
@@ -53,7 +60,10 @@ impl std::fmt::Display for Ineligible {
                 write!(f, "feature is {status}, only a pending, in_progress, awaiting_delivery or completed feature can be resumed")
             }
             Ineligible::TakenByLaterRun => {
-                write!(f, "a later run took the feature, so this run cannot pick it up again")
+                write!(
+                    f,
+                    "a later run took the feature, so this run cannot pick it up again"
+                )
             }
         }
     }
@@ -87,7 +97,12 @@ pub fn check_resume_eligibility_with_archive<'a>(
     free: &[String],
     archived: &HashSet<String>,
 ) -> Result<&'a FeatureEntry, Ineligible> {
-    check_eligibility(ledger, feature_name, &|entry| resumable(entry, free), archived)
+    check_eligibility(
+        ledger,
+        feature_name,
+        &|entry| resumable(entry, free),
+        archived,
+    )
 }
 
 /// As [`check_run_eligibility`] for resuming a run: the feature may be as the run's agent left it,
@@ -97,14 +112,21 @@ pub fn check_resume_eligibility<'a>(
     feature_name: &str,
     free: &[String],
 ) -> Result<&'a FeatureEntry, Ineligible> {
-    check_eligibility(ledger, feature_name, &|entry| resumable(entry, free), &HashSet::new())
+    check_eligibility(
+        ledger,
+        feature_name,
+        &|entry| resumable(entry, free),
+        &HashSet::new(),
+    )
 }
 
 /// Whether `entry`'s status lets a fresh run start it.
 fn fresh(entry: &FeatureEntry) -> Result<(), Ineligible> {
     match entry.status.known() {
         Some(FeatureStatus::Pending) => Ok(()),
-        _ => Err(Ineligible::NotPending { status: entry.status.as_str().to_string() }),
+        _ => Err(Ineligible::NotPending {
+            status: entry.status.as_str().to_string(),
+        }),
     }
 }
 
@@ -112,10 +134,18 @@ fn fresh(entry: &FeatureEntry) -> Result<(), Ineligible> {
 /// took it (`free`), since that run, not this one, is what its status speaks for.
 fn resumable(entry: &FeatureEntry, free: &[String]) -> Result<(), Ineligible> {
     match entry.status.known() {
-        Some(FeatureStatus::Pending | FeatureStatus::InProgress | FeatureStatus::AwaitingDelivery | FeatureStatus::Completed) => {
-            free.contains(&entry.feature_name).then_some(()).ok_or(Ineligible::TakenByLaterRun)
-        }
-        _ => Err(Ineligible::NotResumable { status: entry.status.as_str().to_string() }),
+        Some(
+            FeatureStatus::Pending
+            | FeatureStatus::InProgress
+            | FeatureStatus::AwaitingDelivery
+            | FeatureStatus::Completed,
+        ) => free
+            .contains(&entry.feature_name)
+            .then_some(())
+            .ok_or(Ineligible::TakenByLaterRun),
+        _ => Err(Ineligible::NotResumable {
+            status: entry.status.as_str().to_string(),
+        }),
     }
 }
 
@@ -174,9 +204,15 @@ pub enum GroupRefusal {
 impl std::fmt::Display for GroupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GroupRefusal::Feature { id, reason } => write!(f, "feature {id} may not start a run: {reason}"),
+            GroupRefusal::Feature { id, reason } => {
+                write!(f, "feature {id} may not start a run: {reason}")
+            }
             GroupRefusal::Duplicate(id) => write!(f, "feature {id} is named more than once"),
-            GroupRefusal::Cycle(members) => write!(f, "these features depend on each other: {}", members.join(", ")),
+            GroupRefusal::Cycle(members) => write!(
+                f,
+                "these features depend on each other: {}",
+                members.join(", ")
+            ),
         }
     }
 }
@@ -186,12 +222,19 @@ impl std::error::Error for GroupRefusal {}
 /// The group's features in the order to implement them: each after the group members it depends
 /// on, and otherwise in the order given. Every member must be `pending`, and every dependency
 /// outside the group must be `completed`.
-pub fn order_run_group<'a>(ledger: &'a [FeatureEntry], ids: &[String]) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
+pub fn order_run_group<'a>(
+    ledger: &'a [FeatureEntry],
+    ids: &[String],
+) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
     order_group(ledger, ids, &fresh, &HashSet::new())
 }
 
 /// As [`order_run_group`], counting archived dependencies as completed.
-pub fn order_run_group_with_archive<'a>(ledger: &'a [FeatureEntry], ids: &[String], archived: &HashSet<String>) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
+pub fn order_run_group_with_archive<'a>(
+    ledger: &'a [FeatureEntry],
+    ids: &[String],
+    archived: &HashSet<String>,
+) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
     order_group(ledger, ids, &fresh, archived)
 }
 
@@ -207,8 +250,17 @@ pub fn order_resume_group_with_archive<'a>(
 
 /// As [`order_run_group`] for resuming a group's run: each member may be as the run's agent left it,
 /// as [`check_resume_eligibility`] says.
-pub fn order_resume_group<'a>(ledger: &'a [FeatureEntry], ids: &[String], free: &[String]) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
-    order_group(ledger, ids, &|entry| resumable(entry, free), &HashSet::new())
+pub fn order_resume_group<'a>(
+    ledger: &'a [FeatureEntry],
+    ids: &[String],
+    free: &[String],
+) -> Result<Vec<&'a FeatureEntry>, GroupRefusal> {
+    order_group(
+        ledger,
+        ids,
+        &|entry| resumable(entry, free),
+        &HashSet::new(),
+    )
 }
 
 fn order_group<'a>(
@@ -223,7 +275,10 @@ fn order_group<'a>(
     let mut members: Vec<&FeatureEntry> = Vec::with_capacity(ids.len());
     for id in ids {
         let entry = ledger.iter().find(|e| &e.feature_name == id);
-        let refuse = |reason| GroupRefusal::Feature { id: id.clone(), reason };
+        let refuse = |reason| GroupRefusal::Feature {
+            id: id.clone(),
+            reason,
+        };
         let entry = entry.ok_or_else(|| refuse(Ineligible::NotFound))?;
         startable(entry).map_err(refuse)?;
         let unmet: Vec<UnmetDependency> = entry
@@ -232,9 +287,15 @@ fn order_group<'a>(
             .filter(|dep| !ids.contains(dep))
             .filter_map(|dep| match ledger.iter().find(|e| &e.feature_name == dep) {
                 Some(e) if e.status.known() == Some(FeatureStatus::Completed) => None,
-                Some(e) => Some(UnmetDependency { name: dep.clone(), status: Some(e.status.as_str().to_string()) }),
+                Some(e) => Some(UnmetDependency {
+                    name: dep.clone(),
+                    status: Some(e.status.as_str().to_string()),
+                }),
                 None if archived.contains(dep.as_str()) => None,
-                None => Some(UnmetDependency { name: dep.clone(), status: None }),
+                None => Some(UnmetDependency {
+                    name: dep.clone(),
+                    status: None,
+                }),
             })
             .collect();
         if !unmet.is_empty() {
@@ -244,12 +305,18 @@ fn order_group<'a>(
     }
     let mut ordered: Vec<&FeatureEntry> = Vec::with_capacity(members.len());
     while !members.is_empty() {
-        let next = members
-            .iter()
-            .position(|m| m.depends_on.iter().all(|dep| !ids.contains(dep) || ordered.iter().any(|o| &o.feature_name == dep)));
+        let next = members.iter().position(|m| {
+            m.depends_on
+                .iter()
+                .all(|dep| !ids.contains(dep) || ordered.iter().any(|o| &o.feature_name == dep))
+        });
         match next {
             Some(index) => ordered.push(members.remove(index)),
-            None => return Err(GroupRefusal::Cycle(members.iter().map(|m| m.feature_name.clone()).collect())),
+            None => {
+                return Err(GroupRefusal::Cycle(
+                    members.iter().map(|m| m.feature_name.clone()).collect(),
+                ))
+            }
         }
     }
     Ok(ordered)

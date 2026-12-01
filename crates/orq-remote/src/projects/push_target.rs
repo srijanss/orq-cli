@@ -17,10 +17,18 @@ pub const LISTED_COMMITS: usize = 50;
 /// `github` or `gitlab` for the project whose main checkout is `root`, from its forge setting or
 /// else origin's push address; `None` when orq cannot tell. Reads local config only: no network.
 pub(super) fn provider_of(root: &Path) -> Option<&'static str> {
-    let forge = orq_orchestrator::load_run_settings(root, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.forge);
+    let forge = orq_orchestrator::load_run_settings(root, &|name| std::env::var(name).ok())
+        .ok()
+        .and_then(|settings| settings.forge);
     // The address as configured, not as insteadOf rewrites it, as the push's own check reads it.
     let configured = |key: &str| {
-        let out = std::process::Command::new("git").arg("-C").arg(root).args(["config", "--get", key]).output().ok().filter(|out| out.status.success())?;
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["config", "--get", key])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
         Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|url| !url.is_empty())
     };
     let url = configured("remote.origin.pushurl").or_else(|| configured("remote.origin.url"))?;
@@ -33,11 +41,19 @@ pub(super) fn provider_of(root: &Path) -> Option<&'static str> {
 
 impl StoreProjects {
     /// Runs `with` on the push request for project `id`; `None` when there is no such project.
-    fn with_push<T>(&self, id: &str, with: impl FnOnce(&TargetPush) -> T) -> Result<Option<T>, String> {
-        let Some((git, root)) = self.settings_key(id)? else { return Ok(None) };
+    fn with_push<T>(
+        &self,
+        id: &str,
+        with: impl FnOnce(&TargetPush) -> T,
+    ) -> Result<Option<T>, String> {
+        let Some((git, root)) = self.settings_key(id)? else {
+            return Ok(None);
+        };
         let project_id = orq_git::project_id(&git);
         let target = project_target(&root);
-        let forge = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.forge);
+        let forge = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok())
+            .ok()
+            .and_then(|settings| settings.forge);
         let store = RunStore::new(&self.roots.state);
         let push = TargetPush {
             root: &root,
@@ -66,7 +82,18 @@ impl StoreProjects {
     /// Pushes project `id`'s target at `sha`, the commit the person confirmed.
     pub(super) fn push_target_of(&self, id: &str, sha: &str) -> Result<TargetPushResult, String> {
         let pushed = self.with_push(id, |push| match orq_orchestrator::push_target(push, sha) {
-            TargetPushOutcome::Pushed { from, to, count, runs } => TargetPushResult::Pushed { target: push.target.to_string(), from, to, count, runs },
+            TargetPushOutcome::Pushed {
+                from,
+                to,
+                count,
+                runs,
+            } => TargetPushResult::Pushed {
+                target: push.target.to_string(),
+                from,
+                to,
+                count,
+                runs,
+            },
             TargetPushOutcome::Refused(why) => TargetPushResult::Refused(why),
         })?;
         Ok(pushed.unwrap_or(TargetPushResult::Unknown))

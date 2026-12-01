@@ -147,12 +147,17 @@ pub fn run_design_benchmark(run: &DesignBenchmarkRun) -> Result<DesignBenchmarkO
     let cases = read_cases(run.cases)?;
     // Made here and only here, so two benchmarks never share a folder.
     let made = match run.output.parent() {
-        Some(parent) => std::fs::create_dir_all(parent).and_then(|()| std::fs::create_dir(run.output)),
+        Some(parent) => {
+            std::fs::create_dir_all(parent).and_then(|()| std::fs::create_dir(run.output))
+        }
         None => std::fs::create_dir(run.output),
     };
     made.map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => {
-            format!("{} already exists: another benchmark wrote it", run.output.display())
+            format!(
+                "{} already exists: another benchmark wrote it",
+                run.output.display()
+            )
         }
         kind => format!("{} could not be made ({kind:?})", run.output.display()),
     })?;

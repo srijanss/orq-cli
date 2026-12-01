@@ -34,7 +34,10 @@ pub enum ArchiveError {
 impl std::fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ArchiveError::ActiveRun => write!(f, "a run of this project is active; wait for it to finish before archiving"),
+            ArchiveError::ActiveRun => write!(
+                f,
+                "a run of this project is active; wait for it to finish before archiving"
+            ),
             ArchiveError::Ledger(m) => write!(f, "the ledger cannot be archived: {m}"),
             ArchiveError::Archive(m) => write!(f, "the archive file is unusable: {m}"),
             ArchiveError::Io(e) => write!(f, "{e}"),
@@ -52,7 +55,10 @@ impl From<std::io::Error> for ArchiveError {
 
 /// `<data dir>/archive/<project id>/features.json`.
 pub fn archive_path(data_root: &Path, project_id: &str) -> PathBuf {
-    data_root.join("archive").join(project_id).join("features.json")
+    data_root
+        .join("archive")
+        .join(project_id)
+        .join("features.json")
 }
 
 /// The archive's entries; an absent file is an empty archive.
@@ -75,11 +81,17 @@ pub fn read_archive(path: &Path) -> Result<Vec<Value>, ArchiveError> {
 /// The names of archived features that are completed (what a `dependsOn` may still name).
 /// An unreadable archive counts as empty.
 pub fn archived_completed_names(data_root: &Path, project_id: &str) -> HashSet<String> {
-    let Ok(entries) = read_archive(&archive_path(data_root, project_id)) else { return HashSet::new() };
+    let Ok(entries) = read_archive(&archive_path(data_root, project_id)) else {
+        return HashSet::new();
+    };
     entries
         .iter()
         .filter(|e| e.get("status").and_then(Value::as_str) == Some("completed"))
-        .filter_map(|e| e.get("featureName").and_then(Value::as_str).map(str::to_string))
+        .filter_map(|e| {
+            e.get("featureName")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .collect()
 }
 
@@ -95,7 +107,11 @@ fn deps_of(entry: &Value) -> Vec<String> {
     entry
         .get("dependsOn")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -119,7 +135,8 @@ pub fn archive_ledger(
         return Err(ArchiveError::ActiveRun);
     }
     // The ledger is read as a LoadedLedger so the final write goes through its lock and its unchanged-bytes check.
-    let loaded = crate::LoadedLedger::load(ledger).map_err(|e| ArchiveError::Ledger(format!("{e:?}")))?;
+    let loaded =
+        crate::LoadedLedger::load(ledger).map_err(|e| ArchiveError::Ledger(format!("{e:?}")))?;
     let bytes = loaded.bytes().to_vec();
     let entries = match serde_json::from_slice::<Value>(&bytes) {
         Ok(Value::Array(items)) => items,
@@ -127,10 +144,14 @@ pub fn archive_ledger(
         Err(e) => return Err(ArchiveError::Ledger(e.to_string())),
     };
     if let Err(e) = crate::parse_ledger(&String::from_utf8_lossy(&bytes)) {
-        return Err(ArchiveError::Ledger(format!("does not parse as feature entries: {e}")));
+        return Err(ArchiveError::Ledger(format!(
+            "does not parse as feature entries: {e}"
+        )));
     }
 
-    let completed: Vec<usize> = (0..entries.len()).filter(|&i| status_of(&entries[i]) == Some("completed")).collect();
+    let completed: Vec<usize> = (0..entries.len())
+        .filter(|&i| status_of(&entries[i]) == Some("completed"))
+        .collect();
     let kept_from = completed.len().saturating_sub(keep);
     let mut moving: Vec<bool> = vec![false; entries.len()];
     for &i in &completed[..kept_from] {
@@ -144,8 +165,11 @@ pub fn archive_ledger(
     // An abandoned feature a remaining feature still waits on stays, so stripping never quietly
     // satisfies a dependency that was abandoned.
     // One traversal from the entries that stay, following dependencies into the abandoned ones.
-    let index: std::collections::HashMap<&str, usize> =
-        entries.iter().enumerate().filter_map(|(i, e)| name_of(e).map(|n| (n, i))).collect();
+    let index: std::collections::HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| name_of(e).map(|n| (n, i)))
+        .collect();
     let mut pending: Vec<usize> = (0..entries.len()).filter(|&i| !moving[i]).collect();
     while let Some(i) = pending.pop() {
         for dep in deps_of(&entries[i]) {
@@ -158,14 +182,20 @@ pub fn archive_ledger(
         }
     }
 
-    let archived_names: HashSet<String> =
-        (0..entries.len()).filter(|&i| moving[i]).filter_map(|i| name_of(&entries[i]).map(str::to_string)).collect();
-    let mut plan = ArchivePlan { dry_run, ..ArchivePlan::default() };
+    let archived_names: HashSet<String> = (0..entries.len())
+        .filter(|&i| moving[i])
+        .filter_map(|i| name_of(&entries[i]).map(str::to_string))
+        .collect();
+    let mut plan = ArchivePlan {
+        dry_run,
+        ..ArchivePlan::default()
+    };
     let mut moved: Vec<Value> = Vec::new();
     let mut remaining: Vec<Value> = Vec::new();
     for (i, entry) in entries.into_iter().enumerate() {
         if moving[i] {
-            plan.archived.push(name_of(&entry).unwrap_or_default().to_string());
+            plan.archived
+                .push(name_of(&entry).unwrap_or_default().to_string());
             let mut entry = entry;
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert("archivedAt".into(), json!(now_iso));
@@ -175,12 +205,14 @@ pub fn archive_ledger(
         }
         let mut entry = entry;
         let deps = deps_of(&entry);
-        let (gone, left): (Vec<String>, Vec<String>) = deps.into_iter().partition(|d| archived_names.contains(d));
+        let (gone, left): (Vec<String>, Vec<String>) =
+            deps.into_iter().partition(|d| archived_names.contains(d));
         if !gone.is_empty() {
             if let Some(obj) = entry.as_object_mut() {
                 obj.insert("dependsOn".into(), json!(left));
             }
-            plan.stripped.push((name_of(&entry).unwrap_or_default().to_string(), gone));
+            plan.stripped
+                .push((name_of(&entry).unwrap_or_default().to_string(), gone));
         }
         remaining.push(entry);
     }
@@ -189,13 +221,20 @@ pub fn archive_ledger(
         return Ok(plan);
     }
 
-    let now_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     orq_core::storage::snapshot_ledger(data_root, project_id, &bytes, now_secs)?;
 
     let path = archive_path(data_root, project_id);
     let moved_records: Vec<Value> = moved
         .into_iter()
-        .chain(plan.stripped.iter().map(|(name, gone)| json!({"featureName": name, "archivedDependsOn": gone})))
+        .chain(
+            plan.stripped
+                .iter()
+                .map(|(name, gone)| json!({"featureName": name, "archivedDependsOn": gone})),
+        )
         .collect();
     // Under the ledger's lock, once the ledger is found unchanged since it was read: the archive is appended
     // first, then the ledger replaced, so concurrent writers and a second archive pass see one or the other
@@ -206,13 +245,23 @@ pub fn archive_ledger(
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        write_ledger_atomic(&path, &(serde_json::to_string_pretty(&Value::Array(archive)).expect("json") + "\n"))
+        write_ledger_atomic(
+            &path,
+            &(serde_json::to_string_pretty(&Value::Array(archive)).expect("json") + "\n"),
+        )
     };
     let text = serde_json::to_string_pretty(&Value::Array(remaining)).expect("json") + "\n";
-    loaded.save_after(&text, &archive_first).map_err(|e| match e {
-        crate::SaveError::Conflict => ArchiveError::Ledger("the ledger changed while it was being archived; nothing was written, try again".into()),
-        crate::SaveError::Locked => ArchiveError::Ledger("the ledger is locked by another writer; nothing was written, try again".into()),
-        crate::SaveError::Io(e) => ArchiveError::Io(e),
-    })?;
+    loaded
+        .save_after(&text, &archive_first)
+        .map_err(|e| match e {
+            crate::SaveError::Conflict => ArchiveError::Ledger(
+                "the ledger changed while it was being archived; nothing was written, try again"
+                    .into(),
+            ),
+            crate::SaveError::Locked => ArchiveError::Ledger(
+                "the ledger is locked by another writer; nothing was written, try again".into(),
+            ),
+            crate::SaveError::Io(e) => ArchiveError::Io(e),
+        })?;
     Ok(plan)
 }

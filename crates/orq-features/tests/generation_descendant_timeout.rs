@@ -6,18 +6,26 @@ use std::time::{Duration, Instant};
 use orq_features::{run_generation, AgentProfile, GenerationError, GenerationRequest};
 
 fn dir(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-genbounds-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-genbounds-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn run(program: &std::path::Path, label: &str, timeout: Duration) -> (Result<PathBuf, GenerationError>, PathBuf) {
+fn run(
+    program: &std::path::Path,
+    label: &str,
+    timeout: Duration,
+) -> (Result<PathBuf, GenerationError>, PathBuf) {
     let root = dir(label);
     let spec = root.join("SPEC.md");
     fs::write(&spec, "x").unwrap();
     let artifacts = root.join("out");
-    let model = AgentProfile { harness: "claude".into(), model: "writer".into() };
+    let model = AgentProfile {
+        harness: "claude".into(),
+        model: "writer".into(),
+    };
     let result = run_generation(&GenerationRequest {
         program,
         model: &model,
@@ -40,6 +48,13 @@ fn a_descendant_holding_stdout_open_cannot_outlive_the_timeout() {
 
     let (result, _) = run(&script, "descendant", Duration::from_millis(500));
 
-    assert!(matches!(result, Err(GenerationError::TimedOut)), "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+    assert!(
+        matches!(result, Err(GenerationError::TimedOut)),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
 }

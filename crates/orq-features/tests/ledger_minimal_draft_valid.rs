@@ -21,12 +21,21 @@ fn the_minimal_draft_is_a_valid_ledger_entry_with_nothing_filled_in() {
     assert_eq!(entry.status.known(), Some(FeatureStatus::Draft));
     assert_eq!(entry.description, None);
     assert!(entry.depends_on.is_empty() && entry.target_files.is_empty());
-    assert_eq!((entry.test_file.as_deref(), entry.recorded_at.as_deref(), entry.cycles_completed, entry.parallelizable), (None, None, None, None));
+    assert_eq!(
+        (
+            entry.test_file.as_deref(),
+            entry.recorded_at.as_deref(),
+            entry.cycles_completed,
+            entry.parallelizable
+        ),
+        (None, None, None, None)
+    );
 }
 
 #[test]
 fn a_status_edit_adds_no_fields_and_keeps_unknown_properties_byte_for_byte() {
-    let text = "[\n  {\"featureName\":\"a\",  \"status\":\"draft\", \"x-owner\" : {\"team\":[1,2]}}\n]\n";
+    let text =
+        "[\n  {\"featureName\":\"a\",  \"status\":\"draft\", \"x-owner\" : {\"team\":[1,2]}}\n]\n";
 
     let edited = set_entry_status(text, "a", FeatureStatus::Pending).unwrap();
 

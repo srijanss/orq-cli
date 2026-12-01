@@ -1,4 +1,6 @@
-use orq_core::review_lifecycle::{Gate, Observation, ObservationError, ProviderState, ReviewLifecycle};
+use orq_core::review_lifecycle::{
+    Gate, Observation, ObservationError, ProviderState, ReviewLifecycle,
+};
 
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
@@ -8,7 +10,10 @@ fn associated() -> ReviewLifecycle {
 }
 
 fn seen(state: ProviderState, head: &str) -> Result<Observation, ObservationError> {
-    Ok(Observation { state, head_sha: head.to_string() })
+    Ok(Observation {
+        state,
+        head_sha: head.to_string(),
+    })
 }
 
 #[test]
@@ -68,13 +73,17 @@ fn a_permission_error_is_told_apart_from_an_outage() {
 
 #[test]
 fn a_later_good_observation_clears_the_error() {
-    let review = associated().apply(Err(ObservationError::Unavailable("down".into()))).apply(seen(ProviderState::Open, HEAD));
+    let review = associated()
+        .apply(Err(ObservationError::Unavailable("down".into())))
+        .apply(seen(ProviderState::Open, HEAD));
     assert!(review.last_error.is_none());
 }
 
 #[test]
 fn a_merge_is_final_even_if_the_provider_later_reports_open() {
-    let review = associated().apply(seen(ProviderState::Merged, HEAD)).apply(seen(ProviderState::Open, OTHER));
+    let review = associated()
+        .apply(seen(ProviderState::Merged, HEAD))
+        .apply(seen(ProviderState::Open, OTHER));
     assert_eq!(review.state, ProviderState::Merged);
     assert_eq!(review.gate, Gate::Resolved);
 }
@@ -83,9 +92,17 @@ fn a_merge_is_final_even_if_the_provider_later_reports_open() {
 fn a_review_marked_reviewed_stays_resolved_while_the_provider_shows_the_same_open_head() {
     let resolved = associated().resolved();
     let refreshed = resolved.apply(seen(ProviderState::Open, HEAD));
-    assert_eq!(refreshed.gate, Gate::Resolved, "a refresh does not undo a person's decision");
+    assert_eq!(
+        refreshed.gate,
+        Gate::Resolved,
+        "a refresh does not undo a person's decision"
+    );
     assert_eq!(refreshed.status(), Some("resolved"));
 
     let moved = resolved.apply(seen(ProviderState::Open, OTHER));
-    assert_eq!(moved.gate, Gate::AwaitingHumanReview, "a new head waits for a person again");
+    assert_eq!(
+        moved.gate,
+        Gate::AwaitingHumanReview,
+        "a new head waits for a person again"
+    );
 }

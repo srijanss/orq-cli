@@ -33,7 +33,16 @@ pub fn undo_formatting_outside(
         .to_string();
     let modified = git(
         worktree,
-        &["diff", "--name-only", "--no-renames", "--diff-filter=M", "-z", &from, "HEAD", "--"],
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=M",
+            "-z",
+            &from,
+            "HEAD",
+            "--",
+        ],
     )?;
     let candidates: Vec<String> = text(&modified)?
         .split('\0')
@@ -50,7 +59,9 @@ pub fn undo_formatting_outside(
         let old = git(worktree, &["cat-file", "blob", &format!("{from}:{path}")])?;
         let new = git(worktree, &["cat-file", "blob", &format!("HEAD:{path}")])?;
         let edition = edition_of(worktree, &path, &mut editions);
-        if rustfmt(&config_dir(worktree, &path), &edition, &old).is_some_and(|formatted| formatted == new) {
+        if rustfmt(&config_dir(worktree, &path), &edition, &old)
+            .is_some_and(|formatted| formatted == new)
+        {
             reverted.push(path);
         }
     }
@@ -59,7 +70,15 @@ pub fn undo_formatting_outside(
     }
     let mut checkout = vec!["checkout", from.as_str(), "--"];
     checkout.extend(reverted.iter().map(String::as_str));
-    let mut commit = vec!["commit", "--quiet", "--no-verify", "-m", FORMAT_REVERT_MESSAGE, "--only", "--"];
+    let mut commit = vec![
+        "commit",
+        "--quiet",
+        "--no-verify",
+        "-m",
+        FORMAT_REVERT_MESSAGE,
+        "--only",
+        "--",
+    ];
     commit.extend(reverted.iter().map(String::as_str));
     if let Err(why) = git(worktree, &checkout).and_then(|_| git(worktree, &commit)) {
         // The files were clean before: they go back to what HEAD holds, in the index and the worktree.
@@ -67,7 +86,9 @@ pub fn undo_formatting_outside(
         restore.extend(reverted.iter().map(String::as_str));
         return Err(match git(worktree, &restore) {
             Ok(_) => why,
-            Err(left) => format!("{why}; the files could not be put back as HEAD holds them: {left}"),
+            Err(left) => {
+                format!("{why}; the files could not be put back as HEAD holds them: {left}")
+            }
         });
     }
     store
@@ -120,7 +141,9 @@ fn uncommitted(worktree: &Path, paths: &[String]) -> Result<BTreeSet<String>, St
     let mut dirty = BTreeSet::new();
     // Each record is `XY <path>`; a rename or copy is followed by the path it came from, bare.
     while let Some(entry) = fields.next() {
-        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else { continue };
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
         dirty.insert(path.to_string());
         if code.contains(['R', 'C']) {
             dirty.extend(fields.next().map(str::to_string));
@@ -157,7 +180,11 @@ fn manifest_edition(
             };
             let contents = git(worktree, &["cat-file", "blob", &manifest]).ok()?;
             String::from_utf8_lossy(&contents).lines().find_map(|line| {
-                let value = line.trim().strip_prefix("edition")?.trim_start().strip_prefix('=')?;
+                let value = line
+                    .trim()
+                    .strip_prefix("edition")?
+                    .trim_start()
+                    .strip_prefix('=')?;
                 let value = value.trim().trim_matches('"');
                 (!value.is_empty() && value.chars().all(|c| c.is_ascii_digit()))
                     .then(|| value.to_string())
@@ -170,8 +197,12 @@ fn manifest_edition(
 /// in the worktree, so a crate's own `rustfmt.toml` applies; the worktree when that folder is not
 /// one inside it (gone, or reached through a link that leads out).
 fn config_dir(worktree: &Path, path: &str) -> std::path::PathBuf {
-    let root = worktree.canonicalize().unwrap_or_else(|_| worktree.to_path_buf());
-    let Some((parent, _)) = path.rsplit_once('/') else { return root };
+    let root = worktree
+        .canonicalize()
+        .unwrap_or_else(|_| worktree.to_path_buf());
+    let Some((parent, _)) = path.rsplit_once('/') else {
+        return root;
+    };
     match worktree.join(parent).canonicalize() {
         Ok(dir) if dir.is_dir() && dir.starts_with(&root) => dir,
         _ => root,

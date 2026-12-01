@@ -36,9 +36,19 @@ fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let scenario =
+        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -64,7 +74,13 @@ fn empty() -> Value {
 }
 
 fn two_queued() -> Value {
-    queue(vec![entry("COM-01", "next", Value::Null), entry("COM-02", "waiting", json!("waiting for COM-01"))], Value::Null)
+    queue(
+        vec![
+            entry("COM-01", "next", Value::Null),
+            entry("COM-02", "waiting", json!("waiting for COM-01")),
+        ],
+        Value::Null,
+    )
 }
 
 fn last(out: &Value) -> &Value {
@@ -72,11 +88,19 @@ fn last(out: &Value) -> &Value {
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} is not measured"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} is not measured"))
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn shows(frame: &Value, wanted: &str) -> bool {
@@ -84,121 +108,379 @@ fn shows(frame: &Value, wanted: &str) -> bool {
 }
 
 fn links(frame: &Value) -> Vec<String> {
-    frame["settled"]["links"].as_array().unwrap().iter().filter_map(|l| l["href"].as_str()).map(String::from).collect()
+    frame["settled"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["href"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn urls(out: &Value) -> Vec<String> {
-    out["requests"].as_array().unwrap().iter().filter_map(|r| r["url"].as_str()).map(String::from).collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["url"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 #[test]
-fn the_page_groups_the_queued_and_the_paused_projects_in_project_order_and_leaves_out_the_empty_ones() {
-    let Some(out) = run("/queue", vec![projects(), two_queued(), queue(vec![], json!("paused from the web")), empty()], vec![]) else { return };
-    assert_eq!(urls(&out)[..4], ["/api/projects", "/api/projects/alpha/queue", "/api/projects/beta/queue", "/api/projects/gamma/queue"], "{out}");
+fn the_page_groups_the_queued_and_the_paused_projects_in_project_order_and_leaves_out_the_empty_ones(
+) {
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            two_queued(),
+            queue(vec![], json!("paused from the web")),
+            empty(),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        urls(&out)[..4],
+        [
+            "/api/projects",
+            "/api/projects/alpha/queue",
+            "/api/projects/beta/queue",
+            "/api/projects/gamma/queue"
+        ],
+        "{out}"
+    );
     let frame = last(&out);
     assert_eq!(count(frame, "[data-queue-group]"), 2, "{out}");
-    assert_eq!((count(frame, "[data-queue-group=\"alpha\"]"), count(frame, "[data-queue-group=\"beta\"]"), count(frame, "[data-queue-group=\"gamma\"]")), (1, 1, 0), "{out}");
-    assert_eq!(count(frame, "[data-queue-group=\"alpha\"] [data-queue-entry]"), 2, "{out}");
-    assert_eq!(count(frame, "[data-queue-group=\"beta\"] [data-queue-paused]"), 1, "{out}");
+    assert_eq!(
+        (
+            count(frame, "[data-queue-group=\"alpha\"]"),
+            count(frame, "[data-queue-group=\"beta\"]"),
+            count(frame, "[data-queue-group=\"gamma\"]")
+        ),
+        (1, 1, 0),
+        "{out}"
+    );
+    assert_eq!(
+        count(frame, "[data-queue-group=\"alpha\"] [data-queue-entry]"),
+        2,
+        "{out}"
+    );
+    assert_eq!(
+        count(frame, "[data-queue-group=\"beta\"] [data-queue-paused]"),
+        1,
+        "{out}"
+    );
     let texts = texts(frame);
-    let at = |needle: &str| texts.iter().position(|t| t.contains(needle)).unwrap_or_else(|| panic!("{needle} missing: {texts:?}"));
-    assert!(at("2 queued") < at("Paused: paused from the web"), "alpha's group comes before beta's: {texts:?}");
+    let at = |needle: &str| {
+        texts
+            .iter()
+            .position(|t| t.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing: {texts:?}"))
+    };
+    assert!(
+        at("2 queued") < at("Paused: paused from the web"),
+        "alpha's group comes before beta's: {texts:?}"
+    );
     assert!(at("COM-01") < at("COM-02"), "{texts:?}");
     for shown in ["Next", "Waiting", "waiting for COM-01"] {
-        assert!(texts.iter().any(|t| t.contains(shown)), "{shown}: {texts:?}");
+        assert!(
+            texts.iter().any(|t| t.contains(shown)),
+            "{shown}: {texts:?}"
+        );
     }
     let links = links(frame);
-    assert!(links.contains(&"/projects/alpha/queue".to_string()) && links.contains(&"/projects/beta/queue".to_string()), "each group links to its project's queue: {links:?}");
-    assert!(!links.contains(&"/projects/gamma/queue".to_string()), "{links:?}");
+    assert!(
+        links.contains(&"/projects/alpha/queue".to_string())
+            && links.contains(&"/projects/beta/queue".to_string()),
+        "each group links to its project's queue: {links:?}"
+    );
+    assert!(
+        !links.contains(&"/projects/gamma/queue".to_string()),
+        "{links:?}"
+    );
 }
 
 #[test]
 fn the_page_only_shows_the_queues_and_offers_no_reorder_remove_or_pause() {
-    let Some(out) = run("/queue", vec![projects(), two_queued(), queue(vec![entry("COM-09", "next", Value::Null)], json!("paused")), empty()], vec![]) else { return };
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            two_queued(),
+            queue(vec![entry("COM-09", "next", Value::Null)], json!("paused")),
+            empty(),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
     assert_eq!(count(frame, "[data-queue-entry]"), 3, "{out}");
-    for control in ["[data-queue-up]", "[data-queue-down]", "[data-queue-remove]", "[data-queue-pause]", "[data-queue-resume]"] {
+    for control in [
+        "[data-queue-up]",
+        "[data-queue-down]",
+        "[data-queue-remove]",
+        "[data-queue-pause]",
+        "[data-queue-resume]",
+    ] {
         assert_eq!(count(frame, control), 0, "{control}: {out}");
     }
 }
 
 #[test]
 fn with_every_queue_empty_the_page_says_nothing_is_queued_and_where_to_queue_from() {
-    let Some(out) = run("/queue", vec![projects(), empty(), empty(), empty()], vec![]) else { return };
+    let Some(out) = run(
+        "/queue",
+        vec![projects(), empty(), empty(), empty()],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
     assert_eq!(count(frame, "[data-queue-group]"), 0, "{out}");
     assert_eq!(count(frame, "[data-queue-empty]"), 1, "{out}");
     assert!(shows(frame, "Nothing is queued"), "{:?}", texts(frame));
-    assert!(shows(frame, "Features page"), "a hint to queue pending features from a project's Features page: {:?}", texts(frame));
+    assert!(
+        shows(frame, "Features page"),
+        "a hint to queue pending features from a project's Features page: {:?}",
+        texts(frame)
+    );
 }
 
 #[test]
 fn a_project_whose_queue_cannot_be_read_says_so_in_its_group_and_the_others_still_show() {
-    let Some(out) = run("/queue", vec![projects(), json!({"status": 500, "json": {}}), queue(vec![entry("COM-05", "next", Value::Null)], Value::Null), empty()], vec![]) else { return };
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            json!({"status": 500, "json": {}}),
+            queue(vec![entry("COM-05", "next", Value::Null)], Value::Null),
+            empty(),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!(count(frame, "[data-queue-group=\"alpha\"] [data-queue-group-error]"), 1, "{out}");
+    assert_eq!(
+        count(
+            frame,
+            "[data-queue-group=\"alpha\"] [data-queue-group-error]"
+        ),
+        1,
+        "{out}"
+    );
     assert!(shows(frame, "could not be read"), "{:?}", texts(frame));
     assert_eq!(count(frame, "[data-queue-group=\"beta\"]"), 1, "{out}");
     assert!(shows(frame, "COM-05"), "{:?}", texts(frame));
-    assert!(!shows(frame, "Nothing is queued"), "an unread queue is not an empty one: {:?}", texts(frame));
+    assert!(
+        !shows(frame, "Nothing is queued"),
+        "an unread queue is not an empty one: {:?}",
+        texts(frame)
+    );
 }
 
 #[test]
 fn the_page_is_titled_queue_and_announced_as_the_queue_page() {
-    let Some(out) = run("/queue", vec![projects(), empty(), empty(), empty()], vec![]) else { return };
+    let Some(out) = run(
+        "/queue",
+        vec![projects(), empty(), empty(), empty()],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert!(texts(frame).iter().any(|t| t == "Queue"), "{:?}", texts(frame));
+    assert!(
+        texts(frame).iter().any(|t| t == "Queue"),
+        "{:?}",
+        texts(frame)
+    );
     let live = frame["settled"]["a11y"]["live"].as_array().unwrap();
     assert!(live.iter().any(|l| l["text"] == "Queue page"), "{live:?}");
 }
 
 #[test]
 fn a_project_queue_page_is_announced_as_that_projects_queue() {
-    let Some(out) = run("/projects/alpha/queue", vec![two_queued(), projects()], vec![]) else { return };
-    let live = last(&out)["settled"]["a11y"]["live"].as_array().unwrap().clone();
-    assert!(live.iter().any(|l| l["text"] == "Queue, project alpha"), "{live:?}");
+    let Some(out) = run(
+        "/projects/alpha/queue",
+        vec![two_queued(), projects()],
+        vec![],
+    ) else {
+        return;
+    };
+    let live = last(&out)["settled"]["a11y"]["live"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(
+        live.iter().any(|l| l["text"] == "Queue, project alpha"),
+        "{live:?}"
+    );
 }
 
 #[test]
 fn the_page_picker_on_the_all_projects_queue_opens_the_chosen_projects_queue() {
-    let steps = vec![json!({"click": "main [data-project-select]", "index": 0}), json!({"click": "main [data-project-choice=beta]", "index": 0})];
-    let Some(out) = run("/queue", vec![projects(), empty(), empty(), empty(), two_queued(), projects()], steps) else { return };
-    assert_eq!(last(&out)["settled"]["path"], "/projects/beta/queue", "{out}");
+    let steps = vec![
+        json!({"click": "main [data-project-select]", "index": 0}),
+        json!({"click": "main [data-project-choice=beta]", "index": 0}),
+    ];
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            empty(),
+            empty(),
+            empty(),
+            two_queued(),
+            projects(),
+        ],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["path"],
+        "/projects/beta/queue",
+        "{out}"
+    );
 }
 
 #[test]
 fn the_page_picker_on_a_project_queue_moves_to_another_projects_queue_and_back_to_all() {
-    let steps = vec![json!({"click": "main [data-project-select]", "index": 0}), json!({"click": "main [data-project-choice=beta]", "index": 0})];
-    let Some(out) = run("/projects/alpha/queue", vec![two_queued(), projects(), two_queued(), projects()], steps) else { return };
-    assert_eq!(last(&out)["settled"]["path"], "/projects/beta/queue", "{out}");
-    let steps = vec![json!({"click": "main [data-project-select]", "index": 0}), json!({"click": "main [data-project-choice=\"\"]", "index": 0})];
-    let Some(out) = run("/projects/alpha/queue", vec![two_queued(), projects(), projects(), empty(), empty(), empty()], steps) else { return };
+    let steps = vec![
+        json!({"click": "main [data-project-select]", "index": 0}),
+        json!({"click": "main [data-project-choice=beta]", "index": 0}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/queue",
+        vec![two_queued(), projects(), two_queued(), projects()],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["path"],
+        "/projects/beta/queue",
+        "{out}"
+    );
+    let steps = vec![
+        json!({"click": "main [data-project-select]", "index": 0}),
+        json!({"click": "main [data-project-choice=\"\"]", "index": 0}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/queue",
+        vec![
+            two_queued(),
+            projects(),
+            projects(),
+            empty(),
+            empty(),
+            empty(),
+        ],
+        steps,
+    ) else {
+        return;
+    };
     assert_eq!(last(&out)["settled"]["path"], "/queue", "{out}");
 }
 
 #[test]
 fn the_sidebar_project_switcher_keeps_the_queue_section() {
-    let steps = vec![json!({"nav": "[data-project-switcher]"}), json!({"select": "beta"})];
-    let Some(out) = run("/queue", vec![projects(), empty(), empty(), empty(), projects(), two_queued(), projects()], steps) else { return };
-    assert_eq!(last(&out)["settled"]["path"], "/projects/beta/queue", "{out}");
-    let steps = vec![json!({"nav": "[data-project-switcher]"}), json!({"select": ""})];
-    let Some(out) = run("/projects/alpha/queue", vec![two_queued(), projects(), projects(), empty(), empty(), empty()], steps) else { return };
+    let steps = vec![
+        json!({"nav": "[data-project-switcher]"}),
+        json!({"select": "beta"}),
+    ];
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            empty(),
+            empty(),
+            empty(),
+            projects(),
+            two_queued(),
+            projects(),
+        ],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["path"],
+        "/projects/beta/queue",
+        "{out}"
+    );
+    let steps = vec![
+        json!({"nav": "[data-project-switcher]"}),
+        json!({"select": ""}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/queue",
+        vec![
+            two_queued(),
+            projects(),
+            projects(),
+            empty(),
+            empty(),
+            empty(),
+        ],
+        steps,
+    ) else {
+        return;
+    };
     assert_eq!(last(&out)["settled"]["path"], "/queue", "{out}");
 }
 
 #[test]
 fn a_project_whose_queue_reply_is_malformed_says_so_in_its_group_and_the_others_still_show() {
-    let malformed = json!({"status": 200, "json": {"queue": {"entries": "not a list", "paused": 3}}});
-    let Some(out) = run("/queue", vec![projects(), malformed, queue(vec![entry("COM-05", "next", Value::Null)], Value::Null), empty()], vec![]) else { return };
+    let malformed =
+        json!({"status": 200, "json": {"queue": {"entries": "not a list", "paused": 3}}});
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            malformed,
+            queue(vec![entry("COM-05", "next", Value::Null)], Value::Null),
+            empty(),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!(count(frame, "[data-queue-group=\"alpha\"] [data-queue-group-error]"), 1, "{out}");
-    assert_eq!(count(frame, "[data-queue-group=\"beta\"] [data-queue-entry]"), 1, "{out}");
+    assert_eq!(
+        count(
+            frame,
+            "[data-queue-group=\"alpha\"] [data-queue-group-error]"
+        ),
+        1,
+        "{out}"
+    );
+    assert_eq!(
+        count(frame, "[data-queue-group=\"beta\"] [data-queue-entry]"),
+        1,
+        "{out}"
+    );
     assert_eq!(count(frame, "[data-queue-group]"), 2, "{out}");
 }
 
 #[test]
 fn a_queue_request_answered_401_signs_out_instead_of_showing_the_queues() {
-    let Some(out) = run("/queue", vec![projects(), two_queued(), json!({"status": 401, "json": {}}), empty()], vec![]) else { return };
+    let Some(out) = run(
+        "/queue",
+        vec![
+            projects(),
+            two_queued(),
+            json!({"status": 401, "json": {}}),
+            empty(),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
     assert_eq!(count(frame, "[data-queue-group]"), 0, "{out}");
     assert_eq!(count(frame, "[data-queue-empty]"), 0, "{out}");

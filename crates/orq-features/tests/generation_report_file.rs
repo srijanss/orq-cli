@@ -6,7 +6,8 @@ use std::time::Duration;
 use orq_features::{generation_log_dir, write_generation_report, GenerationReport};
 
 fn dir(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-genrep-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-genrep-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     dir
 }
@@ -18,7 +19,12 @@ fn report() -> GenerationReport {
         spec: "docs/spec.md".into(),
         focus: "MVP2".into(),
         program: "/home/dev/.local/bin/claude".into(),
-        argv: vec!["--model".into(), "sonnet".into(), "-p".into(), "<prompt elided>".into()],
+        argv: vec![
+            "--model".into(),
+            "sonnet".into(),
+            "-p".into(),
+            "<prompt elided>".into(),
+        ],
         cwd: "/repo".into(),
         exit: "exit status 1".into(),
         duration: Duration::from_millis(1500),
@@ -52,12 +58,28 @@ fn the_report_is_owner_only_named_by_timestamp_and_complete() {
     let path = write_generation_report(&logs, &report()).unwrap();
 
     let name = path.file_name().unwrap().to_str().unwrap();
-    assert!(name.starts_with("generation-") && name.ends_with(".log"), "{name}");
-    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(
+        name.starts_with("generation-") && name.ends_with(".log"),
+        "{name}"
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let text = fs::read_to_string(&path).unwrap();
     for needle in [
-        "claude", "sonnet", "docs/spec.md", "MVP2", "/home/dev/.local/bin/claude", "<prompt elided>", "/repo",
-        "exit status 1", "1.5", "Not logged in", "partial", "the agent exited with status 1",
+        "claude",
+        "sonnet",
+        "docs/spec.md",
+        "MVP2",
+        "/home/dev/.local/bin/claude",
+        "<prompt elided>",
+        "/repo",
+        "exit status 1",
+        "1.5",
+        "Not logged in",
+        "partial",
+        "the agent exited with status 1",
     ] {
         assert!(text.contains(needle), "missing {needle}: {text}");
     }

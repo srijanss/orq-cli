@@ -21,8 +21,17 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -44,8 +53,12 @@ fn archived() -> Value {
 fn page(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
-    let (archived, responses): (Vec<Value>, Vec<Value>) = responses.into_iter().partition(|r| r["json"]["archived"].is_array());
-    run(json!({"url": "/projects/alpha/features", "responses": responses, "archived": archived, "steps": all, "selectors": SELECTORS}))
+    let (archived, responses): (Vec<Value>, Vec<Value>) = responses
+        .into_iter()
+        .partition(|r| r["json"]["archived"].is_array());
+    run(
+        json!({"url": "/projects/alpha/features", "responses": responses, "archived": archived, "steps": all, "selectors": SELECTORS}),
+    )
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -58,7 +71,9 @@ fn last(out: &Value) -> &Value {
 
 #[test]
 fn archive_completed_is_a_danger_button_with_an_icon() {
-    let Some(out) = page(vec![ledger(201), projects(), archived()], vec![]) else { return };
+    let Some(out) = page(vec![ledger(201), projects(), archived()], vec![]) else {
+        return;
+    };
     let shown = last(&out);
     assert_eq!(count(shown, SELECTORS[0]), 1, "{out}");
     assert_eq!(count(shown, SELECTORS[1]), 1, "{out}");
@@ -67,7 +82,12 @@ fn archive_completed_is_a_danger_button_with_an_icon() {
 #[test]
 fn archive_completed_asks_with_a_danger_answer_beside_cancel() {
     let dry = json!({"status": 200, "json": {"archived": 101, "dry_run": true, "stripped": []}});
-    let Some(out) = page(vec![ledger(201), projects(), archived(), dry], vec![json!({"click": "[data-archive-completed]"})]) else { return };
+    let Some(out) = page(
+        vec![ledger(201), projects(), archived(), dry],
+        vec![json!({"click": "[data-archive-completed]"})],
+    ) else {
+        return;
+    };
     let asked = last(&out);
     assert_eq!(count(asked, SELECTORS[2]), 1, "{out}");
     assert_eq!(count(asked, SELECTORS[3]), 1, "{out}");
@@ -75,6 +95,8 @@ fn archive_completed_asks_with_a_danger_answer_beside_cancel() {
 
 #[test]
 fn archived_toggle_has_an_icon() {
-    let Some(out) = page(vec![ledger(2), projects(), archived()], vec![]) else { return };
+    let Some(out) = page(vec![ledger(2), projects(), archived()], vec![]) else {
+        return;
+    };
     assert_eq!(count(last(&out), SELECTORS[4]), 1, "{out}");
 }

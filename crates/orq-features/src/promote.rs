@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use orq_core::{check_transition, FeatureStatus, IllegalTransition};
 
-use crate::{set_entry_status, EditError, FeatureEntry, LedgerError, LedgerStatus, LoadedLedger, SaveError};
+use crate::{
+    set_entry_status, EditError, FeatureEntry, LedgerError, LedgerStatus, LoadedLedger, SaveError,
+};
 
 /// Why a promotion did not happen. Every variant leaves the ledger unchanged.
 #[derive(Debug)]
@@ -50,7 +52,11 @@ impl LoadedLedger {
     /// if the file has changed since, nothing is written and the result is
     /// [`PromoteError::Conflict`]. Waits at most `wait` for the lock (the
     /// default wait when `None`).
-    pub fn promote(&self, name: &str, wait: Option<Duration>) -> Result<FeatureEntry, PromoteError> {
+    pub fn promote(
+        &self,
+        name: &str,
+        wait: Option<Duration>,
+    ) -> Result<FeatureEntry, PromoteError> {
         promote_loaded(self, name, wait)
     }
 }
@@ -59,14 +65,21 @@ impl LoadedLedger {
 /// at `path` back to pending, saved as [`promote_feature`] saves. Only completed goes back this way
 /// (anything else is [`PromoteError::IllegalTransition`]), and nothing is written while a run of the
 /// project is in its implement step (`implementing`), whose session may be changing the ledger.
-pub fn reopen_completed_feature(path: &Path, name: &str, implementing: bool) -> Result<FeatureEntry, PromoteError> {
+pub fn reopen_completed_feature(
+    path: &Path,
+    name: &str,
+    implementing: bool,
+) -> Result<FeatureEntry, PromoteError> {
     if implementing {
         return Err(PromoteError::Implementing);
     }
     let loaded = LoadedLedger::load(path).map_err(PromoteError::Ledger)?;
     set_pending(&loaded, name, None, &|from| match from {
         FeatureStatus::Completed => Ok(()),
-        _ => Err(IllegalTransition { from, to: FeatureStatus::Pending }),
+        _ => Err(IllegalTransition {
+            from,
+            to: FeatureStatus::Pending,
+        }),
     })
 }
 
@@ -83,7 +96,10 @@ pub fn in_implement_step<'a>(events: impl IntoIterator<Item = (&'a str, Option<&
             implementing = stage == Some(IMPLEMENT_STAGE);
         } else if kind.starts_with("stage.") && stage == Some(IMPLEMENT_STAGE) {
             implementing = false;
-        } else if matches!(kind, "run.completed" | "run.failed" | "run.blocked" | "run.paused") {
+        } else if matches!(
+            kind,
+            "run.completed" | "run.failed" | "run.blocked" | "run.paused"
+        ) {
             implementing = false;
         }
     }
@@ -95,10 +111,17 @@ pub type RunEvents = (String, Result<Vec<(String, Option<String>)>, String>);
 
 /// The first of `runs` (the project's runs, by id) that is in its implement step. A run whose events
 /// could not be read cannot be told idle, so it is an error naming it rather than passed over.
-pub fn implementing_run(runs: impl IntoIterator<Item = RunEvents>) -> Result<Option<String>, String> {
+pub fn implementing_run(
+    runs: impl IntoIterator<Item = RunEvents>,
+) -> Result<Option<String>, String> {
     for (run_id, events) in runs {
-        let events = events.map_err(|err| format!("cannot read the events of run {run_id}: {err}"))?;
-        if in_implement_step(events.iter().map(|(kind, stage)| (kind.as_str(), stage.as_deref()))) {
+        let events =
+            events.map_err(|err| format!("cannot read the events of run {run_id}: {err}"))?;
+        if in_implement_step(
+            events
+                .iter()
+                .map(|(kind, stage)| (kind.as_str(), stage.as_deref())),
+        ) {
             return Ok(Some(run_id));
         }
     }
@@ -110,7 +133,9 @@ pub(crate) fn promote_loaded(
     name: &str,
     wait: Option<Duration>,
 ) -> Result<FeatureEntry, PromoteError> {
-    set_pending(loaded, name, wait, &|from| check_transition(from, FeatureStatus::Pending))
+    set_pending(loaded, name, wait, &|from| {
+        check_transition(from, FeatureStatus::Pending)
+    })
 }
 
 /// Sets `name` to pending in the ledger as it was loaded, when `allowed` accepts its status.
@@ -127,7 +152,9 @@ fn set_pending(
         .ok_or_else(|| PromoteError::UnknownFeature(name.to_string()))?;
     let from = match &entry.status {
         LedgerStatus::Known(status) => *status,
-        LedgerStatus::Unrecognised(text) => return Err(PromoteError::UnrecognisedStatus(text.clone())),
+        LedgerStatus::Unrecognised(text) => {
+            return Err(PromoteError::UnrecognisedStatus(text.clone()))
+        }
     };
     allowed(from).map_err(PromoteError::IllegalTransition)?;
     let text = std::str::from_utf8(loaded.bytes())
@@ -207,19 +234,27 @@ pub fn reopen_open_findings(
             Err(err) => return Err(format!("cannot read {}: {err:?}", ledger.display())),
         };
         let completed = |name: &str| {
-            loaded.entries().iter().any(|e| e.feature_name == name && e.status == LedgerStatus::Known(FeatureStatus::Completed))
+            loaded.entries().iter().any(|e| {
+                e.feature_name == name && e.status == LedgerStatus::Known(FeatureStatus::Completed)
+            })
         };
         let reopened: Vec<ReopenedFinding> = open
             .iter()
             .filter(|(id, _)| completed(id))
-            .map(|(id, round)| ReopenedFinding { feature: id.clone(), finding: id.clone(), round: *round })
+            .map(|(id, round)| ReopenedFinding {
+                feature: id.clone(),
+                finding: id.clone(),
+                round: *round,
+            })
             .collect();
         if reopened.is_empty() {
             return Ok(reopened);
         }
         let names: Vec<String> = reopened.iter().map(|r| r.feature.clone()).collect();
-        let text = std::str::from_utf8(loaded.bytes()).map_err(|e| format!("{} is not UTF-8: {e}", ledger.display()))?;
-        let text = crate::set_entry_statuses(text, &names, FeatureStatus::Pending).map_err(|e| format!("cannot edit {}: {e:?}", ledger.display()))?;
+        let text = std::str::from_utf8(loaded.bytes())
+            .map_err(|e| format!("{} is not UTF-8: {e}", ledger.display()))?;
+        let text = crate::set_entry_statuses(text, &names, FeatureStatus::Pending)
+            .map_err(|e| format!("cannot edit {}: {e:?}", ledger.display()))?;
         match loaded.save(&text) {
             Ok(()) => {
                 for finding in &reopened {
@@ -231,12 +266,18 @@ pub fn reopen_open_findings(
             Err(err) => return Err(format!("cannot save {}: {err:?}", ledger.display())),
         }
     }
-    Err(format!("{} kept changing while reopened findings were being set to pending", ledger.display()))
+    Err(format!(
+        "{} kept changing while reopened findings were being set to pending",
+        ledger.display()
+    ))
 }
 
 /// The ids of the findings `findings` (the review ledger, by scope) has open, each once, in order,
 /// with the latest round of its scope in `rounds` that names it.
-fn open_findings(findings: &serde_json::Value, rounds: Option<&serde_json::Value>) -> Vec<(String, u64)> {
+fn open_findings(
+    findings: &serde_json::Value,
+    rounds: Option<&serde_json::Value>,
+) -> Vec<(String, u64)> {
     use serde_json::Value;
     let mut open: Vec<(String, u64)> = Vec::new();
     for (scope, entries) in findings.as_object().into_iter().flatten() {
@@ -245,12 +286,19 @@ fn open_findings(findings: &serde_json::Value, rounds: Option<&serde_json::Value
             if entry.get("status").and_then(Value::as_str) != Some("open") {
                 continue;
             }
-            let Some(id) = entry.get("id").and_then(Value::as_str) else { continue };
+            let Some(id) = entry.get("id").and_then(Value::as_str) else {
+                continue;
+            };
             let round = scope_rounds
                 .into_iter()
                 .flatten()
                 .filter(|round| {
-                    round.get("findings").and_then(Value::as_array).into_iter().flatten().any(|f| f.get("id").and_then(Value::as_str) == Some(id))
+                    round
+                        .get("findings")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .any(|f| f.get("id").and_then(Value::as_str) == Some(id))
                 })
                 .filter_map(|round| round.get("round").and_then(Value::as_u64))
                 .max()
@@ -270,7 +318,10 @@ fn read_review_ledger(path: &Path) -> Result<Option<serde_json::Value>, String> 
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -280,16 +331,24 @@ fn read_review_ledger(path: &Path) -> Result<Option<serde_json::Value>, String> 
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot open {name}: {e}")),
     };
-    let meta = file.metadata().map_err(|e| format!("cannot read {name}: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot read {name}: {e}"))?;
     if !meta.is_file() {
         return Err(format!("{name} is not a regular file"));
     }
     let mut bytes = Vec::new();
-    file.take(MAX_REVIEW_LEDGER_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
+    file.take(MAX_REVIEW_LEDGER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {name}: {e}"))?;
     if bytes.len() as u64 > MAX_REVIEW_LEDGER_BYTES {
-        return Err(format!("{name} is larger than {MAX_REVIEW_LEDGER_BYTES} bytes"));
+        return Err(format!(
+            "{name} is larger than {MAX_REVIEW_LEDGER_BYTES} bytes"
+        ));
     }
-    serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{name} is not valid JSON: {e}"))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| format!("{name} is not valid JSON: {e}"))
 }
 
 #[cfg(all(test, unix))]
@@ -298,13 +357,15 @@ mod tests {
 
     #[test]
     fn an_external_edit_between_load_and_save_is_a_conflict_and_unchanged() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-promote-conflict-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-promote-conflict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tdd-features.json");
         std::fs::write(&path, r#"[{"featureName":"a","status":"draft"}]"#).unwrap();
         let loaded = LoadedLedger::load(&path).unwrap();
-        let external = r#"[{"featureName":"a","status":"draft"},{"featureName":"b","status":"draft"}]"#;
+        let external =
+            r#"[{"featureName":"a","status":"draft"},{"featureName":"b","status":"draft"}]"#;
         std::fs::write(&path, external).unwrap();
 
         let result = promote_loaded(&loaded, "a", None);

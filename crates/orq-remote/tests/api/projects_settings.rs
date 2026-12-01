@@ -13,7 +13,12 @@ use serde_json::{json, Value};
 
 fn setup(label: &str, config: Option<&str>) -> (StoreProjects, StorageRoots) {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     if let Some(text) = config {
         std::fs::write(roots.config_file(), text).unwrap();
@@ -22,9 +27,20 @@ fn setup(label: &str, config: Option<&str>) -> (StoreProjects, StorageRoots) {
     (StoreProjects::new(roots.clone(), scan), roots)
 }
 
-fn ask(s: &(StoreProjects, StorageRoots), method: &str, authorization: Option<&str>) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path: "/api/settings", peer: "127.0.0.1".parse().unwrap(), authorization };
+fn ask(
+    s: &(StoreProjects, StorageRoots),
+    method: &str,
+    authorization: Option<&str>,
+) -> (u16, Value) {
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path: "/api/settings",
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization,
+    };
     let r = handle_with(&s.1, &config, "p", "p", &request, &s.0);
     (r.status, r.body)
 }
@@ -54,15 +70,26 @@ fn the_settings_list_the_agents_and_models_and_nothing_else_from_the_config() {
     let s = setup("settings-list", Some(CONFIG));
     let (status, body) = ask(&s, "GET", Some("Bearer tok"));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(without_version(&body["settings"]), json!({
-        "implementer": {"harness": "claude", "model": "opus", "effort": "high"},
-        "reviewer": {"harness": "pi", "model": "openai/gpt-6.1-sol", "effort": null},
-        "ask_orq_agent": null,
-        "models":[{"name": "opus", "harness": "claude", "model": "opus", "effort": null}],
-        "remote_actions": false
-    }), "{body}");
+    assert_eq!(
+        without_version(&body["settings"]),
+        json!({
+            "implementer": {"harness": "claude", "model": "opus", "effort": "high"},
+            "reviewer": {"harness": "pi", "model": "openai/gpt-6.1-sol", "effort": null},
+            "ask_orq_agent": null,
+            "models":[{"name": "opus", "harness": "claude", "model": "opus", "effort": null}],
+            "remote_actions": false
+        }),
+        "{body}"
+    );
     let text = body.to_string();
-    for leak in ["SECRET", ".ssh", "secret-path", "api_key", "token", "/home/"] {
+    for leak in [
+        "SECRET",
+        ".ssh",
+        "secret-path",
+        "api_key",
+        "token",
+        "/home/",
+    ] {
         assert!(!text.contains(leak), "{leak} leaked: {text}");
     }
 }
@@ -72,20 +99,39 @@ fn a_value_that_looks_like_a_secret_is_redacted_even_in_an_allowed_field() {
     let s = setup("settings-redact", Some("[implementer]\nharness = \"claude\"\nmodel = \"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\"\n"));
     let (status, body) = ask(&s, "GET", Some("Bearer tok"));
     assert_eq!(status, 200, "{body}");
-    assert!(!body.to_string().contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{body}");
+    assert!(
+        !body
+            .to_string()
+            .contains("abcdefghijklmnopqrstuvwxyz0123456789"),
+        "{body}"
+    );
 }
 
 #[test]
 fn no_config_file_means_empty_settings_and_a_broken_one_is_an_error_naming_no_path() {
     let s = setup("settings-none", None);
     let (status, body) = ask(&s, "GET", Some("Bearer tok"));
-    assert_eq!((status, without_version(&body["settings"])), (200, json!({"implementer": null, "reviewer": null, "ask_orq_agent": null, "models": [], "remote_actions": false})), "{body}");
-    assert_eq!(body["settings"]["version"].as_str().map(str::len), Some(64), "{body}");
+    assert_eq!(
+        (status, without_version(&body["settings"])),
+        (
+            200,
+            json!({"implementer": null, "reviewer": null, "ask_orq_agent": null, "models": [], "remote_actions": false})
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        body["settings"]["version"].as_str().map(str::len),
+        Some(64),
+        "{body}"
+    );
 
     let s = setup("settings-bad", Some("this is [not toml"));
     let (status, body) = ask(&s, "GET", Some("Bearer tok"));
     assert_eq!(status, 500, "{body}");
-    assert!(!body.to_string().contains(s.1.config.to_str().unwrap()), "{body}");
+    assert!(
+        !body.to_string().contains(s.1.config.to_str().unwrap()),
+        "{body}"
+    );
 }
 
 #[test]
@@ -104,11 +150,21 @@ fn settings_need_the_token_and_only_read() {
 fn inline_tables_give_the_same_settings_as_standard_tables() {
     let standard = setup("settings-std", Some("[implementer]\nharness = \"claude\"\nmodel = \"opus\"\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n"));
     let inline = setup("settings-inline", Some("implementer = { harness = \"claude\", model = \"opus\", token = \"SECRET\" }\n[models]\nopus = { harness = \"claude\", model = \"opus\" }\n"));
-    let (a, b) = (ask(&standard, "GET", Some("Bearer tok")), ask(&inline, "GET", Some("Bearer tok")));
+    let (a, b) = (
+        ask(&standard, "GET", Some("Bearer tok")),
+        ask(&inline, "GET", Some("Bearer tok")),
+    );
     // Different text, so different versions; the settings themselves match.
-    assert_eq!((a.0, without_version(&a.1["settings"])), (b.0, without_version(&b.1["settings"])));
+    assert_eq!(
+        (a.0, without_version(&a.1["settings"])),
+        (b.0, without_version(&b.1["settings"]))
+    );
     assert_eq!(b.1["settings"]["implementer"]["model"], "opus", "{b:?}");
-    assert_eq!(b.1["settings"]["models"].as_array().unwrap().len(), 1, "{b:?}");
+    assert_eq!(
+        b.1["settings"]["models"].as_array().unwrap().len(),
+        1,
+        "{b:?}"
+    );
 }
 
 #[test]
@@ -117,24 +173,40 @@ fn a_config_that_cannot_be_read_is_an_error_not_empty_settings() {
     std::fs::create_dir(dir.1.config_file()).unwrap();
     let (status, body) = ask(&dir, "GET", Some("Bearer tok"));
     assert_eq!(status, 500, "{body}");
-    assert!(!body.to_string().contains(dir.1.config.to_str().unwrap()), "{body}");
+    assert!(
+        !body.to_string().contains(dir.1.config.to_str().unwrap()),
+        "{body}"
+    );
     let bytes = setup("settings-bytes", None);
     std::fs::write(bytes.1.config_file(), [0xff, 0xfe, 0x00]).unwrap();
     assert_eq!(ask(&bytes, "GET", Some("Bearer tok")).0, 500);
 }
 
 #[test]
-fn remote_actions_are_off_unless_that_one_setting_is_true_and_remote_control_does_not_turn_them_on() {
-    let on = |text: &str, label: &str| ask(&setup(label, Some(text)), "GET", Some("Bearer tok")).1["settings"]["remote_actions"].clone();
+fn remote_actions_are_off_unless_that_one_setting_is_true_and_remote_control_does_not_turn_them_on()
+{
+    let on = |text: &str, label: &str| {
+        ask(&setup(label, Some(text)), "GET", Some("Bearer tok")).1["settings"]["remote_actions"]
+            .clone()
+    };
     assert_eq!(on("remote_actions = true\n", "actions-on"), json!(true));
     assert_eq!(on("remote_actions = false\n", "actions-off"), json!(false));
-    assert_eq!(on("remote_control = true\n", "actions-control-only"), json!(false));
-    assert_eq!(on("remote_actions = \"yes\"\n", "actions-string"), json!(false), "only a real true counts");
+    assert_eq!(
+        on("remote_control = true\n", "actions-control-only"),
+        json!(false)
+    );
+    assert_eq!(
+        on("remote_actions = \"yes\"\n", "actions-string"),
+        json!(false),
+        "only a real true counts"
+    );
 }
 
 /// The settings without their `version`, which changes with any edit to the file's text.
 fn without_version(settings: &Value) -> Value {
     let mut settings = settings.clone();
-    settings.as_object_mut().map(|fields| fields.remove("version"));
+    settings
+        .as_object_mut()
+        .map(|fields| fields.remove("version"));
     settings
 }

@@ -8,8 +8,25 @@ use orq_git::local_commits_not_on_remote;
 use orq_test_support::GitFixture;
 
 fn git(dir: &Path, args: &[&str]) {
-    let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -31,9 +48,17 @@ fn says_nothing_without_both_branches_or_for_an_unsafe_name() {
     let fixture = GitFixture::new();
     let root = fixture.root();
     git(root, &["branch", "-M", "main"]);
-    assert_eq!(local_commits_not_on_remote(root, "origin", "main"), None, "no remote-tracking branch");
+    assert_eq!(
+        local_commits_not_on_remote(root, "origin", "main"),
+        None,
+        "no remote-tracking branch"
+    );
     git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    assert_eq!(local_commits_not_on_remote(root, "origin", "release"), None, "no local branch");
+    assert_eq!(
+        local_commits_not_on_remote(root, "origin", "release"),
+        None,
+        "no local branch"
+    );
     assert_eq!(local_commits_not_on_remote(root, "--all", "main"), None);
     assert_eq!(local_commits_not_on_remote(root, "origin", "..main"), None);
 }

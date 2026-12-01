@@ -43,18 +43,50 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup { scan: base.join("code"), roots, launcher: Arc::new(Launcher::default()) }
+    Setup {
+        scan: base.join("code"),
+        roots,
+        launcher: Arc::new(Launcher::default()),
+    }
 }
 
 fn git_repo(s: &Setup, name: &str) -> PathBuf {
     let path = s.scan.join(name);
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
-        let out = Command::new("git").args(args).current_dir(&path).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let ledger = json!([
         {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
@@ -65,22 +97,49 @@ fn git_repo(s: &Setup, name: &str) -> PathBuf {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider);
+    let provider =
+        StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider,
+    );
     (r.status, r.body)
 }
 
 fn save(s: &Setup, revision: u64, max_active_runs: Value, min_free_disk_gb: Value) -> (u16, Value) {
     let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": max_active_runs, "min_free_disk_gb": min_free_disk_gb, "revision": revision});
-    send(s, "POST", "/api/projects/alpha/settings", body.to_string().as_bytes())
+    send(
+        s,
+        "POST",
+        "/api/projects/alpha/settings",
+        body.to_string().as_bytes(),
+    )
 }
 
 fn listed(s: &Setup) -> Value {
     let (status, body) = send(s, "GET", "/api/projects", b"");
     assert_eq!(status, 200, "{body}");
-    body["projects"].as_array().unwrap().iter().find(|p| p["id"] == "alpha").cloned().unwrap_or_else(|| panic!("no alpha in {body}"))
+    body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "alpha")
+        .cloned()
+        .unwrap_or_else(|| panic!("no alpha in {body}"))
 }
 
 fn event(store: &RunStore, record: &RunRecord, kind: &str, payload: Value) {
@@ -134,20 +193,50 @@ fn the_settings_api_saves_both_limits_and_refuses_values_out_of_range() {
     git_repo(&s, "alpha");
     let (status, body) = send(&s, "GET", "/api/projects/alpha/settings", b"");
     assert_eq!(status, 200, "{body}");
-    assert_eq!((&body["settings"]["max_active_runs"], &body["settings"]["min_free_disk_gb"]), (&Value::Null, &Value::Null), "no limit unless set: {body}");
+    assert_eq!(
+        (
+            &body["settings"]["max_active_runs"],
+            &body["settings"]["min_free_disk_gb"]
+        ),
+        (&Value::Null, &Value::Null),
+        "no limit unless set: {body}"
+    );
 
     let (status, body) = save(&s, 0, json!(1), json!(15));
     assert_eq!(status, 200, "{body}");
-    assert_eq!((&body["settings"]["max_active_runs"], &body["settings"]["min_free_disk_gb"]), (&json!(1), &json!(15)), "{body}");
-    assert_eq!(send(&s, "GET", "/api/projects/alpha/settings", b"").1, body, "read back as saved");
+    assert_eq!(
+        (
+            &body["settings"]["max_active_runs"],
+            &body["settings"]["min_free_disk_gb"]
+        ),
+        (&json!(1), &json!(15)),
+        "{body}"
+    );
+    assert_eq!(
+        send(&s, "GET", "/api/projects/alpha/settings", b"").1,
+        body,
+        "read back as saved"
+    );
 
-    for (max, floor) in [(json!(0), Value::Null), (json!(9), Value::Null), (Value::Null, json!(0)), (Value::Null, json!(501))] {
+    for (max, floor) in [
+        (json!(0), Value::Null),
+        (json!(9), Value::Null),
+        (Value::Null, json!(0)),
+        (Value::Null, json!(501)),
+    ] {
         let (status, refused) = save(&s, 1, max.clone(), floor.clone());
         assert_eq!(status, 422, "{max} {floor}: {refused}");
     }
     let (status, body) = save(&s, 1, Value::Null, Value::Null);
     assert_eq!(status, 200, "{body}");
-    assert_eq!((&body["settings"]["max_active_runs"], &body["settings"]["min_free_disk_gb"]), (&Value::Null, &Value::Null), "cleared: {body}");
+    assert_eq!(
+        (
+            &body["settings"]["max_active_runs"],
+            &body["settings"]["min_free_disk_gb"]
+        ),
+        (&Value::Null, &Value::Null),
+        "cleared: {body}"
+    );
 }
 
 #[test]
@@ -157,23 +246,60 @@ fn a_start_at_the_limit_is_a_409_with_the_reason_and_the_listing_says_why_until_
     let (store, record) = running_run(&s, &repo);
 
     let project = listed(&s);
-    assert_eq!((&project["active_runs"], &project["max_active_runs"], &project["start_blocked"]), (&json!(1), &Value::Null, &Value::Null), "no limit: {project}");
+    assert_eq!(
+        (
+            &project["active_runs"],
+            &project["max_active_runs"],
+            &project["start_blocked"]
+        ),
+        (&json!(1), &Value::Null, &Value::Null),
+        "no limit: {project}"
+    );
 
     assert_eq!(save(&s, 0, json!(1), Value::Null).0, 200);
     let reason = "alpha already has 1 active run (run-seed, COM-02): wait for it to finish, or raise the limit in project settings";
     let project = listed(&s);
-    assert_eq!((&project["active_runs"], &project["max_active_runs"], &project["start_blocked"]), (&json!(1), &json!(1), &json!(reason)), "{project}");
+    assert_eq!(
+        (
+            &project["active_runs"],
+            &project["max_active_runs"],
+            &project["start_blocked"]
+        ),
+        (&json!(1), &json!(1), &json!(reason)),
+        "{project}"
+    );
     let (status, features) = send(&s, "GET", "/api/projects/alpha/features", b"");
-    assert_eq!((status, &features["start_blocked"]), (200, &json!(reason)), "the feature page's reply says so too: {features}");
+    assert_eq!(
+        (status, &features["start_blocked"]),
+        (200, &json!(reason)),
+        "the feature page's reply says so too: {features}"
+    );
 
-    assert_eq!(send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b""), (409, json!({"error": reason})));
-    assert!(s.launcher.started.lock().unwrap().is_empty(), "a refused start never reaches the launcher");
+    assert_eq!(
+        send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b""),
+        (409, json!({"error": reason}))
+    );
+    assert!(
+        s.launcher.started.lock().unwrap().is_empty(),
+        "a refused start never reaches the launcher"
+    );
 
     event(&store, &record, "run.resumed", json!({}));
-    event(&store, &record, "run.completed", json!({"ending": "failed"}));
+    event(
+        &store,
+        &record,
+        "run.completed",
+        json!({"ending": "failed"}),
+    );
     assert_eq!(listed(&s)["start_blocked"], Value::Null);
-    assert_eq!(send(&s, "GET", "/api/projects/alpha/features", b"").1["start_blocked"], Value::Null);
-    assert_eq!(send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b""), (202, json!({"run": "run-new"})));
+    assert_eq!(
+        send(&s, "GET", "/api/projects/alpha/features", b"").1["start_blocked"],
+        Value::Null
+    );
+    assert_eq!(
+        send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b""),
+        (202, json!({"run": "run-new"}))
+    );
 }
 
 #[test]
@@ -187,7 +313,9 @@ fn under_the_disk_floor_the_listing_says_so_and_a_start_is_a_409_with_what_is_fr
     let started = send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b"");
     unsafe { std::env::remove_var("ORQ_TEST_FREE_DISK_BYTES") };
 
-    let reason = project["start_blocked"].as_str().unwrap_or_else(|| panic!("{project}"));
+    let reason = project["start_blocked"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{project}"));
     assert!(reason.starts_with("only 9.8 GB free on ") && reason.ends_with("(alpha needs 15 GB to start a run): free some space, or lower the floor in project settings"), "{reason}");
     assert_eq!(started, (409, json!({"error": reason})));
     assert!(s.launcher.started.lock().unwrap().is_empty());
@@ -198,26 +326,68 @@ fn blocked_and_taken_over_runs_are_not_active_and_a_blocked_run_resumed_at_the_l
     let s = setup("run-limit-blocked");
     let repo = git_repo(&s, "alpha");
     let (store, blocked) = seeded_run(&s, &repo, "run-blocked", "COM-01");
-    event(&store, &blocked, "run.completed", json!({"ending": "blocked"}));
+    event(
+        &store,
+        &blocked,
+        "run.completed",
+        json!({"ending": "blocked"}),
+    );
     // A paused run a later run continued on its branch, with nothing in its own events to say so.
     let (_, taken) = seeded_run(&s, &repo, "run-taken", "COM-02");
     event(&store, &taken, "run.pause_requested", json!({}));
     event(&store, &taken, "run.paused", json!({}));
-    let later = RunRecord { run_id: "run-taken-later".into(), worktree: repo.join(".claude/worktrees/elsewhere"), ..taken.clone() };
+    let later = RunRecord {
+        run_id: "run-taken-later".into(),
+        worktree: repo.join(".claude/worktrees/elsewhere"),
+        ..taken.clone()
+    };
     store.create(&later).unwrap();
     event(&store, &later, "stage.started", json!({}));
-    event(&store, &later, "run.completed", json!({"ending": "blocked"}));
+    event(
+        &store,
+        &later,
+        "run.completed",
+        json!({"ending": "blocked"}),
+    );
     assert_eq!(save(&s, 0, json!(1), Value::Null).0, 200);
 
     let project = listed(&s);
-    assert_eq!((&project["active_runs"], &project["start_blocked"]), (&json!(0), &Value::Null), "only blocked and taken-over runs: {project}");
+    assert_eq!(
+        (&project["active_runs"], &project["start_blocked"]),
+        (&json!(0), &Value::Null),
+        "only blocked and taken-over runs: {project}"
+    );
 
     let (_, running) = seeded_run(&s, &repo, "run-running", "COM-03");
     let reason = "alpha already has 1 active run (run-running, COM-03): wait for it to finish, or raise the limit in project settings";
     assert_eq!(listed(&s)["active_runs"], json!(1));
-    assert_eq!(send(&s, "POST", "/api/projects/alpha/runs/run-blocked/resume", b""), (409, json!({"error": reason})));
-    assert!(s.launcher.resumed.lock().unwrap().is_empty(), "a refused resume never reaches the launcher");
+    assert_eq!(
+        send(
+            &s,
+            "POST",
+            "/api/projects/alpha/runs/run-blocked/resume",
+            b""
+        ),
+        (409, json!({"error": reason}))
+    );
+    assert!(
+        s.launcher.resumed.lock().unwrap().is_empty(),
+        "a refused resume never reaches the launcher"
+    );
 
-    event(&store, &running, "run.completed", json!({"ending": "review_ready"}));
-    assert_eq!(send(&s, "POST", "/api/projects/alpha/runs/run-blocked/resume", b""), (202, json!({"run": "run-resumed"})));
+    event(
+        &store,
+        &running,
+        "run.completed",
+        json!({"ending": "review_ready"}),
+    );
+    assert_eq!(
+        send(
+            &s,
+            "POST",
+            "/api/projects/alpha/runs/run-blocked/resume",
+            b""
+        ),
+        (202, json!({"run": "run-resumed"}))
+    );
 }

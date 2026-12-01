@@ -4,7 +4,8 @@ use std::time::Duration;
 use orq_features::{write_generation_report, GenerationReport};
 
 fn written(argv: &[&str], label: &str) -> String {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-genargv-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-genargv-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let report = GenerationReport {
         harness: "h".into(),
@@ -37,7 +38,10 @@ fn a_secret_in_the_element_after_a_credential_flag_is_redacted() {
 
 #[test]
 fn equals_form_flags_and_other_flags_are_handled() {
-    let text = written(&["--token=abc", "--password", "p4ss", "--verbose", "visible"], "forms");
+    let text = written(
+        &["--token=abc", "--password", "p4ss", "--verbose", "visible"],
+        "forms",
+    );
 
     assert!(!text.contains("abc"), "{text}");
     assert!(!text.contains("p4ss"), "{text}");
@@ -46,7 +50,10 @@ fn equals_form_flags_and_other_flags_are_handled() {
 
 #[test]
 fn a_hyphen_prefixed_credential_value_is_redacted() {
-    let text = written(&["--password", "-short-secret", "--model", "sonnet"], "hyphen");
+    let text = written(
+        &["--password", "-short-secret", "--model", "sonnet"],
+        "hyphen",
+    );
 
     assert!(!text.contains("short-secret"), "{text}");
     assert!(text.contains("sonnet"), "{text}");

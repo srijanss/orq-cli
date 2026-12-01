@@ -24,17 +24,30 @@ impl ProjectsProvider for Fake {
 }
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-projectsettings-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-projectsettings-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
 
 fn send(roots: &StorageRoots, method: &str, id: &str) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
     let path = format!("/api/projects/{id}/settings");
-    let request = Request { method, path: &path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let request = Request {
+        method,
+        path: &path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
     let r = handle_with(roots, &config, "p", "p", &request, &Fake);
     (r.status, r.body)
 }
@@ -42,16 +55,41 @@ fn send(roots: &StorageRoots, method: &str, id: &str) -> (u16, Value) {
 #[test]
 fn a_project_s_settings_are_read_with_actions_off_and_a_failure_names_no_path() {
     let roots = roots("read");
-    assert_eq!(send(&roots, "GET", "alpha"), (200, json!({"settings": {"delivery": "push", "revision": 3}})));
-    assert_eq!(send(&roots, "GET", "broken"), (500, json!({"error": "the project's settings could not be read"})));
+    assert_eq!(
+        send(&roots, "GET", "alpha"),
+        (
+            200,
+            json!({"settings": {"delivery": "push", "revision": 3}})
+        )
+    );
+    assert_eq!(
+        send(&roots, "GET", "broken"),
+        (
+            500,
+            json!({"error": "the project's settings could not be read"})
+        )
+    );
     assert_eq!(send(&roots, "GET", "nope").0, 404);
-    assert!(remote_audit::read(&roots, 20).unwrap().is_empty(), "reading settings is not audited");
+    assert!(
+        remote_audit::read(&roots, 20).unwrap().is_empty(),
+        "reading settings is not audited"
+    );
 }
 
 #[test]
 fn a_project_s_settings_need_the_token() {
     let roots = roots("token");
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method: "GET", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: None };
-    assert_eq!(handle_with(&roots, &config, "p", "p", &request, &Fake).status, 401);
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method: "GET",
+        path: "/api/projects/alpha/settings",
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: None,
+    };
+    assert_eq!(
+        handle_with(&roots, &config, "p", "p", &request, &Fake).status,
+        401
+    );
 }

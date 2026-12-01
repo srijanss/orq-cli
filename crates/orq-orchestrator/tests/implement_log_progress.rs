@@ -220,7 +220,10 @@ fn output_from_a_descendant_that_escaped_the_session_is_not_written_after_the_st
 
     let began = Instant::now();
     let at_end = run(&s, &script);
-    assert!(began.elapsed() < Duration::from_secs(4), "the stage waited for the escaped descendant");
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "the stage waited for the escaped descendant"
+    );
     std::thread::sleep(Duration::from_secs(5));
 
     assert!(at_end.contains(" tool Read "), "{at_end}");

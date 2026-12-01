@@ -14,7 +14,15 @@ pub struct RetentionPolicy {
 
 impl Default for RetentionPolicy {
     fn default() -> Self {
-        RetentionPolicy { merged_days: 90, closed_days: 90, failed_days: 30, logs_days: 14, temporary_days: 7, checkpoint_days: 30, metadata_days: 180 }
+        RetentionPolicy {
+            merged_days: 90,
+            closed_days: 90,
+            failed_days: 30,
+            logs_days: 14,
+            temporary_days: 7,
+            checkpoint_days: 30,
+            metadata_days: 180,
+        }
     }
 }
 
@@ -23,14 +31,21 @@ impl RetentionPolicy {
     /// defaults. Active runs and unresolved reviews are always protected, so
     /// switching that protection off is refused rather than honoured.
     pub fn parse(text: &str) -> Result<RetentionPolicy, String> {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("the config file is not valid TOML: {err}"))?;
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|err| format!("the config file is not valid TOML: {err}"))?;
         let mut policy = RetentionPolicy::default();
-        let Some(item) = doc.get("retention") else { return Ok(policy) };
+        let Some(item) = doc.get("retention") else {
+            return Ok(policy);
+        };
         let table = item.as_table_like().ok_or("[retention] must be a table")?;
         for (key, value) in table.iter() {
             let days = |slot: &mut u32| -> Result<(), String> {
-                let n = value.as_integer().ok_or_else(|| format!("{key} must be a whole number of days"))?;
-                *slot = u32::try_from(n).map_err(|_| format!("{key} must be between 0 and {}", u32::MAX))?;
+                let n = value
+                    .as_integer()
+                    .ok_or_else(|| format!("{key} must be a whole number of days"))?;
+                *slot = u32::try_from(n)
+                    .map_err(|_| format!("{key} must be between 0 and {}", u32::MAX))?;
                 Ok(())
             };
             match key {
@@ -43,7 +58,9 @@ impl RetentionPolicy {
                 "metadata_days" => days(&mut policy.metadata_days)?,
                 "protect_active" | "protect_unresolved_reviews" => {
                     if value.as_bool() != Some(true) {
-                        return Err(format!("{key} cannot be turned off: such work is always protected"));
+                        return Err(format!(
+                            "{key} cannot be turned off: such work is always protected"
+                        ));
                     }
                 }
                 other => return Err(format!("{other} is not a retention setting")),
@@ -114,9 +131,7 @@ pub fn assess(policy: &RetentionPolicy, facts: &RunFacts, now: u64) -> Assessmen
         | RunState::PauseRequested
         | RunState::Pausing
         | RunState::Paused
-        | RunState::Blocked => {
-            return Assessment::Retained(Retained::Active)
-        }
+        | RunState::Blocked => return Assessment::Retained(Retained::Active),
         RunState::ReviewReady => return Assessment::Retained(Retained::AwaitingReview),
         RunState::Completed | RunState::Failed | RunState::Cancelled => {}
     }
@@ -201,7 +216,11 @@ pub fn classify(rel: &std::path::Path) -> Option<ArtifactClass> {
             n if is_temp(n) => Some(ArtifactClass::Temporary),
             _ => None,
         },
-        ["runs", _, "review", .., last] => Some(if is_temp(last) { ArtifactClass::Temporary } else { ArtifactClass::Report }),
+        ["runs", _, "review", .., last] => Some(if is_temp(last) {
+            ArtifactClass::Temporary
+        } else {
+            ArtifactClass::Report
+        }),
         ["runs", _, "tmp", ..] if parts.len() >= 4 => Some(ArtifactClass::Temporary),
         _ => None,
     }
@@ -215,17 +234,34 @@ pub fn inventory(data_root: &std::path::Path) -> std::io::Result<Vec<Artifact>> 
 
     /// Everything under a recognised directory shares its class, except
     /// leftover atomic-write temp files, which are always temporary.
-    fn walk(dir: &Path, rel: &Path, run_id: &str, class: ArtifactClass, out: &mut Vec<Artifact>) -> std::io::Result<()> {
+    fn walk(
+        dir: &Path,
+        rel: &Path,
+        run_id: &str,
+        class: ArtifactClass,
+        out: &mut Vec<Artifact>,
+    ) -> std::io::Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let kind = entry.file_type()?;
-            let Some(name) = entry.file_name().to_str().map(String::from) else { continue };
+            let Some(name) = entry.file_name().to_str().map(String::from) else {
+                continue;
+            };
             let rel = rel.join(&name);
             if kind.is_dir() {
                 walk(&entry.path(), &rel, run_id, class, out)?;
             } else if kind.is_file() {
-                let class = if is_temp_name(&name) { ArtifactClass::Temporary } else { class };
-                out.push(Artifact { run_id: run_id.to_string(), class, rel, bytes: entry.metadata()?.len() });
+                let class = if is_temp_name(&name) {
+                    ArtifactClass::Temporary
+                } else {
+                    class
+                };
+                out.push(Artifact {
+                    run_id: run_id.to_string(),
+                    class,
+                    rel,
+                    bytes: entry.metadata()?.len(),
+                });
             }
         }
         Ok(())
@@ -244,7 +280,9 @@ pub fn inventory(data_root: &std::path::Path) -> std::io::Result<Vec<Artifact>> 
     };
     for entry in entries {
         let entry = entry?;
-        let Some(run_id) = entry.file_name().to_str().map(String::from) else { continue };
+        let Some(run_id) = entry.file_name().to_str().map(String::from) else {
+            continue;
+        };
         if crate::storage::check_run_id(&run_id).is_err() || !entry.file_type()?.is_dir() {
             continue;
         }
@@ -253,7 +291,9 @@ pub fn inventory(data_root: &std::path::Path) -> std::io::Result<Vec<Artifact>> 
         for child in std::fs::read_dir(&run_dir)? {
             let child = child?;
             let kind = child.file_type()?;
-            let Some(name) = child.file_name().to_str().map(String::from) else { continue };
+            let Some(name) = child.file_name().to_str().map(String::from) else {
+                continue;
+            };
             let rel = rel_run.join(&name);
             if kind.is_symlink() {
                 continue;
@@ -267,7 +307,12 @@ pub fn inventory(data_root: &std::path::Path) -> std::io::Result<Vec<Artifact>> 
                     _ => None,
                 };
                 if let Some(class) = class {
-                    found.push(Artifact { run_id: run_id.clone(), class, rel, bytes: child.metadata()?.len() });
+                    found.push(Artifact {
+                        run_id: run_id.clone(),
+                        class,
+                        rel,
+                        bytes: child.metadata()?.len(),
+                    });
                 }
             } else if kind.is_dir() {
                 let class = match name.as_str() {
@@ -316,10 +361,24 @@ impl PrunePlan {
         if self.candidates.is_empty() && self.metadata.is_empty() {
             lines.push("Nothing to prune.".to_string());
         } else {
-            let runs: std::collections::BTreeSet<&str> = self.candidates.iter().map(|c| c.artifact.run_id.as_str()).collect();
-            lines.push(format!("{} file(s), {} across {} run(s):", self.candidates.len(), human_bytes(self.total_bytes()), runs.len()));
+            let runs: std::collections::BTreeSet<&str> = self
+                .candidates
+                .iter()
+                .map(|c| c.artifact.run_id.as_str())
+                .collect();
+            lines.push(format!(
+                "{} file(s), {} across {} run(s):",
+                self.candidates.len(),
+                human_bytes(self.total_bytes()),
+                runs.len()
+            ));
             for c in &self.candidates {
-                lines.push(format!("  {}  {}  {}", c.artifact.rel.display(), human_bytes(c.artifact.bytes), c.reason));
+                lines.push(format!(
+                    "  {}  {}  {}",
+                    c.artifact.rel.display(),
+                    human_bytes(c.artifact.bytes),
+                    c.reason
+                ));
             }
             for run in &self.metadata {
                 lines.push(format!("  metadata of run {run}  past its retention"));
@@ -378,13 +437,19 @@ pub fn human_bytes(bytes: u64) -> String {
 
 /// Decides, for every file in the inventory, whether a prune would remove it.
 /// A file whose run has no facts is kept: nothing is known about it.
-pub fn plan(policy: &RetentionPolicy, facts: &std::collections::BTreeMap<String, RunFacts>, items: &[Artifact], now: u64) -> PrunePlan {
+pub fn plan(
+    policy: &RetentionPolicy,
+    facts: &std::collections::BTreeMap<String, RunFacts>,
+    items: &[Artifact],
+    now: u64,
+) -> PrunePlan {
     use std::collections::BTreeMap;
     let mut plan = PrunePlan::default();
     let mut assessed: BTreeMap<&str, Assessment> = BTreeMap::new();
     for (run_id, run) in facts {
         let assessment = assess(policy, run, now);
-        if matches!(&assessment, Assessment::Prunable(classes) if classes.contains(&ArtifactClass::Metadata)) {
+        if matches!(&assessment, Assessment::Prunable(classes) if classes.contains(&ArtifactClass::Metadata))
+        {
             plan.metadata.push(run_id.clone());
         }
         assessed.insert(run_id, assessment);
@@ -393,11 +458,19 @@ pub fn plan(policy: &RetentionPolicy, facts: &std::collections::BTreeMap<String,
     for artifact in items {
         let run_id = artifact.run_id.as_str();
         match (facts.get(run_id), assessed.get(run_id)) {
-            (Some(run), Some(Assessment::Prunable(classes))) if classes.contains(&artifact.class) => {
-                let age = run.ended_at.map_or(0, |ended| now.saturating_sub(ended) / DAY_SECS);
+            (Some(run), Some(Assessment::Prunable(classes)))
+                if classes.contains(&artifact.class) =>
+            {
+                let age = run
+                    .ended_at
+                    .map_or(0, |ended| now.saturating_sub(ended) / DAY_SECS);
                 plan.candidates.push(Candidate {
                     artifact: artifact.clone(),
-                    reason: format!("{} run ended {age} days ago; its {} files are past retention", run.state.as_str(), artifact.class.as_str()),
+                    reason: format!(
+                        "{} run ended {age} days ago; its {} files are past retention",
+                        run.state.as_str(),
+                        artifact.class.as_str()
+                    ),
                 });
             }
             (Some(_), Some(Assessment::Prunable(_))) => {}
@@ -409,24 +482,45 @@ pub fn plan(policy: &RetentionPolicy, facts: &std::collections::BTreeMap<String,
             }
         }
     }
-    plan.kept = kept.into_iter().map(|(run_id, why)| Kept { run_id: run_id.to_string(), why }).collect();
+    plan.kept = kept
+        .into_iter()
+        .map(|(run_id, why)| Kept {
+            run_id: run_id.to_string(),
+            why,
+        })
+        .collect();
     plan
 }
 
 /// Optional scheduled maintenance, read from `[storage_maintenance]`. `None` means it is off,
 /// which is the default; turning it on needs an interval in whole days.
 pub fn parse_maintenance_interval(text: &str) -> Result<Option<u64>, String> {
-    let doc: toml_edit::DocumentMut = text.parse().map_err(|_: toml_edit::TomlError| "the config file is not valid TOML".to_string())?;
-    let Some(item) = doc.get("storage_maintenance") else { return Ok(None) };
-    let table = item.as_table_like().ok_or("[storage_maintenance] must be a table")?;
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|_: toml_edit::TomlError| "the config file is not valid TOML".to_string())?;
+    let Some(item) = doc.get("storage_maintenance") else {
+        return Ok(None);
+    };
+    let table = item
+        .as_table_like()
+        .ok_or("[storage_maintenance] must be a table")?;
     let mut enabled = false;
     let mut days = None;
     for (key, value) in table.iter() {
         match key {
-            "enabled" => enabled = value.as_bool().ok_or("storage_maintenance.enabled must be true or false")?,
+            "enabled" => {
+                enabled = value
+                    .as_bool()
+                    .ok_or("storage_maintenance.enabled must be true or false")?
+            }
             "interval_days" => {
-                let n = value.as_integer().ok_or("storage_maintenance.interval_days must be a whole number of days")?;
-                days = Some(u64::try_from(n).map_err(|_| "storage_maintenance.interval_days must be at least 1")?);
+                let n = value
+                    .as_integer()
+                    .ok_or("storage_maintenance.interval_days must be a whole number of days")?;
+                days = Some(
+                    u64::try_from(n)
+                        .map_err(|_| "storage_maintenance.interval_days must be at least 1")?,
+                );
             }
             _ => return Err("storage_maintenance has an unknown setting".to_string()),
         }
@@ -437,6 +531,8 @@ pub fn parse_maintenance_interval(text: &str) -> Result<Option<u64>, String> {
     match days {
         Some(d) if d >= 1 => Ok(Some(d.saturating_mul(86_400))),
         Some(_) => Err("storage_maintenance.interval_days must be at least 1".to_string()),
-        None => Err("storage_maintenance.enabled needs storage_maintenance.interval_days".to_string()),
+        None => {
+            Err("storage_maintenance.enabled needs storage_maintenance.interval_days".to_string())
+        }
     }
 }

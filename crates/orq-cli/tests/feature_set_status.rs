@@ -32,12 +32,19 @@ fn promoting_a_draft_prints_the_new_entry_and_updates_the_ledger() {
     let repo = GitFixture::new();
     write_ledger(
         repo.root(),
-        &[LedgerEntry::new("alpha", "draft").description("first"), LedgerEntry::new("beta", "draft")],
+        &[
+            LedgerEntry::new("alpha", "draft").description("first"),
+            LedgerEntry::new("beta", "draft"),
+        ],
     );
 
     let out = set_status(repo.nested_dir(), "alpha", "pending");
 
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let entry: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(entry["name"], "alpha");
     assert_eq!(entry["status"], "pending");
@@ -62,7 +69,12 @@ fn any_other_target_status_is_refused_and_the_file_is_untouched() {
 
     let out = set_status(repo.root(), "alpha", "abandoned");
 
-    assert_refused(&out, &before, repo.root(), "only --status pending or completed");
+    assert_refused(
+        &out,
+        &before,
+        repo.root(),
+        "only --status pending or completed",
+    );
 }
 
 #[test]

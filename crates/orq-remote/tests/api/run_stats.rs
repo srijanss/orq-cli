@@ -466,7 +466,16 @@ fn a_session_that_used_two_models_counts_each_models_tokens_under_that_model() {
         {"model": "sonnet", "input_tokens": 20, "output_tokens": 30, "cache_read_tokens": 3, "cache_write_tokens": 0},
     ]);
     let mixed = json!({"input_tokens": 120, "output_tokens": 110, "cache_read_tokens": 10, "cache_write_tokens": 1, "turns": 4, "duration_secs": 60, "model": "opus", "models": models});
-    add_run(&s, "m1", &alpha, DAY, vec![E("session.usage", Some("implement_and_review"), 10, mixed), delivered(30)]);
+    add_run(
+        &s,
+        "m1",
+        &alpha,
+        DAY,
+        vec![
+            E("session.usage", Some("implement_and_review"), 10, mixed),
+            delivered(30),
+        ],
+    );
     let (_, body) = get(&s, "/api/stats?days=7");
     let row = |name: &str| {
         body["tokens"]["by_model"]
@@ -477,10 +486,27 @@ fn a_session_that_used_two_models_counts_each_models_tokens_under_that_model() {
             .cloned()
             .unwrap_or_else(|| panic!("no {name} in {body}"))
     };
-    assert_eq!((row("opus")["input_tokens"].as_u64(), row("opus")["output_tokens"].as_u64()), (Some(100), Some(80)), "{body}");
-    assert_eq!((row("sonnet")["input_tokens"].as_u64(), row("sonnet")["output_tokens"].as_u64()), (Some(20), Some(30)), "{body}");
+    assert_eq!(
+        (
+            row("opus")["input_tokens"].as_u64(),
+            row("opus")["output_tokens"].as_u64()
+        ),
+        (Some(100), Some(80)),
+        "{body}"
+    );
+    assert_eq!(
+        (
+            row("sonnet")["input_tokens"].as_u64(),
+            row("sonnet")["output_tokens"].as_u64()
+        ),
+        (Some(20), Some(30)),
+        "{body}"
+    );
     assert_eq!(runs(&row("sonnet")), ["m1"], "{body}");
-    assert_eq!(body["tokens"]["by_project"][0]["input_tokens"], 120, "the project still counts the whole session: {body}");
+    assert_eq!(
+        body["tokens"]["by_project"][0]["input_tokens"], 120,
+        "the project still counts the whole session: {body}"
+    );
 }
 
 fn listed(body: &Value) -> Vec<String> {
@@ -594,27 +620,52 @@ fn a_discarded_runs_figures_link_only_to_runs_that_can_still_be_opened() {
     let (_, stats) = get(&s, "/api/stats?project=alpha&days=7");
 
     let discarded = &stats["outcomes"]["discarded"];
-    assert!(discarded["link"].is_null(), "a discarded run cannot be opened: {stats}");
+    assert!(
+        discarded["link"].is_null(),
+        "a discarded run cannot be opened: {stats}"
+    );
     let started = &stats["outcomes"]["started"];
-    let link = started["link"].as_str().unwrap_or_else(|| panic!("{stats}"));
+    let link = started["link"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{stats}"));
     let linked: Vec<&str> = link.split("runs=").nth(1).unwrap().split(',').collect();
     assert!(!linked.contains(&"f1"), "{stats}");
-    assert_eq!(linked.len() as u64 + 1, started["count"].as_u64().unwrap(), "every other started run is linked: {stats}");
-    assert_eq!(started["unlisted"], 1, "how many it counts but cannot list: {stats}");
+    assert_eq!(
+        linked.len() as u64 + 1,
+        started["count"].as_u64().unwrap(),
+        "every other started run is linked: {stats}"
+    );
+    assert_eq!(
+        started["unlisted"], 1,
+        "how many it counts but cannot list: {stats}"
+    );
 }
 
 #[test]
 fn when_every_run_started_was_discarded_the_started_figure_links_nowhere() {
     let s = setup("stats-discarded-all");
     let alpha = git_repo(&s.scan, "alpha");
-    add_run(&s, "only", &project_id(&alpha), DAY, vec![stage("stage.started", "gate", 10), stage("stage.failed", "gate", 20), e("run.failed", 21)]);
+    add_run(
+        &s,
+        "only",
+        &project_id(&alpha),
+        DAY,
+        vec![
+            stage("stage.started", "gate", 10),
+            stage("stage.failed", "gate", 20),
+            e("run.failed", 21),
+        ],
+    );
     orq_orchestrator::discard_run(&RunStore::new(&s.roots.state), "only", &alpha).unwrap();
 
     let (_, stats) = get(&s, "/api/stats?project=alpha&days=7");
 
     let started = &stats["outcomes"]["started"];
     assert_eq!(started["count"], 1, "{stats}");
-    assert!(started["link"].is_null(), "no run of it can be opened: {stats}");
+    assert!(
+        started["link"].is_null(),
+        "no run of it can be opened: {stats}"
+    );
 }
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
@@ -722,15 +773,27 @@ fn the_stats_page_says_a_discarded_run_is_counted_but_cannot_be_opened() {
     let outcomes = &mut stats["json"]["outcomes"];
     outcomes["started"]["unlisted"] = json!(1);
     outcomes["discarded"] = json!({"count": 1, "runs": ["gone1"], "link": null});
-    let Some(out) = page("/stats", json!([web_projects(), stats]), false) else { return };
+    let Some(out) = page("/stats", json!([web_projects(), stats]), false) else {
+        return;
+    };
     let settled = &out["frames"][1]["settled"];
-    let texts: Vec<&str> = settled["texts"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    let texts: Vec<&str> = settled["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
     assert!(
         texts.contains(&"1 discarded run is counted but can't be opened: its records are gone."),
         "{texts:?}"
     );
     let links = settled["links"].as_array().unwrap();
-    assert!(!links.iter().any(|link| link["href"].as_str().is_some_and(|href| href.contains("gone1"))), "{links:?}");
+    assert!(
+        !links.iter().any(|link| link["href"]
+            .as_str()
+            .is_some_and(|href| href.contains("gone1"))),
+        "{links:?}"
+    );
 }
 
 #[test]
@@ -861,7 +924,9 @@ fn run_session_ending(s: &Setup, run: &str, script: &str, terminal: bool) -> (bo
         terminal,
         exit_marker: None,
     };
-    let success = orq_orchestrator::run_implement_stage(&store, run, &session).unwrap().success;
+    let success = orq_orchestrator::run_implement_stage(&store, run, &session)
+        .unwrap()
+        .success;
     (success, store.events(run).unwrap())
 }
 
@@ -870,10 +935,17 @@ fn a_session_that_failed_still_records_its_usage_and_stays_failed() {
     let s = setup("stats-usage-failed");
     add_run(&s, "uf", "p", 0, vec![]);
 
-    let (success, events) = run_session_ending(&s, "uf", &format!("echo '{JSON_RESULT}'; exit 3"), false);
+    let (success, events) =
+        run_session_ending(&s, "uf", &format!("echo '{JSON_RESULT}'; exit 3"), false);
 
-    assert!(!success, "the usage does not change how the stage ended: {events:?}");
-    assert!(events.iter().any(|event| event.kind == "stage.failed"), "{events:?}");
+    assert!(
+        !success,
+        "the usage does not change how the stage ended: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| event.kind == "stage.failed"),
+        "{events:?}"
+    );
     let usage = session_usage(&events);
     assert_eq!(usage.len(), 1, "{events:?}");
     assert_eq!(usage[0]["output_tokens"], 3400);
@@ -884,13 +956,25 @@ fn a_session_whose_result_is_missing_or_broken_records_no_usage() {
     let s = setup("stats-usage-broken");
     for (run, script) in [
         ("nb1", "echo working".to_string()),
-        ("nb2", format!("echo '{}'", &JSON_RESULT[..JSON_RESULT.len() / 2])),
-        ("nb3", r#"echo '{"type":"result","num_turns":2}'"#.to_string()),
+        (
+            "nb2",
+            format!("echo '{}'", &JSON_RESULT[..JSON_RESULT.len() / 2]),
+        ),
+        (
+            "nb3",
+            r#"echo '{"type":"result","num_turns":2}'"#.to_string(),
+        ),
     ] {
         add_run(&s, run, "p", 0, vec![]);
         let events = run_session(&s, run, &script, false);
-        assert!(session_usage(&events).is_empty(), "{run}: never guessed: {events:?}");
-        assert!(events.iter().any(|event| event.kind == "stage.completed"), "{run}: {events:?}");
+        assert!(
+            session_usage(&events).is_empty(),
+            "{run}: never guessed: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| event.kind == "stage.completed"),
+            "{run}: {events:?}"
+        );
     }
 }
 
@@ -904,7 +988,13 @@ fn an_attended_session_does_not_read_the_transcript_an_earlier_session_named() {
     let hook = json!({"hook_event_name": "Stop", "transcript_path": transcript}).to_string();
     orq_orchestrator::remember_transcript(&store, "st", &hook).unwrap();
     let late = |secs: u64| {
-        let at = rfc3339(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + secs);
+        let at = rfc3339(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + secs,
+        );
         json!({"type": "assistant", "timestamp": at, "message": {"id": "late", "model": "m", "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string()
     };
     std::fs::write(&transcript, late(3_600) + "\n").unwrap();
@@ -917,7 +1007,10 @@ fn an_attended_session_does_not_read_the_transcript_an_earlier_session_named() {
 #[test]
 fn an_attended_session_whose_transcript_is_missing_or_not_a_file_records_no_usage() {
     let s = setup("stats-usage-no-transcript");
-    for (run, path) in [("nt1", s.roots.state.join("missing.jsonl")), ("nt2", s.roots.state.clone())] {
+    for (run, path) in [
+        ("nt1", s.roots.state.join("missing.jsonl")),
+        ("nt2", s.roots.state.clone()),
+    ] {
         add_run(&s, run, "p", 0, vec![]);
         let hook = json!({"hook_event_name": "Stop", "transcript_path": path}).to_string();
         // The session's hook names the path while it runs.
@@ -925,7 +1018,12 @@ fn an_attended_session_whose_transcript_is_missing_or_not_a_file_records_no_usag
             let store = RunStore::new(&s.roots.state);
             let run = run.to_string();
             move || {
-                while !store.events(&run).unwrap().iter().any(|event| event.kind == "stage.started") {
+                while !store
+                    .events(&run)
+                    .unwrap()
+                    .iter()
+                    .any(|event| event.kind == "stage.started")
+                {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -934,7 +1032,10 @@ fn an_attended_session_whose_transcript_is_missing_or_not_a_file_records_no_usag
         });
         let (success, events) = run_session_ending(&s, run, "sleep 1", true);
         named.join().unwrap();
-        assert!(success, "an unreadable transcript does not fail the stage: {events:?}");
+        assert!(
+            success,
+            "an unreadable transcript does not fail the stage: {events:?}"
+        );
         assert!(session_usage(&events).is_empty(), "{run}: {events:?}");
     }
 }

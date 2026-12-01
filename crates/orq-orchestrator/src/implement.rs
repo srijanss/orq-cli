@@ -504,7 +504,8 @@ fn progress_event(
                         let name = summary(Some(name));
                         // Redacted by key first: a value under a secret name looks like any other.
                         let input = item.get("input").map(|input| {
-                            let redacted = orq_core::redact::redact_bytes(input.to_string().as_bytes());
+                            let redacted =
+                                orq_core::redact::redact_bytes(input.to_string().as_bytes());
                             serde_json::from_slice(&redacted).unwrap_or(serde_json::Value::Null)
                         });
                         let about = summary(input.as_ref().and_then(tool_argument));
@@ -527,8 +528,8 @@ fn progress_event(
                     .and_then(|id| tools.remove(id));
                 let failed =
                     item.get("is_error").and_then(serde_json::Value::as_bool) == Some(true);
-                let is_tests = tool
-                    .is_some_and(|name| name == "run_tests" || name.ends_with("__run_tests"));
+                let is_tests =
+                    tool.is_some_and(|name| name == "run_tests" || name.ends_with("__run_tests"));
                 // Most results are a successful step's output, shown nowhere: not even read.
                 if !failed && !is_tests {
                     continue;

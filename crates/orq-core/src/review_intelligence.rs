@@ -81,7 +81,26 @@ pub struct Classification {
 }
 
 const SECURITY: &[&str] = &[
-    "auth", "authn", "authz", "authentication", "authorization", "security", "login", "logout", "password", "passwords", "credential", "credentials", "secret", "secrets", "permission", "permissions", "crypto", "token", "tokens", "oauth",
+    "auth",
+    "authn",
+    "authz",
+    "authentication",
+    "authorization",
+    "security",
+    "login",
+    "logout",
+    "password",
+    "passwords",
+    "credential",
+    "credentials",
+    "secret",
+    "secrets",
+    "permission",
+    "permissions",
+    "crypto",
+    "token",
+    "tokens",
+    "oauth",
 ];
 const SCHEMA: &[&str] = &["migration", "migrations", "migrate", "schema"];
 const SCHEMA_EXTENSIONS: &[&str] = &["sql", "prisma"];
@@ -89,53 +108,126 @@ const TESTS: &[&str] = &["test", "tests", "spec", "specs"];
 const DOCS: &[&str] = &["readme", "changelog", "docs", "doc"];
 const DOC_EXTENSIONS: &[&str] = &["md", "rst", "txt", "adoc"];
 const MANIFESTS: &[&str] = &[
-    "cargo.toml", "cargo.lock", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "go.mod", "go.sum", "gemfile", "gemfile.lock", "pyproject.toml", "poetry.lock", "pom.xml",
+    "cargo.toml",
+    "cargo.lock",
+    "package.json",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "requirements.txt",
+    "go.mod",
+    "go.sum",
+    "gemfile",
+    "gemfile.lock",
+    "pyproject.toml",
+    "poetry.lock",
+    "pom.xml",
 ];
 const BUILD_FILES: &[&str] = &["dockerfile", "makefile", "jenkinsfile", ".gitlab-ci.yml"];
 const BUILD_DIRS: &[&str] = &[".github", ".circleci"];
-const CODE_EXTENSIONS: &[&str] = &["rs", "py", "ts", "tsx", "js", "jsx", "go", "java", "rb", "c", "h", "cpp", "cs", "kt", "swift", "php", "sh"];
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "py", "ts", "tsx", "js", "jsx", "go", "java", "rb", "c", "h", "cpp", "cs", "kt", "swift",
+    "php", "sh",
+];
 
 fn words(part: &str) -> impl Iterator<Item = String> + '_ {
-    part.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase)
+    part.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
 }
 
 fn classify_path(path: &str) -> (Category, RiskLevel, String) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let name = parts.last().copied().unwrap_or("").to_lowercase();
-    let extension = name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default();
-    let component_hit = |list: &[&str]| parts.iter().flat_map(|p| words(p)).find(|w| list.contains(&w.as_str()));
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_string())
+        .unwrap_or_default();
+    let component_hit = |list: &[&str]| {
+        parts
+            .iter()
+            .flat_map(|p| words(p))
+            .find(|w| list.contains(&w.as_str()))
+    };
 
     if let Some(word) = component_hit(TESTS) {
-        return (Category::Tests, RiskLevel::Low, format!("path component '{word}'"));
+        return (
+            Category::Tests,
+            RiskLevel::Low,
+            format!("path component '{word}'"),
+        );
     }
     if let Some(word) = component_hit(DOCS) {
-        return (Category::Docs, RiskLevel::Low, format!("path component '{word}'"));
+        return (
+            Category::Docs,
+            RiskLevel::Low,
+            format!("path component '{word}'"),
+        );
     }
     if MANIFESTS.contains(&name.as_str()) {
-        return (Category::Dependencies, RiskLevel::Medium, format!("file name '{name}'"));
+        return (
+            Category::Dependencies,
+            RiskLevel::Medium,
+            format!("file name '{name}'"),
+        );
     }
     if DOC_EXTENSIONS.contains(&extension.as_str()) {
-        return (Category::Docs, RiskLevel::Low, format!("file extension '.{extension}'"));
+        return (
+            Category::Docs,
+            RiskLevel::Low,
+            format!("file extension '.{extension}'"),
+        );
     }
     if let Some(word) = component_hit(SECURITY) {
-        return (Category::Security, RiskLevel::High, format!("path component '{word}'"));
+        return (
+            Category::Security,
+            RiskLevel::High,
+            format!("path component '{word}'"),
+        );
     }
     if let Some(word) = component_hit(SCHEMA) {
-        return (Category::Schema, RiskLevel::High, format!("path component '{word}'"));
+        return (
+            Category::Schema,
+            RiskLevel::High,
+            format!("path component '{word}'"),
+        );
     }
     if SCHEMA_EXTENSIONS.contains(&extension.as_str()) {
-        return (Category::Schema, RiskLevel::High, format!("file extension '.{extension}'"));
+        return (
+            Category::Schema,
+            RiskLevel::High,
+            format!("file extension '.{extension}'"),
+        );
     }
     if BUILD_FILES.contains(&name.as_str()) || name.starts_with("docker-compose") {
-        return (Category::Build, RiskLevel::Medium, format!("file name '{name}'"));
+        return (
+            Category::Build,
+            RiskLevel::Medium,
+            format!("file name '{name}'"),
+        );
     }
-    if let Some(dir) = parts.iter().find(|p| BUILD_DIRS.contains(&p.to_lowercase().as_str())) {
-        return (Category::Build, RiskLevel::Medium, format!("path component '{dir}'"));
+    if let Some(dir) = parts
+        .iter()
+        .find(|p| BUILD_DIRS.contains(&p.to_lowercase().as_str()))
+    {
+        return (
+            Category::Build,
+            RiskLevel::Medium,
+            format!("path component '{dir}'"),
+        );
     }
     if CODE_EXTENSIONS.contains(&extension.as_str()) {
-        return (Category::Code, RiskLevel::Medium, format!("file extension '.{extension}'"));
+        return (
+            Category::Code,
+            RiskLevel::Medium,
+            format!("file extension '.{extension}'"),
+        );
     }
-    (Category::Unclassified, RiskLevel::Unknown, "no rule for this path".to_string())
+    (
+        Category::Unclassified,
+        RiskLevel::Unknown,
+        "no rule for this path".to_string(),
+    )
 }
 
 /// Classify changed files from their paths alone. A renamed file takes the
@@ -150,17 +242,29 @@ pub fn classify_files(files: &[ReportFile]) -> Classification {
             let best = match &file.old_path {
                 Some(old) => {
                     let old = classify_path(&plain_line(old));
-                    if old.1.rank() > new.1.rank() { old } else { new }
+                    if old.1.rank() > new.1.rank() {
+                        old
+                    } else {
+                        new
+                    }
                 }
                 None => new,
             };
-            FileRisk { path, category: best.0, level: best.1, evidence: best.2 }
+            FileRisk {
+                path,
+                category: best.0,
+                level: best.1,
+                evidence: best.2,
+            }
         })
         .collect();
     classified.sort_by_key(|f| std::cmp::Reverse(f.level.rank()));
     let omitted = classified.len().saturating_sub(MAX_CLASSIFIED_FILES);
     classified.truncate(MAX_CLASSIFIED_FILES);
-    Classification { files: classified, omitted }
+    Classification {
+        files: classified,
+        omitted,
+    }
 }
 
 use crate::review_input::{Finding, FindingStatus, Round, Severity, Verdict};
@@ -223,15 +327,21 @@ pub struct AttributedFinding {
 fn attribute_one(round: usize, finding: &Finding, changed: &[&str]) -> AttributedFinding {
     let standing = if finding.status == FindingStatus::Rejected {
         Standing::Dismissed
-    } else if finding.verdict == Some(Verdict::Confirmed) || finding.status == FindingStatus::Fixed {
+    } else if finding.verdict == Some(Verdict::Confirmed) || finding.status == FindingStatus::Fixed
+    {
         Standing::Confirmed
     } else {
         Standing::Potential
     };
-    let unresolved = !matches!(finding.status, FindingStatus::Fixed | FindingStatus::Rejected);
+    let unresolved = !matches!(
+        finding.status,
+        FindingStatus::Fixed | FindingStatus::Rejected
+    );
     let reference = match finding.file.as_deref() {
         None => Reference::NoFile,
-        Some(file) if changed.contains(&file.strip_prefix("./").unwrap_or(file)) => Reference::Changed,
+        Some(file) if changed.contains(&file.strip_prefix("./").unwrap_or(file)) => {
+            Reference::Changed
+        }
         Some(_) => Reference::Outdated,
     };
     let verdict = match finding.verdict {
@@ -292,39 +402,89 @@ fn percent_encode(path: &str) -> String {
 
 /// A link to a file at one commit, or `None` unless every part can be trusted:
 /// an https base, a full commit id, and a path that exists in that tree.
-pub fn file_link(base_url: &str, sha: &str, path: &str, line: Option<u64>, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+pub fn file_link(
+    base_url: &str,
+    sha: &str,
+    path: &str,
+    line: Option<u64>,
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     link_for("github", base_url, sha, path, line, exists)
 }
 
-fn link_for(provider: &str, base_url: &str, sha: &str, path: &str, line: Option<u64>, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+fn link_for(
+    provider: &str,
+    base_url: &str,
+    sha: &str,
+    path: &str,
+    line: Option<u64>,
+    exists: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let base = base_url.strip_prefix("https://")?.trim_end_matches('/');
     if base.is_empty() || base.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }
-    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if sha.len() != 40
+        || !sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
-    let plain = !path.is_empty() && !path.starts_with('/') && !path.chars().any(char::is_control) && path.split('/').all(|s| !s.is_empty() && s != "." && s != "..");
+    let plain = !path.is_empty()
+        && !path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|s| !s.is_empty() && s != "." && s != "..");
     if !plain || !exists(path) {
         return None;
     }
     let anchor = line.map(|l| format!("#L{l}")).unwrap_or_default();
-    let route = if provider == "gitlab" { "-/blob" } else { "blob" };
-    Some(format!("https://{base}/{route}/{sha}/{}{anchor}", percent_encode(path)))
+    let route = if provider == "gitlab" {
+        "-/blob"
+    } else {
+        "blob"
+    };
+    Some(format!(
+        "https://{base}/{route}/{sha}/{}{anchor}",
+        percent_encode(path)
+    ))
 }
 
 /// A link for one changed file, or the reason there is none.
-fn provider_link(source: Option<&LinkSource>, current: bool, changed: &[&str], path: &str, line: Option<u64>) -> (Option<String>, Option<String>) {
-    let Some(source) = source else { return (None, Some("no provider review is associated".to_string())) };
+fn provider_link(
+    source: Option<&LinkSource>,
+    current: bool,
+    changed: &[&str],
+    path: &str,
+    line: Option<u64>,
+) -> (Option<String>, Option<String>) {
+    let Some(source) = source else {
+        return (None, Some("no provider review is associated".to_string()));
+    };
     if !current {
         return (None, Some("the report is not current".to_string()));
     }
     if !changed.contains(&path) {
-        return (None, Some("the file is not changed in this review".to_string()));
+        return (
+            None,
+            Some("the file is not changed in this review".to_string()),
+        );
     }
-    match link_for(source.provider, source.base_url, source.sha, path, line, source.exists) {
+    match link_for(
+        source.provider,
+        source.base_url,
+        source.sha,
+        path,
+        line,
+        source.exists,
+    ) {
         Some(link) => (Some(link), None),
-        None => (None, Some("the file cannot be linked at the reviewed commit".to_string())),
+        None => (
+            None,
+            Some("the file cannot be linked at the reviewed commit".to_string()),
+        ),
     }
 }
 
@@ -339,8 +499,15 @@ pub fn repository_base(provider: &str, review_url: &str) -> Option<String> {
     let rest = review_url.strip_prefix("https://")?;
     let (repository, number) = rest.split_once(marker)?;
     let digits = number.split(['/', '?', '#']).next().unwrap_or("");
-    let clean = !repository.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\'));
-    if !clean || repository.is_empty() || !repository.contains('/') || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let clean = !repository
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '@' | '?' | '#' | '\\'));
+    if !clean
+        || repository.is_empty()
+        || !repository.contains('/')
+        || digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
     Some(format!("https://{}", repository.trim_end_matches('/')))
@@ -367,7 +534,12 @@ fn severity_name(severity: Severity) -> &'static str {
 
 /// Add risks, file risks and a per-round summary to a built report. The
 /// rounds are summarized from what was recorded; nothing is rerun.
-pub fn apply_intelligence(report: &mut serde_json::Value, files: &[ReportFile], rounds: &[Round], links: Option<&LinkSource>) {
+pub fn apply_intelligence(
+    report: &mut serde_json::Value,
+    files: &[ReportFile],
+    rounds: &[Round],
+    links: Option<&LinkSource>,
+) {
     use serde_json::json;
     // Each path is checked against the reviewed tree once, however often it is named.
     let seen = std::cell::RefCell::new(std::collections::HashMap::<String, bool>::new());
@@ -379,7 +551,12 @@ pub fn apply_intelligence(report: &mut serde_json::Value, files: &[ReportFile], 
         seen.borrow_mut().insert(path.to_string(), answer);
         answer
     };
-    let links = links.map(|l| LinkSource { provider: l.provider, base_url: l.base_url, sha: l.sha, exists: &cached });
+    let links = links.map(|l| LinkSource {
+        provider: l.provider,
+        base_url: l.base_url,
+        sha: l.sha,
+        exists: &cached,
+    });
     let links = links.as_ref();
     let classification = classify_files(files);
     let changed: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();

@@ -3,7 +3,11 @@ use RunState::*;
 
 #[test]
 fn pause_states_have_stable_names_and_round_trip() {
-    for (state, name) in [(PauseRequested, "pause_requested"), (Pausing, "pausing"), (Paused, "paused")] {
+    for (state, name) in [
+        (PauseRequested, "pause_requested"),
+        (Pausing, "pausing"),
+        (Paused, "paused"),
+    ] {
         assert_eq!(state.as_str(), name);
         assert_eq!(RunState::parse(name), Some(state));
         assert!(RunState::ALL.contains(&state));
@@ -16,7 +20,12 @@ fn pause_states_have_stable_names_and_round_trip() {
 
 #[test]
 fn a_run_pauses_through_the_requested_and_pausing_states_and_resumes_to_running() {
-    for (from, to) in [(Running, PauseRequested), (PauseRequested, Pausing), (Pausing, Paused), (Paused, Running)] {
+    for (from, to) in [
+        (Running, PauseRequested),
+        (PauseRequested, Pausing),
+        (Pausing, Paused),
+        (Paused, Running),
+    ] {
         assert_eq!(check_run_transition(from, to), Ok(()), "{from:?} -> {to:?}");
     }
 }
@@ -51,6 +60,9 @@ fn nothing_else_enters_or_skips_the_pause_states() {
         (Completed, Paused),
         (Paused, Completed),
     ] {
-        assert!(check_run_transition(from, to).is_err(), "{from:?} -> {to:?} should be rejected");
+        assert!(
+            check_run_transition(from, to).is_err(),
+            "{from:?} -> {to:?} should be rejected"
+        );
     }
 }

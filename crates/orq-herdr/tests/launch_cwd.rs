@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use orq_herdr::{resolve_launch_cwd, CwdSource, LaunchCwdError};
 
 fn dir(name: &str) -> PathBuf {
-    let path = orq_test_support::process_temp_dir().join(format!("orq-launch-cwd-{}-{name}", std::process::id()));
+    let path = orq_test_support::process_temp_dir()
+        .join(format!("orq-launch-cwd-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     path
 }
@@ -35,14 +36,18 @@ fn process_cwd_is_used_when_nothing_else_is_given() {
     assert_eq!(resolved, process);
 }
 
-
 #[test]
 fn an_empty_pane_env_is_an_error_and_does_not_fall_back_to_the_process_cwd() {
     let process = dir("process4");
 
     let err = resolve_launch_cwd(None, Some(""), &process).unwrap_err();
 
-    assert_eq!(err, LaunchCwdError::Empty { source: CwdSource::HerdrActivePaneCwd });
+    assert_eq!(
+        err,
+        LaunchCwdError::Empty {
+            source: CwdSource::HerdrActivePaneCwd
+        }
+    );
 }
 
 #[test]
@@ -54,7 +59,10 @@ fn a_missing_explicit_cwd_is_an_error_and_does_not_fall_back_to_the_pane_env() {
 
     assert_eq!(
         err,
-        LaunchCwdError::NotFound { source: CwdSource::Explicit, path: missing }
+        LaunchCwdError::NotFound {
+            source: CwdSource::Explicit,
+            path: missing
+        }
     );
 }
 
@@ -64,5 +72,10 @@ fn an_empty_explicit_cwd_is_an_error() {
 
     let err = resolve_launch_cwd(Some(std::path::Path::new("")), None, &process).unwrap_err();
 
-    assert_eq!(err, LaunchCwdError::Empty { source: CwdSource::Explicit });
+    assert_eq!(
+        err,
+        LaunchCwdError::Empty {
+            source: CwdSource::Explicit
+        }
+    );
 }

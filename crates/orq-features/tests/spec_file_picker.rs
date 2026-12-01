@@ -5,14 +5,18 @@ use std::path::{Path, PathBuf};
 use orq_features::{resolve_spec_file, spec_file_candidates, SpecFileError};
 
 fn repo(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-spec-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-spec-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn names(root: &Path, found: Vec<PathBuf>) -> Vec<String> {
-    found.iter().map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned()).collect()
+    found
+        .iter()
+        .map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
+        .collect()
 }
 
 #[test]
@@ -24,7 +28,10 @@ fn spec_md_is_offered_first_but_any_markdown_file_is_accepted() {
 
     let found = spec_file_candidates(&root);
 
-    assert_eq!(names(&root.canonicalize().unwrap(), found), ["SPEC.md", "a_notes.md"]);
+    assert_eq!(
+        names(&root.canonicalize().unwrap(), found),
+        ["SPEC.md", "a_notes.md"]
+    );
     assert!(resolve_spec_file(&root, "a_notes.md").is_ok());
 }
 
@@ -57,9 +64,21 @@ fn paths_outside_the_repository_are_refused() {
 
     let relative = resolve_spec_file(&root, "../orq-spec-outside-other-evil.md");
     let absolute = resolve_spec_file(&root, other.join("evil.md").to_str().unwrap());
-    let dotdot = resolve_spec_file(&root, &format!("../{}/evil.md", other.file_name().unwrap().to_string_lossy()));
+    let dotdot = resolve_spec_file(
+        &root,
+        &format!(
+            "../{}/evil.md",
+            other.file_name().unwrap().to_string_lossy()
+        ),
+    );
 
-    assert!(matches!(relative, Err(SpecFileError::NotFound) | Err(SpecFileError::OutsideRepository)), "{relative:?}");
+    assert!(
+        matches!(
+            relative,
+            Err(SpecFileError::NotFound) | Err(SpecFileError::OutsideRepository)
+        ),
+        "{relative:?}"
+    );
     assert_eq!(absolute, Err(SpecFileError::OutsideRepository));
     assert_eq!(dotdot, Err(SpecFileError::OutsideRepository));
 }
@@ -71,7 +90,10 @@ fn a_symlink_escaping_the_repository_is_refused_and_not_offered() {
     fs::write(other.join("secret.md"), "secret").unwrap();
     symlink(other.join("secret.md"), root.join("link.md")).unwrap();
 
-    assert_eq!(resolve_spec_file(&root, "link.md"), Err(SpecFileError::OutsideRepository));
+    assert_eq!(
+        resolve_spec_file(&root, "link.md"),
+        Err(SpecFileError::OutsideRepository)
+    );
     assert!(spec_file_candidates(&root).is_empty());
 }
 
@@ -81,7 +103,10 @@ fn a_symlink_that_stays_inside_the_repository_is_accepted() {
     fs::write(root.join("real.md"), "# r").unwrap();
     symlink(root.join("real.md"), root.join("alias.md")).unwrap();
 
-    assert_eq!(resolve_spec_file(&root, "alias.md").unwrap(), root.canonicalize().unwrap().join("real.md"));
+    assert_eq!(
+        resolve_spec_file(&root, "alias.md").unwrap(),
+        root.canonicalize().unwrap().join("real.md")
+    );
 }
 
 #[test]
@@ -90,8 +115,17 @@ fn only_markdown_files_are_accepted() {
     fs::write(root.join("main.rs"), "").unwrap();
     fs::create_dir_all(root.join("dir.md")).unwrap();
 
-    assert_eq!(resolve_spec_file(&root, "main.rs"), Err(SpecFileError::NotMarkdown));
-    assert_eq!(resolve_spec_file(&root, "dir.md"), Err(SpecFileError::NotAFile));
-    assert_eq!(resolve_spec_file(&root, "missing.md"), Err(SpecFileError::NotFound));
+    assert_eq!(
+        resolve_spec_file(&root, "main.rs"),
+        Err(SpecFileError::NotMarkdown)
+    );
+    assert_eq!(
+        resolve_spec_file(&root, "dir.md"),
+        Err(SpecFileError::NotAFile)
+    );
+    assert_eq!(
+        resolve_spec_file(&root, "missing.md"),
+        Err(SpecFileError::NotFound)
+    );
     assert_eq!(resolve_spec_file(&root, "  "), Err(SpecFileError::NotFound));
 }

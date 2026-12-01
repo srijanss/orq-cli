@@ -196,14 +196,29 @@ fn a_session_reviewed_run_needs_no_design_reviewer_and_its_preparer_falls_back_t
     );
 
     let reviewer = agent("pi", "openai/gpt-6.1-sol", Some("medium"));
-    let with_reviewer = ProjectSettings { design_reviewer: Some(reviewer.clone()), ..none.clone() };
-    assert_eq!(session_design_preparer(&with_reviewer, pi_levels, Some(PI_MODELS)), Ok(Some(reviewer)));
+    let with_reviewer = ProjectSettings {
+        design_reviewer: Some(reviewer.clone()),
+        ..none.clone()
+    };
+    assert_eq!(
+        session_design_preparer(&with_reviewer, pi_levels, Some(PI_MODELS)),
+        Ok(Some(reviewer))
+    );
 
     let preparer = agent("claude", "sonnet", Some("low"));
-    let with_preparer = ProjectSettings { design_preparer: Some(preparer.clone()), ..with_reviewer };
-    assert_eq!(session_design_preparer(&with_preparer, pi_levels, Some(PI_MODELS)), Ok(Some(preparer)));
+    let with_preparer = ProjectSettings {
+        design_preparer: Some(preparer.clone()),
+        ..with_reviewer
+    };
+    assert_eq!(
+        session_design_preparer(&with_preparer, pi_levels, Some(PI_MODELS)),
+        Ok(Some(preparer))
+    );
 
-    let refused = ProjectSettings { design_preparer: Some(agent("pi", "kimi/kimi-text", None)), ..none };
+    let refused = ProjectSettings {
+        design_preparer: Some(agent("pi", "kimi/kimi-text", None)),
+        ..none
+    };
     assert_eq!(
         session_design_preparer(&refused, pi_levels, Some(PI_MODELS)),
         Err("kimi/kimi-text doesn't accept images, which the Design preparer needs".to_string()),

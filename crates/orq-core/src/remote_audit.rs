@@ -88,15 +88,22 @@ pub fn record(roots: &StorageRoots, attempt: &Attempt, now: u64) -> Result<(), S
     }
     let mut file = open(roots, true)?;
     // A write that was cut short leaves a line with no end; the next record starts a line of its own.
-    let torn = file.metadata().map(|meta| meta.len() > 0).unwrap_or(false) && !ends_with_newline(roots);
-    file.write_all(format!("{}{line}\n", if torn { "\n" } else { "" }).as_bytes()).map_err(|e| format!("cannot write the audit log: {}", e.kind()))
+    let torn =
+        file.metadata().map(|meta| meta.len() > 0).unwrap_or(false) && !ends_with_newline(roots);
+    file.write_all(format!("{}{line}\n", if torn { "\n" } else { "" }).as_bytes())
+        .map_err(|e| format!("cannot write the audit log: {}", e.kind()))
 }
 
 fn ends_with_newline(roots: &StorageRoots) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = open(roots, false) else { return false };
+    let Ok(mut file) = open(roots, false) else {
+        return false;
+    };
     let mut last = [0u8; 1];
-    file.seek(SeekFrom::End(-1)).and_then(|_| file.read_exact(&mut last)).is_ok() && last[0] == b'\n'
+    file.seek(SeekFrom::End(-1))
+        .and_then(|_| file.read_exact(&mut last))
+        .is_ok()
+        && last[0] == b'\n'
 }
 
 /// Opens the log without following a link, and only if it is a regular file this user owns; a file
@@ -114,12 +121,15 @@ fn open(roots: &StorageRoots, write: bool) -> Result<std::fs::File, String> {
         std::io::ErrorKind::NotFound => "not found".to_string(),
         kind => format!("cannot open the audit log: {kind}"),
     })?;
-    let meta = file.metadata().map_err(|e| format!("cannot open the audit log: {}", e.kind()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("cannot open the audit log: {}", e.kind()))?;
     if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
         return Err("the audit log is not a plain file of this user".to_string());
     }
     if meta.permissions().mode() & 0o077 != 0 {
-        file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("cannot open the audit log: {}", e.kind()))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("cannot open the audit log: {}", e.kind()))?;
     }
     Ok(file)
 }
@@ -133,14 +143,24 @@ fn tail(mut file: std::fs::File, window: usize) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(len.min(window as u64) as usize);
     file.take(window as u64).read_to_end(&mut bytes)?;
     if start > 0 {
-        bytes.drain(..bytes.iter().position(|b| *b == b'\n').map_or(bytes.len(), |i| i + 1));
+        bytes.drain(
+            ..bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |i| i + 1),
+        );
     }
     Ok(bytes)
 }
 
 /// The newest `limit` lines, newest first; no log yet reads as empty.
 pub fn read(roots: &StorageRoots, limit: usize) -> Result<Vec<Value>, String> {
-    read_window(roots, limit, limit.saturating_mul(MAX_LINE), &Filter::default())
+    read_window(
+        roots,
+        limit,
+        limit.saturating_mul(MAX_LINE),
+        &Filter::default(),
+    )
 }
 
 /// Which lines a filtered read keeps; `None` keeps any.
@@ -162,9 +182,19 @@ impl Filter {
         let text = |key: &str| line[key].as_str().unwrap_or("");
         let action = text("action");
         let time = line["time"].as_u64().unwrap_or(0);
-        self.source.as_deref().is_none_or(|source| source_of(line) == source)
-            && self.identity.as_deref().is_none_or(|identity| text("identity") == identity)
-            && self.action.as_deref().is_none_or(|kind| action == kind || action.strip_prefix(kind).is_some_and(|rest| rest.starts_with('.')))
+        self.source
+            .as_deref()
+            .is_none_or(|source| source_of(line) == source)
+            && self
+                .identity
+                .as_deref()
+                .is_none_or(|identity| text("identity") == identity)
+            && self.action.as_deref().is_none_or(|kind| {
+                action == kind
+                    || action
+                        .strip_prefix(kind)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
             && self.since.is_none_or(|since| time >= since)
             && self.until.is_none_or(|until| time <= until)
     }
@@ -184,19 +214,30 @@ const FILTER_WINDOW: usize = 8 * 1024 * 1024;
 
 /// The newest `limit` lines that `filter` keeps, newest first, from the last few megabytes of the log. With no
 /// filter it reads only as much as [`read`] does: the newest `limit` lines are in that.
-pub fn read_filtered(roots: &StorageRoots, limit: usize, filter: &Filter) -> Result<Vec<Value>, String> {
+pub fn read_filtered(
+    roots: &StorageRoots,
+    limit: usize,
+    filter: &Filter,
+) -> Result<Vec<Value>, String> {
     if *filter == Filter::default() {
         return read(roots, limit);
     }
     read_window(roots, limit, FILTER_WINDOW, filter)
 }
 
-fn read_window(roots: &StorageRoots, limit: usize, window: usize, filter: &Filter) -> Result<Vec<Value>, String> {
+fn read_window(
+    roots: &StorageRoots,
+    limit: usize,
+    window: usize,
+    filter: &Filter,
+) -> Result<Vec<Value>, String> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let tail = match open(roots, false) {
-        Ok(file) => tail(file, window).map_err(|e| format!("cannot read the audit log: {}", e.kind()))?,
+        Ok(file) => {
+            tail(file, window).map_err(|e| format!("cannot read the audit log: {}", e.kind()))?
+        }
         Err(why) if why == "not found" => return Ok(Vec::new()),
         Err(why) => return Err(why),
     };

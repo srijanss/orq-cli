@@ -79,13 +79,25 @@ fn each_design_skill_is_installed_and_found_by_a_fake_claude_and_a_fake_pi_sessi
 fn the_review_skill_decides_blocked_before_changes_required_before_pass() {
     let worktree = TempDir::new("design-skills-verdict");
     install_design_skills(worktree.path()).unwrap();
-    let skill = fs::read_to_string(worktree.path().join(".agents/skills/design-review/SKILL.md")).unwrap();
-    let rule = |needle: &str| skill.find(needle).unwrap_or_else(|| panic!("{needle:?} missing from {skill}"));
+    let skill = fs::read_to_string(
+        worktree
+            .path()
+            .join(".agents/skills/design-review/SKILL.md"),
+    )
+    .unwrap();
+    let rule = |needle: &str| {
+        skill
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing from {skill}"))
+    };
     let blocked = rule("1. `blocked` whenever a blocker");
     let changes = rule("2. `changes_required` when");
     let pass = rule("3. `pass` otherwise");
     assert!(blocked < changes && changes < pass, "{skill}");
-    assert!(!skill.contains("`verdict` is `pass` with no open"), "the overlapping rule is gone: {skill}");
+    assert!(
+        !skill.contains("`verdict` is `pass` with no open"),
+        "the overlapping rule is gone: {skill}"
+    );
 }
 
 /// A missing image the package lists as a data image is not assessed, never a blocker; any other
@@ -147,12 +159,24 @@ fn the_prepare_skill_asks_for_data_images_when_a_section_renders_images_from_a_m
 #[test]
 fn the_implement_skill_says_its_tests_leave_layout_and_markup_structure_to_the_design_review() {
     let skill = orq_agents::design_skill("design-implement").unwrap();
-    let section = skill.split("\n## Tests\n").nth(1).unwrap_or_else(|| panic!("no \"## Tests\" section: {skill}"));
+    let section = skill
+        .split("\n## Tests\n")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no \"## Tests\" section: {skill}"));
     let section = section.split("\n## ").next().unwrap();
-    let dont = section.lines().find(|line| line.contains("Don't test:")).unwrap_or_else(|| panic!("no \"Don't test\" rule: {section}"));
-    assert!(dont.contains("layout") && dont.contains("markup structure"), "{dont}");
+    let dont = section
+        .lines()
+        .find(|line| line.contains("Don't test:"))
+        .unwrap_or_else(|| panic!("no \"Don't test\" rule: {section}"));
+    assert!(
+        dont.contains("layout") && dont.contains("markup structure"),
+        "{dont}"
+    );
     for line in orq_agents::FRONTEND_TESTS.lines() {
-        assert!(section.contains(line), "the prompt's rule, word for word: {line:?} missing from {section}");
+        assert!(
+            section.contains(line),
+            "the prompt's rule, word for word: {line:?} missing from {section}"
+        );
     }
 }
 
@@ -172,10 +196,21 @@ fn a_skill_file_hard_linked_to_a_file_outside_is_replaced_and_the_outside_file_i
     install_design_skills(worktree.path()).unwrap();
 
     assert_eq!(fs::read_to_string(&target).unwrap(), "keep me");
-    assert!(fs::read_to_string(skill.join("SKILL.md")).unwrap().contains("\nname: design-review\n"));
-    assert!(fs::read_to_string(commands.join("design-prepare.md")).unwrap().contains(".agents/skills/design-prepare/SKILL.md"));
-    let leftovers: Vec<_> = fs::read_dir(&skill).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(leftovers.len(), 2, "only SKILL.md and the schema, no temporary file: {leftovers:?}");
+    assert!(fs::read_to_string(skill.join("SKILL.md"))
+        .unwrap()
+        .contains("\nname: design-review\n"));
+    assert!(fs::read_to_string(commands.join("design-prepare.md"))
+        .unwrap()
+        .contains(".agents/skills/design-prepare/SKILL.md"));
+    let leftovers: Vec<_> = fs::read_dir(&skill)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        leftovers.len(),
+        2,
+        "only SKILL.md and the schema, no temporary file: {leftovers:?}"
+    );
 }
 
 #[test]
@@ -304,11 +339,17 @@ fn the_review_schema_ships_next_to_the_review_skill_and_accepts_a_valid_review_o
     for field in ["basis", "copy"] {
         let mut missing = valid_review();
         missing["issues"][0].as_object_mut().unwrap().remove(field);
-        assert!(check_against_schema(&schema, &missing).is_err(), "an issue without {field} is refused");
+        assert!(
+            check_against_schema(&schema, &missing).is_err(),
+            "an issue without {field} is refused"
+        );
     }
     let mut basis = valid_review();
     basis["issues"][0]["basis"] = "taste".into();
-    assert!(check_against_schema(&schema, &basis).is_err(), "an unknown basis is refused");
+    assert!(
+        check_against_schema(&schema, &basis).is_err(),
+        "an unknown basis is refused"
+    );
 
     let mut reason = valid_review();
     reason["checks"][1]["reason"] = "data image, not in the capture environment".into();

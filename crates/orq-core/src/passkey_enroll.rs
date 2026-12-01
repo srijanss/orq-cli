@@ -48,13 +48,21 @@ impl EnrolAuthorizer {
     }
 
     /// `now` is seconds since the epoch.
-    pub fn authorize(&self, store: &PasskeyStore, config: &RemoteConfig, request: &EnrolRequest, now: u64) -> Result<Enrolment, Refused> {
+    pub fn authorize(
+        &self,
+        store: &PasskeyStore,
+        config: &RemoteConfig,
+        request: &EnrolRequest,
+        now: u64,
+    ) -> Result<Enrolment, Refused> {
         if !peer_allowed(request.peer) {
             return Err(Refused);
         }
         // Without a session only the token can succeed, so a request with no token, or from an
         // address that is locked out, is turned away before the store is touched.
-        if !request.session_live && (request.authorization.is_none() || self.locked_out(request.peer, now)) {
+        if !request.session_live
+            && (request.authorization.is_none() || self.locked_out(request.peer, now))
+        {
             return Err(Refused);
         }
         // Whether a passkey exists is read fresh each time, so the token closes the moment the first
@@ -65,7 +73,11 @@ impl EnrolAuthorizer {
             Err(_) => return Err(Refused),
         };
         if registered {
-            return if request.session_live { Ok(Enrolment::WithSession) } else { Err(Refused) };
+            return if request.session_live {
+                Ok(Enrolment::WithSession)
+            } else {
+                Err(Refused)
+            };
         }
         self.try_token(config, request, now)
     }
@@ -73,7 +85,12 @@ impl EnrolAuthorizer {
     /// Stores the passkey a request was allowed to enrol. A token enrolment goes through the step
     /// that only an empty store accepts, so of several that race, one lands; a session enrolment
     /// adds to what is there. This is the only way an authorization turns into a stored passkey.
-    pub fn complete(&self, store: &PasskeyStore, how: Enrolment, key: crate::passkey_store::Passkey) -> Result<(), String> {
+    pub fn complete(
+        &self,
+        store: &PasskeyStore,
+        how: Enrolment,
+        key: crate::passkey_store::Passkey,
+    ) -> Result<(), String> {
         match how {
             Enrolment::WithToken => store.add_first(key),
             Enrolment::WithSession => store.add(key),
@@ -81,18 +98,37 @@ impl EnrolAuthorizer {
     }
 
     fn locked_out(&self, peer: IpAddr, now: u64) -> bool {
-        let wrong = self.wrong.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        wrong.get(&peer).is_some_and(|(start, count)| now.saturating_sub(*start) < WINDOW_SECS && *count >= MAX_WRONG_TOKENS)
+        let wrong = self
+            .wrong
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        wrong.get(&peer).is_some_and(|(start, count)| {
+            now.saturating_sub(*start) < WINDOW_SECS && *count >= MAX_WRONG_TOKENS
+        })
     }
 
     #[cfg(test)]
     fn tracked(&self) -> usize {
-        self.wrong.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+        self.wrong
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
-    fn try_token(&self, config: &RemoteConfig, request: &EnrolRequest, now: u64) -> Result<Enrolment, Refused> {
-        let mut wrong = self.wrong.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let entry = wrong.get(&request.peer).copied().filter(|(start, _)| now.saturating_sub(*start) < WINDOW_SECS);
+    fn try_token(
+        &self,
+        config: &RemoteConfig,
+        request: &EnrolRequest,
+        now: u64,
+    ) -> Result<Enrolment, Refused> {
+        let mut wrong = self
+            .wrong
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = wrong
+            .get(&request.peer)
+            .copied()
+            .filter(|(start, _)| now.saturating_sub(*start) < WINDOW_SECS);
         if entry.is_some_and(|(_, count)| count >= MAX_WRONG_TOKENS) {
             return Err(Refused);
         }
@@ -107,7 +143,11 @@ impl EnrolAuthorizer {
                 if wrong.len() >= MAX_TRACKED {
                     // Addresses that are only part-way to a lockout go first, oldest first, so a flood of
                     // new addresses does not wipe out the lockouts that matter.
-                    if let Some(drop) = wrong.iter().min_by_key(|(_, (start, count))| (*count >= MAX_WRONG_TOKENS, *start)).map(|(ip, _)| *ip) {
+                    if let Some(drop) = wrong
+                        .iter()
+                        .min_by_key(|(_, (start, count))| (*count >= MAX_WRONG_TOKENS, *start))
+                        .map(|(ip, _)| *ip)
+                    {
                         wrong.remove(&drop);
                     }
                 }
@@ -124,9 +164,20 @@ mod tests {
     use super::*;
 
     fn wrong_from(auth: &EnrolAuthorizer, store: &PasskeyStore, peer: IpAddr, now: u64) {
-        let config = RemoteConfig { token: "t".repeat(40) };
+        let config = RemoteConfig {
+            token: "t".repeat(40),
+        };
         let bad = format!("Bearer {}", "w".repeat(40));
-        let _ = auth.authorize(store, &config, &EnrolRequest { peer, authorization: Some(&bad), session_live: false }, now);
+        let _ = auth.authorize(
+            store,
+            &config,
+            &EnrolRequest {
+                peer,
+                authorization: Some(&bad),
+                session_live: false,
+            },
+            now,
+        );
     }
 
     fn ip(i: u32) -> IpAddr {
@@ -134,9 +185,15 @@ mod tests {
     }
 
     fn empty_store(tag: &str) -> PasskeyStore {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-enrol-unit-{}-{tag}", std::process::id()));
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-enrol-unit-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = crate::storage::StorageRoots { data: base.join("d"), config: base.join("c"), state: base.join("s"), cache: base.join("k") };
+        let roots = crate::storage::StorageRoots {
+            data: base.join("d"),
+            config: base.join("c"),
+            state: base.join("s"),
+            cache: base.join("k"),
+        };
         PasskeyStore::open(&roots)
     }
 
@@ -165,28 +222,60 @@ mod tests {
             wrong_from(&auth, &store, ip(i), 20 + u64::from(i / 100));
         }
         assert!(auth.tracked() <= MAX_TRACKED);
-        assert!(auth.locked_out(target, 100), "the lockout survived the churn");
+        assert!(
+            auth.locked_out(target, 100),
+            "the lockout survived the churn"
+        );
     }
 
     #[test]
     fn locked_out_and_tokenless_requests_do_not_read_the_store_but_others_do() {
         use crate::passkey_store::LISTS;
         let (auth, store) = (EnrolAuthorizer::new(), empty_store("early"));
-        let config = RemoteConfig { token: "t".repeat(40) };
-        let good = format!("Bearer {}", "t".repeat(40));
-        let reads = |auth: &EnrolAuthorizer, authorization: Option<&str>, peer: IpAddr, now: u64| {
-            let before = LISTS.with(|n| n.get());
-            let _ = auth.authorize(&store, &config, &EnrolRequest { peer, authorization, session_live: false }, now);
-            LISTS.with(|n| n.get()) - before
+        let config = RemoteConfig {
+            token: "t".repeat(40),
         };
+        let good = format!("Bearer {}", "t".repeat(40));
+        let reads =
+            |auth: &EnrolAuthorizer, authorization: Option<&str>, peer: IpAddr, now: u64| {
+                let before = LISTS.with(|n| n.get());
+                let _ = auth.authorize(
+                    &store,
+                    &config,
+                    &EnrolRequest {
+                        peer,
+                        authorization,
+                        session_live: false,
+                    },
+                    now,
+                );
+                LISTS.with(|n| n.get()) - before
+            };
         assert_eq!(reads(&auth, None, ip(1), 5), 0, "no token");
-        assert_eq!(reads(&auth, Some(&good), ip(1), 5), 1, "a token that could succeed reads the store");
+        assert_eq!(
+            reads(&auth, Some(&good), ip(1), 5),
+            1,
+            "a token that could succeed reads the store"
+        );
         for _ in 0..MAX_WRONG_TOKENS {
             wrong_from(&auth, &store, ip(2), 5);
         }
         assert_eq!(reads(&auth, Some(&good), ip(2), 6), 0, "locked out");
-        assert_eq!(reads(&auth, Some(&good), ip(2), 5 + WINDOW_SECS), 1, "and after the lockout it reads again");
-        let session = auth.authorize(&store, &config, &EnrolRequest { peer: ip(2), authorization: None, session_live: true }, 6);
+        assert_eq!(
+            reads(&auth, Some(&good), ip(2), 5 + WINDOW_SECS),
+            1,
+            "and after the lockout it reads again"
+        );
+        let session = auth.authorize(
+            &store,
+            &config,
+            &EnrolRequest {
+                peer: ip(2),
+                authorization: None,
+                session_live: true,
+            },
+            6,
+        );
         assert!(session.is_err(), "a session with no passkey behind it");
         assert!(LISTS.with(|n| n.get()) > 0);
     }

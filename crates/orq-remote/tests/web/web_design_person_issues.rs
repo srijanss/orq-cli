@@ -29,7 +29,12 @@ impl RunLauncher for Launcher {
         Err(LaunchError::Refused("not in this test".to_string()))
     }
 
-    fn resume_with_design_issues(&self, _repo: &Path, run: &str, issues: &str) -> Result<String, LaunchError> {
+    fn resume_with_design_issues(
+        &self,
+        _repo: &Path,
+        run: &str,
+        issues: &str,
+    ) -> Result<String, LaunchError> {
         if let Some(why) = self.fails.lock().unwrap().clone() {
             return Err(LaunchError::Failed(why));
         }
@@ -48,15 +53,30 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let scan = base.join("code");
     let path = scan.join("alpha");
     std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&path).status().unwrap().success());
+    assert!(Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&path)
+        .status()
+        .unwrap()
+        .success());
     let project = orq_git::project_id(&orq_git::resolve_project(&path).unwrap());
-    Setup { roots, scan, launcher: Arc::new(Launcher::default()), project }
+    Setup {
+        roots,
+        scan,
+        launcher: Arc::new(Launcher::default()),
+        project,
+    }
 }
 
 /// Events as (kind, stage, payload).
@@ -122,26 +142,66 @@ fn design_run(s: &Setup, run: &str, ending: &str) {
         s,
         run,
         &[
-            ("stage.started", "design_review", json!({"round": 1, "of": 2})),
-            ("design_review", "design_review", json!({"round": 1, "of": 2, "verdict": "changes_required", "head": "abc", "batches": 0, "issues": []})),
-            ("run.completed", "design_review", json!({"ending": ending, "reason": "the design still requires changes"})),
+            (
+                "stage.started",
+                "design_review",
+                json!({"round": 1, "of": 2}),
+            ),
+            (
+                "design_review",
+                "design_review",
+                json!({"round": 1, "of": 2, "verdict": "changes_required", "head": "abc", "batches": 0, "issues": []}),
+            ),
+            (
+                "run.completed",
+                "design_review",
+                json!({"ending": ending, "reason": "the design still requires changes"}),
+            ),
         ],
     );
     freeze_package(s, run);
-    add_review(s, run, 1, "changes_required", json!([issue("layout-1", "visual", "open")]));
+    add_review(
+        s,
+        run,
+        1,
+        "changes_required",
+        json!([issue("layout-1", "visual", "open")]),
+    );
 }
 
 fn send(s: &Setup, path: &str, body: &[u8], authorization: Option<&str>) -> (u16, Value) {
-    let projects = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method: "POST", path, peer: "127.0.0.1".parse().unwrap(), authorization };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &projects);
+    let projects =
+        StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method: "POST",
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization,
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &projects,
+    );
     (r.status, r.body)
 }
 
 /// Round `round`'s review answer, giving `issues`.
 fn add_review(s: &Setup, run: &str, round: u32, verdict: &str, issues: Value) {
-    let dir = s.roots.state.join("logs").join(run).join("design").join(format!("round-{round}"));
+    let dir = s
+        .roots
+        .state
+        .join("logs")
+        .join(run)
+        .join("design")
+        .join(format!("round-{round}"));
     let review = json!({"run_id": run, "reference_hash": "1".repeat(64), "capture_revision": "abc", "evaluation": "compared", "verdict": verdict, "checks": [], "issues": issues, "suggestions": [], "blockers": []});
     let record = json!({"run_id": run, "round": round, "verdict": verdict, "reason": null, "decided_by": "design reviewer", "escalation": null, "review": review, "reviewer_review": null});
     write(&dir.join("review.json"), record.to_string().as_bytes());
@@ -153,35 +213,87 @@ fn issue(id: &str, basis: &str, status: &str) -> Value {
 
 fn get(s: &Setup, path: &str) -> Value {
     let projects = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method: "GET", path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = orq_core::remote_inbox::handle_with(&s.roots, &config, "server-project", "server", &request, &projects);
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method: "GET",
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = orq_core::remote_inbox::handle_with(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        &projects,
+    );
     assert_eq!(r.status, 200, "{}", r.body);
     r.body
 }
 
 /// A run whose second review reports the person's issue open and its own visual one.
 fn reviewed_person_issue(s: &Setup) -> Value {
-    let review = |round: u32, batches: u32| ("design_review", "design_review", json!({"round": round, "of": 3, "verdict": "changes_required", "head": "abc", "batches": batches, "issues": []}));
+    let review = |round: u32, batches: u32| {
+        (
+            "design_review",
+            "design_review",
+            json!({"round": round, "of": 3, "verdict": "changes_required", "head": "abc", "batches": batches, "issues": []}),
+        )
+    };
     add_run(
         s,
         "r-1",
         &[
-            ("stage.started", "design_review", json!({"round": 1, "of": 3})),
+            (
+                "stage.started",
+                "design_review",
+                json!({"round": 1, "of": 3}),
+            ),
             review(1, 0),
-            ("stage.started", "design_review", json!({"round": 2, "of": 3})),
+            (
+                "stage.started",
+                "design_review",
+                json!({"round": 2, "of": 3}),
+            ),
             review(2, 1),
-            ("run.completed", "design_review", json!({"ending": "needs_review", "reason": "the design still requires changes"})),
+            (
+                "run.completed",
+                "design_review",
+                json!({"ending": "needs_review", "reason": "the design still requires changes"}),
+            ),
         ],
     );
     freeze_package(s, "r-1");
-    add_review(s, "r-1", 1, "changes_required", json!([issue("layout-1", "visual", "open")]));
-    add_review(s, "r-1", 2, "changes_required", json!([issue("person-1", "person", "open"), issue("layout-1", "visual", "resolved")]));
+    add_review(
+        s,
+        "r-1",
+        1,
+        "changes_required",
+        json!([issue("layout-1", "visual", "open")]),
+    );
+    add_review(
+        s,
+        "r-1",
+        2,
+        "changes_required",
+        json!([
+            issue("person-1", "person", "open"),
+            issue("layout-1", "visual", "resolved")
+        ]),
+    );
     get(s, "/api/projects/alpha/runs/r-1")
 }
 
 fn post_issues(s: &Setup, run: &str, issues: Value) -> (u16, Value) {
-    send(s, &format!("/api/projects/alpha/runs/{run}/design-issues"), json!({ "issues": issues }).to_string().as_bytes(), Some("Bearer tok"))
+    send(
+        s,
+        &format!("/api/projects/alpha/runs/{run}/design-issues"),
+        json!({ "issues": issues }).to_string().as_bytes(),
+        Some("Bearer tok"),
+    )
 }
 
 fn resumed(s: &Setup) -> Vec<(String, String)> {
@@ -214,7 +326,11 @@ fn run_page(s: &Setup, run: &str) -> Value {
     let mut body = get(s, &format!("/api/projects/alpha/runs/{run}"));
     body["remote_actions"] = json!(true);
     assert!(body["run"]["design"]["rounds"].is_array(), "{body}");
-    for round in body["run"]["design"]["rounds"].as_array_mut().into_iter().flatten() {
+    for round in body["run"]["design"]["rounds"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
         for viewport in round["viewports"].as_array_mut().into_iter().flatten() {
             viewport["reference"] = Value::Null;
         }
@@ -228,14 +344,27 @@ fn open(run: &str, body: Value, extra: Vec<Value>, steps: Vec<Value>) -> Option<
         return None;
     }
     let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
-    let mut responses = vec![json!({"status": 200, "json": body}), projects, json!({"status": 200, "stream": [], "end": "hold"})];
+    let mut responses = vec![
+        json!({"status": 200, "json": body}),
+        projects,
+        json!({"status": 200, "stream": [], "end": "hold"}),
+    ];
     responses.extend(extra);
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": format!("/projects/alpha/orchestrations/{run}"), "responses": responses, "steps": all, "selectors": SELECTORS});
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -244,11 +373,19 @@ fn last(out: &Value) -> &Value {
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} was not measured"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} was not measured"))
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 #[test]
@@ -264,7 +401,12 @@ fn the_action_shows_only_for_a_frontend_run_that_ended_in_its_design_review_step
     not_design["run"]["stage"] = json!("implement");
     not_design["run"].as_object_mut().unwrap().remove("design");
 
-    let shown: Vec<Option<u64>> = [needs_review, failed, running, not_design].into_iter().map(|body| open("r-1", body, vec![], vec![]).map(|out| count(last(&out), "[data-design-issues]"))).collect();
+    let shown: Vec<Option<u64>> = [needs_review, failed, running, not_design]
+        .into_iter()
+        .map(|body| {
+            open("r-1", body, vec![], vec![]).map(|out| count(last(&out), "[data-design-issues]"))
+        })
+        .collect();
 
     if shown.contains(&None) {
         return;
@@ -273,7 +415,15 @@ fn the_action_shows_only_for_a_frontend_run_that_ended_in_its_design_review_step
 }
 
 /// The steps that fill issue `at` of the form.
-fn fill(at: usize, section: &str, viewport: &str, expected: &str, actual: &str, fix: &str, severity: Option<&str>) -> Vec<Value> {
+fn fill(
+    at: usize,
+    section: &str,
+    viewport: &str,
+    expected: &str,
+    actual: &str,
+    fix: &str,
+    severity: Option<&str>,
+) -> Vec<Value> {
     let field = |name: &str| format!("[data-person-issue='{at}'] [data-issue-{name}]");
     let mut steps = vec![
         json!({"set": field("section"), "value": section}),
@@ -289,7 +439,21 @@ fn fill(at: usize, section: &str, viewport: &str, expected: &str, actual: &str, 
 }
 
 fn posts(out: &Value) -> Vec<(String, Value)> {
-    out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").map(|r| (r["url"].as_str().unwrap().to_string(), r["body"].as_str().and_then(|body| serde_json::from_str(body).ok()).unwrap_or(Value::Null))).collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .map(|r| {
+            (
+                r["url"].as_str().unwrap().to_string(),
+                r["body"]
+                    .as_str()
+                    .and_then(|body| serde_json::from_str(body).ok())
+                    .unwrap_or(Value::Null),
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -297,27 +461,70 @@ fn the_form_posts_each_issue_and_says_which_run_corrects_them() {
     let s = setup("person-issues-form");
     design_run(&s, "r-1", "needs_review");
     let mut steps = vec![json!({"click": "[data-design-issues]"})];
-    steps.extend(fill(0, "Footer", "all", "the logo on a transparent background", "the logo sits on a white box", "drop the logo's background", None));
+    steps.extend(fill(
+        0,
+        "Footer",
+        "all",
+        "the logo on a transparent background",
+        "the logo sits on a white box",
+        "drop the logo's background",
+        None,
+    ));
     steps.push(json!({"click": "[data-design-issue-add]"}));
-    steps.extend(fill(1, "Header", "mobile", "the menu folds", "the menu overflows", "", Some("critical")));
+    steps.extend(fill(
+        1,
+        "Header",
+        "mobile",
+        "the menu folds",
+        "the menu overflows",
+        "",
+        Some("critical"),
+    ));
     steps.push(json!({"click": "[data-design-issue-add]"}));
     let third = steps.len() + 1;
     steps.push(json!({"click": "[data-design-issue-remove]", "index": 2}));
     steps.push(json!({"click": "[data-design-issues-send]"}));
 
-    let Some(out) = open("r-1", run_page(&s, "r-1"), vec![json!({"status": 202, "json": {"run": "r-1-r1"}})], steps) else {
+    let Some(out) = open(
+        "r-1",
+        run_page(&s, "r-1"),
+        vec![json!({"status": 202, "json": {"run": "r-1-r1"}})],
+        steps,
+    ) else {
         return;
     };
 
     // Frame 0 is before the sign-in, frame 1 after it, and frame k + 2 after step k.
     let form = &out["frames"][2];
-    assert_eq!(count(form, "[data-person-issue='0'] [data-issue-viewport] option"), 3, "All, desktop and mobile: {out}");
-    assert_eq!(count(form, "[data-issue-sections] option"), 1, "the report's Footer: {out}");
-    assert_eq!(count(&out["frames"][third], "[data-person-issue]"), 3, "{out}");
+    assert_eq!(
+        count(form, "[data-person-issue='0'] [data-issue-viewport] option"),
+        3,
+        "All, desktop and mobile: {out}"
+    );
+    assert_eq!(
+        count(form, "[data-issue-sections] option"),
+        1,
+        "the report's Footer: {out}"
+    );
+    assert_eq!(
+        count(&out["frames"][third], "[data-person-issue]"),
+        3,
+        "{out}"
+    );
     let mobile = json!({"section": "Header", "viewport": "mobile", "expected": "the menu folds", "actual": "the menu overflows", "severity": "critical"});
-    assert_eq!(posts(&out), [("/api/projects/alpha/runs/r-1/design-issues".to_string(), json!({"issues": [footer_issue(), mobile]}))], "{out}");
+    assert_eq!(
+        posts(&out),
+        [(
+            "/api/projects/alpha/runs/r-1/design-issues".to_string(),
+            json!({"issues": [footer_issue(), mobile]})
+        )],
+        "{out}"
+    );
     let end = last(&out);
-    assert!(texts(end).contains(&"Correcting your issues as run r-1-r1.".to_string()), "{out}");
+    assert!(
+        texts(end).contains(&"Correcting your issues as run r-1-r1.".to_string()),
+        "{out}"
+    );
     assert_eq!(count(end, "[data-design-issues-form]"), 0, "{out}");
 }
 
@@ -335,19 +542,37 @@ fn the_form_lets_each_issue_text_hold_what_the_server_takes_and_no_more() {
         over[field] = json!("x".repeat(ISSUE_TEXT_MAX + 1));
         let (status, body) = post_issues(&s, "r-1", json!([over]));
         assert_eq!(status, 409, "{field} one over the limit: {body}");
-        assert!(body["error"].as_str().unwrap().contains(field), "{field}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains(field),
+            "{field}: {body}"
+        );
         assert!(resumed(&s).is_empty(), "{field}");
         let (status, body) = post_issues(&s, "r-1", json!([longest]));
         assert_eq!(status, 202, "{field} at the limit: {body}");
         s.launcher.resumed.lock().unwrap().clear();
     }
 
-    let code = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).unwrap();
-    let form = code.split("function DesignIssuesAction(").nth(1).expect("DesignIssuesAction").split("\nfunction ").next().unwrap();
-    let textareas: Vec<&str> = form.split("<textarea ").skip(1).map(|tag| tag.split("/>").next().unwrap()).collect();
+    let code =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
+            .unwrap();
+    let form = code
+        .split("function DesignIssuesAction(")
+        .nth(1)
+        .expect("DesignIssuesAction")
+        .split("\nfunction ")
+        .next()
+        .unwrap();
+    let textareas: Vec<&str> = form
+        .split("<textarea ")
+        .skip(1)
+        .map(|tag| tag.split("/>").next().unwrap())
+        .collect();
     assert!(!textareas.is_empty(), "the form's textareas");
     for textarea in textareas {
-        assert!(textarea.contains(&format!("maxLength={{{ISSUE_TEXT_MAX}}}")), "{textarea}");
+        assert!(
+            textarea.contains(&format!("maxLength={{{ISSUE_TEXT_MAX}}}")),
+            "{textarea}"
+        );
     }
 }
 
@@ -356,17 +581,37 @@ fn a_refused_post_shows_its_reason_in_the_form_which_stays_open() {
     let s = setup("person-issues-refused");
     design_run(&s, "r-1", "needs_review");
     let mut steps = vec![json!({"click": "[data-design-issues]"})];
-    steps.extend(fill(0, "Footer", "all", "", "the logo sits on a white box", "", None));
+    steps.extend(fill(
+        0,
+        "Footer",
+        "all",
+        "",
+        "the logo sits on a white box",
+        "",
+        None,
+    ));
     steps.push(json!({"click": "[data-design-issues-send]"}));
 
-    let Some(out) = open("r-1", run_page(&s, "r-1"), vec![json!({"status": 409, "json": {"error": "issue 1: its expected is empty"}})], steps) else {
+    let Some(out) = open(
+        "r-1",
+        run_page(&s, "r-1"),
+        vec![json!({"status": 409, "json": {"error": "issue 1: its expected is empty"}})],
+        steps,
+    ) else {
         return;
     };
 
     let end = last(&out);
-    assert!(texts(end).contains(&"issue 1: its expected is empty".to_string()), "{out}");
+    assert!(
+        texts(end).contains(&"issue 1: its expected is empty".to_string()),
+        "{out}"
+    );
     assert_eq!(count(end, "[data-design-issues-form]"), 1, "{out}");
-    assert_eq!(count(end, "[data-person-issue]"), 1, "the issue is kept: {out}");
+    assert_eq!(
+        count(end, "[data-person-issue]"),
+        1,
+        "the issue is kept: {out}"
+    );
 }
 
 #[test]
@@ -379,8 +624,16 @@ fn the_report_on_the_page_labels_a_persons_issue_from_you() {
     };
 
     let end = last(&out);
-    assert_eq!(count(end, "[data-design-issue='person-1'] [data-from-person]"), 1, "{out}");
-    assert_eq!(count(end, "[data-design-issue='layout-1'] [data-from-person]"), 0, "{out}");
+    assert_eq!(
+        count(end, "[data-design-issue='person-1'] [data-from-person]"),
+        1,
+        "{out}"
+    );
+    assert_eq!(
+        count(end, "[data-design-issue='layout-1'] [data-from-person]"),
+        0,
+        "{out}"
+    );
     assert!(texts(end).contains(&"From you".to_string()), "{out}");
 }
 
@@ -412,12 +665,25 @@ fn an_invalid_post_is_refused_with_the_field_named_and_nothing_started() {
     let (empty, empty_body) = post_issues(&s, "r-1", json!([no_expected]));
     let (unknown, unknown_body) = post_issues(&s, "r-1", json!([footer_issue(), tablet]));
     let (none, _) = post_issues(&s, "r-1", json!([]));
-    let (not_a_list, _) = send(&s, "/api/projects/alpha/runs/r-1/design-issues", br#"{"issues": "the logo"}"#, Some("Bearer tok"));
+    let (not_a_list, _) = send(
+        &s,
+        "/api/projects/alpha/runs/r-1/design-issues",
+        br#"{"issues": "the logo"}"#,
+        Some("Bearer tok"),
+    );
 
     assert_eq!(empty, 409, "{empty_body}");
-    assert!(empty_body["error"].as_str().unwrap().contains("issue 1") && empty_body["error"].as_str().unwrap().contains("expected"), "{empty_body}");
+    assert!(
+        empty_body["error"].as_str().unwrap().contains("issue 1")
+            && empty_body["error"].as_str().unwrap().contains("expected"),
+        "{empty_body}"
+    );
     assert_eq!(unknown, 409, "{unknown_body}");
-    assert!(unknown_body["error"].as_str().unwrap().contains("issue 2") && unknown_body["error"].as_str().unwrap().contains("tablet"), "{unknown_body}");
+    assert!(
+        unknown_body["error"].as_str().unwrap().contains("issue 2")
+            && unknown_body["error"].as_str().unwrap().contains("tablet"),
+        "{unknown_body}"
+    );
     assert_eq!(none, 409);
     assert_eq!(not_a_list, 400);
     assert!(resumed(&s).is_empty(), "{:?}", resumed(&s));
@@ -440,21 +706,58 @@ fn a_signed_out_post_is_refused_and_nothing_started() {
 #[test]
 fn a_run_not_ended_in_its_design_review_step_is_refused_and_each_attempt_audited() {
     let s = setup("person-issues-not-design");
-    add_run(&s, "plain", &[("stage.started", "implement", json!({})), ("run.completed", "implement", json!({"ending": "needs_review"}))]);
-    add_run(&s, "running", &[("stage.started", "design_review", json!({"round": 1, "of": 2}))]);
+    add_run(
+        &s,
+        "plain",
+        &[
+            ("stage.started", "implement", json!({})),
+            (
+                "run.completed",
+                "implement",
+                json!({"ending": "needs_review"}),
+            ),
+        ],
+    );
+    add_run(
+        &s,
+        "running",
+        &[(
+            "stage.started",
+            "design_review",
+            json!({"round": 1, "of": 2}),
+        )],
+    );
 
     let (plain, plain_body) = post_issues(&s, "plain", json!([footer_issue()]));
     let (running, running_body) = post_issues(&s, "running", json!([footer_issue()]));
     let (unknown, _) = post_issues(&s, "nope", json!([footer_issue()]));
 
     assert_eq!(plain, 409, "{plain_body}");
-    assert!(plain_body["error"].as_str().unwrap().contains("not a frontend run"), "{plain_body}");
+    assert!(
+        plain_body["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a frontend run"),
+        "{plain_body}"
+    );
     assert_eq!(running, 409, "{running_body}");
     assert_eq!(unknown, 404);
     assert!(resumed(&s).is_empty(), "{:?}", resumed(&s));
     let audit = orq_core::remote_audit::read(&s.roots, 10).unwrap();
-    assert_eq!(audit.iter().filter(|line| line["action"] == "run.design_issues" && line["outcome"] == "refused").count(), 3, "{audit:?}");
-    assert!(!audit.iter().any(|line| line.to_string().contains("the logo")), "the issues stay out of the audit: {audit:?}");
+    assert_eq!(
+        audit
+            .iter()
+            .filter(|line| line["action"] == "run.design_issues" && line["outcome"] == "refused")
+            .count(),
+        3,
+        "{audit:?}"
+    );
+    assert!(
+        !audit
+            .iter()
+            .any(|line| line.to_string().contains("the logo")),
+        "the issues stay out of the audit: {audit:?}"
+    );
 }
 
 #[test]
@@ -471,34 +774,61 @@ fn a_refused_issue_is_named_to_the_person_but_none_of_its_text_reaches_the_audit
     for issue in [viewport, severity, field] {
         let (status, body) = post_issues(&s, "r-1", json!([issue]));
         assert_eq!(status, 409, "{body}");
-        assert!(body["error"].as_str().unwrap().contains("private-marker"), "the person is told what was wrong: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("private-marker"),
+            "the person is told what was wrong: {body}"
+        );
     }
 
     assert!(resumed(&s).is_empty(), "{:?}", resumed(&s));
     let audit = orq_core::remote_audit::read(&s.roots, 10).unwrap();
-    let refused: Vec<&Value> = audit.iter().filter(|line| line["action"] == "run.design_issues" && line["outcome"] == "refused").collect();
+    let refused: Vec<&Value> = audit
+        .iter()
+        .filter(|line| line["action"] == "run.design_issues" && line["outcome"] == "refused")
+        .collect();
     assert_eq!(refused.len(), 3, "{audit:?}");
-    assert!(!audit.iter().any(|line| line.to_string().contains("private-marker")), "nothing the person typed reaches the audit: {audit:?}");
+    assert!(
+        !audit
+            .iter()
+            .any(|line| line.to_string().contains("private-marker")),
+        "nothing the person typed reaches the audit: {audit:?}"
+    );
 }
 
 #[test]
 fn a_launch_that_fails_is_told_only_that_it_failed_and_audited_without_its_diagnostic() {
     let s = setup("person-issues-launch-fails");
     design_run(&s, "r-1", "needs_review");
-    *s.launcher.fails.lock().unwrap() = Some("orq exited 1: cannot write /home/operator/secret-place/run.lock".to_string());
+    *s.launcher.fails.lock().unwrap() =
+        Some("orq exited 1: cannot write /home/operator/secret-place/run.lock".to_string());
 
     let (status, body) = post_issues(&s, "r-1", json!([footer_issue()]));
 
     assert_eq!(status, 500, "{body}");
     assert_eq!(body["error"], "the run could not be resumed", "{body}");
-    assert!(!body.to_string().contains("secret-place") && !body.to_string().contains("orq exited"), "{body}");
+    assert!(
+        !body.to_string().contains("secret-place") && !body.to_string().contains("orq exited"),
+        "{body}"
+    );
     assert!(resumed(&s).is_empty(), "{:?}", resumed(&s));
     let audit = orq_core::remote_audit::read(&s.roots, 10).unwrap();
-    let lines: Vec<&Value> = audit.iter().filter(|line| line["action"] == "run.design_issues").collect();
+    let lines: Vec<&Value> = audit
+        .iter()
+        .filter(|line| line["action"] == "run.design_issues")
+        .collect();
     assert_eq!(lines.len(), 1, "{audit:?}");
     assert_eq!(lines[0]["outcome"], "refused", "{audit:?}");
-    assert_eq!(lines[0]["reason"], "the run could not be resumed", "{audit:?}");
-    assert!(!audit.iter().any(|line| line.to_string().contains("secret-place") || line.to_string().contains("the logo")), "{audit:?}");
+    assert_eq!(
+        lines[0]["reason"], "the run could not be resumed",
+        "{audit:?}"
+    );
+    assert!(
+        !audit
+            .iter()
+            .any(|line| line.to_string().contains("secret-place")
+                || line.to_string().contains("the logo")),
+        "{audit:?}"
+    );
 }
 
 #[test]
@@ -507,9 +837,22 @@ fn the_report_marks_a_persons_issue_as_from_the_person() {
 
     let body = reviewed_person_issue(&s);
 
-    let rounds = body["run"]["design"]["rounds"].as_array().unwrap_or_else(|| panic!("{body}"));
-    let later = rounds.iter().find(|round| round["round"] == 2).unwrap_or_else(|| panic!("{body}"));
+    let rounds = body["run"]["design"]["rounds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{body}"));
+    let later = rounds
+        .iter()
+        .find(|round| round["round"] == 2)
+        .unwrap_or_else(|| panic!("{body}"));
     let issues = later["issues"].as_array().unwrap();
-    assert_eq!((&issues[0]["id"], &issues[0]["status"], &issues[0]["from_person"]), (&json!("person-1"), &json!("open"), &json!(true)), "{later}");
+    assert_eq!(
+        (
+            &issues[0]["id"],
+            &issues[0]["status"],
+            &issues[0]["from_person"]
+        ),
+        (&json!("person-1"), &json!("open"), &json!(true)),
+        "{later}"
+    );
     assert_eq!(issues[1]["from_person"], json!(false), "{later}");
 }

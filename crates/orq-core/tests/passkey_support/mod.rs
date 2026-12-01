@@ -26,7 +26,11 @@ fn cbor_head(major: u8, n: u64) -> Vec<u8> {
     }
 }
 fn int(n: i64) -> Vec<u8> {
-    if n >= 0 { cbor_head(0, n as u64) } else { cbor_head(1, (-1 - n) as u64) }
+    if n >= 0 {
+        cbor_head(0, n as u64)
+    } else {
+        cbor_head(1, (-1 - n) as u64)
+    }
 }
 fn bytes(b: &[u8]) -> Vec<u8> {
     [cbor_head(2, b.len() as u64), b.to_vec()].concat()
@@ -54,7 +58,12 @@ pub struct Answer {
 
 impl Answer {
     pub fn good(count: u32) -> Answer {
-        Answer { origin: format!("https://{RP}"), flags: 0x05, count, flip_signature: false }
+        Answer {
+            origin: format!("https://{RP}"),
+            flags: 0x05,
+            count,
+            flip_signature: false,
+        }
     }
 }
 
@@ -65,12 +74,21 @@ pub struct Device {
 
 impl Device {
     pub fn new(seed: u8) -> Device {
-        Device { signer: SigningKey::from_bytes((&[seed; 32]).into()).unwrap(), id: vec![seed; 32] }
+        Device {
+            signer: SigningKey::from_bytes((&[seed; 32]).into()).unwrap(),
+            id: vec![seed; 32],
+        }
     }
 
     pub fn register_body(&self, challenge: &str) -> Vec<u8> {
         let point = self.signer.verifying_key().to_encoded_point(false);
-        let cose = map(vec![(int(1), int(2)), (int(3), int(-7)), (int(-1), int(1)), (int(-2), bytes(point.x().unwrap())), (int(-3), bytes(point.y().unwrap()))]);
+        let cose = map(vec![
+            (int(1), int(2)),
+            (int(3), int(-7)),
+            (int(-1), int(1)),
+            (int(-2), bytes(point.x().unwrap())),
+            (int(-3), bytes(point.y().unwrap())),
+        ]);
         let mut auth = Sha256::digest(RP.as_bytes()).to_vec();
         auth.push(0x45);
         auth.extend(0u32.to_be_bytes());
@@ -78,7 +96,11 @@ impl Device {
         auth.extend((self.id.len() as u16).to_be_bytes());
         auth.extend(&self.id);
         auth.extend(cose);
-        let attestation = map(vec![(text("fmt"), text("none")), (text("attStmt"), map(vec![])), (text("authData"), bytes(&auth))]);
+        let attestation = map(vec![
+            (text("fmt"), text("none")),
+            (text("attStmt"), map(vec![])),
+            (text("authData"), bytes(&auth)),
+        ]);
         let client = json!({"type": "webauthn.create", "challenge": challenge, "origin": format!("https://{RP}"), "crossOrigin": false}).to_string();
         json!({"clientDataJSON": encode_b64url(client.as_bytes()), "attestationObject": encode_b64url(&attestation), "label": format!("device {}", self.id[0])}).to_string().into_bytes()
     }
@@ -114,45 +136,118 @@ pub struct Rig {
 
 impl Rig {
     pub fn new(tag: &str) -> Rig {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-core-passkey-support-{}-{tag}", std::process::id()));
+        let base = orq_test_support::process_temp_dir().join(format!(
+            "orq-core-passkey-support-{}-{tag}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
-        Rig { auth: PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap()), roots, config: RemoteConfig { token: TOKEN.to_string() } }
+        Rig {
+            auth: PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap()),
+            roots,
+            config: RemoteConfig {
+                token: TOKEN.to_string(),
+            },
+        }
     }
 
-    pub fn call(&self, method: &str, path: &str, authorization: Option<&str>, cookie: Option<&str>, body: &[u8]) -> AuthReply {
-        let request = AuthRequest { method, path, peer: LOCAL, authorization, cookie, origin: None, csrf: None, body };
-        self.auth.handle(&self.roots, &self.config, &request).expect("an auth route")
+    pub fn call(
+        &self,
+        method: &str,
+        path: &str,
+        authorization: Option<&str>,
+        cookie: Option<&str>,
+        body: &[u8],
+    ) -> AuthReply {
+        let request = AuthRequest {
+            method,
+            path,
+            peer: LOCAL,
+            authorization,
+            cookie,
+            origin: None,
+            csrf: None,
+            body,
+        };
+        self.auth
+            .handle(&self.roots, &self.config, &request)
+            .expect("an auth route")
     }
 
     /// Like `call`, with the `Origin` and `X-CSRF-Token` headers a signed-in page sends with a change.
     #[allow(dead_code)]
-    pub fn change(&self, method: &str, path: &str, cookie: Option<&str>, origin: Option<&str>, csrf: Option<&str>, body: &[u8]) -> AuthReply {
-        let request = AuthRequest { method, path, peer: LOCAL, authorization: None, cookie, origin, csrf, body };
-        self.auth.handle(&self.roots, &self.config, &request).expect("an auth route")
+    pub fn change(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        csrf: Option<&str>,
+        body: &[u8],
+    ) -> AuthReply {
+        let request = AuthRequest {
+            method,
+            path,
+            peer: LOCAL,
+            authorization: None,
+            cookie,
+            origin,
+            csrf,
+            body,
+        };
+        self.auth
+            .handle(&self.roots, &self.config, &request)
+            .expect("an auth route")
     }
 
     /// The CSRF token the page gets for the session in `cookie`.
     #[allow(dead_code)]
     pub fn csrf(&self, cookie: &str) -> String {
-        self.call("GET", "/auth/status", None, Some(cookie), b"").body["csrf"].as_str().unwrap().to_string()
+        self.call("GET", "/auth/status", None, Some(cookie), b"")
+            .body["csrf"]
+            .as_str()
+            .unwrap()
+            .to_string()
     }
 
     /// Enrols the device with the access token.
     pub fn enrol(&self, device: &Device) {
         let bearer = format!("Bearer {TOKEN}");
-        let options = self.call("POST", "/auth/register/begin", Some(&bearer), None, b"{}").body;
-        let reply = self.call("POST", "/auth/register/finish", Some(&bearer), None, &device.register_body(options["challenge"].as_str().unwrap()));
+        let options = self
+            .call("POST", "/auth/register/begin", Some(&bearer), None, b"{}")
+            .body;
+        let reply = self.call(
+            "POST",
+            "/auth/register/finish",
+            Some(&bearer),
+            None,
+            &device.register_body(options["challenge"].as_str().unwrap()),
+        );
         assert_eq!(reply.status, 200, "{:?}", reply.body);
     }
 
     /// Signs the device in and returns the `Cookie` header the browser would then send.
     pub fn sign_in(&self, device: &Device, count: u32) -> String {
-        let options = self.call("POST", "/auth/login/begin", None, None, b"{}").body;
-        let body = device.assertion(options["challenge"].as_str().unwrap(), &Answer::good(count)).to_string();
+        let options = self
+            .call("POST", "/auth/login/begin", None, None, b"{}")
+            .body;
+        let body = device
+            .assertion(options["challenge"].as_str().unwrap(), &Answer::good(count))
+            .to_string();
         let reply = self.call("POST", "/auth/login/finish", None, None, body.as_bytes());
         assert_eq!(reply.status, 200, "{:?}", reply.body);
-        reply.set_cookie.unwrap().split(';').next().unwrap().to_string()
+        reply
+            .set_cookie
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string()
     }
 }

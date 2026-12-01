@@ -7,9 +7,15 @@ use orq_core::store::Store;
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 fn seeded(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-inbox-rosucc-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-inbox-rosucc-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     let store = Store::open(&roots.database()).unwrap();
     store.save_review(&roots.data, "run-1", "p-0a1b2c3d", "COM-01", HEAD, br#"{"status":"current","risks":[{"severity":"high","file":"a.rs","line":1,"claim":"x"}]}"#).unwrap();
@@ -26,19 +32,34 @@ fn snapshot(roots: &StorageRoots) -> Vec<Option<(u64, std::time::SystemTime)>> {
         .map(|suffix| {
             let mut name = db.clone().into_os_string();
             name.push(suffix);
-            std::fs::metadata(name).ok().map(|m| (m.len(), m.modified().unwrap()))
+            std::fs::metadata(name)
+                .ok()
+                .map(|m| (m.len(), m.modified().unwrap()))
         })
         .collect()
 }
 
 fn journal_mode(roots: &StorageRoots) -> String {
-    let conn = rusqlite::Connection::open_with_flags(roots.database(), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0)).unwrap()
+    let conn = rusqlite::Connection::open_with_flags(
+        roots.database(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    conn.pragma_query_value(None, "journal_mode", |r| r.get::<_, String>(0))
+        .unwrap()
 }
 
 fn read_everything(roots: &StorageRoots) {
     let rows = inbox(roots, "p-0a1b2c3d", "p").unwrap();
-    assert_eq!((rows[0].status.as_str(), rows[0].risk.as_str(), rows[0].current), ("ready", "high", true), "{rows:?}");
+    assert_eq!(
+        (
+            rows[0].status.as_str(),
+            rows[0].risk.as_str(),
+            rows[0].current
+        ),
+        ("ready", "high", true),
+        "{rows:?}"
+    );
     let d = detail(roots, "run-1").unwrap();
     assert!(d.risks.join("\n").contains("high"), "{:?}", d.risks);
 }
@@ -55,7 +76,10 @@ fn a_current_schema_database_without_write_permission_is_read_and_left_untouched
     // sidecars behind from a reader, but the log must hold no writes.
     assert_eq!(after[0], before[0]);
     assert!(after[1].map_or(true, |(len, _)| len == 0), "{after:?}");
-    assert_eq!(std::fs::metadata(&db).unwrap().permissions().mode() & 0o777, 0o444);
+    assert_eq!(
+        std::fs::metadata(&db).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
     assert_eq!(journal_mode(&roots), "wal");
 }
 

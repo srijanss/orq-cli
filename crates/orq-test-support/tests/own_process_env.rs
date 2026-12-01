@@ -15,5 +15,9 @@ fn a_test_run_in_its_own_process_sees_the_variables_and_the_caller_never_gets_th
         assert_eq!(std::env::var_os(NAME).as_deref(), Some(value));
         return;
     }
-    assert_eq!(std::env::var_os(NAME), None, "the caller's own environment was changed");
+    assert_eq!(
+        std::env::var_os(NAME),
+        None,
+        "the caller's own environment was changed"
+    );
 }

@@ -46,26 +46,73 @@ struct Setup {
 /// delivered by `delivery`, at most one run active, and `settings` changed further by `change`.
 fn setup(label: &str, delivery: Delivery, change: impl FnOnce(&mut ProjectSettings)) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let launcher = Arc::new(Launcher { state: roots.state.clone(), started: Mutex::default() });
+    let launcher = Arc::new(Launcher {
+        state: roots.state.clone(),
+        started: Mutex::default(),
+    });
     let scan = base.join("code");
     let path = scan.join("alpha");
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
-        let out = Command::new("git").args(args).current_dir(&path).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let repo = std::fs::canonicalize(path).unwrap();
     let ledger = json!([{"featureName": "COM-01", "dependsOn": [], "status": "pending"}, {"featureName": "COM-02", "dependsOn": [], "status": "pending"}]);
     std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
-    let mut settings = ProjectSettings { delivery, max_active_runs: Some(1), ..ProjectSettings::default() };
+    let mut settings = ProjectSettings {
+        delivery,
+        max_active_runs: Some(1),
+        ..ProjectSettings::default()
+    };
     change(&mut settings);
     let mut store = Store::open(&roots.database()).unwrap();
     store.save_project_settings(&repo, 0, &settings).unwrap();
-    let s = Setup { scan, roots, launcher, repo };
-    let (status, body) = send(&s, "POST", "/api/projects/alpha/queue", json!({"features": ["COM-01", "COM-02"]}).to_string().as_bytes());
+    let s = Setup {
+        scan,
+        roots,
+        launcher,
+        repo,
+    };
+    let (status, body) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"features": ["COM-01", "COM-02"]})
+            .to_string()
+            .as_bytes(),
+    );
     assert_eq!(status, 200, "{body}");
     s
 }
@@ -75,9 +122,24 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider(s));
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider(s),
+    );
     (r.status, r.body)
 }
 
@@ -90,16 +152,31 @@ fn queue(s: &Setup) -> Value {
 
 /// Each entry's feature and state, in queue order.
 fn states(s: &Setup) -> Vec<(String, String)> {
-    queue(s)["entries"].as_array().unwrap().iter().map(|e| (e["feature"].as_str().unwrap().to_string(), e["state"].as_str().unwrap().to_string())).collect()
+    queue(s)["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["feature"].as_str().unwrap().to_string(),
+                e["state"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
 }
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    list.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
 }
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound { minute_of_day: 12 * 60, restart_pending: false });
+    provider(s).queue_round(&QueueRound {
+        minute_of_day: 12 * 60,
+        restart_pending: false,
+    });
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -148,14 +225,35 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 
 /// Runs git in `repo` and gives back what it printed, trimmed.
 fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(repo).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// Ends `run` with `ending` (`review_ready`, `needs_review`, `merged`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(&RunStore::new(&s.roots.state), run, "run.completed", json!({"ending": ending}));
+    event(
+        &RunStore::new(&s.roots.state),
+        run,
+        "run.completed",
+        json!({"ending": ending}),
+    );
 }
 
 const MR: &str = "https://gitlab.example/alpha/-/merge_requests/12";
@@ -165,7 +263,10 @@ fn mr(s: &Setup, run: &str, state: ProviderState) {
     let mut lifecycle = ReviewLifecycle::associate("gitlab", "12", MR, &"b".repeat(40));
     lifecycle.state = state;
     lifecycle.observed = true;
-    Store::open(&s.roots.database()).unwrap().save_lifecycle(run, &lifecycle).unwrap();
+    Store::open(&s.roots.database())
+        .unwrap()
+        .save_lifecycle(run, &lifecycle)
+        .unwrap();
 }
 
 #[test]
@@ -178,44 +279,86 @@ fn a_queued_run_whose_mr_is_open_holds_the_queue_until_the_mr_merges() {
 
     round(&s);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits while COM-01's MR is open");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]));
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits while COM-01's MR is open"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")])
+    );
 
     mr(&s, "run-1-COM-01", ProviderState::Merged);
     round(&s);
-    assert_eq!(started(&s), ["COM-01", "COM-02"], "COM-02 starts once COM-01's MR merged");
-    assert_eq!(states(&s), pairs(&[("COM-02", "running")]), "the merged run's entry leaves the queue");
+    assert_eq!(
+        started(&s),
+        ["COM-01", "COM-02"],
+        "COM-02 starts once COM-01's MR merged"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-02", "running")]),
+        "the merged run's entry leaves the queue"
+    );
 }
 
 #[test]
 fn a_queued_run_whose_mr_was_closed_pauses_the_queue_or_counts_as_failed() {
-    let s = setup("wait-mr-closed-stop", Delivery::Review, |settings| settings.queue_stop_on_failure = true);
+    let s = setup("wait-mr-closed-stop", Delivery::Review, |settings| {
+        settings.queue_stop_on_failure = true
+    });
     round(&s);
     end_run(&s, "run-1-COM-01", "review_ready");
     mr(&s, "run-1-COM-01", ProviderState::Closed);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "a closed MR pauses the queue when a failed run does");
-    assert_eq!(queue(&s)["paused"], "COM-01's MR was closed without merging");
-    assert_eq!(states(&s), pairs(&[("COM-01", "failed"), ("COM-02", "next")]));
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "a closed MR pauses the queue when a failed run does"
+    );
+    assert_eq!(
+        queue(&s)["paused"],
+        "COM-01's MR was closed without merging"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "failed"), ("COM-02", "next")])
+    );
 
     let s = setup("wait-mr-closed-go", Delivery::Review, |_| {});
     round(&s);
     end_run(&s, "run-1-COM-01", "review_ready");
     mr(&s, "run-1-COM-01", ProviderState::Closed);
     round(&s);
-    assert_eq!(started(&s), ["COM-01", "COM-02"], "otherwise the queue goes on");
+    assert_eq!(
+        started(&s),
+        ["COM-01", "COM-02"],
+        "otherwise the queue goes on"
+    );
     assert_eq!(queue(&s)["paused"], Value::Null);
-    assert_eq!(states(&s), pairs(&[("COM-01", "failed"), ("COM-02", "running")]));
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "failed"), ("COM-02", "running")])
+    );
 }
 
 #[test]
-fn a_queued_run_that_needs_a_persons_review_holds_the_queue_until_it_is_accepted_for_any_delivery() {
+fn a_queued_run_that_needs_a_persons_review_holds_the_queue_until_it_is_accepted_for_any_delivery()
+{
     let s = setup("wait-needs-review", Delivery::MergeLocal, |_| {});
     round(&s);
     end_run(&s, "run-1-COM-01", "needs_review");
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits while COM-01 needs review");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]));
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits while COM-01 needs review"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")])
+    );
 
     // Accepted: the run is review ready, merged here with no MR.
     end_run(&s, "run-1-COM-01", "review_ready");
@@ -233,10 +376,17 @@ fn a_queued_run_that_needs_review_and_was_merged_by_hand_lets_the_queue_go_on() 
     assert_eq!(started(&s), ["COM-01"]);
 
     // A person merged the run's work into main by hand.
-    git(&s.repo, &["commit", "-q", "--allow-empty", "-m", "COM-01 work"]);
+    git(
+        &s.repo,
+        &["commit", "-q", "--allow-empty", "-m", "COM-01 work"],
+    );
     git(&s.repo, &["branch", "orq/run-1-COM-01"]);
     round(&s);
-    assert_eq!(started(&s), ["COM-01", "COM-02"], "the merged run no longer holds the queue");
+    assert_eq!(
+        started(&s),
+        ["COM-01", "COM-02"],
+        "the merged run no longer holds the queue"
+    );
     assert_eq!(states(&s), pairs(&[("COM-02", "running")]));
 }
 
@@ -248,12 +398,18 @@ fn the_queue_says_which_review_it_waits_for_with_the_mr_link() {
     mr(&s, "run-1-COM-01", ProviderState::Open);
     let shown = queue(&s);
     assert_eq!(shown["entries"][0]["mr_url"], MR);
-    assert_eq!(shown["waiting_for_review"], json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": MR}));
+    assert_eq!(
+        shown["waiting_for_review"],
+        json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": MR})
+    );
 
     end_run(&s, "run-1-COM-01", "needs_review");
     let shown = queue(&s);
     assert_eq!(shown["entries"][0]["mr_url"], Value::Null);
-    assert_eq!(shown["waiting_for_review"], json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": null}));
+    assert_eq!(
+        shown["waiting_for_review"],
+        json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": null})
+    );
 
     mr(&s, "run-1-COM-01", ProviderState::Merged);
     end_run(&s, "run-1-COM-01", "review_ready");
@@ -262,33 +418,53 @@ fn the_queue_says_which_review_it_waits_for_with_the_mr_link() {
 
 #[test]
 fn with_the_setting_off_the_next_feature_starts_while_the_mr_is_open() {
-    let s = setup("wait-off", Delivery::Review, |settings| settings.queue_wait_for_review = false);
+    let s = setup("wait-off", Delivery::Review, |settings| {
+        settings.queue_wait_for_review = false
+    });
     round(&s);
     end_run(&s, "run-1-COM-01", "review_ready");
     mr(&s, "run-1-COM-01", ProviderState::Open);
     round(&s);
-    assert_eq!(started(&s), ["COM-01", "COM-02"], "only the run limit counts");
+    assert_eq!(
+        started(&s),
+        ["COM-01", "COM-02"],
+        "only the run limit counts"
+    );
     assert_eq!(queue(&s)["waiting_for_review"], Value::Null);
 }
 
 #[test]
 fn the_wait_for_review_setting_is_read_and_saved_through_the_settings_api() {
     let s = setup("wait-setting-api", Delivery::Review, |_| {});
-    let settings = |s: &Setup| send(s, "GET", "/api/projects/alpha/settings", b"").1["settings"].clone();
+    let settings =
+        |s: &Setup| send(s, "GET", "/api/projects/alpha/settings", b"").1["settings"].clone();
     assert_eq!(settings(&s)["queue_wait_for_review"], true, "on by default");
     let save = |s: &Setup, extra: Value| {
         let mut body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": 1, "min_free_disk_gb": null, "revision": settings(s)["revision"]});
         for (key, value) in extra.as_object().unwrap() {
             body[key] = value.clone();
         }
-        send(s, "POST", "/api/projects/alpha/settings", body.to_string().as_bytes())
+        send(
+            s,
+            "POST",
+            "/api/projects/alpha/settings",
+            body.to_string().as_bytes(),
+        )
     };
     assert_eq!(save(&s, json!({"queue_wait_for_review": false})).0, 200);
     assert_eq!(settings(&s)["queue_wait_for_review"], false);
     assert_eq!(save(&s, json!({})).0, 200, "a save that leaves it out");
-    assert_eq!(settings(&s)["queue_wait_for_review"], true, "leaving it out waits, as the default does");
+    assert_eq!(
+        settings(&s)["queue_wait_for_review"],
+        true,
+        "leaving it out waits, as the default does"
+    );
     assert_eq!(save(&s, json!({"queue_wait_for_review": "no"})).0, 400);
-    assert_eq!(settings(&s)["queue_wait_for_review"], true, "a refused save writes nothing");
+    assert_eq!(
+        settings(&s)["queue_wait_for_review"],
+        true,
+        "a refused save writes nothing"
+    );
 }
 
 #[test]
@@ -297,17 +473,26 @@ fn the_dashboard_card_says_when_the_queue_waits_for_review() {
     let card = |s: &Setup| {
         let (status, body) = send(s, "GET", "/api/projects", b"");
         assert_eq!(status, 200, "{body}");
-        body["projects"].as_array().unwrap().iter().find(|p| p["id"] == "alpha").unwrap()["queue"].clone()
+        body["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "alpha")
+            .unwrap()["queue"]
+            .clone()
     };
     round(&s);
-    assert_eq!(card(&s)["waiting_for_review"], Value::Null, "a run still going");
+    assert_eq!(
+        card(&s)["waiting_for_review"],
+        Value::Null,
+        "a run still going"
+    );
     end_run(&s, "run-1-COM-01", "review_ready");
     mr(&s, "run-1-COM-01", ProviderState::Open);
     assert_eq!(card(&s)["waiting_for_review"], "COM-01");
     mr(&s, "run-1-COM-01", ProviderState::Merged);
     assert_eq!(card(&s)["waiting_for_review"], Value::Null);
 }
-
 
 /// The queue's wait for review on the page.
 #[test]
@@ -317,12 +502,21 @@ fn an_mr_state_that_cannot_be_read_keeps_holding_the_queue() {
     end_run(&s, "run-1-COM-01", "review_ready");
     mr(&s, "run-1-COM-01", ProviderState::Open);
     let db = rusqlite::Connection::open(s.roots.database()).unwrap();
-    db.execute_batch("ALTER TABLE review_lifecycles RENAME TO review_lifecycles_gone;").unwrap();
+    db.execute_batch("ALTER TABLE review_lifecycles RENAME TO review_lifecycles_gone;")
+        .unwrap();
 
     round(&s);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits while nobody can tell whether COM-01's MR merged");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]), "COM-01 stays in the queue, waiting for review");
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits while nobody can tell whether COM-01's MR merged"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")]),
+        "COM-01 stays in the queue, waiting for review"
+    );
 }
 
 /// Records that `run` was resumed as `next`, a run of the same feature that `ending` ended (or that
@@ -332,7 +526,12 @@ fn continue_as(s: &Setup, run: &str, next: &str, ending: Option<&str>) {
     if let Some(ending) = ending {
         end_run(s, next, ending);
     }
-    event(&RunStore::new(&s.roots.state), run, "run.resumed", json!({"resumed_as": next}));
+    event(
+        &RunStore::new(&s.roots.state),
+        run,
+        "run.resumed",
+        json!({"resumed_as": next}),
+    );
 }
 
 #[test]
@@ -341,8 +540,15 @@ fn a_queued_run_continued_as_one_already_waiting_for_review_holds_the_queue_in_t
     round(&s);
     continue_as(&s, "run-1-COM-01", "run-9-COM-01", Some("needs_review"));
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits for the review of the run COM-01 continued as");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]));
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits for the review of the run COM-01 continued as"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")])
+    );
     assert_eq!(queue(&s)["entries"][0]["run"], "run-9-COM-01");
 
     let s = setup("wait-continued-twice-open-mr", Delivery::Review, |_| {});
@@ -351,9 +557,20 @@ fn a_queued_run_continued_as_one_already_waiting_for_review_holds_the_queue_in_t
     continue_as(&s, "run-8-COM-01", "run-9-COM-01", Some("review_ready"));
     mr(&s, "run-9-COM-01", ProviderState::Open);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits while the MR of the run COM-01 was continued as, twice over, is open");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]));
-    assert_eq!(queue(&s)["entries"][0]["run"], "run-9-COM-01", "the entry follows the whole chain");
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits while the MR of the run COM-01 was continued as, twice over, is open"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")])
+    );
+    assert_eq!(
+        queue(&s)["entries"][0]["run"],
+        "run-9-COM-01",
+        "the entry follows the whole chain"
+    );
 }
 
 #[test]
@@ -364,11 +581,25 @@ fn orq_queue_list_shows_the_run_waiting_for_review_as_the_page_does() {
     mr(&s, "run-1-COM-01", ProviderState::Open);
     let git = orq_git::resolve_project(&s.repo).unwrap();
     let store = Store::open(&s.roots.database()).unwrap();
-    let listed = orq_remote::projects::project_queue_json(&store, &RunStore::new(&s.roots.state), &git, &s.repo).unwrap();
+    let listed = orq_remote::projects::project_queue_json(
+        &store,
+        &RunStore::new(&s.roots.state),
+        &git,
+        &s.repo,
+    )
+    .unwrap();
     assert_eq!(listed["entries"][0]["state"], "review", "{listed}");
     assert_eq!(listed["entries"][0]["mr_url"], MR, "{listed}");
-    assert_eq!(listed["waiting_for_review"], json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": MR}), "{listed}");
-    assert_eq!(listed, queue(&s), "the terminal and the page show the same queue");
+    assert_eq!(
+        listed["waiting_for_review"],
+        json!({"feature": "COM-01", "label": "Start COM-01", "mr_url": MR}),
+        "{listed}"
+    );
+    assert_eq!(
+        listed,
+        queue(&s),
+        "the terminal and the page show the same queue"
+    );
 }
 
 #[test]
@@ -383,9 +614,20 @@ fn a_queued_run_continued_more_times_than_one_round_follows_still_holds_the_queu
     }
     round(&s);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "COM-02 waits while the end of COM-01's long chain of runs may be waiting for review");
-    assert_eq!(queue(&s)["entries"][0]["run"], "run-c20-COM-01", "later rounds follow the rest of the chain");
-    assert_eq!(states(&s), pairs(&[("COM-01", "review"), ("COM-02", "next")]));
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "COM-02 waits while the end of COM-01's long chain of runs may be waiting for review"
+    );
+    assert_eq!(
+        queue(&s)["entries"][0]["run"],
+        "run-c20-COM-01",
+        "later rounds follow the rest of the chain"
+    );
+    assert_eq!(
+        states(&s),
+        pairs(&[("COM-01", "review"), ("COM-02", "next")])
+    );
 }
 
 mod page {
@@ -417,9 +659,19 @@ mod page {
         let mut all = vec![json!({"submit": TOKEN})];
         all.extend(steps);
         let dir = env!("CARGO_MANIFEST_DIR");
-        let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-        let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let scenario =
+            json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
+        let output = Command::new("node")
+            .arg(format!("{dir}/tests/web_react_harness.mjs"))
+            .arg(format!("{dir}/web/app.react.js"))
+            .arg(scenario.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         Some(serde_json::from_slice(&output.stdout).unwrap())
     }
 
@@ -429,7 +681,10 @@ mod page {
 
     /// COM-01's run waits for review (its MR is `mr_url`, if any) and COM-02 is next.
     fn waiting(mr_url: Value) -> Value {
-        let entries = vec![entry("COM-01", "review", json!("run-1-COM-01"), mr_url.clone()), entry("COM-02", "next", Value::Null, Value::Null)];
+        let entries = vec![
+            entry("COM-01", "review", json!("run-1-COM-01"), mr_url.clone()),
+            entry("COM-02", "next", Value::Null, Value::Null),
+        ];
         json!({"entries": entries, "count": 2, "paused": null, "waiting_for_review": {"feature": "COM-01", "mr_url": mr_url}})
     }
 
@@ -454,7 +709,13 @@ mod page {
     }
 
     fn texts(frame: &Value) -> Vec<String> {
-        frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+        frame["settled"]["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.as_str())
+            .map(String::from)
+            .collect()
     }
 
     fn shows(frame: &Value, wanted: &str) -> bool {
@@ -462,49 +723,121 @@ mod page {
     }
 
     fn links(frame: &Value) -> Vec<(String, String)> {
-        frame["settled"]["links"].as_array().unwrap().iter().map(|l| (l["href"].as_str().unwrap_or("").to_string(), l["text"].as_str().unwrap_or("").to_string())).collect()
+        frame["settled"]["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                (
+                    l["href"].as_str().unwrap_or("").to_string(),
+                    l["text"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
     }
 
     #[test]
     fn the_queue_page_shows_the_entry_waiting_for_review_with_its_mr_link() {
-        let Some(out) = run("/projects/alpha/queue", vec![reply(waiting(json!(MR))), projects(vec![project("alpha", Value::Null)])], vec![]) else { return };
+        let Some(out) = run(
+            "/projects/alpha/queue",
+            vec![
+                reply(waiting(json!(MR))),
+                projects(vec![project("alpha", Value::Null)]),
+            ],
+            vec![],
+        ) else {
+            return;
+        };
         let frame = last(&out);
         assert_eq!(count(frame, "[data-queue-state=\"review\"]"), 1, "{out}");
         assert!(shows(frame, "Waiting for review"), "{:?}", texts(frame));
         assert_eq!(count(frame, "[data-queue-mr]"), 1, "{out}");
-        assert!(links(frame).iter().any(|(href, _)| href == MR), "the MR is linked: {:?}", links(frame));
+        assert!(
+            links(frame).iter().any(|(href, _)| href == MR),
+            "the MR is linked: {:?}",
+            links(frame)
+        );
         assert_eq!(count(frame, "[data-queue-waiting-review]"), 1, "{out}");
-        assert!(shows(frame, "Waiting for COM-01's MR to merge"), "{:?}", texts(frame));
+        assert!(
+            shows(frame, "Waiting for COM-01's MR to merge"),
+            "{:?}",
+            texts(frame)
+        );
 
-        let Some(out) = run("/projects/alpha/queue", vec![reply(waiting(Value::Null)), projects(vec![project("alpha", Value::Null)])], vec![]) else { return };
+        let Some(out) = run(
+            "/projects/alpha/queue",
+            vec![
+                reply(waiting(Value::Null)),
+                projects(vec![project("alpha", Value::Null)]),
+            ],
+            vec![],
+        ) else {
+            return;
+        };
         let frame = last(&out);
-        assert_eq!((count(frame, "[data-queue-state=\"review\"]"), count(frame, "[data-queue-mr]")), (1, 0), "no MR, nothing to link: {out}");
-        assert!(shows(frame, "Waiting for COM-01's review"), "{:?}", texts(frame));
+        assert_eq!(
+            (
+                count(frame, "[data-queue-state=\"review\"]"),
+                count(frame, "[data-queue-mr]")
+            ),
+            (1, 0),
+            "no MR, nothing to link: {out}"
+        );
+        assert!(
+            shows(frame, "Waiting for COM-01's review"),
+            "{:?}",
+            texts(frame)
+        );
     }
 
     #[test]
     fn the_all_projects_queue_page_says_a_project_s_queue_waits_for_review() {
         let empty = json!({"status": 200, "json": {"queue": {"entries": [], "count": 0, "paused": null, "waiting_for_review": null}, "remote_actions": true}});
-        let listing = projects(vec![project("alpha", Value::Null), project("beta", Value::Null)]);
-        let Some(out) = run("/queue", vec![listing, reply(waiting(json!(MR))), empty], vec![]) else { return };
+        let listing = projects(vec![
+            project("alpha", Value::Null),
+            project("beta", Value::Null),
+        ]);
+        let Some(out) = run(
+            "/queue",
+            vec![listing, reply(waiting(json!(MR))), empty],
+            vec![],
+        ) else {
+            return;
+        };
         let frame = last(&out);
         assert_eq!(count(frame, "[data-queue-waiting-review]"), 1, "{out}");
-        assert!(shows(frame, "Waiting for COM-01's MR to merge"), "{:?}", texts(frame));
+        assert!(
+            shows(frame, "Waiting for COM-01's MR to merge"),
+            "{:?}",
+            texts(frame)
+        );
         assert_eq!(count(frame, "[data-queue-state=\"review\"]"), 1, "{out}");
-        assert!(links(frame).iter().any(|(href, _)| href == MR), "{:?}", links(frame));
+        assert!(
+            links(frame).iter().any(|(href, _)| href == MR),
+            "{:?}",
+            links(frame)
+        );
     }
 
     #[test]
     fn the_dashboard_card_shows_only_the_queue_s_count_not_what_it_waits_for() {
-        let mut waits = project("alpha", json!({"count": 2, "paused": false, "waiting_for_review": "COM-01"}));
+        let mut waits = project(
+            "alpha",
+            json!({"count": 2, "paused": false, "waiting_for_review": "COM-01"}),
+        );
         waits["reviews_waiting"] = json!(0);
-        let Some(out) = run("/dashboard", vec![projects(vec![waits])], vec![]) else { return };
+        let Some(out) = run("/dashboard", vec![projects(vec![waits])], vec![]) else {
+            return;
+        };
         let frame = last(&out);
         assert_eq!(count(frame, "[data-card-stat=\"alpha/queue\"]"), 1, "{out}");
         let texts = texts(frame);
         let alpha = texts.iter().position(|t| t == "alpha").unwrap();
         assert_eq!(texts[alpha + 5..alpha + 7], ["2", "Queued"], "{texts:?}");
-        assert!(!texts.iter().any(|t| t.contains("COM-01")), "what the queue waits for stays on the Queue page: {texts:?}");
+        assert!(
+            !texts.iter().any(|t| t.contains("COM-01")),
+            "what the queue waits for stays on the Queue page: {texts:?}"
+        );
     }
 
     fn project_settings(wait: Value) -> Value {
@@ -526,10 +859,23 @@ mod page {
 
     #[test]
     fn the_settings_queue_card_shows_and_saves_whether_the_queue_waits_for_review() {
-        let Some(out) = run("/projects/alpha/settings", vec![project_settings(json!(true)), projects(vec![project("alpha", Value::Null)])], vec![]) else { return };
+        let Some(out) = run(
+            "/projects/alpha/settings",
+            vec![
+                project_settings(json!(true)),
+                projects(vec![project("alpha", Value::Null)]),
+            ],
+            vec![],
+        ) else {
+            return;
+        };
         let frame = last(&out);
         assert_eq!(count(frame, "[data-project-queue-wait]"), 1, "{out}");
-        assert!(shows(frame, "Wait for each run's review (and MR) before the next"), "{:?}", texts(frame));
+        assert!(
+            shows(frame, "Wait for each run's review (and MR) before the next"),
+            "{:?}",
+            texts(frame)
+        );
         assert!(shows(frame, "Waits"), "{:?}", texts(frame));
 
         let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
@@ -542,11 +888,34 @@ mod page {
             json!({"click": "[data-confirm]"}),
         ];
         // An older server sends no such setting: the page reads it as on, as the server's default is.
-        let responses = vec![project_settings(Value::Null), projects(vec![project("alpha", Value::Null)]), machine, options, ok, project_settings(json!(false))];
-        let Some(out) = run("/projects/alpha/settings", responses, steps) else { return };
-        let sent: Vec<Value> = out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap()).collect();
+        let responses = vec![
+            project_settings(Value::Null),
+            projects(vec![project("alpha", Value::Null)]),
+            machine,
+            options,
+            ok,
+            project_settings(json!(false)),
+        ];
+        let Some(out) = run("/projects/alpha/settings", responses, steps) else {
+            return;
+        };
+        let sent: Vec<Value> = out["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["method"] == "POST")
+            .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
+            .collect();
         assert_eq!(sent.len(), 1, "{out}");
-        assert_eq!(sent[0]["queue_wait_for_review"], false, "unticking it saves it off: {}", sent[0]);
-        assert!(shows(last(&out), "Starts the next as the run limit allows"), "{:?}", texts(last(&out)));
+        assert_eq!(
+            sent[0]["queue_wait_for_review"], false,
+            "unticking it saves it off: {}",
+            sent[0]
+        );
+        assert!(
+            shows(last(&out), "Starts the next as the run limit allows"),
+            "{:?}",
+            texts(last(&out))
+        );
     }
 }

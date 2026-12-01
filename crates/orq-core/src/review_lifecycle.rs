@@ -21,7 +21,13 @@ impl ProviderState {
     }
 
     pub fn parse(name: &str) -> Option<ProviderState> {
-        [ProviderState::Open, ProviderState::Merged, ProviderState::Closed].into_iter().find(|s| s.as_str() == name)
+        [
+            ProviderState::Open,
+            ProviderState::Merged,
+            ProviderState::Closed,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == name)
     }
 }
 
@@ -50,14 +56,35 @@ pub fn reconcile(found: &[Candidate], recorded_id: Option<&str>) -> Reconciled {
             ProviderState::Merged => 1,
             ProviderState::Closed => 0,
         };
-        (state, c.review_id.parse::<u64>().unwrap_or(0), c.review_id.clone())
+        (
+            state,
+            c.review_id.parse::<u64>().unwrap_or(0),
+            c.review_id.clone(),
+        )
     };
-    let recorded = recorded_id.and_then(|id| found.iter().position(|c| c.review_id == id && c.state != ProviderState::Closed));
+    let recorded = recorded_id.and_then(|id| {
+        found
+            .iter()
+            .position(|c| c.review_id == id && c.state != ProviderState::Closed)
+    });
     let chosen = recorded.or_else(|| (0..found.len()).max_by_key(|&i| rank(&found[i])));
-    let Some(chosen) = chosen else { return Reconciled { primary: None, duplicates: Vec::new() } };
-    let mut duplicates: Vec<Candidate> = found.iter().enumerate().filter(|(i, _)| *i != chosen).map(|(_, c)| c.clone()).collect();
+    let Some(chosen) = chosen else {
+        return Reconciled {
+            primary: None,
+            duplicates: Vec::new(),
+        };
+    };
+    let mut duplicates: Vec<Candidate> = found
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != chosen)
+        .map(|(_, c)| c.clone())
+        .collect();
     duplicates.sort_by(|a, b| rank(b).cmp(&rank(a)));
-    Reconciled { primary: Some(found[chosen].clone()), duplicates }
+    Reconciled {
+        primary: Some(found[chosen].clone()),
+        duplicates,
+    }
 }
 
 /// Whether the review still waits for a person.
@@ -76,7 +103,9 @@ impl Gate {
     }
 
     pub fn parse(name: &str) -> Option<Gate> {
-        [Gate::AwaitingHumanReview, Gate::Resolved].into_iter().find(|g| g.as_str() == name)
+        [Gate::AwaitingHumanReview, Gate::Resolved]
+            .into_iter()
+            .find(|g| g.as_str() == name)
     }
 }
 
@@ -96,14 +125,21 @@ pub enum ObservationError {
 /// Text from a provider as one plain line: control characters (escape sequences, line breaks)
 /// become spaces, so it cannot move the cursor or pose as another line when printed.
 pub fn plain_line(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 impl ObservationError {
     pub fn describe(&self) -> String {
         match self {
-            ObservationError::Unavailable(detail) => format!("the provider could not be reached: {}", plain_line(detail)),
-            ObservationError::PermissionDenied(detail) => format!("permission to read the review was denied: {}", plain_line(detail)),
+            ObservationError::Unavailable(detail) => {
+                format!("the provider could not be reached: {}", plain_line(detail))
+            }
+            ObservationError::PermissionDenied(detail) => format!(
+                "permission to read the review was denied: {}",
+                plain_line(detail)
+            ),
         }
     }
 }
@@ -130,7 +166,12 @@ pub struct ReviewLifecycle {
 
 impl ReviewLifecycle {
     /// A newly pushed review: open, on the reported commit, waiting for a person.
-    pub fn associate(provider: &str, review_id: &str, url: &str, reported_head_sha: &str) -> ReviewLifecycle {
+    pub fn associate(
+        provider: &str,
+        review_id: &str,
+        url: &str,
+        reported_head_sha: &str,
+    ) -> ReviewLifecycle {
         ReviewLifecycle {
             provider: provider.into(),
             review_id: review_id.into(),
@@ -160,7 +201,8 @@ impl ReviewLifecycle {
 
     /// Whether the review still waits for a person: neither merged nor closed, and not resolved.
     pub fn waiting(&self) -> bool {
-        !matches!(self.state, ProviderState::Merged | ProviderState::Closed) && self.gate != Gate::Resolved
+        !matches!(self.state, ProviderState::Merged | ProviderState::Closed)
+            && self.gate != Gate::Resolved
     }
 
     /// The status the inbox shows instead of the report's own: the provider state, or `resolved` for an
@@ -179,12 +221,18 @@ impl ReviewLifecycle {
     /// A review of `reported_head_sha` kept in this repository, before any person acted on it: open and
     /// waiting, with nothing at a provider to look at.
     pub fn local(reported_head_sha: &str) -> ReviewLifecycle {
-        ReviewLifecycle { observed: true, ..ReviewLifecycle::associate(LOCAL_PROVIDER, "", "", reported_head_sha) }
+        ReviewLifecycle {
+            observed: true,
+            ..ReviewLifecycle::associate(LOCAL_PROVIDER, "", "", reported_head_sha)
+        }
     }
 
     /// The lifecycle after a person marked the review reviewed. A merged or closed review stays as it is.
     pub fn resolved(&self) -> ReviewLifecycle {
-        ReviewLifecycle { gate: Gate::Resolved, ..self.clone() }
+        ReviewLifecycle {
+            gate: Gate::Resolved,
+            ..self.clone()
+        }
     }
 
     /// The lifecycle after a person dismissed the review. A merged review cannot be dismissed, nor can an
@@ -194,9 +242,16 @@ impl ReviewLifecycle {
             return Err("the review is merged; it cannot be dismissed".into());
         }
         if self.provider != LOCAL_PROVIDER && self.state == ProviderState::Open {
-            return Err(format!("the review is open at {}; close it there", plain_line(&self.provider)));
+            return Err(format!(
+                "the review is open at {}; close it there",
+                plain_line(&self.provider)
+            ));
         }
-        Ok(ReviewLifecycle { state: ProviderState::Closed, gate: Gate::Resolved, ..self.clone() })
+        Ok(ReviewLifecycle {
+            state: ProviderState::Closed,
+            gate: Gate::Resolved,
+            ..self.clone()
+        })
     }
 
     /// The lifecycle after a person reopened the review: it waits again. A merged review cannot be
@@ -206,9 +261,16 @@ impl ReviewLifecycle {
             return Err("the review is merged; it cannot be reopened".into());
         }
         if self.provider != LOCAL_PROVIDER && self.state == ProviderState::Closed {
-            return Err(format!("the review is closed at {}; reopen it there", plain_line(&self.provider)));
+            return Err(format!(
+                "the review is closed at {}; reopen it there",
+                plain_line(&self.provider)
+            ));
         }
-        Ok(ReviewLifecycle { state: ProviderState::Open, gate: Gate::AwaitingHumanReview, ..self.clone() })
+        Ok(ReviewLifecycle {
+            state: ProviderState::Open,
+            gate: Gate::AwaitingHumanReview,
+            ..self.clone()
+        })
     }
 
     /// The lifecycle after one read-only look at the provider.
@@ -229,9 +291,15 @@ impl ReviewLifecycle {
         }
         // A person's "reviewed" holds while the review stays open on the head they read; a new head, or
         // a review reopened at the provider, waits for a person again.
-        let still_resolved = self.state == ProviderState::Open && self.gate == Gate::Resolved && seen.head_sha == self.reported_head_sha;
+        let still_resolved = self.state == ProviderState::Open
+            && self.gate == Gate::Resolved
+            && seen.head_sha == self.reported_head_sha;
         next.state = seen.state;
-        next.gate = if seen.state == ProviderState::Open && !still_resolved { Gate::AwaitingHumanReview } else { Gate::Resolved };
+        next.gate = if seen.state == ProviderState::Open && !still_resolved {
+            Gate::AwaitingHumanReview
+        } else {
+            Gate::Resolved
+        };
         if seen.head_sha == self.reported_head_sha {
             next.stale = false;
             next.observed_head_sha = None;

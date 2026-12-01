@@ -34,7 +34,9 @@ pub struct FakeProviderBuilder {
 
 impl FakeProvider {
     pub fn builder() -> FakeProviderBuilder {
-        FakeProviderBuilder { replies: Vec::new() }
+        FakeProviderBuilder {
+            replies: Vec::new(),
+        }
     }
 
     /// Directory holding the fake `gh` and `glab`; put it on `PATH`.
@@ -76,7 +78,9 @@ impl FakeProvider {
 /// as a shorter or truncated call.
 fn parse_call(raw: &[u8]) -> Option<ProviderCall> {
     let body = raw.strip_suffix(&[0])?;
-    let mut fields = body.split(|byte| *byte == 0).map(|field| String::from_utf8_lossy(field).into_owned());
+    let mut fields = body
+        .split(|byte| *byte == 0)
+        .map(|field| String::from_utf8_lossy(field).into_owned());
     let count: usize = fields.next()?.parse().ok()?;
     let program = fields.next()?;
     let cwd = PathBuf::from(fields.next()?);
@@ -114,10 +118,23 @@ impl FakeProviderBuilder {
         self.script(prefix, "", stderr, exit_code, false, 0)
     }
 
-    fn script(mut self, prefix: &[&str], stdout: &str, stderr: &str, exit_code: i32, once: bool, delay_ms: u64) -> Self {
-        assert!(!prefix.is_empty(), "a scripted prefix needs at least one word");
+    fn script(
+        mut self,
+        prefix: &[&str],
+        stdout: &str,
+        stderr: &str,
+        exit_code: i32,
+        once: bool,
+        delay_ms: u64,
+    ) -> Self {
         assert!(
-            prefix.iter().all(|word| !word.is_empty() && !word.contains('\n')),
+            !prefix.is_empty(),
+            "a scripted prefix needs at least one word"
+        );
+        assert!(
+            prefix
+                .iter()
+                .all(|word| !word.is_empty() && !word.contains('\n')),
             "scripted prefix words must be non-empty single lines"
         );
         self.replies.push(Scripted {
@@ -137,18 +154,21 @@ impl FakeProviderBuilder {
         let replies = root.join("data").join("replies");
         fs::create_dir_all(&bin).expect("create fake provider bin dir");
         fs::create_dir_all(&replies).expect("create fake provider replies dir");
-        fs::create_dir_all(root.join("data").join("calls")).expect("create fake provider calls dir");
+        fs::create_dir_all(root.join("data").join("calls"))
+            .expect("create fake provider calls dir");
         fs::create_dir_all(root.join("data").join("used")).expect("create fake provider used dir");
 
         // The script tries replies in directory order, so the most specific
         // prefix must come first; equal lengths keep registration order.
         // Longest prefix first; at equal length the one-shot replies go ahead of the standing one.
         // The sort is stable, so registration order is kept within each group.
-        self.replies.sort_by_key(|reply| (std::cmp::Reverse(reply.prefix.len()), !reply.once));
+        self.replies
+            .sort_by_key(|reply| (std::cmp::Reverse(reply.prefix.len()), !reply.once));
         for (index, reply) in self.replies.iter().enumerate() {
             let dir = replies.join(format!("{index:04}"));
             fs::create_dir(&dir).expect("create reply dir");
-            fs::write(dir.join("argv"), format!("{}\n", reply.prefix.join("\n"))).expect("write reply argv");
+            fs::write(dir.join("argv"), format!("{}\n", reply.prefix.join("\n")))
+                .expect("write reply argv");
             fs::write(dir.join("stdout"), &reply.stdout).expect("write reply stdout");
             fs::write(dir.join("stderr"), &reply.stderr).expect("write reply stderr");
             fs::write(dir.join("code"), reply.exit_code.to_string()).expect("write reply code");

@@ -9,7 +9,8 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir().join(format!("orq-build-risks-{}-{tag}", std::process::id()));
+        let home = orq_test_support::process_temp_dir()
+            .join(format!("orq-build-risks-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Sandbox { home }
@@ -30,8 +31,18 @@ impl Sandbox {
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").arg("-C").arg(repo).args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -46,12 +57,32 @@ fn built(tag: &str, review_input: &str) -> (Sandbox, serde_json::Value, String) 
     git(fixture.root(), &["commit", "--quiet", "-m", "auth"]);
     let input = sandbox.home.join("review-input.json");
     std::fs::write(&input, review_input).unwrap();
-    let out = sandbox.orq(&["review", "build", "run-1", "--repo", fixture.root().to_str().unwrap(), "--feature", "feat", "--base", &base, "--review-input", input.to_str().unwrap()]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = sandbox.orq(&[
+        "review",
+        "build",
+        "run-1",
+        "--repo",
+        fixture.root().to_str().unwrap(),
+        "--feature",
+        "feat",
+        "--base",
+        &base,
+        "--review-input",
+        input.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json = sandbox.orq(&["review", "show", "run-1", "--json"]);
     let text = sandbox.orq(&["review", "show", "run-1"]);
     let value = serde_json::from_slice(&json.stdout).unwrap();
-    (sandbox, value, String::from_utf8_lossy(&text.stdout).into_owned())
+    (
+        sandbox,
+        value,
+        String::from_utf8_lossy(&text.stdout).into_owned(),
+    )
 }
 
 #[test]
@@ -64,14 +95,27 @@ fn imported_findings_become_risks_and_the_changed_files_are_ranked() {
     assert_eq!(value["risks"][0]["standing"], "confirmed");
     assert_eq!(value["file_risks"]["files"][0]["path"], "src/auth/login.rs");
     assert_eq!(value["file_risks"]["files"][0]["level"], "high");
-    assert!(text.contains("token logged") && text.contains("Files needing attention"), "{text}");
+    assert!(
+        text.contains("token logged") && text.contains("Files needing attention"),
+        "{text}"
+    );
     assert!(!text.contains("No findings are recorded"), "{text}");
 }
 
 #[test]
 fn unreadable_findings_are_a_named_gap_not_a_clean_report() {
-    let (_s, value, text) = built("bad", r#"{"schema_version":1,"rounds":[{"findings":[{"claim":"no id"}]}]}"#);
+    let (_s, value, text) = built(
+        "bad",
+        r#"{"schema_version":1,"rounds":[{"findings":[{"claim":"no id"}]}]}"#,
+    );
     assert_eq!(value["status"], "incomplete");
-    assert!(value["gaps"].as_array().unwrap().iter().any(|g| g.as_str().unwrap().contains("findings")), "{value}");
+    assert!(
+        value["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g.as_str().unwrap().contains("findings")),
+        "{value}"
+    );
     assert!(text.contains("findings"), "{text}");
 }

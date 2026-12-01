@@ -4,7 +4,12 @@ use std::process::Command;
 use orq_test_support::{FakeAgent, GitFixture};
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "git {args:?} failed");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
@@ -17,12 +22,21 @@ fn a_scripted_agent_creates_a_file_and_commits_it_in_its_cwd() {
         .commit("add the new file")
         .build();
 
-    let output = Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    let output = Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(git(fixture.root(), &["rev-list", "--count", "HEAD"]), "2");
-    assert_eq!(git(fixture.root(), &["log", "-1", "--format=%s"]), "add the new file");
-    assert_eq!(git(fixture.root(), &["show", "HEAD:src/new.rs"]), "fn main() {}");
+    assert_eq!(
+        git(fixture.root(), &["log", "-1", "--format=%s"]),
+        "add the new file"
+    );
+    assert_eq!(
+        git(fixture.root(), &["show", "HEAD:src/new.rs"]),
+        "fn main() {}"
+    );
     assert_eq!(git(fixture.root(), &["status", "--porcelain"]), "");
 }
 
@@ -36,11 +50,29 @@ fn steps_run_in_the_order_they_were_scripted() {
         .commit("second")
         .build();
 
-    Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
-    assert_eq!(git(fixture.root(), &["log", "--format=%s", "-2"]), "second\nfirst");
-    assert_eq!(git(fixture.root(), &["show", "--name-only", "--format=", "HEAD"]), "b.txt");
-    assert_eq!(git(fixture.root(), &["show", "--name-only", "--format=", "HEAD~1"]), "a.txt");
+    assert_eq!(
+        git(fixture.root(), &["log", "--format=%s", "-2"]),
+        "second\nfirst"
+    );
+    assert_eq!(
+        git(
+            fixture.root(),
+            &["show", "--name-only", "--format=", "HEAD"]
+        ),
+        "b.txt"
+    );
+    assert_eq!(
+        git(
+            fixture.root(),
+            &["show", "--name-only", "--format=", "HEAD~1"]
+        ),
+        "a.txt"
+    );
 }
 
 #[test]
@@ -52,10 +84,16 @@ fn a_file_written_after_the_last_commit_stays_uncommitted() {
         .write_file("leftover.txt", "not committed\n")
         .build();
 
-    Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
     assert_eq!(git(fixture.root(), &["rev-list", "--count", "HEAD"]), "2");
-    assert_eq!(git(fixture.root(), &["status", "--porcelain"]), "?? leftover.txt");
+    assert_eq!(
+        git(fixture.root(), &["status", "--porcelain"]),
+        "?? leftover.txt"
+    );
     assert_eq!(
         std::fs::read_to_string(fixture.root().join("leftover.txt")).unwrap(),
         "not committed\n"
@@ -67,7 +105,10 @@ fn an_agent_that_only_writes_leaves_no_new_commit() {
     let fixture = GitFixture::new();
     let agent = FakeAgent::builder().write_file("x.txt", "x\n").build();
 
-    Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
     assert_eq!(git(fixture.root(), &["rev-list", "--count", "HEAD"]), "1");
 }
@@ -82,7 +123,10 @@ fn file_contents_and_messages_are_taken_literally() {
         .commit(message)
         .build();
 
-    Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
     assert_eq!(
         std::fs::read_to_string(fixture.root().join("odd name 'x'.txt")).unwrap(),
@@ -93,7 +137,10 @@ fn file_contents_and_messages_are_taken_literally() {
 
 #[test]
 fn the_session_id_is_printed_as_a_json_line_before_the_other_output() {
-    let agent = FakeAgent::builder().session_id("sess-42_a").stdout("done\n").build();
+    let agent = FakeAgent::builder()
+        .session_id("sess-42_a")
+        .stdout("done\n")
+        .build();
 
     let output = Command::new(agent.path()).output().unwrap();
 
@@ -105,9 +152,13 @@ fn the_session_id_is_printed_as_a_json_line_before_the_other_output() {
 
 #[test]
 fn a_commit_step_outside_a_repository_fails_loudly() {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-no-repo-{}", std::process::id()));
+    let dir =
+        orq_test_support::process_temp_dir().join(format!("orq-no-repo-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let agent = FakeAgent::builder().write_file("x.txt", "x\n").commit("nope").build();
+    let agent = FakeAgent::builder()
+        .write_file("x.txt", "x\n")
+        .commit("nope")
+        .build();
 
     let output = Command::new(agent.path())
         .current_dir(&dir)
@@ -143,10 +194,14 @@ fn a_write_that_fails_stops_the_agent_with_a_diagnostic_and_skips_later_steps() 
         .stdout("should not be printed\n")
         .build();
 
-    let output = Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    let output = Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
     assert_eq!(output.status.code(), Some(70));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("fake agent: write failed: README.md/inside.txt"));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .contains("fake agent: write failed: README.md/inside.txt"));
     assert!(output.stdout.is_empty());
     assert!(!fixture.root().join("after.txt").exists());
     assert_eq!(git(fixture.root(), &["rev-list", "--count", "HEAD"]), "1");
@@ -160,11 +215,25 @@ fn a_directory_whose_name_starts_with_a_dash_is_created_not_taken_as_an_option()
         .write_file("-v/-x/deep.txt", "deeper\n")
         .build();
 
-    let output = Command::new(agent.path()).current_dir(fixture.root()).output().unwrap();
+    let output = Command::new(agent.path())
+        .current_dir(fixture.root())
+        .output()
+        .unwrap();
 
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(std::fs::read_to_string(fixture.root().join("-p/file.txt")).unwrap(), "dash\n");
-    assert_eq!(std::fs::read_to_string(fixture.root().join("-v/-x/deep.txt")).unwrap(), "deeper\n");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root().join("-p/file.txt")).unwrap(),
+        "dash\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root().join("-v/-x/deep.txt")).unwrap(),
+        "deeper\n"
+    );
 }
 
 /// Runs git in `dir` with the developer's config out of the way.
@@ -184,7 +253,11 @@ fn setup_git(dir: &Path, args: &[&str]) {
 fn recording_hook(path: &Path, sentinel: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
-    std::fs::write(path, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", sentinel.display())).unwrap();
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", sentinel.display()),
+    )
+    .unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -223,18 +296,29 @@ fn commits_ignore_repo_and_global_hooks_identity_and_signing() {
     )
     .unwrap();
 
-    let agent = FakeAgent::builder().write_file("work.txt", "work\n").commit("isolated").build();
+    let agent = FakeAgent::builder()
+        .write_file("work.txt", "work\n")
+        .commit("isolated")
+        .build();
     let output = Command::new(agent.path())
         .current_dir(root)
         .env("GIT_CONFIG_GLOBAL", &global_config)
         .output()
         .unwrap();
 
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!repo_hook_ran.exists(), "the repo's pre-commit hook ran");
     assert!(!global_hook_ran.exists(), "the global pre-commit hook ran");
     assert_eq!(git(root, &["rev-list", "--count", "HEAD"]), "2");
-    assert_eq!(git(root, &["show", "--name-only", "--format=", "HEAD"]), "work.txt");
+    assert_eq!(
+        git(root, &["show", "--name-only", "--format=", "HEAD"]),
+        "work.txt"
+    );
     assert_eq!(
         git(root, &["log", "-1", "--format=%an|%ae|%cn|%ce|%G?"]),
         "Orq Fake Agent|fake-agent@example.invalid|Orq Fake Agent|fake-agent@example.invalid|N"

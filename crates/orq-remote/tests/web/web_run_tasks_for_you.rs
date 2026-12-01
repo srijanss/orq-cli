@@ -25,25 +25,52 @@ fn open_run(tasks: Option<Value>) -> Option<Value> {
     let dir = env!("CARGO_MANIFEST_DIR");
     let selectors = ["[data-tasks-for-you]", "[data-task-for-you]"];
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     Some(out["frames"].as_array().unwrap().last().unwrap().clone())
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not counted"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not counted"))
 }
 
 #[test]
 fn a_merged_run_lists_each_task_left_for_a_person_under_for_you() {
-    let Some(frame) = open_run(Some(json!(["check the payment page on staging", 7, "tell support"]))) else { return };
+    let Some(frame) = open_run(Some(json!([
+        "check the payment page on staging",
+        7,
+        "tell support"
+    ]))) else {
+        return;
+    };
     let texts = texts(&frame);
-    for line in ["For you", "check the payment page on staging", "tell support"] {
+    for line in [
+        "For you",
+        "check the payment page on staging",
+        "tell support",
+    ] {
         assert!(texts.iter().any(|t| t == line), "{line}: {texts:?}");
     }
     assert_eq!(count(&frame, "[data-tasks-for-you]"), 1, "{frame}");

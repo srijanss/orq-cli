@@ -11,8 +11,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
 use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
+use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 use orq_orchestrator::{Event, RunRecord, RunStore};
@@ -51,12 +51,30 @@ struct Setup {
 /// COM-02 queued in that order, delivered by `delivery`, and `settings` changed further by `change`.
 fn setup(label: &str, delivery: Delivery, change: impl FnOnce(&mut ProjectSettings)) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let launcher = Arc::new(Launcher { state: roots.state.clone(), started: Mutex::default() });
+    let launcher = Arc::new(Launcher {
+        state: roots.state.clone(),
+        started: Mutex::default(),
+    });
     let origin = base.join("origin.git");
-    git(&base, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+    git(
+        &base,
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
     let scan = base.join("code");
     std::fs::create_dir_all(&scan).unwrap();
     git(&scan, &["clone", "-q", origin.to_str().unwrap(), "alpha"]);
@@ -68,15 +86,41 @@ fn setup(label: &str, delivery: Delivery, change: impl FnOnce(&mut ProjectSettin
     git(&repo, &["commit", "-q", "-m", "start"]);
     git(&repo, &["push", "-q", "origin", "main"]);
     let forge = base.join("forge");
-    git(&base, &["clone", "-q", origin.to_str().unwrap(), forge.to_str().unwrap()]);
+    git(
+        &base,
+        &[
+            "clone",
+            "-q",
+            origin.to_str().unwrap(),
+            forge.to_str().unwrap(),
+        ],
+    );
     let ledger = json!([{"featureName": "COM-01", "dependsOn": [], "status": "pending"}, {"featureName": "COM-02", "dependsOn": [], "status": "pending"}]);
     std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
-    let mut settings = ProjectSettings { delivery, max_active_runs: Some(1), ..ProjectSettings::default() };
+    let mut settings = ProjectSettings {
+        delivery,
+        max_active_runs: Some(1),
+        ..ProjectSettings::default()
+    };
     change(&mut settings);
     let mut store = Store::open(&roots.database()).unwrap();
     store.save_project_settings(&repo, 0, &settings).unwrap();
-    let s = Setup { scan, roots, launcher, repo, origin, forge };
-    let (status, body) = send(&s, "POST", "/api/projects/alpha/queue", json!({"features": ["COM-01", "COM-02"]}).to_string().as_bytes());
+    let s = Setup {
+        scan,
+        roots,
+        launcher,
+        repo,
+        origin,
+        forge,
+    };
+    let (status, body) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"features": ["COM-01", "COM-02"]})
+            .to_string()
+            .as_bytes(),
+    );
     assert_eq!(status, 200, "{body}");
     s
 }
@@ -86,9 +130,24 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider(s));
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider(s),
+    );
     (r.status, r.body)
 }
 
@@ -101,7 +160,10 @@ fn queue(s: &Setup) -> Value {
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound { minute_of_day: 12 * 60, restart_pending: false });
+    provider(s).queue_round(&QueueRound {
+        minute_of_day: 12 * 60,
+        restart_pending: false,
+    });
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -155,15 +217,37 @@ fn seed_run_on(state: &Path, repo: &Path, run: &str, feature: &str, target: &str
 
 /// Runs git in `dir` and gives back what it printed, trimmed.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// The forge merges an MR: origin's `main` gets a new commit. Its sha.
 fn merge_on_origin(s: &Setup, message: &str) -> String {
     git(&s.forge, &["pull", "-q", "--ff-only", "origin", "main"]);
-    std::fs::write(s.forge.join(format!("{message}.txt")), format!("{message}\n")).unwrap();
+    std::fs::write(
+        s.forge.join(format!("{message}.txt")),
+        format!("{message}\n"),
+    )
+    .unwrap();
     git(&s.forge, &["add", "."]);
     git(&s.forge, &["commit", "-q", "-m", message]);
     git(&s.forge, &["push", "-q", "origin", "main"]);
@@ -180,10 +264,25 @@ fn an_mr_merged_on_origin_is_pulled_before_the_next_queued_start() {
     let merged = merge_on_origin(&s, "merged-mr");
     round(&s);
     assert_eq!(started(&s), ["COM-01"]);
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/main"]), merged, "the local target was fast-forwarded to origin's");
-    assert_eq!(base_sha(&s, "run-1-COM-01"), merged, "the run starts from the merged code");
-    assert_eq!(git(&s.repo, &["rev-parse", "HEAD"]), merged, "the checkout on main moved with it");
-    assert!(s.repo.join("merged-mr.txt").exists(), "the merged file is in the checkout");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/main"]),
+        merged,
+        "the local target was fast-forwarded to origin's"
+    );
+    assert_eq!(
+        base_sha(&s, "run-1-COM-01"),
+        merged,
+        "the run starts from the merged code"
+    );
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "HEAD"]),
+        merged,
+        "the checkout on main moved with it"
+    );
+    assert!(
+        s.repo.join("merged-mr.txt").exists(),
+        "the merged file is in the checkout"
+    );
     assert_eq!(queue(&s)["paused"], Value::Null);
     let _ = &s.origin;
 }
@@ -196,9 +295,16 @@ fn a_changed_tracked_file_pauses_the_queue_naming_it_until_resumed_after_cleanin
     let merged = merge_on_origin(&s, "merged-mr");
     round(&s);
     assert!(started(&s).is_empty(), "nothing starts on old code");
-    assert_eq!(git(&s.repo, &["rev-parse", "HEAD"]), before, "nothing moved");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "HEAD"]),
+        before,
+        "nothing moved"
+    );
     let paused = queue(&s)["paused"].as_str().unwrap_or_default().to_string();
-    assert!(paused.contains("README"), "the pause names the file: {paused}");
+    assert!(
+        paused.contains("README"),
+        "the pause names the file: {paused}"
+    );
     round(&s);
     assert!(started(&s).is_empty(), "still paused");
 
@@ -221,18 +327,36 @@ fn a_target_diverged_from_origin_pauses_the_queue_with_both_counts() {
     merge_on_origin(&s, "two");
     round(&s);
     assert!(started(&s).is_empty());
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/main"]), local, "nothing moved");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/main"]),
+        local,
+        "nothing moved"
+    );
     let paused = queue(&s)["paused"].as_str().unwrap_or_default().to_string();
-    assert!(paused.contains("main has 1 commit not on origin and origin has 2 not here"), "{paused}");
+    assert!(
+        paused.contains("main has 1 commit not on origin and origin has 2 not here"),
+        "{paused}"
+    );
 }
 
 /// Points the project's `origin` at a forge that cannot be reached, with a token in its URL.
 fn break_origin(s: &Setup) {
-    git(&s.repo, &["remote", "set-url", "origin", "https://orq:s3cr3t-token@127.0.0.1:9/alpha.git"]);
+    git(
+        &s.repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://orq:s3cr3t-token@127.0.0.1:9/alpha.git",
+        ],
+    );
 }
 
 fn mend_origin(s: &Setup) {
-    git(&s.repo, &["remote", "set-url", "origin", s.origin.to_str().unwrap()]);
+    git(
+        &s.repo,
+        &["remote", "set-url", "origin", s.origin.to_str().unwrap()],
+    );
 }
 
 #[test]
@@ -242,8 +366,15 @@ fn a_fetch_failing_twice_is_retried_without_pausing_and_the_third_success_starts
     break_origin(&s);
     round(&s);
     round(&s);
-    assert!(started(&s).is_empty(), "nothing starts while the target cannot be fetched");
-    assert_eq!(queue(&s)["paused"], Value::Null, "two failures in a row do not pause");
+    assert!(
+        started(&s).is_empty(),
+        "nothing starts while the target cannot be fetched"
+    );
+    assert_eq!(
+        queue(&s)["paused"],
+        Value::Null,
+        "two failures in a row do not pause"
+    );
     mend_origin(&s);
     round(&s);
     assert_eq!(started(&s), ["COM-01"]);
@@ -260,8 +391,14 @@ fn a_fetch_failing_three_rounds_in_a_row_pauses_the_queue_with_the_message_redac
     round(&s);
     assert!(started(&s).is_empty());
     let paused = queue(&s)["paused"].as_str().unwrap_or_default().to_string();
-    assert!(paused.contains("main could not be fetched from origin"), "{paused}");
-    assert!(!paused.contains("s3cr3t-token"), "the token is redacted: {paused}");
+    assert!(
+        paused.contains("main could not be fetched from origin"),
+        "{paused}"
+    );
+    assert!(
+        !paused.contains("s3cr3t-token"),
+        "the token is redacted: {paused}"
+    );
 }
 
 #[test]
@@ -279,7 +416,11 @@ fn a_success_between_fetch_failures_starts_the_count_again() {
     break_origin(&s);
     round(&s);
     round(&s);
-    assert_eq!(queue(&s)["paused"], Value::Null, "the count started again after the success");
+    assert_eq!(
+        queue(&s)["paused"],
+        Value::Null,
+        "the count started again after the success"
+    );
 }
 
 #[test]
@@ -289,19 +430,29 @@ fn a_merge_local_project_is_not_fetched() {
     merge_on_origin(&s, "merged-mr");
     break_origin(&s);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "a merge-local start does not wait on the forge");
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "a merge-local start does not wait on the forge"
+    );
     assert_eq!(base_sha(&s, "run-1-COM-01"), before);
     assert_eq!(queue(&s)["paused"], Value::Null);
 }
 
 #[test]
 fn with_pulling_turned_off_the_target_is_not_fetched() {
-    let s = setup("pull-off", Delivery::Review, |settings| settings.pull_target_before_runs = false);
+    let s = setup("pull-off", Delivery::Review, |settings| {
+        settings.pull_target_before_runs = false
+    });
     let before = git(&s.repo, &["rev-parse", "refs/heads/main"]);
     merge_on_origin(&s, "merged-mr");
     break_origin(&s);
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "the start does not wait on the forge, as before");
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "the start does not wait on the forge, as before"
+    );
     assert_eq!(base_sha(&s, "run-1-COM-01"), before);
 }
 
@@ -318,14 +469,32 @@ fn pulling_is_on_by_default_and_saved_off_from_the_settings() {
     assert_eq!(shown["pull_target_before_runs"], true, "{shown}");
     let mut body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": 1, "min_free_disk_gb": null, "revision": shown["revision"]});
     body["pull_target_before_runs"] = json!(false);
-    let (status, reply) = send(&s, "POST", "/api/projects/alpha/settings", body.to_string().as_bytes());
+    let (status, reply) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/settings",
+        body.to_string().as_bytes(),
+    );
     assert_eq!(status, 200, "{reply}");
     assert_eq!(project_settings(&s)["pull_target_before_runs"], false);
 
     let mut bad = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": 1, "min_free_disk_gb": null, "revision": project_settings(&s)["revision"]});
     bad["pull_target_before_runs"] = json!("no");
-    assert_eq!(send(&s, "POST", "/api/projects/alpha/settings", bad.to_string().as_bytes()).0, 400);
-    assert_eq!(project_settings(&s)["pull_target_before_runs"], false, "a refused save writes nothing");
+    assert_eq!(
+        send(
+            &s,
+            "POST",
+            "/api/projects/alpha/settings",
+            bad.to_string().as_bytes()
+        )
+        .0,
+        400
+    );
+    assert_eq!(
+        project_settings(&s)["pull_target_before_runs"],
+        false,
+        "a refused save writes nothing"
+    );
 }
 
 /// The settings name the target the setting pulls, so the page can say "Pull main ...".
@@ -342,13 +511,31 @@ fn a_run_whose_start_could_not_pull_shows_the_warning_on_its_timeline() {
     let s = setup("pull-run-warning", Delivery::Review, |_| {});
     seed_run(&s.roots.state, &s.repo, "run-7-COM-01", "COM-01");
     let message = "main could not be fetched from origin: https://orq:s3cr3t-token@127.0.0.1:9/alpha.git refused";
-    event(&RunStore::new(&s.roots.state), "run-7-COM-01", "target.pull_warning", json!({"outcome": "fetch_failed", "target": "main", "message": message, "extra": "kept out"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-7-COM-01",
+        "target.pull_warning",
+        json!({"outcome": "fetch_failed", "target": "main", "message": message, "extra": "kept out"}),
+    );
     let (status, body) = send(&s, "GET", "/api/projects/alpha/runs/run-7-COM-01", b"");
     assert_eq!(status, 200, "{body}");
-    let warning = body["events"].as_array().unwrap().iter().find(|event| event["kind"] == "target.pull_warning").cloned().unwrap_or_else(|| panic!("{body}"));
-    assert_eq!(warning["target_pull"]["outcome"], "fetch_failed", "{warning}");
+    let warning = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "target.pull_warning")
+        .cloned()
+        .unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(
+        warning["target_pull"]["outcome"], "fetch_failed",
+        "{warning}"
+    );
     let shown = warning["target_pull"]["message"].as_str().unwrap();
-    assert!(shown.starts_with("main could not be fetched from origin") && !shown.contains("s3cr3t-token"), "{shown}");
+    assert!(
+        shown.starts_with("main could not be fetched from origin")
+            && !shown.contains("s3cr3t-token"),
+        "{shown}"
+    );
     assert!(warning["target_pull"].get("extra").is_none(), "{warning}");
 }
 
@@ -362,29 +549,57 @@ fn a_checkout_on_another_branch_has_the_target_moved_under_it_and_starts() {
     round(&s);
     assert_eq!(started(&s), ["COM-01"]);
     assert_eq!(base_sha(&s, "run-1-COM-01"), merged);
-    assert_eq!(git(&s.repo, &["rev-parse", "HEAD"]), head, "HEAD stays where it was");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "HEAD"]),
+        head,
+        "HEAD stays where it was"
+    );
     assert_eq!(git(&s.repo, &["symbolic-ref", "--short", "HEAD"]), "side");
-    assert_eq!(std::fs::read_to_string(s.repo.join("README")).unwrap(), "edited on side\n", "the files are left alone");
+    assert_eq!(
+        std::fs::read_to_string(s.repo.join("README")).unwrap(),
+        "edited on side\n",
+        "the files are left alone"
+    );
     assert!(!s.repo.join("merged-mr.txt").exists());
 }
 
 /// What the review refresh saved about `run`'s MR, !12: `state` at the provider.
 fn mr(s: &Setup, run: &str, state: ProviderState) {
-    let mut lifecycle = ReviewLifecycle::associate("gitlab", "12", "https://gitlab.example/alpha/-/merge_requests/12", &"b".repeat(40));
+    let mut lifecycle = ReviewLifecycle::associate(
+        "gitlab",
+        "12",
+        "https://gitlab.example/alpha/-/merge_requests/12",
+        &"b".repeat(40),
+    );
     lifecycle.state = state;
     lifecycle.observed = true;
-    Store::open(&s.roots.database()).unwrap().save_lifecycle(run, &lifecycle).unwrap();
+    Store::open(&s.roots.database())
+        .unwrap()
+        .save_lifecycle(run, &lifecycle)
+        .unwrap();
 }
 
 fn events_of(s: &Setup, run: &str, kind: &str) -> Vec<Value> {
-    RunStore::new(&s.roots.state).events(run).unwrap().into_iter().filter(|event| event.kind == kind).map(|event| event.payload).collect()
+    RunStore::new(&s.roots.state)
+        .events(run)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.kind == kind)
+        .map(|event| event.payload)
+        .collect()
 }
 
 /// The dashboard card of project alpha.
 fn card(s: &Setup) -> Value {
     let (status, body) = send(s, "GET", "/api/projects", b"");
     assert_eq!(status, 200, "{body}");
-    body["projects"].as_array().unwrap().iter().find(|project| project["id"] == "alpha").cloned().unwrap()
+    body["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["id"] == "alpha")
+        .cloned()
+        .unwrap()
 }
 
 #[test]
@@ -396,19 +611,30 @@ fn the_refresh_seeing_the_mr_merged_pulls_the_target_before_any_start_and_record
     mr(&s, "run-1-COM-01", ProviderState::Merged);
 
     provider(&s).review_looked_at("run-1-COM-01");
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/main"]), merged, "pulled before any round");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/main"]),
+        merged,
+        "pulled before any round"
+    );
     let pulled = events_of(&s, "run-1-COM-01", "target.pulled");
     assert_eq!(pulled.len(), 1, "{pulled:?}");
     assert_eq!(pulled[0]["outcome"], "fast_forwarded");
     assert_eq!(pulled[0]["to"], merged.as_str());
     let audit = orq_core::remote_audit::read(&s.roots, 10).unwrap();
-    let entry = audit.iter().find(|entry| entry["action"] == "project.pull").expect("an audit entry");
+    let entry = audit
+        .iter()
+        .find(|entry| entry["action"] == "project.pull")
+        .expect("an audit entry");
     assert_eq!(entry["identity"], "orq serve");
     assert_eq!(entry["outcome"], "allowed");
     assert!(card(&s)["queue"].get("target_pull_warning").is_none());
 
     provider(&s).review_looked_at("run-1-COM-01");
-    assert_eq!(events_of(&s, "run-1-COM-01", "target.pulled").len(), 1, "one merge is pulled once");
+    assert_eq!(
+        events_of(&s, "run-1-COM-01", "target.pulled").len(),
+        1,
+        "one merge is pulled once"
+    );
 }
 
 #[test]
@@ -469,16 +695,29 @@ fn a_queue_pull_that_brings_the_target_level_clears_the_merge_warning() {
     git(&s.repo, &["add", "local.txt"]);
     git(&s.repo, &["commit", "-q", "-m", "local only"]);
     let merged = merge_on_origin(&s, "merged-mr");
-    event(&RunStore::new(&s.roots.state), "run-1-COM-01", "run.completed", json!({"ending": "review_ready"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-1-COM-01",
+        "run.completed",
+        json!({"ending": "review_ready"}),
+    );
     mr(&s, "run-1-COM-01", ProviderState::Merged);
     provider(&s).review_looked_at("run-1-COM-01");
-    assert!(card(&s)["queue"]["target_pull_warning"].is_string(), "{}", card(&s));
+    assert!(
+        card(&s)["queue"]["target_pull_warning"].is_string(),
+        "{}",
+        card(&s)
+    );
 
     git(&s.repo, &["reset", "-q", "--hard", "HEAD~1"]);
     round(&s);
     assert_eq!(started(&s), ["COM-01", "COM-02"]);
     assert_eq!(base_sha(&s, "run-2-COM-02"), merged);
-    assert!(card(&s)["queue"].get("target_pull_warning").is_none(), "{}", card(&s));
+    assert!(
+        card(&s)["queue"].get("target_pull_warning").is_none(),
+        "{}",
+        card(&s)
+    );
     assert!(queue(&s).get("target_pull_warning").is_none());
 }
 
@@ -492,7 +731,10 @@ fn a_merged_run_on_another_target_pulls_its_own_target() {
     let main = git(&s.repo, &["rev-parse", "refs/heads/main"]);
     seed_run_on(&s.roots.state, &s.repo, "run-9-COM-01", "COM-01", "release");
     git(&s.forge, &["fetch", "-q", "origin"]);
-    git(&s.forge, &["checkout", "-q", "-b", "release", "origin/release"]);
+    git(
+        &s.forge,
+        &["checkout", "-q", "-b", "release", "origin/release"],
+    );
     std::fs::write(s.forge.join("release.txt"), "release\n").unwrap();
     git(&s.forge, &["add", "."]);
     git(&s.forge, &["commit", "-q", "-m", "merged into release"]);
@@ -501,16 +743,29 @@ fn a_merged_run_on_another_target_pulls_its_own_target() {
     mr(&s, "run-9-COM-01", ProviderState::Merged);
 
     provider(&s).review_looked_at("run-9-COM-01");
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/release"]), merged, "the run's target was pulled");
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/main"]), main, "the project's target was left alone");
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/release"]),
+        merged,
+        "the run's target was pulled"
+    );
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/main"]),
+        main,
+        "the project's target was left alone"
+    );
     let pulled = events_of(&s, "run-9-COM-01", "target.pulled");
-    assert_eq!((pulled[0]["outcome"].as_str(), pulled[0]["target"].as_str()), (Some("fast_forwarded"), Some("release")), "{pulled:?}");
+    assert_eq!(
+        (pulled[0]["outcome"].as_str(), pulled[0]["target"].as_str()),
+        (Some("fast_forwarded"), Some("release")),
+        "{pulled:?}"
+    );
 }
 
 /// A run's own target that could not be pulled after its merge keeps warning while the queue pulls
 /// the project's target, and the retry pulls the branch the warning is about.
 #[test]
-fn a_warning_about_a_run_target_outlasts_pulls_of_the_project_target_and_its_retry_pulls_that_target() {
+fn a_warning_about_a_run_target_outlasts_pulls_of_the_project_target_and_its_retry_pulls_that_target(
+) {
     let s = setup("pull-warning-own-target", Delivery::Review, |_| {});
     git(&s.repo, &["branch", "release"]);
     git(&s.repo, &["push", "-q", "origin", "release"]);
@@ -522,34 +777,68 @@ fn a_warning_about_a_run_target_outlasts_pulls_of_the_project_target_and_its_ret
     git(&s.repo, &["checkout", "-q", "main"]);
     seed_run_on(&s.roots.state, &s.repo, "run-9-COM-01", "COM-01", "release");
     git(&s.forge, &["fetch", "-q", "origin"]);
-    git(&s.forge, &["checkout", "-q", "-b", "release", "origin/release"]);
+    git(
+        &s.forge,
+        &["checkout", "-q", "-b", "release", "origin/release"],
+    );
     std::fs::write(s.forge.join("release.txt"), "release\n").unwrap();
     git(&s.forge, &["add", "."]);
     git(&s.forge, &["commit", "-q", "-m", "merged into release"]);
     git(&s.forge, &["push", "-q", "origin", "release"]);
     let merged = git(&s.forge, &["rev-parse", "HEAD"]);
-    event(&RunStore::new(&s.roots.state), "run-9-COM-01", "run.completed", json!({"ending": "review_ready"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-9-COM-01",
+        "run.completed",
+        json!({"ending": "review_ready"}),
+    );
     mr(&s, "run-9-COM-01", ProviderState::Merged);
     provider(&s).review_looked_at("run-9-COM-01");
     let warning = card(&s)["queue"]["target_pull_warning"].clone();
-    assert!(warning.as_str().is_some_and(|text| text.starts_with("release not updated")), "{warning}");
+    assert!(
+        warning
+            .as_str()
+            .is_some_and(|text| text.starts_with("release not updated")),
+        "{warning}"
+    );
 
     round(&s);
-    assert_eq!(started(&s), ["COM-01"], "main pulled level and the queue started");
-    assert_eq!(queue(&s)["target_pull_warning"], warning, "a pull of main says nothing about release");
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "main pulled level and the queue started"
+    );
+    assert_eq!(
+        queue(&s)["target_pull_warning"],
+        warning,
+        "a pull of main says nothing about release"
+    );
 
     let (status, body) = send(&s, "POST", "/api/projects/alpha/pull", b"");
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["outcome"], "diverged", "{body}");
-    assert!(body["message"].as_str().is_some_and(|text| text.starts_with("release")), "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("release")),
+        "{body}"
+    );
     assert_eq!(queue(&s)["target_pull_warning"], warning);
 
     git(&s.repo, &["branch", "-f", "release", &level]);
     let (status, body) = send(&s, "POST", "/api/projects/alpha/pull", b"");
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["outcome"], "fast_forwarded", "{body}");
-    assert_eq!(git(&s.repo, &["rev-parse", "refs/heads/release"]), merged, "the retry pulled release");
-    assert!(queue(&s).get("target_pull_warning").is_none(), "{}", queue(&s));
+    assert_eq!(
+        git(&s.repo, &["rev-parse", "refs/heads/release"]),
+        merged,
+        "the retry pulled release"
+    );
+    assert!(
+        queue(&s).get("target_pull_warning").is_none(),
+        "{}",
+        queue(&s)
+    );
 }
 
 #[test]

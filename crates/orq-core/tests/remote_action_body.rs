@@ -2,7 +2,10 @@
 //! before the action runs, a body over the cap is refused as too large, and every refusal is audited.
 
 use orq_core::remote_audit;
-use orq_core::remote_inbox::{handle_with_body, ProjectsProvider, RemoteConfig, Request, RunControl, RunControlOutcome, RunStart, MAX_ACTION_BODY};
+use orq_core::remote_inbox::{
+    handle_with_body, ProjectsProvider, RemoteConfig, Request, RunControl, RunControlOutcome,
+    RunStart, MAX_ACTION_BODY,
+};
 use orq_core::storage::StorageRoots;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -22,23 +25,41 @@ impl ProjectsProvider for Fake {
         Ok(RunStart::Started("run-1".into()))
     }
 
-    fn control_run(&self, _id: &str, run: &str, _control: RunControl) -> Result<RunControlOutcome, String> {
+    fn control_run(
+        &self,
+        _id: &str,
+        run: &str,
+        _control: RunControl,
+    ) -> Result<RunControlOutcome, String> {
         self.asked.lock().unwrap().push(format!("control {run}"));
         Ok(RunControlOutcome::Done(run.into()))
     }
 }
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-actionbody-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-actionbody-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
 
 fn post(roots: &StorageRoots, fake: &Fake, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method: "POST", path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method: "POST",
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
     let r = handle_with_body(roots, &config, "p", "p", &request, body, fake);
     (r.status, r.body)
 }
@@ -60,19 +81,49 @@ fn an_empty_or_object_body_acts_and_any_other_body_is_refused_before_the_action_
     assert_eq!(fake.asked.lock().unwrap().len(), 3);
 
     let refused = json!({"error": "the request body is not one this action takes"});
-    for body in [&b"not json"[..], b"[]", b"\"x\"", b"null", b"{\"run\": \"other\"}", b"{} {}"] {
-        assert_eq!(post(&roots, &fake, start, body), (400, refused.clone()), "{}", String::from_utf8_lossy(body));
-        assert_eq!(post(&roots, &fake, pause, body), (400, refused.clone()), "{}", String::from_utf8_lossy(body));
+    for body in [
+        &b"not json"[..],
+        b"[]",
+        b"\"x\"",
+        b"null",
+        b"{\"run\": \"other\"}",
+        b"{} {}",
+    ] {
+        assert_eq!(
+            post(&roots, &fake, start, body),
+            (400, refused.clone()),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+        assert_eq!(
+            post(&roots, &fake, pause, body),
+            (400, refused.clone()),
+            "{}",
+            String::from_utf8_lossy(body)
+        );
     }
 
     let mut large = vec![b' '; MAX_ACTION_BODY];
     large.extend_from_slice(b"{}");
-    assert_eq!(post(&roots, &fake, pause, &large), (413, json!({"error": "the request body is too large"})));
-    assert_eq!(fake.asked.lock().unwrap().len(), 3, "no refused body reached the provider");
+    assert_eq!(
+        post(&roots, &fake, pause, &large),
+        (413, json!({"error": "the request body is too large"}))
+    );
+    assert_eq!(
+        fake.asked.lock().unwrap().len(),
+        3,
+        "no refused body reached the provider"
+    );
 
     let log = remote_audit::read(&roots, 100).unwrap();
-    let bad: Vec<&Value> = log.iter().filter(|e| e["reason"] == "bad request body").collect();
+    let bad: Vec<&Value> = log
+        .iter()
+        .filter(|e| e["reason"] == "bad request body")
+        .collect();
     assert_eq!(bad.len(), 13, "{log:?}");
     assert!(bad.iter().all(|e| e["outcome"] == "refused"));
-    assert!(bad.iter().any(|e| e["action"] == "run.start") && bad.iter().any(|e| e["action"] == "run.pause"));
+    assert!(
+        bad.iter().any(|e| e["action"] == "run.start")
+            && bad.iter().any(|e| e["action"] == "run.pause")
+    );
 }

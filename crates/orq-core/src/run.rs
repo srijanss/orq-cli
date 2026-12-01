@@ -80,8 +80,14 @@ pub fn check_run_transition(from: RunState, to: RunState) -> Result<(), IllegalR
         (from, to),
         (Queued, Preparing | Cancelled)
             | (Preparing, Running | Blocked | Failed | Cancelled)
-            | (Running, Blocked | ReviewReady | Failed | Cancelled | PauseRequested)
-            | (PauseRequested, Pausing | Blocked | ReviewReady | Failed | Cancelled)
+            | (
+                Running,
+                Blocked | ReviewReady | Failed | Cancelled | PauseRequested
+            )
+            | (
+                PauseRequested,
+                Pausing | Blocked | ReviewReady | Failed | Cancelled
+            )
             | (Pausing, Paused | Failed | Cancelled)
             | (Paused, Running | Failed | Cancelled)
             | (Blocked, Running | Failed | Cancelled)

@@ -10,12 +10,24 @@ const TOKEN: &str = "serve-token-0123456789abcdef0123456789";
 
 /// A repository with `remote_control` set as given and a good token file, under a fresh root.
 fn setup(tag: &str, remote_control: bool) -> (PathBuf, PathBuf) {
-    let root = orq_test_support::process_temp_dir().join(format!("orq-serve-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-serve-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let repo = root.join("repo");
     fs::create_dir_all(repo.join(".orq")).unwrap();
-    assert!(Command::new("git").arg("-C").arg(&repo).args(["init", "-q", "-b", "main"]).output().unwrap().status.success());
-    fs::write(repo.join(".orq/run.toml"), format!("remote_control = {remote_control}\n")).unwrap();
+    assert!(Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    fs::write(
+        repo.join(".orq/run.toml"),
+        format!("remote_control = {remote_control}\n"),
+    )
+    .unwrap();
     let config = root.join("config/orq");
     fs::create_dir_all(&config).unwrap();
     let token = config.join("remote-token");
@@ -33,7 +45,12 @@ enum Repo {
 
 fn orq(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    for (name, dir) in [("XDG_STATE_HOME", "state"), ("XDG_DATA_HOME", "data"), ("XDG_CONFIG_HOME", "config"), ("HOME", "home")] {
+    for (name, dir) in [
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("HOME", "home"),
+    ] {
         command.env(name, root.join(dir));
     }
     command
@@ -56,10 +73,16 @@ fn serve(root: &Path, repo: &Path, extra: &[&str]) -> Output {
 
 /// A refusal: non-zero exit, one line on stderr, nothing on stdout, no token anywhere.
 fn assert_refused(out: &Output, mentions: &str) {
-    let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
     assert!(!out.status.success(), "must refuse: {stdout}{stderr}");
     assert_eq!(stderr.trim_end().lines().count(), 1, "one line: {stderr:?}");
-    assert!(stderr.to_lowercase().contains(mentions), "{stderr:?} should mention {mentions}");
+    assert!(
+        stderr.to_lowercase().contains(mentions),
+        "{stderr:?} should mention {mentions}"
+    );
     assert!(!stdout.contains(TOKEN) && !stderr.contains(TOKEN));
 }
 
@@ -82,10 +105,16 @@ impl Drop for Running {
     }
 }
 
-fn collect(stream: impl std::io::Read + Send + 'static, into: std::sync::Arc<std::sync::Mutex<String>>) -> std::thread::JoinHandle<()> {
+fn collect(
+    stream: impl std::io::Read + Send + 'static,
+    into: std::sync::Arc<std::sync::Mutex<String>>,
+) -> std::thread::JoinHandle<()> {
     use std::io::BufRead;
     std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
+        for line in std::io::BufReader::new(stream)
+            .lines()
+            .map_while(Result::ok)
+        {
             let mut text = into.lock().unwrap();
             text.push_str(&line);
             text.push('\n');
@@ -96,10 +125,20 @@ fn collect(stream: impl std::io::Read + Send + 'static, into: std::sync::Arc<std
 /// Starts the server and waits, bounded, for its listening line.
 fn start(root: &Path, repo: &Path, how: Repo) -> Running {
     use std::process::Stdio;
-    let mut child = command(root, repo, how, &["--listen", "127.0.0.1:0"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = command(root, repo, how, &["--listen", "127.0.0.1:0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     // The guard exists before anything below can fail.
-    let mut running = Running { child, addr: String::new(), out: Default::default(), err: Default::default(), readers: Vec::new() };
+    let mut running = Running {
+        child,
+        addr: String::new(),
+        out: Default::default(),
+        err: Default::default(),
+        readers: Vec::new(),
+    };
     running.readers.push(collect(stdout, running.out.clone()));
     running.readers.push(collect(stderr, running.err.clone()));
     let deadline = std::time::Instant::now() + WAIT;
@@ -107,7 +146,10 @@ fn start(root: &Path, repo: &Path, how: Repo) -> Running {
         if let Some(line) = running.out.lock().unwrap().lines().next() {
             break line.to_string();
         }
-        assert!(std::time::Instant::now() < deadline, "the server did not announce its address in time");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server did not announce its address in time"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     assert!(first.contains("http://127.0.0.1:"), "{first:?}");
@@ -118,14 +160,21 @@ fn start(root: &Path, repo: &Path, how: Repo) -> Running {
 impl Running {
     /// Sends `signal`, then waits, bounded, for a clean exit.
     fn stop_with(&mut self, signal: &str) {
-        assert!(Command::new("kill").args([signal, &self.child.id().to_string()]).status().unwrap().success());
+        assert!(Command::new("kill")
+            .args([signal, &self.child.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
         let deadline = std::time::Instant::now() + WAIT;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success(), "a clean stop after {signal}: {status:?}");
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "the server did not stop after {signal}");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not stop after {signal}"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         for reader in self.readers.drain(..) {
@@ -144,8 +193,14 @@ fn get(addr: &str, token: Option<&str>) -> String {
     let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     stream.set_write_timeout(Some(WAIT)).unwrap();
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(stream, "GET /api/reviews HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n").unwrap();
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        stream,
+        "GET /api/reviews HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n"
+    )
+    .unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     reply
@@ -159,7 +214,10 @@ fn a_started_server_answers_401_without_the_token_and_200_with_it_and_stops_on_i
         assert!(get(&server.addr, None).starts_with("HTTP/1.1 401"));
         assert!(get(&server.addr, Some(TOKEN)).starts_with("HTTP/1.1 200"));
         server.stop_with("-INT");
-        assert!(!server.output().contains(TOKEN), "the token reached the output");
+        assert!(
+            !server.output().contains(TOKEN),
+            "the token reached the output"
+        );
     }
 }
 
@@ -179,7 +237,10 @@ fn a_broken_run_toml_does_not_stop_the_server_and_its_error_is_logged() {
     let mut server = start(&root, &repo, Repo::Flag);
     assert!(get(&server.addr, Some(TOKEN)).starts_with("HTTP/1.1 200"));
     let output = server.output();
-    assert!(output.contains("cannot read the run settings") && output.contains("foo"), "the error is logged: {output:?}");
+    assert!(
+        output.contains("cannot read the run settings") && output.contains("foo"),
+        "the error is logged: {output:?}"
+    );
     server.stop_with("-INT");
 }
 
@@ -187,17 +248,48 @@ fn a_broken_run_toml_does_not_stop_the_server_and_its_error_is_logged() {
 fn a_run_of_a_project_with_a_broken_run_toml_is_refused_with_the_error_until_it_is_fixed() {
     let (root, repo) = setup("broken-run", true);
     fs::write(repo.join(".orq/run.toml"), "[foo]\nbar = 1\n").unwrap();
-    orq_test_support::write_ledger(&repo, &[orq_test_support::LedgerEntry::new("COM-01", "pending")]);
-    let run = || orq(&root).args(["run", "--check", "--repo"]).arg(&repo).args(["--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check"]).output().unwrap();
+    orq_test_support::write_ledger(
+        &repo,
+        &[orq_test_support::LedgerEntry::new("COM-01", "pending")],
+    );
+    let run = || {
+        orq(&root)
+            .args(["run", "--check", "--repo"])
+            .arg(&repo)
+            .args([
+                "--feature",
+                "COM-01",
+                "--remote",
+                "origin",
+                "--target",
+                "main",
+                "--no-ci-check",
+            ])
+            .output()
+            .unwrap()
+    };
 
     let refused = run();
 
     let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(!refused.status.success(), "a broken run.toml must refuse the run: {stderr}");
-    assert!(stderr.contains("run settings") && stderr.contains("foo"), "{stderr:?}");
-    fs::write(repo.join(".orq/run.toml"), "[release]\nrelease_on_merge = \"auto\"\n\n[after_merge]\ncommands = [[\"true\"]]\n").unwrap();
+    assert!(
+        !refused.status.success(),
+        "a broken run.toml must refuse the run: {stderr}"
+    );
+    assert!(
+        stderr.contains("run settings") && stderr.contains("foo"),
+        "{stderr:?}"
+    );
+    fs::write(
+        repo.join(".orq/run.toml"),
+        "[release]\nrelease_on_merge = \"auto\"\n\n[after_merge]\ncommands = [[\"true\"]]\n",
+    )
+    .unwrap();
     let after = String::from_utf8_lossy(&run().stderr).into_owned();
-    assert!(!after.contains("run settings"), "the fixed file no longer blocks the run: {after:?}");
+    assert!(
+        !after.contains("run settings"),
+        "the fixed file no longer blocks the run: {after:?}"
+    );
 }
 
 #[test]
@@ -207,7 +299,11 @@ fn the_removed_remote_serve_points_to_orq_serve_and_binds_nothing() {
     let address = free.local_addr().unwrap().to_string();
     drop(free);
     let repo_arg = repo.to_str().unwrap();
-    let cases: [&[&str]; 3] = [&["--repo", repo_arg, "--listen", &address], &[], &["--repo", "."]];
+    let cases: [&[&str]; 3] = [
+        &["--repo", repo_arg, "--listen", &address],
+        &[],
+        &["--repo", "."],
+    ];
     for extra in cases {
         let mut child = orq(&root)
             .args(["remote", "serve"])
@@ -228,8 +324,14 @@ fn the_removed_remote_serve_points_to_orq_serve_and_binds_nothing() {
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stdout.is_empty(), "{out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), "orq: use `orq serve` (same flags)");
-        assert!(std::net::TcpListener::bind(&address).is_ok(), "nothing listens on {address}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            "orq: use `orq serve` (same flags)"
+        );
+        assert!(
+            std::net::TcpListener::bind(&address).is_ok(),
+            "nothing listens on {address}"
+        );
     }
 }
 
@@ -249,5 +351,8 @@ fn it_refuses_an_address_that_cannot_be_bound_or_is_not_an_address() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
     assert_refused(&serve(&root, &repo, &["--listen", &address]), "listen");
-    assert_refused(&serve(&root, &repo, &["--listen", "not-an-address"]), "listen");
+    assert_refused(
+        &serve(&root, &repo, &["--listen", "not-an-address"]),
+        "listen",
+    );
 }

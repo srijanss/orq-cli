@@ -182,24 +182,48 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(private: Option<&str>, fails: &'static [&'static str], answer: fn() -> Result<ProjectSettingsSave, String>) -> Self {
-        Shared { private: RefCell::new(private.map(str::to_string)), config: RefCell::new(Some("{\"x\": 1}".into())), fails, answer, calls: RefCell::default() }
+    fn new(
+        private: Option<&str>,
+        fails: &'static [&'static str],
+        answer: fn() -> Result<ProjectSettingsSave, String>,
+    ) -> Self {
+        Shared {
+            private: RefCell::new(private.map(str::to_string)),
+            config: RefCell::new(Some("{\"x\": 1}".into())),
+            fails,
+            answer,
+            calls: RefCell::default(),
+        }
     }
 
     /// Logs `step`; when it fails, says so without touching anything.
     fn step(&self, step: &'static str) -> Result<(), String> {
         self.calls.borrow_mut().push(step);
-        if self.fails.contains(&step) { Err(format!("{step} failed")) } else { Ok(()) }
+        if self.fails.contains(&step) {
+            Err(format!("{step} failed"))
+        } else {
+            Ok(())
+        }
     }
 
-    fn append(&self, file: &RefCell<Option<String>>, step: &'static str, line: String) -> Result<Option<String>, String> {
+    fn append(
+        &self,
+        file: &RefCell<Option<String>>,
+        step: &'static str,
+        line: String,
+    ) -> Result<Option<String>, String> {
         self.step(step)?;
         let previous = file.borrow().clone();
         *file.borrow_mut() = Some(previous.clone().unwrap_or_default() + &line);
         Ok(previous)
     }
 
-    fn put(&self, file: &RefCell<Option<String>>, step: &'static str, previous: Option<String>) -> Result<(), String> {
+    fn put(
+        &self,
+        file: &RefCell<Option<String>>,
+        step: &'static str,
+        previous: Option<String>,
+    ) -> Result<(), String> {
         self.step(step)?;
         *file.borrow_mut() = previous;
         Ok(())
@@ -211,7 +235,10 @@ impl ProjectsProvider for Shared {
         Ok(json!([]))
     }
 
-    fn design_agents(&self, _id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+    fn design_agents(
+        &self,
+        _id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
         Ok(Some([None, None, None]))
     }
 
@@ -228,7 +255,11 @@ impl ProjectsProvider for Shared {
     }
 
     fn save_session_allow(&self, _id: &str, forms: &[String]) -> Result<Option<String>, String> {
-        self.append(&self.private, "save session", format!("allow = {forms:?}\n"))
+        self.append(
+            &self.private,
+            "save session",
+            format!("allow = {forms:?}\n"),
+        )
     }
 
     fn restore_session_allow(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
@@ -243,16 +274,36 @@ impl ProjectsProvider for Shared {
         self.put(&self.config, "restore limit", previous)
     }
 
-    fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
+    fn save_project_settings(
+        &self,
+        _id: &str,
+        _revision: u64,
+        _settings: &ProjectSettings,
+    ) -> Result<ProjectSettingsSave, String> {
         self.calls.borrow_mut().push("save orq.db");
         (self.answer)()
     }
 }
 
 fn save_all(roots: &StorageRoots, provider: &Shared) -> (u16, Value) {
-    let request = Request { method: "POST", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let request = Request {
+        method: "POST",
+        path: "/api/projects/alpha/settings",
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
     let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "rounds", "session_allow": ["uv lock"], "test_time_limit_minutes": 30, "revision": 0}).to_string();
-    let reply = handle_with_body(roots, &RemoteConfig { token: "tok".into() }, "p", "p", &request, body.as_bytes(), provider);
+    let reply = handle_with_body(
+        roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        "p",
+        "p",
+        &request,
+        body.as_bytes(),
+        provider,
+    );
     (reply.status, reply.body)
 }
 
@@ -269,7 +320,18 @@ fn a_combined_save_orq_db_refuses_puts_every_file_back_byte_for_byte_in_reverse_
 
         assert_eq!(provider.private.borrow().as_deref(), before);
         assert_eq!(provider.config.borrow().as_deref(), Some("{\"x\": 1}"));
-        assert_eq!(*provider.calls.borrow(), ["save review", "save session", "save limit", "save orq.db", "restore limit", "restore session", "restore review"]);
+        assert_eq!(
+            *provider.calls.borrow(),
+            [
+                "save review",
+                "save session",
+                "save limit",
+                "save orq.db",
+                "restore limit",
+                "restore session",
+                "restore review"
+            ]
+        );
     }
 }
 
@@ -277,14 +339,23 @@ fn a_combined_save_orq_db_refuses_puts_every_file_back_byte_for_byte_in_reverse_
 #[test]
 fn a_combined_save_failing_at_the_session_or_the_test_limit_puts_back_what_was_saved() {
     let roots = roots("combined-failed");
-    let cases: [(&'static [&'static str], &[&str]); 2] = [(&["save session"], &["restore review"]), (&["save limit"], &["restore session", "restore review"])];
+    let cases: [(&'static [&'static str], &[&str]); 2] = [
+        (&["save session"], &["restore review"]),
+        (&["save limit"], &["restore session", "restore review"]),
+    ];
     for (fails, puts_back) in cases {
-        let provider = Shared::new(Some("# mine\n"), fails, || Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
+        let provider = Shared::new(Some("# mine\n"), fails, || {
+            Ok(ProjectSettingsSave::Saved(json!({"revision": 1})))
+        });
 
         let (status, body) = save_all(&roots, &provider);
 
         assert_eq!(status, 500, "{body}");
-        assert_eq!(provider.private.borrow().as_deref(), Some("# mine\n"), "{fails:?}");
+        assert_eq!(
+            provider.private.borrow().as_deref(),
+            Some("# mine\n"),
+            "{fails:?}"
+        );
         let calls = provider.calls.borrow();
         assert!(!calls.contains(&"save orq.db"), "{calls:?}");
         assert!(calls.ends_with(puts_back), "{fails:?}: {calls:?}");
@@ -296,19 +367,39 @@ fn a_combined_save_failing_at_the_session_or_the_test_limit_puts_back_what_was_s
 #[test]
 fn when_the_sessions_put_back_fails_the_reviews_put_back_still_restores_the_private_file() {
     let roots = roots("put-back-fails");
-    for answer in [(|| Ok(ProjectSettingsSave::Conflict)) as fn() -> Result<ProjectSettingsSave, String>, || Err("orq.db is locked".into())] {
+    for answer in [
+        (|| Ok(ProjectSettingsSave::Conflict)) as fn() -> Result<ProjectSettingsSave, String>,
+        || Err("orq.db is locked".into()),
+    ] {
         let provider = Shared::new(Some("# mine\n"), &["restore session"], answer);
 
         let (status, body) = save_all(&roots, &provider);
 
         assert_eq!(status, 500, "{body}");
-        assert!(body["error"].as_str().unwrap().contains("could not be put back"), "{body}");
-        assert!(provider.calls.borrow().contains(&"restore review"), "{:?}", provider.calls.borrow());
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("could not be put back"),
+            "{body}"
+        );
+        assert!(
+            provider.calls.borrow().contains(&"restore review"),
+            "{:?}",
+            provider.calls.borrow()
+        );
         assert_eq!(provider.private.borrow().as_deref(), Some("# mine\n"));
     }
-    let provider = Shared::new(Some("# mine\n"), &["save limit", "restore session"], || Ok(ProjectSettingsSave::Conflict));
+    let provider = Shared::new(Some("# mine\n"), &["save limit", "restore session"], || {
+        Ok(ProjectSettingsSave::Conflict)
+    });
     assert_eq!(save_all(&roots, &provider).0, 500);
-    assert_eq!(provider.private.borrow().as_deref(), Some("# mine\n"), "{:?}", provider.calls.borrow());
+    assert_eq!(
+        provider.private.borrow().as_deref(),
+        Some("# mine\n"),
+        "{:?}",
+        provider.calls.borrow()
+    );
 }
 
 #[test]

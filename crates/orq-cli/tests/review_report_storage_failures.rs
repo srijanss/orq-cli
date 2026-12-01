@@ -9,14 +9,19 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir().join(format!("orq-review-fail-{}-{tag}", std::process::id()));
+        let home = orq_test_support::process_temp_dir()
+            .join(format!("orq-review-fail-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Sandbox { home }
     }
 
     fn report_dir(&self, run: &str, head: &str) -> PathBuf {
-        self.home.join("data/orq/runs").join(run).join("review").join(head)
+        self.home
+            .join("data/orq/runs")
+            .join(run)
+            .join("review")
+            .join(head)
     }
 
     fn orq(&self, args: &[&str]) -> Output {
@@ -32,12 +37,27 @@ impl Sandbox {
     }
 
     fn build(&self, run: &str, repo: &Path, head: &str) -> Output {
-        self.orq(&["review", "build", run, "--repo", repo.to_str().unwrap(), "--feature", "feat", "--base", head])
+        self.orq(&[
+            "review",
+            "build",
+            run,
+            "--repo",
+            repo.to_str().unwrap(),
+            "--feature",
+            "feat",
+            "--base",
+            head,
+        ])
     }
 }
 
 fn head_of(repo: &Path) -> String {
-    let output = Command::new("git").arg("-C").arg(repo).args(["rev-parse", "HEAD"]).output().unwrap();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -55,11 +75,22 @@ fn a_failed_markdown_write_publishes_nothing_and_a_retry_succeeds() {
 
     let failed = sandbox.build("run-6", fixture.root(), &head);
     assert!(!failed.status.success());
-    assert!(stderr(&failed).contains("readable report"), "{}", stderr(&failed));
+    assert!(
+        stderr(&failed).contains("readable report"),
+        "{}",
+        stderr(&failed)
+    );
     let shown = sandbox.orq(&["review", "show", "run-6"]);
     assert!(!shown.status.success());
-    assert!(stderr(&shown).contains("no review report"), "{}", stderr(&shown));
-    assert!(!sandbox.report_dir("run-6", &head).join("review.json").exists());
+    assert!(
+        stderr(&shown).contains("no review report"),
+        "{}",
+        stderr(&shown)
+    );
+    assert!(!sandbox
+        .report_dir("run-6", &head)
+        .join("review.json")
+        .exists());
 
     std::fs::remove_dir_all(&blocker).unwrap();
     let retried = sandbox.build("run-6", fixture.root(), &head);
@@ -72,15 +103,26 @@ fn a_corrupt_stored_report_is_a_clear_error_in_both_formats() {
     let sandbox = Sandbox::new("corrupt");
     let fixture = GitFixture::new();
     let head = head_of(fixture.root());
-    assert!(sandbox.build("run-7", fixture.root(), &head).status.success());
-    std::fs::write(sandbox.report_dir("run-7", &head).join("review.json"), "{ not json").unwrap();
+    assert!(sandbox
+        .build("run-7", fixture.root(), &head)
+        .status
+        .success());
+    std::fs::write(
+        sandbox.report_dir("run-7", &head).join("review.json"),
+        "{ not json",
+    )
+    .unwrap();
 
     for extra in [&[][..], &["--json"][..]] {
         let mut args = vec!["review", "show", "run-7"];
         args.extend_from_slice(extra);
         let shown = sandbox.orq(&args);
         assert!(!shown.status.success());
-        assert!(stderr(&shown).contains("unreadable") && stderr(&shown).contains("run-7"), "{}", stderr(&shown));
+        assert!(
+            stderr(&shown).contains("unreadable") && stderr(&shown).contains("run-7"),
+            "{}",
+            stderr(&shown)
+        );
         assert!(shown.stdout.is_empty());
     }
 }

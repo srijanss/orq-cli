@@ -15,9 +15,18 @@ fn run(responses: Value, steps: Value) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
-    match Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output() {
+    match Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+    {
         Ok(output) => {
-            assert!(output.status.success(), "the harness failed: {}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "the harness failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
             Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -37,7 +46,13 @@ fn report() -> Value {
 }
 
 fn texts(out: &Value, frame: usize) -> String {
-    out["frames"][frame]["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect::<Vec<_>>().join(" | ")
+    out["frames"][frame]["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Opens the run, goes back to the list while the detail is still pending, then
@@ -59,15 +74,32 @@ fn a_late_answer_for_a_page_that_was_left_changes_nothing_and_keeps_the_token() 
     ];
     late_answers.push(json!({"hold": "fetch", "status": 503}));
     for late in late_answers {
-        let Some(out) = leave_then_late_answer(late.clone()) else { return };
+        let Some(out) = leave_then_late_answer(late.clone()) else {
+            return;
+        };
         // After the late answer is released, the list is still what is shown.
         let shown = texts(&out, 4);
         assert!(shown.contains("first-feature"), "{late}: {shown}");
-        assert!(!shown.contains("OLD-DETAIL") && !shown.contains("could not be read") && !shown.contains("Could not sign in"), "{late}: {shown}");
-        assert!(out["frames"][4]["settled"]["inputs"].as_array().unwrap().is_empty(), "{late}: the token field came back");
+        assert!(
+            !shown.contains("OLD-DETAIL")
+                && !shown.contains("could not be read")
+                && !shown.contains("Could not sign in"),
+            "{late}: {shown}"
+        );
+        assert!(
+            out["frames"][4]["settled"]["inputs"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{late}: the token field came back"
+        );
         // The token is still held: the next request carries it.
         let requests = out["requests"].as_array().unwrap();
         let last = requests.last().unwrap();
-        assert_eq!(last["headers"]["Authorization"], format!("Bearer {TOKEN}"), "{late}: {out}");
+        assert_eq!(
+            last["headers"]["Authorization"],
+            format!("Bearer {TOKEN}"),
+            "{late}: {out}"
+        );
     }
 }

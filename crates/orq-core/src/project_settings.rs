@@ -18,7 +18,8 @@ pub enum Delivery {
 }
 
 /// Why a run, a flag or a setting may not name [`Delivery::Push`].
-pub const PUSH_REMOVED: &str = "the push delivery was removed: use review (pushes and opens a review) or merge-local";
+pub const PUSH_REMOVED: &str =
+    "the push delivery was removed: use review (pushes and opens a review) or merge-local";
 
 impl Delivery {
     pub fn as_str(self) -> &'static str {
@@ -77,18 +78,32 @@ impl AfterMergeCommands {
     /// The `[after_merge]` table of `run.toml` text: `None` when it has none, and an error naming
     /// the key when `commands` is not a list of non-empty argv lists of strings.
     pub fn parse(text: &str) -> std::result::Result<Option<AfterMergeCommands>, String> {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|error| format!("run.toml is not valid TOML: {error}"))?;
-        let Some(table) = doc.get("after_merge") else { return Ok(None) };
-        let Some(table) = table.as_table_like() else { return Err("after_merge must be a table".to_string()) };
-        let Some(list) = table.get("commands") else { return Ok(Some(AfterMergeCommands::default())) };
-        let Some(list) = list.as_array() else { return Err("after_merge.commands must be a list of argv lists".to_string()) };
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("run.toml is not valid TOML: {error}"))?;
+        let Some(table) = doc.get("after_merge") else {
+            return Ok(None);
+        };
+        let Some(table) = table.as_table_like() else {
+            return Err("after_merge must be a table".to_string());
+        };
+        let Some(list) = table.get("commands") else {
+            return Ok(Some(AfterMergeCommands::default()));
+        };
+        let Some(list) = list.as_array() else {
+            return Err("after_merge.commands must be a list of argv lists".to_string());
+        };
         let mut commands = Vec::new();
         for (i, argv) in list.iter().enumerate() {
             let key = format!("after_merge.commands[{i}]");
-            let Some(argv) = argv.as_array() else { return Err(format!("{key} must be a list of strings, not shell text")) };
+            let Some(argv) = argv.as_array() else {
+                return Err(format!("{key} must be a list of strings, not shell text"));
+            };
             let mut words = Vec::new();
             for (j, word) in argv.iter().enumerate() {
-                let Some(word) = word.as_str() else { return Err(format!("{key}[{j}] must be a string")) };
+                let Some(word) = word.as_str() else {
+                    return Err(format!("{key}[{j}] must be a string"));
+                };
                 words.push(word.to_string());
             }
             if words.first().is_none_or(|program| program.is_empty()) {
@@ -122,9 +137,15 @@ impl ReleaseSettings {
     /// The `[release]` table of `run.toml` text: `None` when it has none, and an error naming the key
     /// when a value is not what the key takes.
     pub fn parse(text: &str) -> std::result::Result<Option<ReleaseSettings>, String> {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|error| format!("run.toml is not valid TOML: {error}"))?;
-        let Some(table) = doc.get("release") else { return Ok(None) };
-        let Some(table) = table.as_table_like() else { return Err("release must be a table".to_string()) };
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("run.toml is not valid TOML: {error}"))?;
+        let Some(table) = doc.get("release") else {
+            return Ok(None);
+        };
+        let Some(table) = table.as_table_like() else {
+            return Err("release must be a table".to_string());
+        };
         let release_on_merge = match table.get("release_on_merge") {
             None => ReleaseOnMerge::Off,
             Some(value) => match value.as_str() {
@@ -146,13 +167,19 @@ impl ReleaseSettings {
         let version_key = text_of("version_key", "workspace.package.version")?;
         let mut commands = Vec::new();
         if let Some(list) = table.get("commands") {
-            let Some(list) = list.as_array() else { return Err("release.commands must be a list of argv lists".to_string()) };
+            let Some(list) = list.as_array() else {
+                return Err("release.commands must be a list of argv lists".to_string());
+            };
             for (i, argv) in list.iter().enumerate() {
                 let key = format!("release.commands[{i}]");
-                let Some(argv) = argv.as_array() else { return Err(format!("{key} must be a list of strings, not shell text")) };
+                let Some(argv) = argv.as_array() else {
+                    return Err(format!("{key} must be a list of strings, not shell text"));
+                };
                 let mut words = Vec::new();
                 for (j, word) in argv.iter().enumerate() {
-                    let Some(word) = word.as_str() else { return Err(format!("{key}[{j}] must be a string")) };
+                    let Some(word) = word.as_str() else {
+                        return Err(format!("{key}[{j}] must be a string"));
+                    };
                     words.push(word.to_string());
                 }
                 if words.first().is_none_or(|program| program.is_empty()) {
@@ -161,7 +188,12 @@ impl ReleaseSettings {
                 commands.push(words);
             }
         }
-        Ok(Some(ReleaseSettings { release_on_merge, version_file, version_key, commands }))
+        Ok(Some(ReleaseSettings {
+            release_on_merge,
+            version_file,
+            version_key,
+            commands,
+        }))
     }
 }
 
@@ -169,34 +201,59 @@ impl ReleaseSettings {
 pub fn version_in(file: &str, text: &str, key: &str) -> std::result::Result<String, String> {
     let parts: Vec<&str> = key.split('.').collect();
     if file.ends_with(".toml") {
-        let doc: toml_edit::DocumentMut = text.parse().map_err(|error| format!("{file} is not valid TOML: {error}"))?;
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("{file} is not valid TOML: {error}"))?;
         let mut item = doc.as_item();
         for part in &parts {
-            item = item.get(part).ok_or_else(|| format!("{file} has no {key}"))?;
+            item = item
+                .get(part)
+                .ok_or_else(|| format!("{file} has no {key}"))?;
         }
-        item.as_str().map(str::to_string).ok_or_else(|| format!("{key} in {file} is not a string"))
+        item.as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("{key} in {file} is not a string"))
     } else if file.ends_with(".json") {
-        let doc: serde_json::Value = serde_json::from_str(text).map_err(|error| format!("{file} is not valid JSON: {error}"))?;
+        let doc: serde_json::Value = serde_json::from_str(text)
+            .map_err(|error| format!("{file} is not valid JSON: {error}"))?;
         let mut value = &doc;
         for part in &parts {
-            value = value.get(part).ok_or_else(|| format!("{file} has no {key}"))?;
+            value = value
+                .get(part)
+                .ok_or_else(|| format!("{file} has no {key}"))?;
         }
-        value.as_str().map(str::to_string).ok_or_else(|| format!("{key} in {file} is not a string"))
+        value
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("{key} in {file} is not a string"))
     } else {
-        Err(format!("the version file {file} is neither .toml nor .json"))
+        Err(format!(
+            "the version file {file} is neither .toml nor .json"
+        ))
     }
 }
 
 /// `text` with the version at dotted `key` replaced by `version`, the rest of the file as it was.
-pub fn with_version(file: &str, text: &str, key: &str, version: &str) -> std::result::Result<String, String> {
+pub fn with_version(
+    file: &str,
+    text: &str,
+    key: &str,
+    version: &str,
+) -> std::result::Result<String, String> {
     let old = version_in(file, text, key)?;
     if file.ends_with(".toml") {
-        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|error| format!("{file} is not valid TOML: {error}"))?;
+        let mut doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|error| format!("{file} is not valid TOML: {error}"))?;
         let mut item = doc.as_item_mut();
         for part in key.split('.') {
-            item = item.get_mut(part).ok_or_else(|| format!("{file} has no {key}"))?;
+            item = item
+                .get_mut(part)
+                .ok_or_else(|| format!("{file} has no {key}"))?;
         }
-        let value = item.as_value_mut().ok_or_else(|| format!("{key} in {file} is not a string"))?;
+        let value = item
+            .as_value_mut()
+            .ok_or_else(|| format!("{key} in {file} is not a string"))?;
         let decor = value.decor().clone();
         *value = toml_edit::Value::from(version);
         *value.decor_mut() = decor;
@@ -208,14 +265,22 @@ pub fn with_version(file: &str, text: &str, key: &str, version: &str) -> std::re
         let mut found = Vec::new();
         for (at, _) in text.match_indices(&quoted_name) {
             let rest = text[at + quoted_name.len()..].trim_start();
-            let Some(rest) = rest.strip_prefix(':') else { continue };
+            let Some(rest) = rest.strip_prefix(':') else {
+                continue;
+            };
             if rest.trim_start().starts_with(&quoted_old) {
                 found.push(text.len() - rest.trim_start().len());
             }
         }
         match found.as_slice() {
-            [start] => Ok(format!("{}\"{version}\"{}", &text[..*start], &text[start + quoted_old.len()..])),
-            _ => Err(format!("{key} in {file} is not written once as \"{name}\": \"{old}\"")),
+            [start] => Ok(format!(
+                "{}\"{version}\"{}",
+                &text[..*start],
+                &text[start + quoted_old.len()..]
+            )),
+            _ => Err(format!(
+                "{key} in {file} is not written once as \"{name}\": \"{old}\""
+            )),
         }
     }
 }
@@ -294,7 +359,9 @@ pub struct StoredProjectSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveOutcome {
-    Saved { revision: u64 },
+    Saved {
+        revision: u64,
+    },
     /// The project was saved since the revision the save was based on; nothing was written.
     Conflict,
 }
@@ -305,14 +372,35 @@ pub(crate) fn check(settings: &ProjectSettings) -> Result<()> {
     if settings.delivery == Delivery::Push {
         return Err(Error::new(ErrorKind::InvalidInput, PUSH_REMOVED));
     }
-    if let Some(limit) = settings.max_active_runs.filter(|limit| !MAX_ACTIVE_RUNS.contains(limit)) {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("max_active_runs must be empty or 1 to 8, got {limit}")));
+    if let Some(limit) = settings
+        .max_active_runs
+        .filter(|limit| !MAX_ACTIVE_RUNS.contains(limit))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("max_active_runs must be empty or 1 to 8, got {limit}"),
+        ));
     }
-    if let Some(floor) = settings.min_free_disk_gb.filter(|floor| !MIN_FREE_DISK_GB.contains(floor)) {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("min_free_disk_gb must be empty or 1 to 500, got {floor}")));
+    if let Some(floor) = settings
+        .min_free_disk_gb
+        .filter(|floor| !MIN_FREE_DISK_GB.contains(floor))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("min_free_disk_gb must be empty or 1 to 500, got {floor}"),
+        ));
     }
-    if let Some(hours) = settings.queue_hours.as_deref().filter(|hours| parse_queue_hours(hours).is_none()) {
-        return Err(Error::new(ErrorKind::InvalidInput, format!("queue_hours must be empty or HH:MM-HH:MM with two different times, got {hours:?}")));
+    if let Some(hours) = settings
+        .queue_hours
+        .as_deref()
+        .filter(|hours| parse_queue_hours(hours).is_none())
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "queue_hours must be empty or HH:MM-HH:MM with two different times, got {hours:?}"
+            ),
+        ));
     }
     let roles = [
         ("implementer", &settings.implementer),
@@ -339,7 +427,10 @@ pub const DESIGN_HARNESSES: [&str; 2] = ["pi", "claude"];
 /// `listing` says; `None` when the listing has no such column or no such model.
 fn pi_model_takes_images(listing: &str, model: &str) -> Option<bool> {
     let mut lines = listing.lines();
-    let images = lines.next()?.split_whitespace().position(|column| column == "images")?;
+    let images = lines
+        .next()?
+        .split_whitespace()
+        .position(|column| column == "images")?;
     lines.find_map(|line| {
         let columns: Vec<&str> = line.split_whitespace().collect();
         let listed = format!("{}/{}", columns.first()?, columns.get(1)?);
@@ -350,9 +441,16 @@ fn pi_model_takes_images(listing: &str, model: &str) -> Option<bool> {
 /// Why `agent` cannot be the design role called `title`, or `None` when it can: its harness must be one Orq
 /// runs read-only for review, its model must accept images (for pi, as `pi_models`, the output of
 /// `pi --list-models`, says; every current claude model does), and its thinking level one of `levels`.
-pub fn design_agent_refusal(title: &str, agent: &ProjectAgent, levels: &[&str], pi_models: Option<&str>) -> Option<String> {
+pub fn design_agent_refusal(
+    title: &str,
+    agent: &ProjectAgent,
+    levels: &[&str],
+    pi_models: Option<&str>,
+) -> Option<String> {
     if !DESIGN_HARNESSES.contains(&agent.harness.as_str()) {
-        return Some(format!("The {title} must use pi or claude, which Orq runs read-only for review"));
+        return Some(format!(
+            "The {title} must use pi or claude, which Orq runs read-only for review"
+        ));
     }
     if agent.harness == "pi" {
         let Some(listing) = pi_models else {
@@ -360,12 +458,20 @@ pub fn design_agent_refusal(title: &str, agent: &ProjectAgent, levels: &[&str], 
         };
         match pi_model_takes_images(listing, &agent.model) {
             None => return Some(format!("pi doesn't list {}", agent.model)),
-            Some(false) => return Some(format!("{} doesn't accept images, which the {title} needs", agent.model)),
+            Some(false) => {
+                return Some(format!(
+                    "{} doesn't accept images, which the {title} needs",
+                    agent.model
+                ))
+            }
             Some(true) => {}
         }
     }
     match agent.effort.as_deref() {
-        Some(level) if !levels.contains(&level) => Some(format!("{level} is not a thinking level {} takes", agent.harness)),
+        Some(level) if !levels.contains(&level) => Some(format!(
+            "{level} is not a thinking level {} takes",
+            agent.harness
+        )),
         _ => None,
     }
 }
@@ -385,26 +491,65 @@ pub struct DesignAgents {
 /// the levels `levels_of` gives for its harness and `pi_models`, the output of `pi --list-models`: no
 /// design reviewer refuses the run, no verifier is the design reviewer at thinking high, and no preparer
 /// is the design reviewer. Standard runs never call this.
-pub fn design_agents(settings: &ProjectSettings, levels_of: fn(&str) -> &'static [&'static str], pi_models: Option<&str>) -> std::result::Result<DesignAgents, String> {
-    let reviewer = settings.design_reviewer.clone().ok_or_else(|| NO_DESIGN_REVIEWER.to_string())?;
-    let preparer = settings.design_preparer.clone().unwrap_or_else(|| reviewer.clone());
-    let verifier = settings.design_verifier.clone().unwrap_or_else(|| ProjectAgent { effort: Some("high".to_string()), ..reviewer.clone() });
-    for (title, agent) in [("Design preparer", &preparer), ("Design reviewer", &reviewer), ("Design verifier", &verifier)] {
-        if let Some(refusal) = design_agent_refusal(title, agent, levels_of(&agent.harness), pi_models) {
+pub fn design_agents(
+    settings: &ProjectSettings,
+    levels_of: fn(&str) -> &'static [&'static str],
+    pi_models: Option<&str>,
+) -> std::result::Result<DesignAgents, String> {
+    let reviewer = settings
+        .design_reviewer
+        .clone()
+        .ok_or_else(|| NO_DESIGN_REVIEWER.to_string())?;
+    let preparer = settings
+        .design_preparer
+        .clone()
+        .unwrap_or_else(|| reviewer.clone());
+    let verifier = settings
+        .design_verifier
+        .clone()
+        .unwrap_or_else(|| ProjectAgent {
+            effort: Some("high".to_string()),
+            ..reviewer.clone()
+        });
+    for (title, agent) in [
+        ("Design preparer", &preparer),
+        ("Design reviewer", &reviewer),
+        ("Design verifier", &verifier),
+    ] {
+        if let Some(refusal) =
+            design_agent_refusal(title, agent, levels_of(&agent.harness), pi_models)
+        {
             return Err(refusal);
         }
     }
-    Ok(DesignAgents { preparer, reviewer, verifier })
+    Ok(DesignAgents {
+        preparer,
+        reviewer,
+        verifier,
+    })
 }
 
 /// The design preparer of a frontend run whose design is reviewed in the session, which runs no design
 /// review and needs no design reviewer: the preparer set, else the design reviewer, else none (the
 /// package is frozen as supplied). The one it uses is checked as `design_agents` checks it.
-pub fn session_design_preparer(settings: &ProjectSettings, levels_of: fn(&str) -> &'static [&'static str], pi_models: Option<&str>) -> std::result::Result<Option<ProjectAgent>, String> {
-    let Some(preparer) = settings.design_preparer.clone().or_else(|| settings.design_reviewer.clone()) else {
+pub fn session_design_preparer(
+    settings: &ProjectSettings,
+    levels_of: fn(&str) -> &'static [&'static str],
+    pi_models: Option<&str>,
+) -> std::result::Result<Option<ProjectAgent>, String> {
+    let Some(preparer) = settings
+        .design_preparer
+        .clone()
+        .or_else(|| settings.design_reviewer.clone())
+    else {
         return Ok(None);
     };
-    match design_agent_refusal("Design preparer", &preparer, levels_of(&preparer.harness), pi_models) {
+    match design_agent_refusal(
+        "Design preparer",
+        &preparer,
+        levels_of(&preparer.harness),
+        pi_models,
+    ) {
         Some(refusal) => Err(refusal),
         None => Ok(Some(preparer)),
     }

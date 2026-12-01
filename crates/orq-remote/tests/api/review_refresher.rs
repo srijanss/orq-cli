@@ -21,28 +21,57 @@ fn head(n: u8) -> String {
 }
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-refresher-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-refresher-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
 }
 
 /// `run` with a report at head `n` and a provider review in `state`, last looked at `age` seconds ago.
 fn review(roots: &StorageRoots, run: &str, n: u8, state: ProviderState, age: i64) {
     let store = Store::open(&roots.database()).unwrap();
-    store.save_review(&roots.data, run, "p", "F", &head(n), br#"{"status":"current","risks":[]}"#).unwrap();
-    let seen = ReviewLifecycle::associate("github", "7", "https://github.example/o/r/pull/7", &head(n)).apply(Ok(Observation { state, head_sha: head(n) }));
+    store
+        .save_review(
+            &roots.data,
+            run,
+            "p",
+            "F",
+            &head(n),
+            br#"{"status":"current","risks":[]}"#,
+        )
+        .unwrap();
+    let seen =
+        ReviewLifecycle::associate("github", "7", "https://github.example/o/r/pull/7", &head(n))
+            .apply(Ok(Observation {
+                state,
+                head_sha: head(n),
+            }));
     store.save_lifecycle(run, &seen).unwrap();
     age_check(roots, run, age);
 }
 
 fn age_check(roots: &StorageRoots, run: &str, age: i64) {
-    rusqlite::Connection::open(roots.database()).unwrap().execute("UPDATE review_lifecycles SET last_checked = ?1 WHERE run_id = ?2", rusqlite::params![now() - age, run]).unwrap();
+    rusqlite::Connection::open(roots.database())
+        .unwrap()
+        .execute(
+            "UPDATE review_lifecycles SET last_checked = ?1 WHERE run_id = ?2",
+            rusqlite::params![now() - age, run],
+        )
+        .unwrap();
 }
 
 /// Records the runs it is asked about and how many looks overlapped; each look takes `delay` and
@@ -57,7 +86,13 @@ struct Recorder {
 
 impl Recorder {
     fn new(roots: &StorageRoots, delay: Duration, fail: bool) -> Arc<Recorder> {
-        Arc::new(Recorder { roots: roots.clone(), asked: Mutex::new(Vec::new()), running: Mutex::new((0, 0)), delay, fail })
+        Arc::new(Recorder {
+            roots: roots.clone(),
+            asked: Mutex::new(Vec::new()),
+            running: Mutex::new((0, 0)),
+            delay,
+            fail,
+        })
     }
 
     fn asked(&self) -> Vec<String> {
@@ -80,7 +115,14 @@ impl ReviewObserver for Recorder {
         std::thread::sleep(self.delay);
         let store = Store::open(&self.roots.database()).unwrap();
         let kept = store.lifecycles_for_run(run_id).unwrap().pop().unwrap();
-        let seen = if self.fail { Err(ObservationError::Unavailable("HTTP 502".into())) } else { Ok(Observation { state: kept.state, head_sha: kept.reported_head_sha.clone() }) };
+        let seen = if self.fail {
+            Err(ObservationError::Unavailable("HTTP 502".into()))
+        } else {
+            Ok(Observation {
+                state: kept.state,
+                head_sha: kept.reported_head_sha.clone(),
+            })
+        };
         store.save_lifecycle(run_id, &kept.apply(seen)).unwrap();
         self.running.lock().unwrap().0 -= 1;
     }
@@ -99,7 +141,11 @@ fn a_round_looks_once_at_each_open_review_last_looked_at_ten_minutes_ago_or_more
     assert_eq!(refresher.round(now()), 1);
     assert_eq!(recorder.asked(), vec!["run-due"]);
     assert_eq!(refresher.round(now()), 0, "the look just made is recent");
-    assert_eq!(refresher.round(now() + 601), 2, "both open reviews are due again ten minutes on; merged and closed never are");
+    assert_eq!(
+        refresher.round(now() + 601),
+        2,
+        "both open reviews are due again ten minutes on; merged and closed never are"
+    );
 }
 
 #[test]
@@ -110,8 +156,14 @@ fn a_look_that_fails_leaves_the_review_unverified_and_it_is_looked_at_again_next
     let refresher = ReviewRefresher::new(roots.clone(), recorder.clone());
 
     assert_eq!(refresher.round(now()), 1);
-    let kept = Store::open(&roots.database()).unwrap().lifecycles_for_run("run-1").unwrap();
-    assert!(kept[0].last_error.is_some() && kept[0].state == ProviderState::Open, "{kept:?}");
+    let kept = Store::open(&roots.database())
+        .unwrap()
+        .lifecycles_for_run("run-1")
+        .unwrap();
+    assert!(
+        kept[0].last_error.is_some() && kept[0].state == ProviderState::Open,
+        "{kept:?}"
+    );
     assert_eq!(refresher.round(now() + 601), 1, "retried on the next round");
 }
 
@@ -141,11 +193,23 @@ fn looks_are_made_one_at_a_time_and_a_review_looked_at_meanwhile_is_not_looked_a
     let recorder = Recorder::new(&roots, Duration::from_millis(200), false);
     let refresher = ReviewRefresher::new(roots.clone(), recorder.clone());
 
-    let round = { let r = refresher.clone(); std::thread::spawn(move || r.round(now())) };
+    let round = {
+        let r = refresher.clone();
+        std::thread::spawn(move || r.round(now()))
+    };
     std::thread::sleep(Duration::from_millis(50));
-    let opened: Vec<_> = ["run-a", "run-b"].into_iter().map(|run| { let r = refresher.clone(); std::thread::spawn(move || r.opened(run, now())) }).collect();
+    let opened: Vec<_> = ["run-a", "run-b"]
+        .into_iter()
+        .map(|run| {
+            let r = refresher.clone();
+            std::thread::spawn(move || r.opened(run, now()))
+        })
+        .collect();
     let round = round.join().unwrap();
-    let opened: usize = opened.into_iter().map(|t| usize::from(t.join().unwrap())).sum();
+    let opened: usize = opened
+        .into_iter()
+        .map(|t| usize::from(t.join().unwrap()))
+        .sum();
 
     assert_eq!(recorder.most_at_once(), 1);
     assert_eq!(round + opened, 2, "{:?}", recorder.asked());
@@ -153,9 +217,17 @@ fn looks_are_made_one_at_a_time_and_a_review_looked_at_meanwhile_is_not_looked_a
 
 fn get(addr: std::net::SocketAddr, path: &str, token: Option<&str>) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{auth}\r\n").unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{auth}\r\n"
+    )
+    .unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     reply
@@ -167,12 +239,30 @@ fn the_server_looks_at_a_review_a_signed_in_page_opens_and_runs_rounds() {
     review(&roots, "run-opened", 1, ProviderState::Open, 300);
     let recorder = Recorder::new(&roots, Duration::ZERO, false);
     let refresher = ReviewRefresher::new(roots.clone(), recorder.clone());
-    let state = Arc::new(ServerState { roots: roots.clone(), config: RemoteConfig { token: TOKEN.into() }, project_id: "p".into(), project_name: "p".into() });
-    let server = Server::start_with(TcpListener::bind("127.0.0.1:0").unwrap(), state, ServerOptions { reviews: Some(refresher), ..Default::default() }).unwrap();
+    let state = Arc::new(ServerState {
+        roots: roots.clone(),
+        config: RemoteConfig {
+            token: TOKEN.into(),
+        },
+        project_id: "p".into(),
+        project_name: "p".into(),
+    });
+    let server = Server::start_with(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        state,
+        ServerOptions {
+            reviews: Some(refresher),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     assert!(get(server.addr(), "/api/reviews/run-opened", None).starts_with("HTTP/1.1 401"));
     std::thread::sleep(Duration::from_millis(300));
-    assert!(recorder.asked().is_empty(), "a refused request looks at nothing");
+    assert!(
+        recorder.asked().is_empty(),
+        "a refused request looks at nothing"
+    );
 
     assert!(get(server.addr(), "/api/reviews/run-opened", Some(TOKEN)).starts_with("HTTP/1.1 200"));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -183,9 +273,13 @@ fn the_server_looks_at_a_review_a_signed_in_page_opens_and_runs_rounds() {
 
     review(&roots, "run-due", 2, ProviderState::Open, 601);
     drop(server);
-    let rounds = orq_remote::review_refresh::start_rounds(ReviewRefresher::new(roots.clone(), recorder.clone()), Duration::from_millis(50));
+    let rounds = orq_remote::review_refresh::start_rounds(
+        ReviewRefresher::new(roots.clone(), recorder.clone()),
+        Duration::from_millis(50),
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !recorder.asked().contains(&"run-due".to_string()) && std::time::Instant::now() < deadline {
+    while !recorder.asked().contains(&"run-due".to_string()) && std::time::Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(rounds);
@@ -197,8 +291,22 @@ fn a_run_merged_locally_is_not_looked_at_though_an_earlier_report_kept_an_open_r
     let roots = roots("merged-here");
     review(&roots, "run-1", 1, ProviderState::Open, 3600);
     let store = Store::open(&roots.database()).unwrap();
-    store.save_review(&roots.data, "run-1", "p", "F", &head(2), br#"{"status":"current","risks":[]}"#).unwrap();
-    store.save_lifecycle("run-1", &ReviewLifecycle::merged_locally(&head(2), &head(9))).unwrap();
+    store
+        .save_review(
+            &roots.data,
+            "run-1",
+            "p",
+            "F",
+            &head(2),
+            br#"{"status":"current","risks":[]}"#,
+        )
+        .unwrap();
+    store
+        .save_lifecycle(
+            "run-1",
+            &ReviewLifecycle::merged_locally(&head(2), &head(9)),
+        )
+        .unwrap();
     let recorder = Recorder::new(&roots, Duration::ZERO, false);
     let refresher = ReviewRefresher::new(roots.clone(), recorder.clone());
 
@@ -214,7 +322,10 @@ fn stopping_the_rounds_waits_only_for_the_look_under_way_and_starts_no_other() {
         review(&roots, run, n as u8 + 1, ProviderState::Open, 601);
     }
     let recorder = Recorder::new(&roots, Duration::from_millis(400), false);
-    let rounds = orq_remote::review_refresh::start_rounds(ReviewRefresher::new(roots.clone(), recorder.clone()), Duration::from_secs(60));
+    let rounds = orq_remote::review_refresh::start_rounds(
+        ReviewRefresher::new(roots.clone(), recorder.clone()),
+        Duration::from_secs(60),
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while recorder.asked().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
@@ -222,7 +333,11 @@ fn stopping_the_rounds_waits_only_for_the_look_under_way_and_starts_no_other() {
 
     let stopping = std::time::Instant::now();
     drop(rounds);
-    assert!(stopping.elapsed() < Duration::from_millis(700), "{:?}", stopping.elapsed());
+    assert!(
+        stopping.elapsed() < Duration::from_millis(700),
+        "{:?}",
+        stopping.elapsed()
+    );
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(recorder.asked().len(), 1, "{:?}", recorder.asked());
 }
@@ -239,9 +354,18 @@ fn a_page_open_queues_its_look_without_waiting_once_per_run_and_only_so_many_at_
     assert!(refresher.request("run-a"));
     assert!(!refresher.request("run-a"), "already waiting for its look");
     assert!(refresher.request("run-b"));
-    let queued = (0..2 * orq_remote::review_refresh::PENDING_LIMIT).filter(|n| refresher.request(&format!("run-x{n}"))).count();
-    assert!(asking.elapsed() < Duration::from_millis(200), "nobody waits for a look: {:?}", asking.elapsed());
-    assert!(queued <= orq_remote::review_refresh::PENDING_LIMIT, "{queued}");
+    let queued = (0..2 * orq_remote::review_refresh::PENDING_LIMIT)
+        .filter(|n| refresher.request(&format!("run-x{n}")))
+        .count();
+    assert!(
+        asking.elapsed() < Duration::from_millis(200),
+        "nobody waits for a look: {:?}",
+        asking.elapsed()
+    );
+    assert!(
+        queued <= orq_remote::review_refresh::PENDING_LIMIT,
+        "{queued}"
+    );
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while recorder.asked().len() < 2 && std::time::Instant::now() < deadline {
@@ -255,8 +379,22 @@ fn a_page_open_queues_its_look_without_waiting_once_per_run_and_only_so_many_at_
 fn an_older_report_set_aside_here_does_not_stop_looks_at_the_newer_open_review() {
     let roots = roots("older-local");
     let store = Store::open(&roots.database()).unwrap();
-    store.save_review(&roots.data, "run-1", "p", "F", &head(1), br#"{"status":"current","risks":[]}"#).unwrap();
-    store.save_lifecycle("run-1", &ReviewLifecycle::merged_locally(&head(1), &head(8))).unwrap();
+    store
+        .save_review(
+            &roots.data,
+            "run-1",
+            "p",
+            "F",
+            &head(1),
+            br#"{"status":"current","risks":[]}"#,
+        )
+        .unwrap();
+    store
+        .save_lifecycle(
+            "run-1",
+            &ReviewLifecycle::merged_locally(&head(1), &head(8)),
+        )
+        .unwrap();
     review(&roots, "run-1", 2, ProviderState::Open, 3600);
     let recorder = Recorder::new(&roots, Duration::ZERO, false);
     let refresher = ReviewRefresher::new(roots.clone(), recorder.clone());
@@ -281,12 +419,17 @@ fn stopping_the_rounds_also_stops_the_looks_queued_by_page_opens() {
         std::thread::sleep(Duration::from_millis(10));
     }
     // The round now waits behind the page-open look under way.
-    let rounds = orq_remote::review_refresh::start_rounds(refresher.clone(), Duration::from_secs(60));
+    let rounds =
+        orq_remote::review_refresh::start_rounds(refresher.clone(), Duration::from_secs(60));
     std::thread::sleep(Duration::from_millis(50));
 
     let stopping = std::time::Instant::now();
     drop(rounds);
-    assert!(stopping.elapsed() < Duration::from_millis(700), "{:?}", stopping.elapsed());
+    assert!(
+        stopping.elapsed() < Duration::from_millis(700),
+        "{:?}",
+        stopping.elapsed()
+    );
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(recorder.asked().len(), 1, "{:?}", recorder.asked());
 }

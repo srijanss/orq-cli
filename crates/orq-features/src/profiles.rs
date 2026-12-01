@@ -29,9 +29,15 @@ pub struct AgentProfile {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProfileError {
     /// A required value is missing or empty.
-    Blank { role: AgentRole, field: &'static str },
+    Blank {
+        role: AgentRole,
+        field: &'static str,
+    },
     /// A value is not a single-line string, or the entry is the wrong shape.
-    Invalid { role: AgentRole, field: &'static str },
+    Invalid {
+        role: AgentRole,
+        field: &'static str,
+    },
 }
 
 impl std::fmt::Display for ProfileError {
@@ -65,10 +71,19 @@ impl Settings {
         let Some(item) = self.document().get(role.table()) else {
             return Ok(None);
         };
-        let table = item.as_table().ok_or(ProfileError::Invalid { role, field: "harness" })?;
+        let table = item.as_table().ok_or(ProfileError::Invalid {
+            role,
+            field: "harness",
+        })?;
         let read = |field: &'static str| -> Result<String, ProfileError> {
             // Settings written before the rename keep the model under `profile`.
-            let found = table.get(field).or_else(|| if field == "model" { table.get("profile") } else { None });
+            let found = table.get(field).or_else(|| {
+                if field == "model" {
+                    table.get("profile")
+                } else {
+                    None
+                }
+            });
             match found {
                 None => Err(ProfileError::Blank { role, field }),
                 Some(item) => {
@@ -77,7 +92,10 @@ impl Settings {
                 }
             }
         };
-        Ok(Some(AgentProfile { harness: read("harness")?, model: read("model")? }))
+        Ok(Some(AgentProfile {
+            harness: read("harness")?,
+            model: read("model")?,
+        }))
     }
 
     /// Feature generation runs on the implementer's harness and model.
@@ -87,11 +105,22 @@ impl Settings {
 
     /// Sets a role's harness and model (trimmed). Nothing changes when
     /// either value is rejected.
-    pub fn set_agent(&mut self, role: AgentRole, harness: &str, model: &str) -> Result<(), ProfileError> {
+    pub fn set_agent(
+        &mut self,
+        role: AgentRole,
+        harness: &str,
+        model: &str,
+    ) -> Result<(), ProfileError> {
         let harness = clean(role, "harness", harness)?;
         let model = clean(role, "model", model)?;
-        let item = self.document_mut().entry(role.table()).or_insert_with(|| Item::Table(Table::new()));
-        let table = item.as_table_mut().ok_or(ProfileError::Invalid { role, field: "harness" })?;
+        let item = self
+            .document_mut()
+            .entry(role.table())
+            .or_insert_with(|| Item::Table(Table::new()));
+        let table = item.as_table_mut().ok_or(ProfileError::Invalid {
+            role,
+            field: "harness",
+        })?;
         table.insert("harness", value(harness));
         table.remove("profile");
         table.insert("model", value(model));

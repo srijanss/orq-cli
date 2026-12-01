@@ -22,15 +22,39 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup { scan: base.join("code"), roots }
+    Setup {
+        scan: base.join("code"),
+        roots,
+    }
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(dir).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -52,14 +76,57 @@ fn add_run(s: &Setup, repo: &Path, run: &str, kinds: &[&str]) {
     let base = git(repo, &["rev-parse", "HEAD"]);
     let worktree = repo.join(".claude").join("worktrees").join(run);
     let branch = format!("orq/{run}");
-    git(repo, &["worktree", "add", "-q", "-b", &branch, worktree.to_str().unwrap()]);
-    git(&worktree, &["commit", "-q", "--allow-empty", "-m", &format!("work of {run}")]);
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            worktree.to_str().unwrap(),
+        ],
+    );
+    git(
+        &worktree,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            &format!("work of {run}"),
+        ],
+    );
     let store = RunStore::new(&s.roots.state);
     store
-        .create(&RunRecord { run_id: run.into(), project_id: project.clone(), feature_id: format!("f-{run}"), remote: String::new(), provider: String::new(), target_branch: "main".into(), base_sha: base, branch, worktree, repository: String::new(), profiles: Default::default(), delivery: Default::default() })
+        .create(&RunRecord {
+            run_id: run.into(),
+            project_id: project.clone(),
+            feature_id: format!("f-{run}"),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: "main".into(),
+            base_sha: base,
+            branch,
+            worktree,
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        })
         .unwrap();
     for (n, kind) in kinds.iter().enumerate() {
-        let event = Event { schema_version: 1, event_id: format!("{run}-{n}"), run_id: run.into(), project_id: project.clone(), feature_id: format!("f-{run}"), kind: (*kind).into(), stage: None, attempt: 1, occurred_at: format!("2026-11-01T10:00:0{n}Z"), payload: json!({}) };
+        let event = Event {
+            schema_version: 1,
+            event_id: format!("{run}-{n}"),
+            run_id: run.into(),
+            project_id: project.clone(),
+            feature_id: format!("f-{run}"),
+            kind: (*kind).into(),
+            stage: None,
+            attempt: 1,
+            occurred_at: format!("2026-11-01T10:00:0{n}Z"),
+            payload: json!({}),
+        };
         store.append_event(&event).unwrap();
     }
 }
@@ -67,15 +134,34 @@ fn add_run(s: &Setup, repo: &Path, run: &str, kinds: &[&str]) {
 type Tests = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
 fn post(s: &Setup, provider: &StoreProjects, run: &str) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
     let path = format!("/api/projects/alpha/runs/{run}/accept");
-    let request = Request { method: "POST", path: &path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with(&s.roots, &config, "server-project", "server", &request, provider);
+    let request = Request {
+        method: "POST",
+        path: &path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        provider,
+    );
     (r.status, r.body)
 }
 
 fn kinds(s: &Setup, run: &str) -> Vec<String> {
-    RunStore::new(&s.roots.state).events(run).unwrap().into_iter().map(|e| e.kind).collect()
+    RunStore::new(&s.roots.state)
+        .events(run)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect()
 }
 
 /// The run's events once they number `count`, or as they are after a few seconds.
@@ -103,31 +189,83 @@ fn a_failed_run_with_clean_committed_work_is_tested_after_the_reply_and_refusals
     let tested = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = tested.clone();
     let tests: Tests = Arc::new(move |worktree: &Path| {
-        seen.lock().unwrap().push(worktree.file_name().unwrap().to_string_lossy().into_owned());
+        seen.lock()
+            .unwrap()
+            .push(worktree.file_name().unwrap().to_string_lossy().into_owned());
         Ok(())
     });
     let provider = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_accept_tests(tests);
 
-    assert_eq!(post(&s, &provider, "r-fail"), (202, json!({"run": "r-fail"})));
-    assert_eq!(kinds_once(&s, "r-fail", 4), ["run.started", "run.failed", "run.accept_started", "run.completed"], "its tests passed, so it is review ready");
-    assert_eq!(post(&s, &provider, "r-dirty"), (409, json!({"error": "r-dirty has uncommitted changes in its worktree; commit or discard them first"})));
-    assert_eq!(post(&s, &provider, "r-run"), (409, json!({"error": "r-run is running; only a failed run can be accepted, or one waiting on a review decision or design files"})));
-    assert_eq!(post(&s, &provider, "r-beta").0, 404, "a run of another project is not this project's");
-    assert_eq!(*tested.lock().unwrap(), ["r-fail"], "only an acceptable run is tested");
+    assert_eq!(
+        post(&s, &provider, "r-fail"),
+        (202, json!({"run": "r-fail"}))
+    );
+    assert_eq!(
+        kinds_once(&s, "r-fail", 4),
+        [
+            "run.started",
+            "run.failed",
+            "run.accept_started",
+            "run.completed"
+        ],
+        "its tests passed, so it is review ready"
+    );
+    assert_eq!(
+        post(&s, &provider, "r-dirty"),
+        (
+            409,
+            json!({"error": "r-dirty has uncommitted changes in its worktree; commit or discard them first"})
+        )
+    );
+    assert_eq!(
+        post(&s, &provider, "r-run"),
+        (
+            409,
+            json!({"error": "r-run is running; only a failed run can be accepted, or one waiting on a review decision or design files"})
+        )
+    );
+    assert_eq!(
+        post(&s, &provider, "r-beta").0,
+        404,
+        "a run of another project is not this project's"
+    );
+    assert_eq!(
+        *tested.lock().unwrap(),
+        ["r-fail"],
+        "only an acceptable run is tested"
+    );
 }
 
 /// A run of `repo` that stopped for design files at `stage`.
 fn add_files_needed_run(s: &Setup, repo: &Path, run: &str, stage: &str) {
     add_run(s, repo, run, &[]);
     let store = RunStore::new(&s.roots.state);
-    for (n, (kind, payload)) in [("stage.started", json!({})), ("run.completed", json!({"ending": "design_files_needed"}))].into_iter().enumerate() {
-        let event = Event { schema_version: 1, event_id: format!("{run}-s{n}"), run_id: run.into(), project_id: project_id(repo), feature_id: format!("f-{run}"), kind: kind.into(), stage: Some(stage.into()), attempt: 1, occurred_at: format!("2026-11-01T10:00:0{n}Z"), payload };
+    for (n, (kind, payload)) in [
+        ("stage.started", json!({})),
+        ("run.completed", json!({"ending": "design_files_needed"})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let event = Event {
+            schema_version: 1,
+            event_id: format!("{run}-s{n}"),
+            run_id: run.into(),
+            project_id: project_id(repo),
+            feature_id: format!("f-{run}"),
+            kind: kind.into(),
+            stage: Some(stage.into()),
+            attempt: 1,
+            occurred_at: format!("2026-11-01T10:00:0{n}Z"),
+            payload,
+        };
         store.append_event(&event).unwrap();
     }
 }
 
 #[test]
-fn a_run_waiting_for_design_files_before_anything_was_built_is_refused_and_one_at_a_later_stage_is_accepted() {
+fn a_run_waiting_for_design_files_before_anything_was_built_is_refused_and_one_at_a_later_stage_is_accepted(
+) {
     let s = setup("run-accept-files-needed");
     let alpha = git_repo(&s.scan, "alpha");
     add_files_needed_run(&s, &alpha, "r-files", "design_package");
@@ -135,16 +273,43 @@ fn a_run_waiting_for_design_files_before_anything_was_built_is_refused_and_one_a
     let tested = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = tested.clone();
     let tests: Tests = Arc::new(move |worktree: &Path| {
-        seen.lock().unwrap().push(worktree.file_name().unwrap().to_string_lossy().into_owned());
+        seen.lock()
+            .unwrap()
+            .push(worktree.file_name().unwrap().to_string_lossy().into_owned());
         Ok(())
     });
     let provider = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_accept_tests(tests);
 
-    assert_eq!(post(&s, &provider, "r-files"), (409, json!({"error": "nothing has been built yet: add the files and resume"})));
-    assert_eq!(kinds(&s, "r-files"), ["stage.started", "run.completed"], "a refused accept changes nothing");
-    assert_eq!(post(&s, &provider, "r-later"), (202, json!({"run": "r-later"})));
-    assert_eq!(kinds_once(&s, "r-later", 4), ["stage.started", "run.completed", "run.accept_started", "run.completed"]);
-    assert_eq!(*tested.lock().unwrap(), ["r-later"], "only the run with built work is tested");
+    assert_eq!(
+        post(&s, &provider, "r-files"),
+        (
+            409,
+            json!({"error": "nothing has been built yet: add the files and resume"})
+        )
+    );
+    assert_eq!(
+        kinds(&s, "r-files"),
+        ["stage.started", "run.completed"],
+        "a refused accept changes nothing"
+    );
+    assert_eq!(
+        post(&s, &provider, "r-later"),
+        (202, json!({"run": "r-later"}))
+    );
+    assert_eq!(
+        kinds_once(&s, "r-later", 4),
+        [
+            "stage.started",
+            "run.completed",
+            "run.accept_started",
+            "run.completed"
+        ]
+    );
+    assert_eq!(
+        *tested.lock().unwrap(),
+        ["r-later"],
+        "only the run with built work is tested"
+    );
 }
 
 #[test]
@@ -165,21 +330,49 @@ fn a_run_whose_tests_are_running_is_not_accepted_twice_and_failing_tests_leave_i
 
     assert_eq!(post(&s, &provider, "r-fail").0, 202);
     on_start.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(post(&s, &provider, "r-fail"), (409, json!({"error": "r-fail is already being accepted"})));
+    assert_eq!(
+        post(&s, &provider, "r-fail"),
+        (409, json!({"error": "r-fail is already being accepted"}))
+    );
     finish.send(()).unwrap();
-    assert_eq!(kinds_once(&s, "r-fail", 4), ["run.started", "run.failed", "run.accept_started", "run.accept_failed"], "failing tests are recorded");
+    assert_eq!(
+        kinds_once(&s, "r-fail", 4),
+        [
+            "run.started",
+            "run.failed",
+            "run.accept_started",
+            "run.accept_failed"
+        ],
+        "failing tests are recorded"
+    );
 }
 
 fn act(s: &Setup, provider: &StoreProjects, run: &str, action: &str, body: &str) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
     let path = format!("/api/projects/alpha/runs/{run}/{action}");
-    let request = Request { method: "POST", path: &path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body.as_bytes(), provider);
+    let request = Request {
+        method: "POST",
+        path: &path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body.as_bytes(),
+        provider,
+    );
     (r.status, r.body)
 }
 
 #[test]
-fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_paused_switched_or_discarded() {
+fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_paused_switched_or_discarded()
+{
     let s = setup("run-accept-excludes");
     let alpha = git_repo(&s.scan, "alpha");
     add_run(&s, &alpha, "r-fail", &["run.started", "run.failed"]);
@@ -196,20 +389,56 @@ fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_paused_swi
 
     assert_eq!(post(&s, &provider, "r-fail").0, 202);
     on_start.recv_timeout(Duration::from_secs(5)).unwrap();
-    let busy = json!({"error": "r-fail: an accept is running; try again when its tests have finished"});
-    for (action, body) in [("resume", ""), ("pause", ""), ("stop", ""), ("discard", ""), ("model", r#"{"role":"implementer","profile":"fast"}"#)] {
-        assert_eq!(act(&s, &provider, "r-fail", action, body), (409, busy.clone()), "{action}");
+    let busy =
+        json!({"error": "r-fail: an accept is running; try again when its tests have finished"});
+    for (action, body) in [
+        ("resume", ""),
+        ("pause", ""),
+        ("stop", ""),
+        ("discard", ""),
+        ("model", r#"{"role":"implementer","profile":"fast"}"#),
+    ] {
+        assert_eq!(
+            act(&s, &provider, "r-fail", action, body),
+            (409, busy.clone()),
+            "{action}"
+        );
     }
-    assert!(alpha.join(".claude/worktrees/r-fail").exists(), "nothing was discarded");
+    assert!(
+        alpha.join(".claude/worktrees/r-fail").exists(),
+        "nothing was discarded"
+    );
     finish.send(()).unwrap();
-    assert_eq!(kinds_once(&s, "r-fail", 4), ["run.started", "run.failed", "run.accept_started", "run.completed"]);
+    assert_eq!(
+        kinds_once(&s, "r-fail", 4),
+        [
+            "run.started",
+            "run.failed",
+            "run.accept_started",
+            "run.completed"
+        ]
+    );
 }
 
 fn run_json(s: &Setup, provider: &StoreProjects, run: &str) -> Value {
-    let config = RemoteConfig { token: "tok".into() };
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
     let path = format!("/api/projects/alpha/runs/{run}");
-    let request = Request { method: "GET", path: &path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with(&s.roots, &config, "server-project", "server", &request, provider);
+    let request = Request {
+        method: "GET",
+        path: &path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        provider,
+    );
     assert_eq!(r.status, 200, "{}", r.body);
     r.body["run"].clone()
 }
@@ -237,14 +466,32 @@ fn while_accepting_the_run_says_so_with_since_when_and_a_failure_shows_why_with_
     assert!(during["accepting_since"].is_string(), "{during}");
     let (status, body) = act(&s, &provider, "r-fail", "resume", "");
     assert_eq!(status, 409);
-    assert!(body["error"].as_str().unwrap().contains("an accept is running"), "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("an accept is running"),
+        "{body}"
+    );
 
     finish.send(()).unwrap();
     kinds_once(&s, "r-fail", 4);
     let after = run_json(&s, &provider, "r-fail");
     assert_eq!(after["state"], "failed");
-    assert!(after["accept_failure"]["reason"].as_str().unwrap().contains("`cargo test` failed"), "{after}");
-    assert!(after["accept_failure"]["output"].as_str().unwrap().contains("1 failed"), "{after}");
+    assert!(
+        after["accept_failure"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("`cargo test` failed"),
+        "{after}"
+    );
+    assert!(
+        after["accept_failure"]["output"]
+            .as_str()
+            .unwrap()
+            .contains("1 failed"),
+        "{after}"
+    );
     assert!(after["accept_failure"]["at"].is_string(), "{after}");
 }
 
@@ -252,16 +499,31 @@ fn while_accepting_the_run_says_so_with_since_when_and_a_failure_shows_why_with_
 fn a_server_started_after_one_stopped_mid_accept_records_the_accept_as_failed() {
     let s = setup("run-accept-restart");
     let alpha = git_repo(&s.scan, "alpha");
-    add_run(&s, &alpha, "r-stuck", &["run.started", "run.failed", "run.accept_started"]);
+    add_run(
+        &s,
+        &alpha,
+        "r-stuck",
+        &["run.started", "run.failed", "run.accept_started"],
+    );
     add_run(&s, &alpha, "r-other", &["run.started", "run.failed"]);
 
     let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
 
-    assert_eq!(kinds(&s, "r-stuck").last().map(String::as_str), Some("run.accept_failed"));
-    assert_eq!(kinds(&s, "r-other"), ["run.started", "run.failed"], "a run that was not accepting is left alone");
+    assert_eq!(
+        kinds(&s, "r-stuck").last().map(String::as_str),
+        Some("run.accept_failed")
+    );
+    assert_eq!(
+        kinds(&s, "r-other"),
+        ["run.started", "run.failed"],
+        "a run that was not accepting is left alone"
+    );
     let shown = run_json(&s, &provider, "r-stuck");
     assert_eq!(shown["state"], "failed");
-    assert_eq!(shown["accept_failure"]["reason"], "the server stopped while the tests were running; accept again");
+    assert_eq!(
+        shown["accept_failure"]["reason"],
+        "the server stopped while the tests were running; accept again"
+    );
 }
 
 #[test]
@@ -289,7 +551,15 @@ fn tests_that_panic_leave_the_run_free_to_accept_again() {
     let provider = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_accept_tests(tests);
 
     assert_eq!(post(&s, &provider, "r-fail").0, 202);
-    assert_eq!(kinds_once(&s, "r-fail", 4), ["run.started", "run.failed", "run.accept_started", "run.accept_failed"]);
+    assert_eq!(
+        kinds_once(&s, "r-fail", 4),
+        [
+            "run.started",
+            "run.failed",
+            "run.accept_started",
+            "run.accept_failed"
+        ]
+    );
     // The server lets go of it: another accept is taken, not refused as still running.
     let mut again = (0, Value::Null);
     for _ in 0..50 {
@@ -324,5 +594,13 @@ fn another_server_starting_while_an_accept_runs_leaves_that_accept_running() {
     assert_eq!(run_json(&s, &other, "r-live")["state"], "accepting");
 
     finish.send(()).unwrap();
-    assert_eq!(kinds_once(&s, "r-live", 4), ["run.started", "run.failed", "run.accept_started", "run.completed"]);
+    assert_eq!(
+        kinds_once(&s, "r-live", 4),
+        [
+            "run.started",
+            "run.failed",
+            "run.accept_started",
+            "run.completed"
+        ]
+    );
 }

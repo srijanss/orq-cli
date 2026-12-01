@@ -655,14 +655,27 @@ fn a_session_that_wrote_tasks_for_you_but_then_failed_records_none() {
 fn tasks_repeated_across_many_sessions_are_listed_once_in_first_recorded_order() {
     let (store, _root) = setup("for-you-repeated");
     for n in 0..2000 {
-        let list = [format!("task {}", n % 50), "check the payment page on staging".to_string()];
-        add_event(&store, "run-1", n, "session.tasks_for_you", "implement_and_review", serde_json::json!({ "tasks": list }));
+        let list = [
+            format!("task {}", n % 50),
+            "check the payment page on staging".to_string(),
+        ];
+        add_event(
+            &store,
+            "run-1",
+            n,
+            "session.tasks_for_you",
+            "implement_and_review",
+            serde_json::json!({ "tasks": list }),
+        );
     }
 
     let tasks = orq_orchestrator::tasks_for_you(&store, "run-1").unwrap();
 
     assert_eq!(tasks.len(), 51);
-    assert_eq!(tasks[..3], ["task 0", "check the payment page on staging", "task 1"]);
+    assert_eq!(
+        tasks[..3],
+        ["task 0", "check the payment page on staging", "task 1"]
+    );
     assert_eq!(tasks[50], "task 49");
 }
 
@@ -673,14 +686,45 @@ fn runs_that_say_they_resumed_each_other_list_their_tasks_once() {
     let mut record = store.load("run-1").unwrap();
     record.run_id = "run-0".to_string();
     store.create(&record).unwrap();
-    add_event(&store, "run-0", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-1" }));
-    add_event(&store, "run-0", 1, "session.tasks_for_you", "implement_and_review", serde_json::json!({ "tasks": ["tell support"] }));
-    add_event(&store, "run-1", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-0" }));
+    add_event(
+        &store,
+        "run-0",
+        0,
+        "stage.completed",
+        "implement_and_review",
+        serde_json::json!({ "resumed_from": "run-1" }),
+    );
+    add_event(
+        &store,
+        "run-0",
+        1,
+        "session.tasks_for_you",
+        "implement_and_review",
+        serde_json::json!({ "tasks": ["tell support"] }),
+    );
+    add_event(
+        &store,
+        "run-1",
+        0,
+        "stage.completed",
+        "implement_and_review",
+        serde_json::json!({ "resumed_from": "run-0" }),
+    );
 
-    assert_eq!(orq_orchestrator::tasks_for_you(&store, "run-1").unwrap(), ["tell support"]);
+    assert_eq!(
+        orq_orchestrator::tasks_for_you(&store, "run-1").unwrap(),
+        ["tell support"]
+    );
 }
 
-fn add_event(store: &RunStore, run_id: &str, n: usize, kind: &str, stage: &str, payload: serde_json::Value) {
+fn add_event(
+    store: &RunStore,
+    run_id: &str,
+    n: usize,
+    kind: &str,
+    stage: &str,
+    payload: serde_json::Value,
+) {
     store
         .append_event(&orq_orchestrator::Event {
             schema_version: 1,
@@ -708,10 +752,38 @@ fn a_run_that_inherited_its_implement_stage_has_the_tasks_of_the_runs_it_resumed
         store.create(&record).unwrap();
     }
     let tasks = |list: &[&str]| serde_json::json!({ "tasks": list });
-    add_event(&store, "run-0", 0, "session.tasks_for_you", "implement_and_review", tasks(&["check the payment page on staging"]));
-    add_event(&store, "run-1", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-0" }));
-    add_event(&store, "run-1", 1, "session.tasks_for_you", "gate_fix", tasks(&["check the payment page on staging", "tell support"]));
-    add_event(&store, "run-2", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-1" }));
+    add_event(
+        &store,
+        "run-0",
+        0,
+        "session.tasks_for_you",
+        "implement_and_review",
+        tasks(&["check the payment page on staging"]),
+    );
+    add_event(
+        &store,
+        "run-1",
+        0,
+        "stage.completed",
+        "implement_and_review",
+        serde_json::json!({ "resumed_from": "run-0" }),
+    );
+    add_event(
+        &store,
+        "run-1",
+        1,
+        "session.tasks_for_you",
+        "gate_fix",
+        tasks(&["check the payment page on staging", "tell support"]),
+    );
+    add_event(
+        &store,
+        "run-2",
+        0,
+        "stage.completed",
+        "implement_and_review",
+        serde_json::json!({ "resumed_from": "run-1" }),
+    );
 
     assert_eq!(
         orq_orchestrator::tasks_for_you(&store, "run-2").unwrap(),

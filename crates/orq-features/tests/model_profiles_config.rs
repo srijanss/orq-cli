@@ -40,19 +40,34 @@ fn profiles_and_roles_load_in_file_order_with_optional_fields() {
     let user = write(&dir, "config.toml", USER);
     let profiles = load_model_profiles(&user, &dir.join("absent.toml")).unwrap();
 
-    let names: Vec<&str> = profiles.profiles().iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<&str> = profiles
+        .profiles()
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, ["opus", "gpt-6-astra"]);
 
     let opus = profiles.get("opus").unwrap();
     assert_eq!(
-        (opus.harness.as_str(), opus.model.as_str(), opus.thinking.as_deref(), opus.provider.as_deref()),
+        (
+            opus.harness.as_str(),
+            opus.model.as_str(),
+            opus.thinking.as_deref(),
+            opus.provider.as_deref()
+        ),
         ("claude", "opus", None, Some("anthropic"))
     );
     let astra = profiles.get("gpt-6-astra").unwrap();
     assert_eq!(astra.thinking.as_deref(), Some("medium"));
 
-    assert_eq!(profiles.role_profile_name(AgentRole::Implementer), Some("opus"));
-    assert_eq!(profiles.role(AgentRole::Reviewer).unwrap().model, "openai/gpt-6-astra");
+    assert_eq!(
+        profiles.role_profile_name(AgentRole::Implementer),
+        Some("opus")
+    );
+    assert_eq!(
+        profiles.role(AgentRole::Reviewer).unwrap().model,
+        "openai/gpt-6-astra"
+    );
     assert!(profiles.get("missing").is_none());
 }
 
@@ -99,16 +114,32 @@ reviewer = "sonnet"
     );
     let profiles = load_model_profiles(&user, &repo).unwrap();
 
-    let names: Vec<&str> = profiles.profiles().iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<&str> = profiles
+        .profiles()
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, ["opus", "gpt-6-astra", "sonnet"]);
 
     let opus = profiles.get("opus").unwrap();
     assert_eq!(opus.model, "opus-next");
-    assert_eq!(opus.provider, None, "an overriding profile replaces the whole profile");
+    assert_eq!(
+        opus.provider, None,
+        "an overriding profile replaces the whole profile"
+    );
 
-    assert_eq!(profiles.role_profile_name(AgentRole::Implementer), Some("opus"));
-    assert_eq!(profiles.role_profile_name(AgentRole::Reviewer), Some("sonnet"));
-    assert_eq!(profiles.role(AgentRole::Implementer).unwrap().model, "opus-next");
+    assert_eq!(
+        profiles.role_profile_name(AgentRole::Implementer),
+        Some("opus")
+    );
+    assert_eq!(
+        profiles.role_profile_name(AgentRole::Reviewer),
+        Some("sonnet")
+    );
+    assert_eq!(
+        profiles.role(AgentRole::Implementer).unwrap().model,
+        "opus-next"
+    );
 }
 
 #[test]
@@ -129,10 +160,26 @@ fn a_malformed_file_is_reported_with_its_path_and_never_rewritten() {
 fn invalid_profile_fields_name_the_file_profile_and_field() {
     let dir = tempfile_dir("invalid");
     let cases = [
-        ("[models.a]\nmodel = \"m\"\n", "harness", FieldProblem::Missing),
-        ("[models.a]\nharness = \"  \"\nmodel = \"m\"\n", "harness", FieldProblem::Blank),
-        ("[models.a]\nharness = \"claude\"\nmodel = 3\n", "model", FieldProblem::NotASingleLineString),
-        ("[models.a]\nharness = \"claude\"\nmodel = \"m\\nx\"\n", "model", FieldProblem::NotASingleLineString),
+        (
+            "[models.a]\nmodel = \"m\"\n",
+            "harness",
+            FieldProblem::Missing,
+        ),
+        (
+            "[models.a]\nharness = \"  \"\nmodel = \"m\"\n",
+            "harness",
+            FieldProblem::Blank,
+        ),
+        (
+            "[models.a]\nharness = \"claude\"\nmodel = 3\n",
+            "model",
+            FieldProblem::NotASingleLineString,
+        ),
+        (
+            "[models.a]\nharness = \"claude\"\nmodel = \"m\\nx\"\n",
+            "model",
+            FieldProblem::NotASingleLineString,
+        ),
         (
             "[models.a]\nharness = \"claude\"\nmodel = \"m\"\nthinking = [\"high\"]\n",
             "thinking",
@@ -236,8 +283,15 @@ fn profile_names_a_role_could_not_reference_are_rejected() {
             "{name:?}"
         );
     }
-    let user = write(&dir, "config.toml", "[models.\"my model\"]\nharness = \"claude\"\nmodel = \"m\"\n");
-    assert!(load_model_profiles(&user, &dir.join("absent.toml")).unwrap().get("my model").is_some());
+    let user = write(
+        &dir,
+        "config.toml",
+        "[models.\"my model\"]\nharness = \"claude\"\nmodel = \"m\"\n",
+    );
+    assert!(load_model_profiles(&user, &dir.join("absent.toml"))
+        .unwrap()
+        .get("my model")
+        .is_some());
 }
 
 #[test]
@@ -250,11 +304,18 @@ fn role_references_are_checked_after_both_files_are_merged() {
     let user = write(&dir, "u1.toml", "[roles]\nimplementer = \"repo-only\"\n");
     let repo = write(&dir, "r1.toml", &format!("[models.repo-only]\n{model}"));
     let merged = load_model_profiles(&user, &repo).unwrap();
-    assert_eq!(merged.role(AgentRole::Implementer).unwrap().name, "repo-only");
+    assert_eq!(
+        merged.role(AgentRole::Implementer).unwrap().name,
+        "repo-only"
+    );
 
     // A dangling user role is fine once the repo file replaces it.
     let user = write(&dir, "u2.toml", "[roles]\nreviewer = \"ghost\"\n");
-    let repo = write(&dir, "r2.toml", &format!("[models.real]\n{model}[roles]\nreviewer = \"real\"\n"));
+    let repo = write(
+        &dir,
+        "r2.toml",
+        &format!("[models.real]\n{model}[roles]\nreviewer = \"real\"\n"),
+    );
     let merged = load_model_profiles(&user, &repo).unwrap();
     assert_eq!(merged.role_profile_name(AgentRole::Reviewer), Some("real"));
 
@@ -274,7 +335,10 @@ fn role_references_are_checked_after_both_files_are_merged() {
     let repo = write(&dir, "r4.toml", "[roles]\nimplementer = \"ghost\"\n");
     assert!(matches!(
         load_model_profiles(&user, &repo),
-        Err(ModelProfilesError::UnknownRoleProfile { role: AgentRole::Implementer, .. })
+        Err(ModelProfilesError::UnknownRoleProfile {
+            role: AgentRole::Implementer,
+            ..
+        })
     ));
 }
 

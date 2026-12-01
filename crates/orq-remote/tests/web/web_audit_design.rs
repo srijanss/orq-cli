@@ -30,13 +30,24 @@ fn run() -> Option<Value> {
         {"damaged": true}
     ]);
     let scenario = json!({"url": "/settings/audit", "responses": [{"status": 200, "json": {"audit": lines}}], "steps": [{"submit": TOKEN}], "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not asked for"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not asked for"))
 }
 
 #[test]
@@ -46,7 +57,12 @@ fn each_audit_entry_has_a_head_line_labelled_pairs_and_its_reason_on_its_own_lin
     for (selector, expected) in SELECTORS.iter().zip([2, 1, 1, 2, 5, 1, 1]) {
         assert_eq!(count(shown, selector), expected, "{selector}: {out}");
     }
-    let labels: Vec<&str> = shown["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect();
+    let labels: Vec<&str> = shown["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .collect();
     for label in ["By", "Project", "Run"] {
         assert!(labels.contains(&label), "{label}: {labels:?}");
     }
@@ -55,9 +71,21 @@ fn each_audit_entry_has_a_head_line_labelled_pairs_and_its_reason_on_its_own_lin
 #[test]
 fn the_labelled_pairs_wrap_on_a_narrow_screen() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let rule = css.lines().find(|line| line.starts_with(".audit-meta {")).expect("an .audit-meta rule");
+    let rule = css
+        .lines()
+        .find(|line| line.starts_with(".audit-meta {"))
+        .expect("an .audit-meta rule");
     assert!(rule.contains("flex-wrap: wrap"), "{rule}");
-    assert!(css.lines().any(|line| line.starts_with(".audit-entry {")), "an .audit-entry rule");
-    let label = css.lines().find(|line| line.starts_with(".audit-meta dt {")).expect("an .audit-meta dt rule");
-    assert!(label.contains("flex: none") && label.contains("white-space: nowrap"), "a long value never squeezes its label: {label}");
+    assert!(
+        css.lines().any(|line| line.starts_with(".audit-entry {")),
+        "an .audit-entry rule"
+    );
+    let label = css
+        .lines()
+        .find(|line| line.starts_with(".audit-meta dt {"))
+        .expect("an .audit-meta dt rule");
+    assert!(
+        label.contains("flex: none") && label.contains("white-space: nowrap"),
+        "a long value never squeezes its label: {label}"
+    );
 }

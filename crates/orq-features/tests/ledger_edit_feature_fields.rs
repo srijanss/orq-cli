@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use orq_features::{EditFieldsError, FieldEdits, LoadedLedger, SaveError, ValidationError};
 
 fn ledger(label: &str, text: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-editf-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-editf-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
@@ -39,14 +40,20 @@ fn changes_only_the_named_fields_and_keeps_everything_else_byte_for_byte() {
     assert!(after.contains("\"mystery\": true"));
     assert!(after.contains("\"status\": \"draft\""));
     let reloaded = LoadedLedger::load(&path).unwrap();
-    assert_eq!(reloaded.entries()[1].test_file.as_deref(), Some("tests/b.rs"));
+    assert_eq!(
+        reloaded.entries()[1].test_file.as_deref(),
+        Some("tests/b.rs")
+    );
     assert_eq!(reloaded.entries()[1].target_files, ["src/b.rs"]);
 }
 
 #[test]
 fn an_empty_edit_changes_nothing() {
     let path = ledger("noop", TEXT);
-    LoadedLedger::load(&path).unwrap().edit_fields("b", &FieldEdits::default()).unwrap();
+    LoadedLedger::load(&path)
+        .unwrap()
+        .edit_fields("b", &FieldEdits::default())
+        .unwrap();
 
     assert_eq!(fs::read_to_string(&path).unwrap(), TEXT);
 }
@@ -56,7 +63,13 @@ fn an_unknown_feature_is_an_error_and_nothing_is_written() {
     let path = ledger("unknown", TEXT);
     let err = LoadedLedger::load(&path)
         .unwrap()
-        .edit_fields("zzz", &FieldEdits { description: Some("x".into()), ..Default::default() })
+        .edit_fields(
+            "zzz",
+            &FieldEdits {
+                description: Some("x".into()),
+                ..Default::default()
+            },
+        )
         .unwrap_err();
 
     assert!(matches!(err, EditFieldsError::UnknownFeature), "{err:?}");
@@ -68,21 +81,48 @@ fn whole_array_validation_runs_before_saving() {
     let path = ledger("cycle", TEXT);
     let loaded = LoadedLedger::load(&path).unwrap();
 
-    let ghost = FieldEdits { depends_on: Some(vec!["ghost".into()]), ..Default::default() };
+    let ghost = FieldEdits {
+        depends_on: Some(vec!["ghost".into()]),
+        ..Default::default()
+    };
     let err = loaded.edit_fields("b", &ghost).unwrap_err();
-    assert!(matches!(err, EditFieldsError::Invalid(ValidationError::MissingDependency { .. })), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            EditFieldsError::Invalid(ValidationError::MissingDependency { .. })
+        ),
+        "{err:?}"
+    );
 
-    let own = FieldEdits { depends_on: Some(vec!["b".into()]), ..Default::default() };
+    let own = FieldEdits {
+        depends_on: Some(vec!["b".into()]),
+        ..Default::default()
+    };
     let err = loaded.edit_fields("b", &own).unwrap_err();
-    assert!(matches!(err, EditFieldsError::Invalid(ValidationError::SelfDependency { .. })), "{err:?}");
+    assert!(
+        matches!(
+            err,
+            EditFieldsError::Invalid(ValidationError::SelfDependency { .. })
+        ),
+        "{err:?}"
+    );
 
     // c -> b, then b -> c closes a cycle
-    let first = FieldEdits { depends_on: Some(vec!["b".into()]), ..Default::default() };
+    let first = FieldEdits {
+        depends_on: Some(vec!["b".into()]),
+        ..Default::default()
+    };
     loaded.edit_fields("c", &first).unwrap();
     let reloaded = LoadedLedger::load(&path).unwrap();
-    let back = FieldEdits { depends_on: Some(vec!["c".into()]), ..Default::default() };
+    let back = FieldEdits {
+        depends_on: Some(vec!["c".into()]),
+        ..Default::default()
+    };
     let err = reloaded.edit_fields("b", &back).unwrap_err();
-    assert!(matches!(err, EditFieldsError::Invalid(ValidationError::Cycle { .. })), "{err:?}");
+    assert!(
+        matches!(err, EditFieldsError::Invalid(ValidationError::Cycle { .. })),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -92,10 +132,19 @@ fn an_external_change_is_a_conflict_and_is_not_overwritten() {
     fs::write(&path, "[]").unwrap();
 
     let err = loaded
-        .edit_fields("b", &FieldEdits { description: Some("x".into()), ..Default::default() })
+        .edit_fields(
+            "b",
+            &FieldEdits {
+                description: Some("x".into()),
+                ..Default::default()
+            },
+        )
         .unwrap_err();
 
-    assert!(matches!(err, EditFieldsError::Save(SaveError::Conflict)), "{err:?}");
+    assert!(
+        matches!(err, EditFieldsError::Save(SaveError::Conflict)),
+        "{err:?}"
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
 }
 
@@ -106,10 +155,19 @@ fn text_that_looks_like_fields_inside_strings_is_not_confused() {
 
     LoadedLedger::load(&path)
         .unwrap()
-        .edit_fields("a", &FieldEdits { test_file: Some("t.rs".into()), ..Default::default() })
+        .edit_fields(
+            "a",
+            &FieldEdits {
+                test_file: Some("t.rs".into()),
+                ..Default::default()
+            },
+        )
         .unwrap();
 
     let reloaded = LoadedLedger::load(&path).unwrap();
-    assert_eq!(reloaded.entries()[0].description.as_deref(), Some("has \"status\": and ] }"));
+    assert_eq!(
+        reloaded.entries()[0].description.as_deref(),
+        Some("has \"status\": and ] }")
+    );
     assert_eq!(reloaded.entries()[0].test_file.as_deref(), Some("t.rs"));
 }

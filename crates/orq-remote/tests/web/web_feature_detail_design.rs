@@ -42,13 +42,24 @@ fn run(url: &str, responses: Vec<Value>, todo: Vec<Value>, steps: Vec<Value>) ->
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": url, "responses": responses, "todo": todo, "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap_or_else(|| panic!("{selector} not asked for"))
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} not asked for"))
 }
 
 fn last(out: &Value) -> &Value {
@@ -57,31 +68,86 @@ fn last(out: &Value) -> &Value {
 
 #[test]
 fn detail_actions_follow_the_design_system() {
-    let runs = json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}});
-    let todo = vec![todos(vec![]), json!({"status": 200, "json": {"queue_when_approved": false}})];
-    let Some(out) = run("/projects/alpha/features/sketch", vec![ledger(vec![feature("sketch", "draft")]), runs, projects()], todo, vec![]) else { return };
+    let runs =
+        json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}});
+    let todo = vec![
+        todos(vec![]),
+        json!({"status": 200, "json": {"queue_when_approved": false}}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/sketch",
+        vec![ledger(vec![feature("sketch", "draft")]), runs, projects()],
+        todo,
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[0]), 1, "Improve draft is a primary button: {out}");
-    assert_eq!(count(frame, SELECTORS[1]), 1, "Edit is a secondary button with its icon: {out}");
+    assert_eq!(
+        count(frame, SELECTORS[0]),
+        1,
+        "Improve draft is a primary button: {out}"
+    );
+    assert_eq!(
+        count(frame, SELECTORS[1]),
+        1,
+        "Edit is a secondary button with its icon: {out}"
+    );
 }
 
 #[test]
 fn depends_checkboxes_are_settings_check_rows() {
-    let features = (1..=5).map(|n| feature(&format!("f{n}"), "pending")).collect();
-    let Some(out) = run("/projects/alpha/features", vec![ledger(features), projects()], vec![todos(vec![])], vec![json!({"click": "[data-feature-add]"})]) else { return };
+    let features = (1..=5)
+        .map(|n| feature(&format!("f{n}"), "pending"))
+        .collect();
+    let Some(out) = run(
+        "/projects/alpha/features",
+        vec![ledger(features), projects()],
+        vec![todos(vec![])],
+        vec![json!({"click": "[data-feature-add]"})],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[2]), 5, "every feature is offered: {out}");
-    assert_eq!(count(frame, SELECTORS[3]), 5, "each box sits in a settings-check row: {out}");
+    assert_eq!(
+        count(frame, SELECTORS[2]),
+        5,
+        "every feature is offered: {out}"
+    );
+    assert_eq!(
+        count(frame, SELECTORS[3]),
+        5,
+        "each box sits in a settings-check row: {out}"
+    );
     assert_eq!(count(frame, SELECTORS[4]), 0, "no pill is left: {out}");
 }
 
 #[test]
 fn queue_option_is_a_settings_check_row() {
     let item = json!({"id": 7, "name": "Fix the thing", "description": "about it", "created_at": 100, "updated_at": 100, "version": 3});
-    let steps = vec![json!({"click": "[data-todo-move]"}), json!({"click": "[data-add-target]"}), json!({"click": ".feature-modal [data-project-choice=alpha]"})];
-    let Some(out) = run("/todos", vec![projects(), ledger(vec![feature("f1", "pending")])], vec![todos(vec![item])], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-todo-move]"}),
+        json!({"click": "[data-add-target]"}),
+        json!({"click": ".feature-modal [data-project-choice=alpha]"}),
+    ];
+    let Some(out) = run(
+        "/todos",
+        vec![projects(), ledger(vec![feature("f1", "pending")])],
+        vec![todos(vec![item])],
+        steps,
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[5]), 1, "the queue option is offered: {out}");
-    assert_eq!(count(frame, SELECTORS[6]), 1, "it sits in a settings-check row: {out}");
+    assert_eq!(
+        count(frame, SELECTORS[5]),
+        1,
+        "the queue option is offered: {out}"
+    );
+    assert_eq!(
+        count(frame, SELECTORS[6]),
+        1,
+        "it sits in a settings-check row: {out}"
+    );
     assert_eq!(count(frame, SELECTORS[4]), 0, "no pill is left: {out}");
 }

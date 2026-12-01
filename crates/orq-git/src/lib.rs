@@ -7,13 +7,18 @@ mod diff;
 pub use diff::{diff_evidence, DiffError, DiffEvidence, FileChange};
 
 mod fetch;
-pub use fetch::{fetch_target_base, local_commits_not_on_remote, local_target_base, pull_target, redact_urls, FetchError, PullOutcome};
+pub use fetch::{
+    fetch_target_base, local_commits_not_on_remote, local_target_base, pull_target, redact_urls,
+    FetchError, PullOutcome,
+};
 
 mod worktree;
 pub use worktree::{create_run_worktree, WorktreeError};
 
 mod provider;
-pub use provider::{detect_provider, parse_forge, remote_host, Provider, ProviderError, ProviderHosts};
+pub use provider::{
+    detect_provider, parse_forge, remote_host, Provider, ProviderError, ProviderHosts,
+};
 
 /// A Git repository resolved from some path inside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +83,25 @@ pub fn resolve_project(path: &Path) -> Result<Project, ResolveError> {
 /// common git directory, so every worktree of one repository shares it and two repositories with
 /// one name do not. FNV-1a keeps it stable across releases, unlike the std hashers.
 pub fn project_id(project: &Project) -> String {
-    let hash = project.git_common_dir.as_os_str().as_encoded_bytes().iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3));
-    let name: String = project.name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' }).collect();
+    let hash = project
+        .git_common_dir
+        .as_os_str()
+        .as_encoded_bytes()
+        .iter()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+        });
+    let name: String = project
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     format!("{name}-{:08x}", hash >> 32)
 }
 
@@ -87,7 +109,9 @@ pub fn project_id(project: &Project) -> String {
 /// worktree of one repository reports the same name: `<repo>/.git` -> `repo`,
 /// a bare `repo.git` -> `repo`. Any other bare directory keeps its full name.
 fn project_name(git_common_dir: &Path) -> String {
-    let is_dot_git = git_common_dir.file_name().is_some_and(|name| name == ".git");
+    let is_dot_git = git_common_dir
+        .file_name()
+        .is_some_and(|name| name == ".git");
     let basename = if is_dot_git {
         git_common_dir.parent().and_then(Path::file_name)
     } else {

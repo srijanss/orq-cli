@@ -61,7 +61,9 @@ fn a_schema_error_is_malformed_without_a_position() {
     fs::write(&path, r#"[{"featureName":"a"}]"#).unwrap();
 
     match load_ledger(&path).unwrap_err() {
-        LedgerError::Malformed { reason, position, .. } => {
+        LedgerError::Malformed {
+            reason, position, ..
+        } => {
             assert!(reason.contains("status"), "{reason}");
             assert_eq!(position, None);
         }

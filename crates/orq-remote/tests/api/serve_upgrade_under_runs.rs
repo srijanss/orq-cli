@@ -9,7 +9,12 @@ use serde_json::{json, Value};
 
 fn roots(label: &str) -> StorageRoots {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
@@ -20,7 +25,10 @@ fn database_at(roots: &StorageRoots, version: u32) {
 }
 
 fn version(roots: &StorageRoots) -> u32 {
-    rusqlite::Connection::open(roots.database()).unwrap().pragma_query_value(None, "user_version", |row| row.get(0)).unwrap()
+    rusqlite::Connection::open(roots.database())
+        .unwrap()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap()
 }
 
 fn event(store: &RunStore, run_id: &str, kind: &str, payload: Value) {
@@ -74,8 +82,19 @@ fn a_launched_run_records_the_schema_its_orq_understands() {
     let roots = roots("upgrade-launch-schema");
     let store = running_run(&roots, "run-new", None);
     orq_orchestrator::record_launch(&store, "run-new", 4242, &roots.state.join("run.log")).unwrap();
-    let launched = store.events("run-new").unwrap().into_iter().rev().find(|e| e.kind == "run.launched").unwrap();
-    assert_eq!(launched.payload["schema"], json!(Store::LATEST_VERSION), "{}", launched.payload);
+    let launched = store
+        .events("run-new")
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "run.launched")
+        .unwrap();
+    assert_eq!(
+        launched.payload["schema"],
+        json!(Store::LATEST_VERSION),
+        "{}",
+        launched.payload
+    );
 }
 
 #[test]
@@ -87,10 +106,17 @@ fn serve_refuses_a_breaking_upgrade_while_runs_of_an_older_orq_are_active_and_na
     running_run(&roots, "run-unsaid", None);
     running_run(&roots, "run-current", Some(Store::LATEST_VERSION));
 
-    let refused = orq_remote::projects::check_upgrade(&roots, false).expect_err("the breaking upgrade waits");
+    let refused =
+        orq_remote::projects::check_upgrade(&roots, false).expect_err("the breaking upgrade waits");
     assert!(refused.contains("run-1794980659-2086195-1"), "{refused}");
-    assert!(refused.contains("run-unsaid"), "a run launched before runs said their schema has the file's: {refused}");
-    assert!(!refused.contains("run-current"), "a run of this Orq can use the upgraded database: {refused}");
+    assert!(
+        refused.contains("run-unsaid"),
+        "a run launched before runs said their schema has the file's: {refused}"
+    );
+    assert!(
+        !refused.contains("run-current"),
+        "a run of this Orq can use the upgraded database: {refused}"
+    );
     assert!(refused.contains("--upgrade-now"), "{refused}");
     assert_eq!(version(&roots), 6, "nothing was migrated");
 }
@@ -103,9 +129,24 @@ fn upgrade_now_migrates_and_records_which_runs_it_upgraded_under() {
 
     orq_remote::projects::check_upgrade(&roots, true).unwrap();
     assert_eq!(version(&roots), Store::LATEST_VERSION);
-    let recorded = store.events("run-old").unwrap().into_iter().find(|e| e.kind == "store.upgraded_under_runs").expect("the upgrade is recorded on the run");
-    assert_eq!(recorded.payload["run_ids"], json!(["run-old"]), "{}", recorded.payload);
-    assert_eq!(recorded.payload["to"], json!(Store::LATEST_VERSION), "{}", recorded.payload);
+    let recorded = store
+        .events("run-old")
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == "store.upgraded_under_runs")
+        .expect("the upgrade is recorded on the run");
+    assert_eq!(
+        recorded.payload["run_ids"],
+        json!(["run-old"]),
+        "{}",
+        recorded.payload
+    );
+    assert_eq!(
+        recorded.payload["to"],
+        json!(Store::LATEST_VERSION),
+        "{}",
+        recorded.payload
+    );
 }
 
 #[test]
@@ -116,7 +157,11 @@ fn serve_starts_when_the_pending_migrations_only_add() {
     let store = running_run(&roots, "run-old", Some(7));
 
     orq_remote::projects::check_upgrade(&roots, false).unwrap();
-    assert!(store.events("run-old").unwrap().iter().all(|e| e.kind != "store.upgraded_under_runs"));
+    assert!(store
+        .events("run-old")
+        .unwrap()
+        .iter()
+        .all(|e| e.kind != "store.upgraded_under_runs"));
 }
 
 #[test]
@@ -134,8 +179,12 @@ fn a_run_of_an_orq_from_before_the_marker_blocks_even_an_additive_upgrade() {
     running_run(&roots, "run-legacy", None);
     running_run(&roots, "run-marked", Some(7));
 
-    let refused = orq_remote::projects::check_upgrade(&roots, false).expect_err("a legacy Orq cannot use any newer schema");
+    let refused = orq_remote::projects::check_upgrade(&roots, false)
+        .expect_err("a legacy Orq cannot use any newer schema");
     assert!(refused.contains("run-legacy"), "{refused}");
-    assert!(!refused.contains("run-marked"), "an Orq that reads the marker keeps using an additive upgrade: {refused}");
+    assert!(
+        !refused.contains("run-marked"),
+        "an Orq that reads the marker keeps using an additive upgrade: {refused}"
+    );
     assert_eq!(version(&roots), 7, "nothing was migrated");
 }

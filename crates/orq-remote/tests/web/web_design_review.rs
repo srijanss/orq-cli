@@ -280,7 +280,10 @@ fn a_listed_image_reached_through_a_linked_folder_is_refused() {
     let copy = s.roots.state.join("elsewhere");
     write(&copy.join("desktop/index.png"), PNG);
     let round = design_dir(&s, "r-1").join("round-1");
-    write(&copy.join("capture.json"), &std::fs::read(round.join("capture.json")).unwrap());
+    write(
+        &copy.join("capture.json"),
+        &std::fs::read(round.join("capture.json")).unwrap(),
+    );
     std::fs::remove_dir_all(&round).unwrap();
     std::os::unix::fs::symlink(&copy, &round).unwrap();
 
@@ -487,7 +490,8 @@ fn a_run_waiting_for_design_files_names_its_package_folder_from_its_frozen_scope
 /// A run of `login`, a feature in the shared package egiftit-homepage, that stopped before its package was frozen:
 /// no scope.json, only the files it asked for in the shared folder.
 #[test]
-fn a_shared_package_run_that_stops_before_its_package_is_frozen_names_the_folder_its_files_are_asked_in() {
+fn a_shared_package_run_that_stops_before_its_package_is_frozen_names_the_folder_its_files_are_asked_in(
+) {
     let s = setup("design-files-needed-unfrozen");
     let alpha = git_repo(&s.scan, "alpha");
     let files = json!([
@@ -500,14 +504,28 @@ fn a_shared_package_run_that_stops_before_its_package_is_frozen_names_the_folder
         &project_key(&alpha),
         &[
             ("stage.started", "design_package", 1, json!({})),
-            ("design.files_needed", "design_package", 1, json!({"feature": "login", "files": files})),
-            ("run.completed", "design_package", 1, json!({"ending": "design_files_needed"})),
+            (
+                "design.files_needed",
+                "design_package",
+                1,
+                json!({"feature": "login", "files": files}),
+            ),
+            (
+                "run.completed",
+                "design_package",
+                1,
+                json!({"ending": "design_files_needed"}),
+            ),
         ],
     );
     assert!(!design_dir(&s, "r-1").join("scope.json").exists());
 
     let body = page(&s, "/api/projects/alpha/runs/r-1");
-    assert_eq!(body["run"]["design_files_needed"]["package"], json!("egiftit-homepage"), "{body}");
+    assert_eq!(
+        body["run"]["design_files_needed"]["package"],
+        json!("egiftit-homepage"),
+        "{body}"
+    );
 }
 
 #[test]
@@ -783,7 +801,8 @@ fn a_viewport_with_no_reference_is_shown_as_rules_only() {
 fn an_issue_that_needs_a_file_shows_the_file_instead_of_a_fix_direction() {
     let s = setup("design-panel-needs-file");
     let mut needing = issue("signatures", "Testimonials", "major", "open");
-    needing["needs"] = json!({"what": "the approved signature artwork", "path": "assets/signatures.svg"});
+    needing["needs"] =
+        json!({"what": "the approved signature artwork", "path": "assets/signatures.svg"});
     one_round_run(
         &s,
         "r-1",
@@ -792,7 +811,11 @@ fn an_issue_that_needs_a_file_shows_the_file_instead_of_a_fix_direction() {
     );
     let body = page(&s, "/api/projects/alpha/runs/r-1");
     let issues = &body["run"]["design"]["rounds"][0]["issues"];
-    assert_eq!(issues[1]["needs_file"], json!("assets/signatures.svg"), "{issues}");
+    assert_eq!(
+        issues[1]["needs_file"],
+        json!("assets/signatures.svg"),
+        "{issues}"
+    );
     assert_eq!(issues[0].get("needs_file"), None, "{issues}");
 
     let Some(out) = open("r-1", body, vec![], vec![], vec![]) else {
@@ -934,7 +957,17 @@ fn a_reference_shown_beside_two_captures_is_asked_for_once() {
     };
 
     assert_eq!(count(last(&out), "[data-design-reference]"), 3, "{out}");
-    let asked = out["requests"].as_array().unwrap().iter().filter(|r| r["url"].as_str().unwrap().ends_with("path=package%2Freferences%2Fdesktop.png")).count();
+    let asked = out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r["url"]
+                .as_str()
+                .unwrap()
+                .ends_with("path=package%2Freferences%2Fdesktop.png")
+        })
+        .count();
     assert_eq!(asked, 1, "{out}");
 }
 
@@ -945,11 +978,30 @@ fn an_image_that_failed_is_asked_for_again_when_its_round_shows_again() {
     let body = page(&s, "/api/projects/alpha/runs/r-1");
     let missing = json!({"status": 404, "json": {"error": "not found"}});
 
-    let Some(out) = open("r-1", body, vec![missing; 4], vec![], vec![json!({"click": "[data-design-pick='1']"}), json!({"click": "[data-design-pick='2']"})]) else {
+    let Some(out) = open(
+        "r-1",
+        body,
+        vec![missing; 4],
+        vec![],
+        vec![
+            json!({"click": "[data-design-pick='1']"}),
+            json!({"click": "[data-design-pick='2']"}),
+        ],
+    ) else {
         return;
     };
 
-    let asked = out["requests"].as_array().unwrap().iter().filter(|r| r["url"].as_str().unwrap().ends_with("path=round-2%2Fdesktop%2Findex.png")).count();
+    let asked = out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r["url"]
+                .as_str()
+                .unwrap()
+                .ends_with("path=round-2%2Fdesktop%2Findex.png")
+        })
+        .count();
     assert_eq!(asked, 2, "{out}");
 }
 
@@ -963,13 +1015,25 @@ fn live_design_event(body: &Value, id: &str) -> Value {
 #[test]
 fn a_design_review_round_that_ends_while_the_page_is_open_shows_without_a_reload() {
     let s = setup("design-panel-live");
-    one_round_run(&s, "r-1", "changes_required", json!([issue("gap", "Footer", "critical", "open")]));
+    one_round_run(
+        &s,
+        "r-1",
+        "changes_required",
+        json!([issue("gap", "Footer", "critical", "open")]),
+    );
     let after = page(&s, "/api/projects/alpha/runs/r-1");
     let mut before = after.clone();
     before["run"]["design"] = Value::Null;
 
-    let responses = vec![json!({"status": 200, "json": before}), projects(), live_design_event(&after, "r-1-9"), json!({"status": 200, "json": after})];
-    let Some(out) = harness(json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS})) else {
+    let responses = vec![
+        json!({"status": 200, "json": before}),
+        projects(),
+        live_design_event(&after, "r-1-9"),
+        json!({"status": 200, "json": after}),
+    ];
+    let Some(out) = harness(
+        json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS}),
+    ) else {
         return;
     };
 
@@ -982,14 +1046,27 @@ fn a_design_review_round_that_ends_while_the_page_is_open_shows_without_a_reload
 #[test]
 fn a_live_refresh_that_fails_is_tried_again_without_another_design_event() {
     let s = setup("design-panel-live-retry");
-    one_round_run(&s, "r-1", "changes_required", json!([issue("gap", "Footer", "critical", "open")]));
+    one_round_run(
+        &s,
+        "r-1",
+        "changes_required",
+        json!([issue("gap", "Footer", "critical", "open")]),
+    );
     let after = page(&s, "/api/projects/alpha/runs/r-1");
     let mut before = after.clone();
     before["run"]["design"] = Value::Null;
 
     let failed = json!({"status": 500, "json": {"error": "busy"}});
-    let responses = vec![json!({"status": 200, "json": before}), projects(), live_design_event(&after, "r-1-9"), failed, json!({"status": 200, "json": after})];
-    let Some(out) = harness(json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}, {"fire": 3000}], "selectors": SELECTORS})) else {
+    let responses = vec![
+        json!({"status": 200, "json": before}),
+        projects(),
+        live_design_event(&after, "r-1-9"),
+        failed,
+        json!({"status": 200, "json": after}),
+    ];
+    let Some(out) = harness(
+        json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}, {"fire": 3000}], "selectors": SELECTORS}),
+    ) else {
         return;
     };
 
@@ -1008,14 +1085,22 @@ fn a_new_round_that_arrives_live_is_the_one_shown() {
     let mut third = after["run"]["design"]["rounds"][0].clone();
     third["round"] = json!(3);
     third["verdict"] = json!("blocked");
-    after["run"]["design"]["rounds"].as_array_mut().unwrap().push(third);
+    after["run"]["design"]["rounds"]
+        .as_array_mut()
+        .unwrap()
+        .push(third);
 
     // The shown round's four images are asked for before the live stream opens.
     let missing = json!({"status": 404, "json": {"error": "not found"}});
     let mut responses = vec![json!({"status": 200, "json": before}), projects()];
     responses.extend(std::iter::repeat_n(missing, 4));
-    responses.extend([live_design_event(&after, "r-1-9"), json!({"status": 200, "json": after})]);
-    let Some(out) = harness(json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS})) else {
+    responses.extend([
+        live_design_event(&after, "r-1-9"),
+        json!({"status": 200, "json": after}),
+    ]);
+    let Some(out) = harness(
+        json!({"url": "/projects/alpha/orchestrations/r-1", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS}),
+    ) else {
         return;
     };
 
@@ -1093,7 +1178,11 @@ fn a_run_waiting_for_design_files_before_anything_was_built_is_not_offered_accep
     };
     let end = last(&out);
     assert_eq!(count(end, "[data-design-files-needed]"), 1, "{out}");
-    assert_eq!(count(end, "[data-accept]"), 0, "it stopped at design_package: nothing to deliver: {out}");
+    assert_eq!(
+        count(end, "[data-accept]"),
+        0,
+        "it stopped at design_package: nothing to deliver: {out}"
+    );
 }
 
 #[test]

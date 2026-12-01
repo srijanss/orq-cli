@@ -33,9 +33,19 @@ fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let scenario =
+        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -62,7 +72,13 @@ fn count(frame: &Value, selector: &str) -> u64 {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn last(out: &Value) -> &Value {
@@ -70,58 +86,172 @@ fn last(out: &Value) -> &Value {
 }
 
 fn posts(out: &Value) -> Vec<Value> {
-    out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").cloned().collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .cloned()
+        .collect()
 }
 
 #[test]
 fn on_a_blocked_projects_feature_page_start_and_start_with_are_disabled_with_the_reason() {
-    let Some(out) = run("/projects/alpha/features/COM-01", vec![ledger(json!(REASON)), no_runs(), projects(vec![project("alpha", 1, json!(1), json!(REASON))])], vec![json!({"click": "[data-start]"})]) else { return };
+    let Some(out) = run(
+        "/projects/alpha/features/COM-01",
+        vec![
+            ledger(json!(REASON)),
+            no_runs(),
+            projects(vec![project("alpha", 1, json!(1), json!(REASON))]),
+        ],
+        vec![json!({"click": "[data-start]"})],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!((count(frame, "[data-start]"), count(frame, "[data-start][disabled]")), (1, 1), "{out}");
-    assert_eq!((count(frame, "[data-start-with]"), count(frame, "[data-start-with][disabled]")), (1, 1), "{out}");
-    assert!(texts(frame).iter().any(|t| t == REASON), "the reason is shown: {:?}", texts(frame));
-    assert_eq!(count(frame, "[data-confirm]"), 0, "a disabled Start asks nothing: {out}");
+    assert_eq!(
+        (
+            count(frame, "[data-start]"),
+            count(frame, "[data-start][disabled]")
+        ),
+        (1, 1),
+        "{out}"
+    );
+    assert_eq!(
+        (
+            count(frame, "[data-start-with]"),
+            count(frame, "[data-start-with][disabled]")
+        ),
+        (1, 1),
+        "{out}"
+    );
+    assert!(
+        texts(frame).iter().any(|t| t == REASON),
+        "the reason is shown: {:?}",
+        texts(frame)
+    );
+    assert_eq!(
+        count(frame, "[data-confirm]"),
+        0,
+        "a disabled Start asks nothing: {out}"
+    );
     assert!(posts(&out).is_empty(), "{out}");
 
-    let Some(out) = run("/projects/alpha/features/COM-01", vec![ledger(Value::Null), no_runs(), projects(vec![project("alpha", 0, json!(1), Value::Null)])], vec![]) else { return };
+    let Some(out) = run(
+        "/projects/alpha/features/COM-01",
+        vec![
+            ledger(Value::Null),
+            no_runs(),
+            projects(vec![project("alpha", 0, json!(1), Value::Null)]),
+        ],
+        vec![],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!((count(frame, "[data-start]"), count(frame, "[data-start][disabled]"), count(frame, "[data-start-blocked]")), (1, 0, 0), "free to start: {out}");
+    assert_eq!(
+        (
+            count(frame, "[data-start]"),
+            count(frame, "[data-start][disabled]"),
+            count(frame, "[data-start-blocked]")
+        ),
+        (1, 0, 0),
+        "free to start: {out}"
+    );
 }
 
 #[test]
 fn a_stale_pages_start_shows_the_servers_409_reason() {
     let refused = json!({"status": 409, "json": {"error": REASON}});
-    let steps = vec![json!({"click": "[data-start]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/COM-01", vec![ledger(Value::Null), no_runs(), projects(vec![project("alpha", 0, json!(1), Value::Null)]), refused], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/COM-01",
+        vec![
+            ledger(Value::Null),
+            no_runs(),
+            projects(vec![project("alpha", 0, json!(1), Value::Null)]),
+            refused,
+        ],
+        steps,
+    ) else {
+        return;
+    };
     assert_eq!(posts(&out).len(), 1, "{out}");
-    assert!(texts(last(&out)).iter().any(|t| t == REASON), "{:?}", texts(last(&out)));
+    assert!(
+        texts(last(&out)).iter().any(|t| t == REASON),
+        "{:?}",
+        texts(last(&out))
+    );
 }
 
 #[test]
 fn the_features_lists_start_n_is_disabled_with_the_reason_in_the_project_and_across_projects() {
     let mark = json!({"click": "[data-mark=\"COM-01\"]"});
-    let Some(out) = run("/projects/alpha/features", vec![ledger(json!(REASON)), projects(vec![project("alpha", 1, json!(1), json!(REASON))])], vec![mark.clone()]) else { return };
+    let Some(out) = run(
+        "/projects/alpha/features",
+        vec![
+            ledger(json!(REASON)),
+            projects(vec![project("alpha", 1, json!(1), json!(REASON))]),
+        ],
+        vec![mark.clone()],
+    ) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!((count(frame, "[data-start-marked]"), count(frame, "[data-start-marked][disabled]")), (1, 1), "{out}");
-    assert!(texts(frame).iter().any(|t| t == REASON), "{:?}", texts(frame));
+    assert_eq!(
+        (
+            count(frame, "[data-start-marked]"),
+            count(frame, "[data-start-marked][disabled]")
+        ),
+        (1, 1),
+        "{out}"
+    );
+    assert!(
+        texts(frame).iter().any(|t| t == REASON),
+        "{:?}",
+        texts(frame)
+    );
 
-    let listing = projects(vec![project("alpha", 1, json!(1), json!(REASON)), project("beta", 0, Value::Null, Value::Null)]);
+    let listing = projects(vec![
+        project("alpha", 1, json!(1), json!(REASON)),
+        project("beta", 0, Value::Null, Value::Null),
+    ]);
     let beta = json!({"status": 200, "json": {"features": [{"name": "B-01", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}});
     let both = vec![mark, json!({"click": "[data-mark=\"B-01\"]"})];
-    let Some(out) = run("/features", vec![listing, ledger(Value::Null), beta], both) else { return };
+    let Some(out) = run("/features", vec![listing, ledger(Value::Null), beta], both) else {
+        return;
+    };
     let frame = last(&out);
-    assert_eq!((count(frame, "[data-start-marked]"), count(frame, "[data-start-marked][disabled]")), (2, 1), "only alpha's is held back, by the listing's reason: {out}");
+    assert_eq!(
+        (
+            count(frame, "[data-start-marked]"),
+            count(frame, "[data-start-marked][disabled]")
+        ),
+        (2, 1),
+        "only alpha's is held back, by the listing's reason: {out}"
+    );
     assert_eq!(count(frame, "[data-start-blocked]"), 1, "{out}");
 }
 
 #[test]
 fn the_dashboard_card_says_how_many_of_the_limit_are_active() {
-    let listing = projects(vec![project("alpha", 1, json!(1), json!(REASON)), project("beta", 2, Value::Null, Value::Null)]);
-    let Some(out) = run("/dashboard", vec![listing], vec![]) else { return };
+    let listing = projects(vec![
+        project("alpha", 1, json!(1), json!(REASON)),
+        project("beta", 2, Value::Null, Value::Null),
+    ]);
+    let Some(out) = run("/dashboard", vec![listing], vec![]) else {
+        return;
+    };
     let shown = texts(last(&out));
     assert!(shown.iter().any(|t| t == "1 of 1"), "{shown:?}");
     assert!(shown.iter().any(|t| t == "runs active"), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "Active runs"), "no limit, the plain count: {shown:?}");
+    assert!(
+        shown.iter().any(|t| t == "Active runs"),
+        "no limit, the plain count: {shown:?}"
+    );
 }
 
 fn project_settings(max: Value, floor: Value, revision: u64) -> Value {
@@ -138,7 +268,8 @@ fn project_settings(max: Value, floor: Value, revision: u64) -> Value {
 #[test]
 fn settings_show_both_limits_edit_offers_no_limit_and_save_sends_both() {
     let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
-    let options = json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
+    let options =
+        json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
     let ok = json!({"status": 200, "json": {"settings": {}}});
     let steps = vec![
         json!({"click": "[data-project-settings-edit]"}),
@@ -149,20 +280,58 @@ fn settings_show_both_limits_edit_offers_no_limit_and_save_sends_both() {
         json!({"click": "[data-confirm]"}),
     ];
     let listing = projects(vec![project("alpha", 0, json!(2), Value::Null)]);
-    let responses = vec![project_settings(json!(2), json!(15), 3), listing, machine, options, ok, project_settings(Value::Null, json!(20), 4)];
-    let Some(out) = run("/projects/alpha/settings", responses, steps) else { return };
+    let responses = vec![
+        project_settings(json!(2), json!(15), 3),
+        listing,
+        machine,
+        options,
+        ok,
+        project_settings(Value::Null, json!(20), 4),
+    ];
+    let Some(out) = run("/projects/alpha/settings", responses, steps) else {
+        return;
+    };
     let frames = out["frames"].as_array().unwrap();
     let first = texts(&frames[1]);
-    for expected in ["At most N active runs", "At most 2 active runs", "Free disk needed to start (GB)", "15 GB"] {
+    for expected in [
+        "At most N active runs",
+        "At most 2 active runs",
+        "Free disk needed to start (GB)",
+        "15 GB",
+    ] {
         assert!(first.iter().any(|t| t == expected), "{expected}: {first:?}");
     }
-    assert_eq!((count(&frames[2], "[data-max-active-runs]"), count(&frames[2], "[data-min-free-disk]")), (1, 1), "{out}");
-    assert_eq!((count(&frames[3], "[data-min-free-disk-invalid]"), count(&frames[3], "[data-project-settings-save][disabled]")), (1, 1), "501 is refused before Save: {out}");
-    assert_eq!(count(&frames[4], "[data-project-settings-save][disabled]"), 0, "{out}");
+    assert_eq!(
+        (
+            count(&frames[2], "[data-max-active-runs]"),
+            count(&frames[2], "[data-min-free-disk]")
+        ),
+        (1, 1),
+        "{out}"
+    );
+    assert_eq!(
+        (
+            count(&frames[3], "[data-min-free-disk-invalid]"),
+            count(&frames[3], "[data-project-settings-save][disabled]")
+        ),
+        (1, 1),
+        "501 is refused before Save: {out}"
+    );
+    assert_eq!(
+        count(&frames[4], "[data-project-settings-save][disabled]"),
+        0,
+        "{out}"
+    );
     let sent = posts(&out);
     assert_eq!(sent.len(), 1, "{out}");
     let body: Value = serde_json::from_str(sent[0]["body"].as_str().unwrap()).unwrap();
-    assert_eq!(body, json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": 20, "queue_hours": null, "queue_stop_on_failure": false, "queue_wait_for_review": true, "pull_target_before_runs": true, "after_merge": "ask", "revision": 3}));
+    assert_eq!(
+        body,
+        json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": 20, "queue_hours": null, "queue_stop_on_failure": false, "queue_wait_for_review": true, "pull_target_before_runs": true, "after_merge": "ask", "revision": 3})
+    );
     let after = texts(last(&out));
-    assert!(after.iter().any(|t| t == "No limit") && after.iter().any(|t| t == "20 GB"), "{after:?}");
+    assert!(
+        after.iter().any(|t| t == "No limit") && after.iter().any(|t| t == "20 GB"),
+        "{after:?}"
+    );
 }

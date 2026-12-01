@@ -79,30 +79,56 @@ fn a_form_removed_from_the_list_is_taken_out_of_the_settings_on_the_next_refresh
     let worktree = repo.add_linked_worktree("removed");
     let base = head(&worktree);
     fs::create_dir_all(worktree.join(".claude")).unwrap();
-    fs::write(worktree.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(make dist)"]}}"#).unwrap();
+    fs::write(
+        worktree.join(".claude/settings.local.json"),
+        r#"{"permissions":{"allow":["Bash(make dist)"]}}"#,
+    )
+    .unwrap();
     let refresh = |forms: &[&str]| {
         let forms: Vec<String> = forms.iter().map(|form| form.to_string()).collect();
-        refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("removed"), &base).unwrap()
+        refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("removed"), &base)
+            .unwrap()
     };
 
     refresh(&["npm run webpack", "uv lock *", "make dist"]);
     let first = allowed(&worktree);
-    assert!(first.contains(&"Bash(npm run webpack)".to_string()) && first.contains(&"Bash(uv lock:*)".to_string()), "{first:?}");
+    assert!(
+        first.contains(&"Bash(npm run webpack)".to_string())
+            && first.contains(&"Bash(uv lock:*)".to_string()),
+        "{first:?}"
+    );
 
     let second = refresh(&["uv lock *"]);
     let allow = allowed(&worktree);
-    assert!(!allow.contains(&"Bash(npm run webpack)".to_string()), "{allow:?}");
+    assert!(
+        !allow.contains(&"Bash(npm run webpack)".to_string()),
+        "{allow:?}"
+    );
     assert!(allow.contains(&"Bash(uv lock:*)".to_string()), "{allow:?}");
-    assert!(!second.allowed_commands.contains(&"Bash(npm run webpack)".to_string()), "{:?}", second.allowed_commands);
+    assert!(
+        !second
+            .allowed_commands
+            .contains(&"Bash(npm run webpack)".to_string()),
+        "{:?}",
+        second.allowed_commands
+    );
 
     refresh(&[]);
     let allow = allowed(&worktree);
     assert!(!allow.contains(&"Bash(uv lock:*)".to_string()), "{allow:?}");
-    assert!(allow.contains(&"Bash(make dist)".to_string()), "the worktree's own rule stays: {allow:?}");
+    assert!(
+        allow.contains(&"Bash(make dist)".to_string()),
+        "the worktree's own rule stays: {allow:?}"
+    );
 }
 
 fn git_dir(worktree: &Path) -> PathBuf {
-    let out = std::process::Command::new("git").arg("-C").arg(worktree).args(["rev-parse", "--absolute-git-dir"]).output().unwrap();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .unwrap();
     PathBuf::from(String::from_utf8(out.stdout).unwrap().trim())
 }
 
@@ -125,7 +151,8 @@ fn a_record_of_the_added_rules_that_cannot_be_read_fails_the_refresh() {
             fs::create_dir(&record).unwrap();
         }
 
-        let refused = refresh_run_permissions_with_session(&worktree, &[], &[], &logs(tag), &base).unwrap_err();
+        let refused = refresh_run_permissions_with_session(&worktree, &[], &[], &logs(tag), &base)
+            .unwrap_err();
 
         assert!(refused.contains("could not be read"), "{tag}: {refused}");
     }
@@ -142,27 +169,62 @@ fn a_new_form_is_not_allowed_when_orq_cannot_record_it_first() {
     let dir = git_dir(&worktree);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
 
-    let refreshed = refresh_run_permissions_with_session(&worktree, &[], &["npm run webpack".to_string()], &logs("unrecorded"), &base);
+    let refreshed = refresh_run_permissions_with_session(
+        &worktree,
+        &[],
+        &["npm run webpack".to_string()],
+        &logs("unrecorded"),
+        &base,
+    );
 
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     let notes = match refreshed {
         Ok(permissions) => {
-            assert!(!permissions.allowed_commands.contains(&"Bash(npm run webpack)".to_string()), "{:?}", permissions.allowed_commands);
+            assert!(
+                !permissions
+                    .allowed_commands
+                    .contains(&"Bash(npm run webpack)".to_string()),
+                "{:?}",
+                permissions.allowed_commands
+            );
             permissions.notes
         }
         Err(why) => vec![why],
     };
-    let allow = fs::read_to_string(worktree.join(".claude/settings.local.json")).unwrap_or_default();
+    let allow =
+        fs::read_to_string(worktree.join(".claude/settings.local.json")).unwrap_or_default();
     assert!(!allow.contains("npm run webpack"), "{allow}");
-    assert!(notes.iter().any(|note| note.contains("could not be recorded")), "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("could not be recorded")),
+        "{notes:?}"
+    );
 }
 
 fn commit_file(worktree: &Path, path: &str, contents: &str) {
     let file = worktree.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, contents).unwrap();
-    for args in [&["add", path][..], &["-c", "user.name=Orq Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", path]] {
-        let status = std::process::Command::new("git").arg("-C").arg(worktree).args(args).status().unwrap();
+    for args in [
+        &["add", path][..],
+        &[
+            "-c",
+            "user.name=Orq Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            path,
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(worktree)
+            .args(args)
+            .status()
+            .unwrap();
         assert!(status.success(), "git {args:?}");
     }
 }
@@ -179,17 +241,52 @@ fn a_session_form_running_an_interpreter_is_kept_only_for_a_checked_in_unchanged
     fs::write(worktree.join("tools/gen.mjs"), "require('child_process')\n").unwrap();
     fs::create_dir_all(worktree.join("scripts")).unwrap();
     fs::write(worktree.join("scripts/custom.py"), "import os\n").unwrap();
-    let forms: Vec<String> = ["python manage.py makemigrations --check", "python scripts/custom.py *", "node tools/gen.mjs --minify", "python -m pip *", "npm run webpack"].map(String::from).to_vec();
+    let forms: Vec<String> = [
+        "python manage.py makemigrations --check",
+        "python scripts/custom.py *",
+        "node tools/gen.mjs --minify",
+        "python -m pip *",
+        "npm run webpack",
+    ]
+    .map(String::from)
+    .to_vec();
 
-    let permissions = refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("scripts"), &base).unwrap();
+    let permissions =
+        refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("scripts"), &base)
+            .unwrap();
 
     let allow = allowed(&worktree);
-    for kept in ["Bash(python manage.py makemigrations --check)", "Bash(npm run webpack)"] {
+    for kept in [
+        "Bash(python manage.py makemigrations --check)",
+        "Bash(npm run webpack)",
+    ] {
         assert!(allow.contains(&kept.to_string()), "{kept}: {allow:?}");
     }
-    for (left_out, why) in [("Bash(python scripts/custom.py:*)", "something other than a checked-in script"), ("Bash(node tools/gen.mjs --minify)", "tools/gen.mjs was changed by this run"), ("Bash(python -m pip:*)", "something other than a checked-in script")] {
-        assert!(!allow.contains(&left_out.to_string()), "{left_out}: {allow:?}");
-        assert!(permissions.notes.iter().any(|note| note.contains(&format!("session.allow rule {left_out}")) && note.contains(why)), "{left_out}: {:?}", permissions.notes);
+    for (left_out, why) in [
+        (
+            "Bash(python scripts/custom.py:*)",
+            "something other than a checked-in script",
+        ),
+        (
+            "Bash(node tools/gen.mjs --minify)",
+            "tools/gen.mjs was changed by this run",
+        ),
+        (
+            "Bash(python -m pip:*)",
+            "something other than a checked-in script",
+        ),
+    ] {
+        assert!(
+            !allow.contains(&left_out.to_string()),
+            "{left_out}: {allow:?}"
+        );
+        assert!(
+            permissions.notes.iter().any(|note| note
+                .contains(&format!("session.allow rule {left_out}"))
+                && note.contains(why)),
+            "{left_out}: {:?}",
+            permissions.notes
+        );
     }
 }
 
@@ -268,12 +365,20 @@ fn a_form_that_quotes_escapes_or_assigns_its_way_past_the_checks_breaks_the_run_
         "npm run (x)",
     ] {
         let error = settings_error(form);
-        assert!(error.starts_with(".orq/run.toml: session.allow"), "{form:?}: {error}");
+        assert!(
+            error.starts_with(".orq/run.toml: session.allow"),
+            "{form:?}: {error}"
+        );
         assert!(error.contains("plain words"), "{form:?}: {error}");
     }
     let repo = repo_with("[session]\nallow = [\"python manage.py makemigrations --check\", \"npx playwright test --project=chromium\", \"uv lock *\", \"make dist/app.js\"]\n");
     let settings = load_run_settings(repo.root(), &|_| None).unwrap();
-    assert_eq!(settings.session_allow.len(), 4, "{:?}", settings.session_allow);
+    assert_eq!(
+        settings.session_allow.len(),
+        4,
+        "{:?}",
+        settings.session_allow
+    );
 }
 
 #[test]

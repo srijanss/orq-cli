@@ -7,7 +7,11 @@ fn a_repeated_name_is_malformed_whichever_feature_is_edited() {
     let b = "{\"featureName\":\"b\",\"status\":\"draft\"}";
     let cases = [
         (format!("[{a},{b},{b}]"), "a", "duplicates after the target"),
-        (format!("[{b},{b},{a}]"), "a", "duplicates before the target"),
+        (
+            format!("[{b},{b},{a}]"),
+            "a",
+            "duplicates before the target",
+        ),
         (format!("[{b},{b}]"), "a", "target absent"),
     ];
     for (text, name, label) in cases {

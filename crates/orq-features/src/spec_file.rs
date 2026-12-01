@@ -38,11 +38,16 @@ pub fn resolve_spec_file(repo_root: &Path, input: &str) -> Result<PathBuf, SpecF
     if input.is_empty() {
         return Err(SpecFileError::NotFound);
     }
-    let root = repo_root.canonicalize().map_err(|_| SpecFileError::Unreadable)?;
-    let resolved = root.join(input).canonicalize().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => SpecFileError::NotFound,
-        _ => SpecFileError::Unreadable,
-    })?;
+    let root = repo_root
+        .canonicalize()
+        .map_err(|_| SpecFileError::Unreadable)?;
+    let resolved = root
+        .join(input)
+        .canonicalize()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => SpecFileError::NotFound,
+            _ => SpecFileError::Unreadable,
+        })?;
     if !resolved.starts_with(&root) {
         return Err(SpecFileError::OutsideRepository);
     }
@@ -71,7 +76,12 @@ pub fn spec_file_candidates(repo_root: &Path) -> Vec<PathBuf> {
         })
         .collect();
     found.sort_by(|a, b| {
-        let key = |p: &PathBuf| (p.file_name().is_none_or(|n| n != "SPEC.md"), p.file_name().map(|n| n.to_owned()));
+        let key = |p: &PathBuf| {
+            (
+                p.file_name().is_none_or(|n| n != "SPEC.md"),
+                p.file_name().map(|n| n.to_owned()),
+            )
+        };
         key(a).cmp(&key(b))
     });
     found
@@ -100,21 +110,34 @@ pub fn spec_file_choices(repo_root: &Path) -> Vec<String> {
     found
 }
 
-fn collect_choices(root: &Path, dir: &Path, depth: usize, visits: &mut usize, found: &mut Vec<String>) {
+fn collect_choices(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    visits: &mut usize,
+    found: &mut Vec<String>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     // At most the visit budget is read from one directory, so a directory
     // of millions of entries is neither listed nor sorted in full.
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).take(CHOICE_MAX_VISITS).collect();
+    let mut entries: Vec<_> = entries
+        .filter_map(Result::ok)
+        .take(CHOICE_MAX_VISITS)
+        .collect();
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         if found.len() >= CHOICE_MAX_FILES || *visits >= CHOICE_MAX_VISITS {
             return;
         }
         *visits += 1;
-        let Ok(kind) = entry.file_type() else { continue };
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
         let path = entry.path();
         if kind.is_dir() {
             let skipped = name.starts_with('.') || name == "target" || name == "node_modules";

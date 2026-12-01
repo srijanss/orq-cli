@@ -205,7 +205,9 @@ fn write_answered(prepared: &Path, file: &AnsweredFile) -> Result<(), String> {
         && file.path.split('/').all(|part| {
             !part.is_empty()
                 && !part.starts_with('.')
-                && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         });
     if !plain {
         return Err(format!(
@@ -226,11 +228,21 @@ fn write_answered(prepared: &Path, file: &AnsweredFile) -> Result<(), String> {
     }
     let target = prepared.join(&file.path);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("prepared/{} could not be written ({:?})", file.path, e.kind()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "prepared/{} could not be written ({:?})",
+                file.path,
+                e.kind()
+            )
+        })?;
     }
-    std::fs::write(&target, &file.content)
-        .map_err(|e| format!("prepared/{} could not be written ({:?})", file.path, e.kind()))
+    std::fs::write(&target, &file.content).map_err(|e| {
+        format!(
+            "prepared/{} could not be written ({:?})",
+            file.path,
+            e.kind()
+        )
+    })
 }
 
 fn prepare_prompt(request: &PrepareRequest, skill: &str) -> String {
@@ -292,7 +304,9 @@ pub fn prepare_design(
         };
     }
     if let Err(e) = replace_dir(&prepared) {
-        return DesignPrepareOutcome::Failed(format!("the prepared folder could not be made ({e})"));
+        return DesignPrepareOutcome::Failed(format!(
+            "the prepared folder could not be made ({e})"
+        ));
     }
     let package = design.join(PACKAGE_DIR);
     let request = PrepareRequest {
@@ -307,7 +321,12 @@ pub fn prepare_design(
         run.main_checkout.join(DESIGNS_DIR).join(package_name(run)),
         run.worktree.join(WORKTREE_COPY_DIR),
     ];
-    let fingerprint = || copies.iter().map(|dir| folder_hash(dir)).collect::<Result<Vec<_>, _>>();
+    let fingerprint = || {
+        copies
+            .iter()
+            .map(|dir| folder_hash(dir))
+            .collect::<Result<Vec<_>, _>>()
+    };
     let before = match fingerprint() {
         Ok(before) => before,
         Err(why) => return DesignPrepareOutcome::Failed(why),
@@ -326,7 +345,9 @@ pub fn prepare_design(
     }
     let answer = match answer {
         Ok(answer) => answer,
-        Err(why) => return DesignPrepareOutcome::Failed(format!("the design preparer failed: {why}")),
+        Err(why) => {
+            return DesignPrepareOutcome::Failed(format!("the design preparer failed: {why}"))
+        }
     };
     let answer: PrepareAnswer = match serde_json::from_str(answer.trim()) {
         Ok(answer) => answer,
@@ -416,7 +437,9 @@ fn files_needed(
     answer: &PrepareAnswer,
 ) -> Result<DesignFilesNeeded, String> {
     let line = |text: &str| -> String {
-        text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
     };
     let mut files = Vec::new();
     for need in &answer.needed_files {
@@ -426,7 +449,9 @@ fn files_needed(
             && parts.iter().all(|part| {
                 !part.is_empty()
                     && !part.starts_with('.')
-                    && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
             });
         if !plain {
             return Err(format!(
@@ -440,7 +465,11 @@ fn files_needed(
             path: format!("{DESIGNS_DIR}/{package}/{}", need.path),
         });
     }
-    for conflict in answer.conflicts.iter().filter(|conflict| !conflict.resolved) {
+    for conflict in answer
+        .conflicts
+        .iter()
+        .filter(|conflict| !conflict.resolved)
+    {
         files.push(NeededFile {
             what: format!(
                 "a decision on the unresolved conflict {} (between {}): write which to follow",
@@ -450,7 +479,10 @@ fn files_needed(
             path: format!("{DESIGNS_DIR}/{package}/{DESIGN_DOC}"),
         });
     }
-    Ok(DesignFilesNeeded { feature: feature.to_string(), files })
+    Ok(DesignFilesNeeded {
+        feature: feature.to_string(),
+        files,
+    })
 }
 
 /// The prepared folder's files, hashed, each with its bytes.
@@ -472,13 +504,19 @@ fn kept_preparation(
     }
     let files = prepared_files(&design.join(PREPARED_DIR)).ok()?;
     let same = files.len() == kept.files.len()
-        && files.iter().zip(&kept.files).all(|((found, _), recorded)| found == recorded);
+        && files
+            .iter()
+            .zip(&kept.files)
+            .all(|((found, _), recorded)| found == recorded);
     (same && missing_documents(manifest, &files).is_empty()).then_some((kept, files))
 }
 
 /// What neither the package nor the prepared files supply: DESIGN.md, RESPONSIVE.md, and a token
 /// mapping (the package's tokens.css or tokens.json, or a prepared `tokens*` document).
-fn missing_documents(manifest: &DesignManifest, files: &[(PreparedFile, Vec<u8>)]) -> Vec<&'static str> {
+fn missing_documents(
+    manifest: &DesignManifest,
+    files: &[(PreparedFile, Vec<u8>)],
+) -> Vec<&'static str> {
     let in_package = |name: &str| manifest.files.iter().any(|file| file.path == name);
     let prepared = |name: &str| files.iter().any(|(file, _)| file.path == name);
     let mut missing = Vec::new();
@@ -489,7 +527,10 @@ fn missing_documents(manifest: &DesignManifest, files: &[(PreparedFile, Vec<u8>)
     }
     let tokens = TOKEN_FILES.iter().any(|name| in_package(name))
         || files.iter().any(|(file, _)| {
-            file.path.rsplit('/').next().is_some_and(|name| name.starts_with("tokens"))
+            file.path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.starts_with("tokens"))
         });
     if !tokens {
         missing.push("a token mapping");
@@ -516,9 +557,14 @@ fn prepared_files(prepared: &Path) -> Result<PreparedFiles, String> {
         let entries = std::fs::read_dir(&dir)
             .map_err(|e| format!("the prepared folder could not be read ({:?})", e.kind()))?;
         for entry in entries {
-            let entry = entry.map_err(|e| format!("the prepared folder could not be read ({:?})", e.kind()))?;
+            let entry = entry
+                .map_err(|e| format!("the prepared folder could not be read ({:?})", e.kind()))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
             let meta = std::fs::symlink_metadata(entry.path())
                 .map_err(|e| format!("prepared/{relative} could not be read ({:?})", e.kind()))?;
             if meta.is_dir() {
@@ -587,9 +633,18 @@ fn freeze_prepared(
         }
         Ok(())
     });
-    copied.map_err(|e| format!("the worktree's {WORKTREE_PREPARED_DIR} could not be written ({:?})", e.kind()))?;
-    std::fs::write(&result.report, report(run.feature, &result.answer))
-        .map_err(|e| format!("the preparation report could not be written ({:?})", e.kind()))?;
+    copied.map_err(|e| {
+        format!(
+            "the worktree's {WORKTREE_PREPARED_DIR} could not be written ({:?})",
+            e.kind()
+        )
+    })?;
+    std::fs::write(&result.report, report(run.feature, &result.answer)).map_err(|e| {
+        format!(
+            "the preparation report could not be written ({:?})",
+            e.kind()
+        )
+    })?;
     let json = serde_json::to_vec_pretty(result)
         .map_err(|e| format!("{PREPARED_FILE} could not be written ({e})"))?;
     let saved = design.join(PREPARED_FILE);
@@ -602,9 +657,14 @@ fn freeze_prepared(
 /// `prepared.md`: every inferred value with its label, and the conflicts and what was followed.
 fn report(feature: &str, answer: &PrepareAnswer) -> String {
     let line = |text: &str| -> String {
-        text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+        text.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
     };
-    let mut text = format!("# Design preparation: {}\n\n## Inferred rules\n\n", line(feature));
+    let mut text = format!(
+        "# Design preparation: {}\n\n## Inferred rules\n\n",
+        line(feature)
+    );
     if answer.inferred.is_empty() {
         text.push_str("None.\n");
     }
@@ -657,13 +717,24 @@ fn folder_hash(dir: &Path) -> Result<String, String> {
     entries.sort();
     let mut hasher = Sha256::new();
     for path in entries {
-        hasher.update(path.strip_prefix(dir).unwrap_or(&path).to_string_lossy().as_bytes());
+        hasher.update(
+            path.strip_prefix(dir)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .as_bytes(),
+        );
         hasher.update([0]);
-        let unreadable = |e: std::io::Error| format!("{} could not be read ({:?})", path.display(), e.kind());
+        let unreadable =
+            |e: std::io::Error| format!("{} could not be read ({:?})", path.display(), e.kind());
         let meta = std::fs::symlink_metadata(&path).map_err(unreadable)?;
         if meta.file_type().is_symlink() {
             hasher.update(b"l");
-            hasher.update(std::fs::read_link(&path).unwrap_or_default().to_string_lossy().as_bytes());
+            hasher.update(
+                std::fs::read_link(&path)
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_bytes(),
+            );
         } else if meta.is_dir() {
             hasher.update(b"d");
         } else {

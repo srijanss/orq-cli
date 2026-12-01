@@ -36,18 +36,29 @@ fn peak_extra(input: &[u8]) -> usize {
 fn a_plain_log_of_many_empty_lines_needs_memory_proportional_to_its_size() {
     let input = vec![b'\n'; 400_000];
     let extra = peak_extra(&input);
-    assert!(extra < input.len() * 4, "peak extra {extra} for {} bytes", input.len());
+    assert!(
+        extra < input.len() * 4,
+        "peak extra {extra} for {} bytes",
+        input.len()
+    );
 }
 
 #[test]
 fn a_jsonl_log_is_not_held_as_parsed_records_all_at_once() {
     let input = "[1]\n".repeat(100_000).into_bytes();
     let extra = peak_extra(&input);
-    assert!(extra < input.len() * 4, "peak extra {extra} for {} bytes", input.len());
+    assert!(
+        extra < input.len() * 4,
+        "peak extra {extra} for {} bytes",
+        input.len()
+    );
 }
 
 #[test]
 fn streaming_keeps_mixed_output_correct() {
-    let out = String::from_utf8(redact_bytes(b"a\n\n{\"k\":\"x\"}\npassword=hunter2hunter2\n")).unwrap();
+    let out = String::from_utf8(redact_bytes(
+        b"a\n\n{\"k\":\"x\"}\npassword=hunter2hunter2\n",
+    ))
+    .unwrap();
     assert_eq!(out, "a\n\n{\"k\":\"x\"}\npassword=[REDACTED]\n");
 }

@@ -11,7 +11,12 @@ fn crate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-const ICONS: [(&str, u32); 4] = [("icon-192.png", 192), ("icon-512.png", 512), ("icon-maskable-512.png", 512), ("apple-touch-icon.png", 180)];
+const ICONS: [(&str, u32); 4] = [
+    ("icon-192.png", 192),
+    ("icon-512.png", 512),
+    ("icon-maskable-512.png", 512),
+    ("apple-touch-icon.png", 180),
+];
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -29,7 +34,13 @@ fn header(bytes: &[u8]) -> Header {
     assert_eq!(bytes[..8], PNG_SIGNATURE, "no PNG signature");
     assert_eq!(&bytes[12..16], b"IHDR", "IHDR is not the first chunk");
     let word = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
-    Header { width: word(16), height: word(20), bit_depth: bytes[24], colour_type: bytes[25], interlace: bytes[28] }
+    Header {
+        width: word(16),
+        height: word(20),
+        bit_depth: bytes[24],
+        colour_type: bytes[25],
+        interlace: bytes[28],
+    }
 }
 
 fn icon(name: &str) -> Vec<u8> {
@@ -58,7 +69,10 @@ mod inflate {
 
     impl Bits<'_> {
         fn bit(&mut self) -> u32 {
-            let byte = *self.data.get(self.at / 8).expect("deflate stream ended early");
+            let byte = *self
+                .data
+                .get(self.at / 8)
+                .expect("deflate stream ended early");
             let bit = (byte >> (self.at % 8)) & 1;
             self.at += 1;
             bit as u32
@@ -111,11 +125,24 @@ mod inflate {
         }
     }
 
-    const LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
-    const LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
-    const DISTANCE_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-    const DISTANCE_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
-    const CODE_LENGTH_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    const LENGTH_BASE: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const LENGTH_EXTRA: [u8; 29] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    ];
+    const DISTANCE_BASE: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    const DISTANCE_EXTRA: [u8; 30] = [
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
+        13, 13,
+    ];
+    const CODE_LENGTH_ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
 
     fn codes(bits: &mut Bits, out: &mut Vec<u8>, literals: &Huffman, distances: &Huffman) {
         loop {
@@ -130,7 +157,8 @@ mod inflate {
             let at = symbol - 257;
             let length = LENGTH_BASE[at] as usize + bits.bits(LENGTH_EXTRA[at] as u32) as usize;
             let at = distances.decode(bits) as usize;
-            let distance = DISTANCE_BASE[at] as usize + bits.bits(DISTANCE_EXTRA[at] as u32) as usize;
+            let distance =
+                DISTANCE_BASE[at] as usize + bits.bits(DISTANCE_EXTRA[at] as u32) as usize;
             assert!(distance <= out.len(), "distance too far back");
             for _ in 0..length {
                 out.push(out[out.len() - distance]);
@@ -140,7 +168,10 @@ mod inflate {
 
     pub fn zlib(data: &[u8]) -> Vec<u8> {
         assert_eq!(data[0] & 0x0f, 8, "not a deflate zlib stream");
-        let mut bits = Bits { data: &data[2..], at: 0 };
+        let mut bits = Bits {
+            data: &data[2..],
+            at: 0,
+        };
         let mut out = Vec::new();
         loop {
             let last = bits.bit() == 1;
@@ -148,7 +179,8 @@ mod inflate {
                 0 => {
                     bits.at = bits.at.div_ceil(8) * 8;
                     let start = bits.at / 8;
-                    let length = u16::from_le_bytes([bits.data[start], bits.data[start + 1]]) as usize;
+                    let length =
+                        u16::from_le_bytes([bits.data[start], bits.data[start + 1]]) as usize;
                     out.extend_from_slice(&bits.data[start + 4..start + 4 + length]);
                     bits.at = (start + 4 + length) * 8;
                 }
@@ -158,7 +190,12 @@ mod inflate {
                     lengths[144..256].fill(9);
                     lengths[256..280].fill(7);
                     lengths[280..].fill(8);
-                    codes(&mut bits, &mut out, &Huffman::new(&lengths), &Huffman::new(&[5u8; 30]));
+                    codes(
+                        &mut bits,
+                        &mut out,
+                        &Huffman::new(&lengths),
+                        &Huffman::new(&[5u8; 30]),
+                    );
                 }
                 2 => {
                     let literal_count = bits.bits(5) as usize + 257;
@@ -174,7 +211,8 @@ mod inflate {
                         match code_length_codes.decode(&mut bits) {
                             symbol @ 0..=15 => lengths.push(symbol as u8),
                             16 => {
-                                let previous = *lengths.last().expect("repeat with no previous length");
+                                let previous =
+                                    *lengths.last().expect("repeat with no previous length");
                                 let times = 3 + bits.bits(2);
                                 lengths.extend((0..times).map(|_| previous));
                             }
@@ -216,10 +254,18 @@ fn corner_pixel(bytes: &[u8]) -> [u8; 4] {
 #[test]
 fn the_rounded_icons_have_clear_corners_and_the_full_bleed_ones_the_sidebar_colour() {
     for name in ["icon-192.png", "icon-512.png"] {
-        assert_eq!(corner_pixel(&icon(name))[3], 0, "{name} has a transparent corner");
+        assert_eq!(
+            corner_pixel(&icon(name))[3],
+            0,
+            "{name} has a transparent corner"
+        );
     }
     for name in ["icon-maskable-512.png", "apple-touch-icon.png"] {
-        assert_eq!(corner_pixel(&icon(name)), [0x15, 0x1b, 0x23, 0xff], "{name} has an opaque #151b23 corner");
+        assert_eq!(
+            corner_pixel(&icon(name)),
+            [0x15, 0x1b, 0x23, 0xff],
+            "{name} has an opaque #151b23 corner"
+        );
     }
 }
 
@@ -229,11 +275,24 @@ fn rendering_the_icons_again_gives_the_checked_in_files_byte_for_byte() {
         return;
     }
     let out = web_deps::private_temp_dir("icons");
-    let rendered = std::process::Command::new("node").arg(crate_dir().join("web-src/icons/render.mjs")).arg("--out-dir").arg(&out).output().unwrap();
-    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stderr));
+    let rendered = std::process::Command::new("node")
+        .arg(crate_dir().join("web-src/icons/render.mjs"))
+        .arg("--out-dir")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        rendered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
     for (name, _) in ICONS {
-        let fresh = std::fs::read(out.join(name)).unwrap_or_else(|error| panic!("render.mjs --out-dir writes {name}: {error}"));
-        assert!(fresh == icon(name), "web/icons/{name} is stale: run `node crates/orq-remote/web-src/icons/render.mjs`");
+        let fresh = std::fs::read(out.join(name))
+            .unwrap_or_else(|error| panic!("render.mjs --out-dir writes {name}: {error}"));
+        assert!(
+            fresh == icon(name),
+            "web/icons/{name} is stale: run `node crates/orq-remote/web-src/icons/render.mjs`"
+        );
     }
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -273,7 +332,8 @@ impl Workspace {
             std::fs::copy(source.join(name), web_src.join(name)).unwrap();
         }
         copy_dir(&source.join("src"), &web_src.join("src"));
-        std::os::unix::fs::symlink(source.join("node_modules"), web_src.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(source.join("node_modules"), web_src.join("node_modules"))
+            .unwrap();
         copy_dir(&crate_dir().join("web"), &root.join("web"));
         // The crate ships a built worker and its source; the workspace starts without either, so
         // a test sees only what its own build writes.
@@ -297,7 +357,11 @@ impl Workspace {
             .arg(out.join("sw.js"))
             .output()
             .unwrap();
-        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
         std::fs::read_to_string(out.join("app.react.js.stamp")).unwrap()
     }
 
@@ -314,10 +378,22 @@ impl Drop for Workspace {
 
 fn version_in(worker: &[u8]) -> String {
     let text = String::from_utf8(worker.to_vec()).unwrap();
-    let start = text.find("orqShellVersion=\"").unwrap_or_else(|| panic!("no version assignment in {text:?}")) + "orqShellVersion=\"".len();
+    let start = text
+        .find("orqShellVersion=\"")
+        .unwrap_or_else(|| panic!("no version assignment in {text:?}"))
+        + "orqShellVersion=\"".len();
     let version = &text[start..start + text[start..].find('"').unwrap()];
-    assert!(version.len() == 16 && version.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{version:?} is 16 lowercase hex digits");
-    assert!(!text.contains("__ORQ_SHELL_VERSION__"), "the placeholder is replaced: {text:?}");
+    assert!(
+        version.len() == 16
+            && version
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "{version:?} is 16 lowercase hex digits"
+    );
+    assert!(
+        !text.contains("__ORQ_SHELL_VERSION__"),
+        "the placeholder is replaced: {text:?}"
+    );
     version.to_string()
 }
 
@@ -332,13 +408,25 @@ fn the_service_worker_is_built_with_a_stamped_version_only_when_its_source_exist
     version_in(&worker);
     let lines: Vec<&str> = stamp.lines().collect();
     assert_eq!(lines.len(), 3, "{stamp:?}");
-    assert!(lines[0].starts_with("sources ") && lines[1].starts_with("bundle "), "{stamp:?}");
-    assert_eq!(lines[2], format!("sw {}", hex(&sha2::Sha256::digest(&worker))));
-    assert!(!with.root.join("web/sw.js").exists(), "--sw-out redirects the worker away from web/");
+    assert!(
+        lines[0].starts_with("sources ") && lines[1].starts_with("bundle "),
+        "{stamp:?}"
+    );
+    assert_eq!(
+        lines[2],
+        format!("sw {}", hex(&sha2::Sha256::digest(&worker)))
+    );
+    assert!(
+        !with.root.join("web/sw.js").exists(),
+        "--sw-out redirects the worker away from web/"
+    );
 
     let without = Workspace::new("sw-without", false);
     let stamp = without.build();
-    assert!(without.worker().is_none(), "no worker is built without src/sw.js");
+    assert!(
+        without.worker().is_none(),
+        "no worker is built without src/sw.js"
+    );
     assert!(!without.root.join("web/sw.js").exists());
     assert_eq!(stamp.lines().count(), 2, "{stamp:?}");
 }
@@ -367,9 +455,15 @@ fn removing_the_worker_source_removes_the_worker_an_earlier_build_wrote() {
     }
     let workspace = Workspace::new("sw-removed", true);
     workspace.build();
-    assert!(workspace.worker().is_some(), "the first build writes the worker");
+    assert!(
+        workspace.worker().is_some(),
+        "the first build writes the worker"
+    );
     std::fs::remove_file(workspace.root.join("web-src/src/sw.js")).unwrap();
     let stamp = workspace.build();
-    assert!(workspace.worker().is_none(), "a build without src/sw.js leaves no stale worker behind");
+    assert!(
+        workspace.worker().is_none(),
+        "a build without src/sw.js leaves no stale worker behind"
+    );
     assert_eq!(stamp.lines().count(), 2, "{stamp:?}");
 }

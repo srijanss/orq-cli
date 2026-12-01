@@ -33,7 +33,10 @@ pub struct ReviewedCandidate {
 /// Checks agent candidates against the current ledger without changing it.
 /// Candidates keep their order; ledger-owned fields were already dropped by
 /// extraction and are listed in `candidate.ignored_fields`.
-pub fn review_candidates(existing: &[FeatureEntry], candidates: Vec<Candidate>) -> Vec<ReviewedCandidate> {
+pub fn review_candidates(
+    existing: &[FeatureEntry],
+    candidates: Vec<Candidate>,
+) -> Vec<ReviewedCandidate> {
     let existing_names: HashSet<&str> = existing.iter().map(|e| e.feature_name.as_str()).collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut verdicts: Vec<Verdict> = Vec::with_capacity(candidates.len());
@@ -127,7 +130,11 @@ pub fn review_candidates(existing: &[FeatureEntry], candidates: Vec<Candidate>) 
             }
         }
     }
-    let mut queue: Vec<usize> = index.values().copied().filter(|&i| remaining[i] == 0).collect();
+    let mut queue: Vec<usize> = index
+        .values()
+        .copied()
+        .filter(|&i| remaining[i] == 0)
+        .collect();
     let mut peeled = 0;
     while let Some(i) = queue.pop() {
         peeled += 1;
@@ -157,7 +164,11 @@ pub fn review_candidates(existing: &[FeatureEntry], candidates: Vec<Candidate>) 
                 verdict
             };
             let suggests_parallel = candidate.draft.parallelizable == Some(true);
-            ReviewedCandidate { candidate, verdict, suggests_parallel }
+            ReviewedCandidate {
+                candidate,
+                verdict,
+                suggests_parallel,
+            }
         })
         .collect()
 }

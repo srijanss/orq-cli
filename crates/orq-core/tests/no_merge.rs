@@ -16,36 +16,80 @@ fn provider_calls_that_merge_approve_or_automate_a_merge_are_forbidden() {
         ("glab", vec!["mr", "approve", "3"]),
         ("gh", vec!["pr", "review", "12", "--approve"]),
         ("gh", vec!["api", "-X", "PUT", "repos/o/r/pulls/12/merge"]),
-        ("gh", vec!["api", "--method=PUT", "repos/o/r/pulls/12/merge"]),
-        ("glab", vec!["api", "--method", "PUT", "projects/1/merge_requests/3/merge"]),
-        ("glab", vec!["api", "projects/1/merge_requests/3/approve", "-X", "POST"]),
+        (
+            "gh",
+            vec!["api", "--method=PUT", "repos/o/r/pulls/12/merge"],
+        ),
+        (
+            "glab",
+            vec![
+                "api",
+                "--method",
+                "PUT",
+                "projects/1/merge_requests/3/merge",
+            ],
+        ),
+        (
+            "glab",
+            vec!["api", "projects/1/merge_requests/3/approve", "-X", "POST"],
+        ),
         ("gh", vec!["pr", "edit", "12", "--enable-auto-merge"]),
     ] {
         let verdict = forbidden_provider_call(call.0, &args(&call.1));
-        assert!(verdict.is_some(), "{} {:?} must be forbidden", call.0, call.1);
+        assert!(
+            verdict.is_some(),
+            "{} {:?} must be forbidden",
+            call.0,
+            call.1
+        );
     }
 }
 
 #[test]
 fn creating_listing_and_viewing_reviews_stays_allowed() {
     for call in [
-        ("gh", vec!["pr", "create", "--title", "merge strategy notes", "--head", "feat"]),
+        (
+            "gh",
+            vec![
+                "pr",
+                "create",
+                "--title",
+                "merge strategy notes",
+                "--head",
+                "feat",
+            ],
+        ),
         ("gh", vec!["pr", "list", "--state", "all"]),
         ("gh", vec!["pr", "view", "feat", "--json", "number,url"]),
         ("glab", vec!["mr", "view", "feat", "--output", "json"]),
         ("glab", vec!["mr", "create", "--title", "approve the plan"]),
         ("git", vec!["merge-base", "--is-ancestor", "a", "b"]),
     ] {
-        assert_eq!(forbidden_provider_call(call.0, &args(&call.1)), None, "{} {:?}", call.0, call.1);
+        assert_eq!(
+            forbidden_provider_call(call.0, &args(&call.1)),
+            None,
+            "{} {:?}",
+            call.0,
+            call.1
+        );
     }
 }
 
 #[test]
 fn pushing_to_a_protected_target_branch_is_forbidden_but_a_feature_branch_is_not() {
     let protected = args(&["main", "release"]);
-    assert_eq!(forbidden_git_push(&args(&["push", "origin", "feat/x"]), &protected), None);
-    assert_eq!(forbidden_git_push(&args(&["push", "-u", "origin", "HEAD:feat/x"]), &protected), None);
-    assert_eq!(forbidden_git_push(&args(&["fetch", "origin", "main"]), &protected), None);
+    assert_eq!(
+        forbidden_git_push(&args(&["push", "origin", "feat/x"]), &protected),
+        None
+    );
+    assert_eq!(
+        forbidden_git_push(&args(&["push", "-u", "origin", "HEAD:feat/x"]), &protected),
+        None
+    );
+    assert_eq!(
+        forbidden_git_push(&args(&["fetch", "origin", "main"]), &protected),
+        None
+    );
     for bad in [
         vec!["push", "origin", "main"],
         vec!["push", "origin", "HEAD:main"],
@@ -56,7 +100,10 @@ fn pushing_to_a_protected_target_branch_is_forbidden_but_a_feature_branch_is_not
         vec!["push", "--mirror", "origin"],
         vec!["push", "--all", "origin"],
     ] {
-        assert!(forbidden_git_push(&args(&bad), &protected).is_some(), "{bad:?}");
+        assert!(
+            forbidden_git_push(&args(&bad), &protected).is_some(),
+            "{bad:?}"
+        );
     }
 }
 
@@ -72,12 +119,21 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn crate_sources(krate: &str) -> Vec<(PathBuf, String)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(krate).join("src");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(krate)
+        .join("src");
     let mut files = Vec::new();
     if dir.exists() {
         sources(&dir, &mut files);
     }
-    files.into_iter().map(|p| { let text = std::fs::read_to_string(&p).unwrap(); (p, text) }).collect()
+    files
+        .into_iter()
+        .map(|p| {
+            let text = std::fs::read_to_string(&p).unwrap();
+            (p, text)
+        })
+        .collect()
 }
 
 const MERGE_CAPABLE: [&str; 10] = [
@@ -96,12 +152,14 @@ const MERGE_CAPABLE: [&str; 10] = [
 /// Merge-local's one fast-forward of the base branch to the reviewed head: `--ff-only` cannot make
 /// a merge commit, nothing is pushed, and no forge merges or approves anything.
 /// The whole argument list, closing bracket included, so no argument (`--no-ff`) can be added to it.
-const MERGE_LOCAL_FAST_FORWARD: &str = r#"&["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", &head_sha]"#;
+const MERGE_LOCAL_FAST_FORWARD: &str =
+    r#"&["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", &head_sha]"#;
 
 /// The target pull's one fast-forward of a checked-out target to what was fetched from its remote:
 /// `--ff-only` cannot make a merge commit, nothing is pushed, and no forge merges or approves anything.
 /// The whole argument list, closing bracket included, so no argument (`--no-ff`) can be added to it.
-const PULL_TARGET_FAST_FORWARD: &str = r#"&["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to]"#;
+const PULL_TARGET_FAST_FORWARD: &str =
+    r#"&["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to]"#;
 
 /// The `orq run merge` subcommand's dispatch arm: it names the subcommand, which resumes a
 /// merge-local run through merge-local's own fast-forward, and invokes no merge itself.
@@ -129,67 +187,159 @@ fn merge_capable_text(path: &Path, text: &str) -> Option<&'static str> {
     } else {
         text.to_string()
     };
-    MERGE_CAPABLE.into_iter().find(|needle| text.contains(needle))
+    MERGE_CAPABLE
+        .into_iter()
+        .find(|needle| text.contains(needle))
 }
 
 #[test]
 fn only_merge_locals_one_fast_forward_of_the_base_branch_is_allowed() {
     let merge_local = Path::new("crates/orq-orchestrator/src/merge_local.rs");
     let fast_forward = r#"git_raw(&checkout, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", &head_sha])?;"#;
-    assert_eq!(merge_capable_text(merge_local, fast_forward), None, "merge-local's fast-forward");
-    assert_eq!(merge_capable_text(Path::new("crates/orq-orchestrator/src/push_stage.rs"), fast_forward), Some("\"merge\""), "anywhere else");
+    assert_eq!(
+        merge_capable_text(merge_local, fast_forward),
+        None,
+        "merge-local's fast-forward"
+    );
+    assert_eq!(
+        merge_capable_text(
+            Path::new("crates/orq-orchestrator/src/push_stage.rs"),
+            fast_forward
+        ),
+        Some("\"merge\""),
+        "anywhere else"
+    );
     let twice = format!("{fast_forward}\n{fast_forward}");
-    assert_eq!(merge_capable_text(merge_local, &twice), Some("\"merge\""), "a second one");
-    let merge_commit = format!("{fast_forward}\ngit_raw(&checkout, &[\"merge\", \"--no-ff\", &head_sha])?;");
-    assert_eq!(merge_capable_text(merge_local, &merge_commit), Some("\"merge\""), "a merge that is not a fast-forward");
+    assert_eq!(
+        merge_capable_text(merge_local, &twice),
+        Some("\"merge\""),
+        "a second one"
+    );
+    let merge_commit =
+        format!("{fast_forward}\ngit_raw(&checkout, &[\"merge\", \"--no-ff\", &head_sha])?;");
+    assert_eq!(
+        merge_capable_text(merge_local, &merge_commit),
+        Some("\"merge\""),
+        "a merge that is not a fast-forward"
+    );
     let no_ff = fast_forward.replace("\"--quiet\"", "\"--quiet\", \"--no-ff\"");
-    assert_eq!(merge_capable_text(merge_local, &no_ff), Some("\"merge\""), "the fast-forward with an argument appended");
+    assert_eq!(
+        merge_capable_text(merge_local, &no_ff),
+        Some("\"merge\""),
+        "the fast-forward with an argument appended"
+    );
     let pr_merge = format!("{fast_forward}\nlet call = \"gh pr merge\";");
-    assert_eq!(merge_capable_text(merge_local, &pr_merge), Some("pr merge"), "other merge-capable text");
+    assert_eq!(
+        merge_capable_text(merge_local, &pr_merge),
+        Some("pr merge"),
+        "other merge-capable text"
+    );
 }
 
 #[test]
 fn only_the_target_pulls_one_fast_forward_is_allowed_and_only_in_fetch() {
     let fetch = Path::new("crates/orq-git/src/fetch.rs");
-    let fast_forward = r#"git(repo, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to])"#;
-    assert_eq!(merge_capable_text(fetch, fast_forward), None, "the target pull's fast-forward");
-    assert_eq!(merge_capable_text(Path::new("crates/orq-git/src/lib.rs"), fast_forward), Some("\"merge\""), "anywhere else");
+    let fast_forward =
+        r#"git(repo, &["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", to])"#;
+    assert_eq!(
+        merge_capable_text(fetch, fast_forward),
+        None,
+        "the target pull's fast-forward"
+    );
+    assert_eq!(
+        merge_capable_text(Path::new("crates/orq-git/src/lib.rs"), fast_forward),
+        Some("\"merge\""),
+        "anywhere else"
+    );
     let twice = format!("{fast_forward}\n{fast_forward}");
-    assert_eq!(merge_capable_text(fetch, &twice), Some("\"merge\""), "a second one");
+    assert_eq!(
+        merge_capable_text(fetch, &twice),
+        Some("\"merge\""),
+        "a second one"
+    );
     let no_ff = fast_forward.replace("\"--quiet\"", "\"--quiet\", \"--no-ff\"");
-    assert_eq!(merge_capable_text(fetch, &no_ff), Some("\"merge\""), "the fast-forward with an argument appended");
+    assert_eq!(
+        merge_capable_text(fetch, &no_ff),
+        Some("\"merge\""),
+        "the fast-forward with an argument appended"
+    );
 }
 
 #[test]
 fn only_the_run_merge_dispatch_arm_is_allowed_and_only_in_the_cli_main() {
     let main = Path::new("crates/orq-cli/src/main.rs");
     let dispatch = r#"        (Some("run"), Some("merge")) => run_merge(&args[2..]),"#;
-    assert_eq!(merge_capable_text(main, dispatch), None, "the dispatch arm in main.rs");
-    assert_eq!(merge_capable_text(Path::new("crates/orq-cli/src/pipeline.rs"), dispatch), Some("\"merge\""), "anywhere else");
+    assert_eq!(
+        merge_capable_text(main, dispatch),
+        None,
+        "the dispatch arm in main.rs"
+    );
+    assert_eq!(
+        merge_capable_text(Path::new("crates/orq-cli/src/pipeline.rs"), dispatch),
+        Some("\"merge\""),
+        "anywhere else"
+    );
     let twice = format!("{dispatch}\n{dispatch}");
-    assert_eq!(merge_capable_text(main, &twice), Some("\"merge\""), "a second one");
-    let elsewhere = r#"        (Some("run"), Some("merge")) => git_raw(&cwd, &["merge", "--no-ff", &sha]),"#;
-    assert_eq!(merge_capable_text(main, elsewhere), Some("\"merge\""), "the name dispatching to something else");
+    assert_eq!(
+        merge_capable_text(main, &twice),
+        Some("\"merge\""),
+        "a second one"
+    );
+    let elsewhere =
+        r#"        (Some("run"), Some("merge")) => git_raw(&cwd, &["merge", "--no-ff", &sha]),"#;
+    assert_eq!(
+        merge_capable_text(main, elsewhere),
+        Some("\"merge\""),
+        "the name dispatching to something else"
+    );
 }
 
 #[test]
 fn only_the_webs_run_merge_set_aside_call_is_allowed_and_only_in_remote_launch() {
     let launch = Path::new("crates/orq-cli/src/remote_launch.rs");
     let call = r#"        self.carry_on(run, &["merge", run, "--set-aside"], repo)"#;
-    assert_eq!(merge_capable_text(launch, call), None, "the set-aside call in remote_launch.rs");
-    assert_eq!(merge_capable_text(Path::new("crates/orq-cli/src/pipeline.rs"), call), Some("\"merge\""), "anywhere else");
+    assert_eq!(
+        merge_capable_text(launch, call),
+        None,
+        "the set-aside call in remote_launch.rs"
+    );
+    assert_eq!(
+        merge_capable_text(Path::new("crates/orq-cli/src/pipeline.rs"), call),
+        Some("\"merge\""),
+        "anywhere else"
+    );
     let twice = format!("{call}\n{call}");
-    assert_eq!(merge_capable_text(launch, &twice), Some("\"merge\""), "a second one");
+    assert_eq!(
+        merge_capable_text(launch, &twice),
+        Some("\"merge\""),
+        "a second one"
+    );
     let no_ff = r#"        self.carry_on(run, &["merge", run, "--no-ff"], repo)"#;
-    assert_eq!(merge_capable_text(launch, no_ff), Some("\"merge\""), "other arguments");
+    assert_eq!(
+        merge_capable_text(launch, no_ff),
+        Some("\"merge\""),
+        "other arguments"
+    );
     let git = r#"        git_raw(&cwd, &["merge", run, "--set-aside"])"#;
-    assert_eq!(merge_capable_text(launch, git), Some("\"merge\""), "invoked through anything but carry_on");
+    assert_eq!(
+        merge_capable_text(launch, git),
+        Some("\"merge\""),
+        "invoked through anything but carry_on"
+    );
 }
 
 #[test]
 fn no_production_code_path_can_invoke_a_merge() {
     let mut seen = 0;
-    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator"] {
+    for krate in [
+        "orq-agents",
+        "orq-cli",
+        "orq-core",
+        "orq-features",
+        "orq-git",
+        "orq-herdr",
+        "orq-orchestrator",
+    ] {
         for (path, text) in crate_sources(krate) {
             if path.ends_with("no_merge.rs") {
                 continue; // the guard itself has to name what it forbids
@@ -205,23 +355,42 @@ fn no_production_code_path_can_invoke_a_merge() {
                 assert!(text.contains(RUN_MERGE_SET_ASIDE), "remote_launch no longer has the set-aside call the allowlist names; drop the allowlist");
             }
             if let Some(needle) = merge_capable_text(&path, &text) {
-                panic!("{} contains the merge-capable text {needle}", path.display());
+                panic!(
+                    "{} contains the merge-capable text {needle}",
+                    path.display()
+                );
             }
         }
     }
-    assert!(seen > 10, "the scan found only {seen} source files, so it is not looking where the code is");
+    assert!(
+        seen > 10,
+        "the scan found only {seen} source files, so it is not looking where the code is"
+    );
 }
 
 /// The files a target push may start from: `orq push` and the web's Push. Any call needs a
 /// `TargetPush`, so a stage, the queue, a clean-up or a watchdog that built one would be found.
-const TARGET_PUSH_STARTERS: [&str; 2] = ["orq-cli/src/push.rs", "orq-remote/src/projects/push_target.rs"];
+const TARGET_PUSH_STARTERS: [&str; 2] = [
+    "orq-cli/src/push.rs",
+    "orq-remote/src/projects/push_target.rs",
+];
 
 #[test]
-fn only_the_person_started_push_commands_build_a_target_push_and_only_target_push_checks_its_refspec() {
+fn only_the_person_started_push_commands_build_a_target_push_and_only_target_push_checks_its_refspec(
+) {
     let mut starters = Vec::new();
     let mut checkers = Vec::new();
     let mut seen = 0;
-    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator", "orq-remote"] {
+    for krate in [
+        "orq-agents",
+        "orq-cli",
+        "orq-core",
+        "orq-features",
+        "orq-git",
+        "orq-herdr",
+        "orq-orchestrator",
+        "orq-remote",
+    ] {
         for (path, text) in crate_sources(krate) {
             seen += 1;
             let name = path.to_string_lossy().replace('\\', "/");
@@ -237,10 +406,16 @@ fn only_the_person_started_push_commands_build_a_target_push_and_only_target_pus
     starters.sort();
     assert_eq!(starters.len(), TARGET_PUSH_STARTERS.len(), "{starters:?}");
     for (found, allowed) in starters.iter().zip(TARGET_PUSH_STARTERS) {
-        assert!(found.ends_with(allowed), "{found} builds a target push; only {TARGET_PUSH_STARTERS:?} may");
+        assert!(
+            found.ends_with(allowed),
+            "{found} builds a target push; only {TARGET_PUSH_STARTERS:?} may"
+        );
     }
     assert_eq!(checkers.len(), 1, "{checkers:?}");
-    assert!(checkers[0].ends_with("orq-orchestrator/src/target_push.rs"), "{checkers:?}");
+    assert!(
+        checkers[0].ends_with("orq-orchestrator/src/target_push.rs"),
+        "{checkers:?}"
+    );
 }
 
 #[test]
@@ -250,8 +425,20 @@ fn the_terminal_ui_exposes_no_approve_or_merge_control() {
         for (path, text) in crate_sources(krate) {
             seen += 1;
             let lower = text.to_lowercase();
-            for needle in ["approve", "auto-merge", "automerge", "\"merge\"", "\"merge ", "merge now", "merge it"] {
-                assert!(!lower.contains(needle), "{} mentions the control {needle}", path.display());
+            for needle in [
+                "approve",
+                "auto-merge",
+                "automerge",
+                "\"merge\"",
+                "\"merge ",
+                "merge now",
+                "merge it",
+            ] {
+                assert!(
+                    !lower.contains(needle),
+                    "{} mentions the control {needle}",
+                    path.display()
+                );
             }
         }
     }
@@ -267,23 +454,63 @@ fn approval_and_auto_merge_flags_are_caught_in_short_and_assigned_forms() {
         ("gh", vec!["pr", "edit", "12", "--enable-auto-merge=true"]),
         ("gh", vec!["pr", "view", "12", "--admin=true"]),
     ] {
-        assert!(forbidden_provider_call(call.0, &args(&call.1)).is_some(), "{} {:?} must be forbidden", call.0, call.1);
+        assert!(
+            forbidden_provider_call(call.0, &args(&call.1)).is_some(),
+            "{} {:?} must be forbidden",
+            call.0,
+            call.1
+        );
     }
     // Commenting through the same subcommand stays allowed.
-    assert_eq!(forbidden_provider_call("gh", &args(&["pr", "review", "12", "--comment", "-b", "looks fine"])), None);
+    assert_eq!(
+        forbidden_provider_call(
+            "gh",
+            &args(&["pr", "review", "12", "--comment", "-b", "looks fine"])
+        ),
+        None
+    );
 }
 
 #[test]
 fn ordinary_text_that_mentions_automerge_is_not_a_graphql_mutation() {
     for call in [
-        ("gh", vec!["pr", "create", "--title", "Fix automerge documentation", "--body", "mergePullRequest is a mutation"]),
+        (
+            "gh",
+            vec![
+                "pr",
+                "create",
+                "--title",
+                "Fix automerge documentation",
+                "--body",
+                "mergePullRequest is a mutation",
+            ],
+        ),
         ("gh", vec!["repo", "view", "o/automerge"]),
-        ("gh", vec!["api", "graphql", "-f", "query={ repository(name: \"automerge\") { id } }"]),
+        (
+            "gh",
+            vec![
+                "api",
+                "graphql",
+                "-f",
+                "query={ repository(name: \"automerge\") { id } }",
+            ],
+        ),
     ] {
-        assert_eq!(forbidden_provider_call(call.0, &args(&call.1)), None, "{} {:?}", call.0, call.1);
+        assert_eq!(
+            forbidden_provider_call(call.0, &args(&call.1)),
+            None,
+            "{} {:?}",
+            call.0,
+            call.1
+        );
     }
     // A real mutation through `api graphql` is still refused.
-    let mutation = args(&["api", "graphql", "-f", "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"]);
+    let mutation = args(&[
+        "api",
+        "graphql",
+        "-f",
+        "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }",
+    ]);
     assert!(forbidden_provider_call("gh", &mutation).is_some());
 }
 
@@ -299,22 +526,41 @@ fn implicit_matching_and_wildcard_pushes_are_forbidden_because_their_destination
         vec!["push", "origin", "feat:"],
         vec!["push", "--tags", "origin"],
     ] {
-        assert!(forbidden_git_push(&args(&push), &protected).is_some(), "{push:?} must be forbidden");
+        assert!(
+            forbidden_git_push(&args(&push), &protected).is_some(),
+            "{push:?} must be forbidden"
+        );
     }
     // An explicit single-branch destination stays allowed.
-    assert_eq!(forbidden_git_push(&args(&["push", "--no-follow-tags", "--", "origin", "abc123:refs/heads/fix--a"]), &protected), None);
+    assert_eq!(
+        forbidden_git_push(
+            &args(&[
+                "push",
+                "--no-follow-tags",
+                "--",
+                "origin",
+                "abc123:refs/heads/fix--a"
+            ]),
+            &protected
+        ),
+        None
+    );
 }
 
 #[test]
 fn a_graphql_mutation_is_caught_wherever_the_endpoint_sits_among_the_options() {
-    let mutation = "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }";
+    let mutation =
+        "query=mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }";
     for call in [
         vec!["api", "-f", mutation, "graphql"],
         vec!["api", "--raw-field", mutation, "graphql"],
         vec!["api", "--field", mutation, "graphql"],
         vec!["api", "graphql", "--field", mutation],
     ] {
-        assert!(forbidden_provider_call("gh", &args(&call)).is_some(), "{call:?} must be forbidden");
+        assert!(
+            forbidden_provider_call("gh", &args(&call)).is_some(),
+            "{call:?} must be forbidden"
+        );
     }
 }
 
@@ -325,10 +571,21 @@ fn an_attached_short_option_value_is_not_mistaken_for_an_approval_flag() {
         vec!["-Rowner/repo-a", "pr", "review", "12", "--comment"],
         vec!["pr", "review", "12", "--comment", "-F", "notes.md"],
     ] {
-        assert_eq!(forbidden_provider_call("gh", &args(&call)), None, "{call:?} must stay allowed");
+        assert_eq!(
+            forbidden_provider_call("gh", &args(&call)),
+            None,
+            "{call:?} must stay allowed"
+        );
     }
-    for call in [vec!["pr", "review", "12", "-a"], vec!["pr", "review", "12", "-ab", "x"], vec!["pr", "review", "-ca", "12"]] {
-        assert!(forbidden_provider_call("gh", &args(&call)).is_some(), "{call:?} must be forbidden");
+    for call in [
+        vec!["pr", "review", "12", "-a"],
+        vec!["pr", "review", "12", "-ab", "x"],
+        vec!["pr", "review", "-ca", "12"],
+    ] {
+        assert!(
+            forbidden_provider_call("gh", &args(&call)).is_some(),
+            "{call:?} must be forbidden"
+        );
     }
 }
 
@@ -342,13 +599,20 @@ fn a_push_option_value_is_not_counted_as_the_remote_or_a_branch() {
         vec!["push", "--repo", "origin"],
         vec!["push", "-o", "ci.skip", "origin", "main"],
     ] {
-        assert!(forbidden_git_push(&args(&push), &protected).is_some(), "{push:?} must be forbidden");
+        assert!(
+            forbidden_git_push(&args(&push), &protected).is_some(),
+            "{push:?} must be forbidden"
+        );
     }
     for push in [
         vec!["push", "-o", "ci.skip", "origin", "feat/x"],
         vec!["push", "--push-option=ci.skip", "origin", "feat/x"],
     ] {
-        assert_eq!(forbidden_git_push(&args(&push), &protected), None, "{push:?} must stay allowed");
+        assert_eq!(
+            forbidden_git_push(&args(&push), &protected),
+            None,
+            "{push:?} must stay allowed"
+        );
     }
 }
 
@@ -363,7 +627,10 @@ fn an_unrecognised_push_option_spelling_fails_closed() {
         vec!["push", "--rece", "x", "origin"],
         vec!["push", "--no-such-option", "origin", "feat/x"],
     ] {
-        assert!(forbidden_git_push(&args(&push), &protected).is_some(), "{push:?} must be forbidden");
+        assert!(
+            forbidden_git_push(&args(&push), &protected).is_some(),
+            "{push:?} must be forbidden"
+        );
     }
     for push in [
         vec!["push", "-u", "origin", "feat/x"],
@@ -371,7 +638,11 @@ fn an_unrecognised_push_option_spelling_fails_closed() {
         vec!["push", "--force-with-lease=feat/x:abc", "origin", "feat/x"],
         vec!["push", "--verbose", "--no-verify", "origin", "feat/x"],
     ] {
-        assert_eq!(forbidden_git_push(&args(&push), &protected), None, "{push:?} must stay allowed");
+        assert_eq!(
+            forbidden_git_push(&args(&push), &protected),
+            None,
+            "{push:?} must stay allowed"
+        );
     }
 }
 
@@ -381,13 +652,29 @@ const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 fn the_person_started_target_push_allows_only_one_sha_refspec_without_force_or_multi_ref_forms() {
     let refspec = format!("{SHA}:refs/heads/main");
     // The one option it takes keeps a checkout's push.followTags from sending tags along.
-    assert_eq!(allowed_target_push(&args(&["push", "--no-follow-tags", "origin", &refspec]), SHA, "main"), Ok(()));
-    assert!(allowed_target_push(&args(&["push", "origin", &refspec]), SHA, "main").is_err(), "without --no-follow-tags, tags could follow");
+    assert_eq!(
+        allowed_target_push(
+            &args(&["push", "--no-follow-tags", "origin", &refspec]),
+            SHA,
+            "main"
+        ),
+        Ok(())
+    );
+    assert!(
+        allowed_target_push(&args(&["push", "origin", &refspec]), SHA, "main").is_err(),
+        "without --no-follow-tags, tags could follow"
+    );
     let forced = format!("+{refspec}");
     let other_branch = format!("{SHA}:refs/heads/release");
     let other_sha = "fedcba9876543210fedcba9876543210fedcba98:refs/heads/main".to_string();
     for bad in [
-        vec!["push", "--no-follow-tags", "--force", "origin", refspec.as_str()],
+        vec![
+            "push",
+            "--no-follow-tags",
+            "--force",
+            "origin",
+            refspec.as_str(),
+        ],
         vec!["push", "--follow-tags", "origin", refspec.as_str()],
         vec!["push", "origin", "--no-follow-tags", refspec.as_str()],
         vec!["push", "--force", "origin", refspec.as_str()],
@@ -408,10 +695,18 @@ fn the_person_started_target_push_allows_only_one_sha_refspec_without_force_or_m
         vec!["fetch", "origin", refspec.as_str()],
         vec!["push", "origin"],
     ] {
-        assert!(allowed_target_push(&args(&bad), SHA, "main").is_err(), "{bad:?} must be refused");
+        assert!(
+            allowed_target_push(&args(&bad), SHA, "main").is_err(),
+            "{bad:?} must be refused"
+        );
     }
     assert!(
-        allowed_target_push(&args(&["push", "origin", "HEAD:refs/heads/main"]), "HEAD", "main").is_err(),
+        allowed_target_push(
+            &args(&["push", "origin", "HEAD:refs/heads/main"]),
+            "HEAD",
+            "main"
+        )
+        .is_err(),
         "the source must be a commit id"
     );
 }

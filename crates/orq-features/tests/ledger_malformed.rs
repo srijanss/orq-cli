@@ -17,7 +17,11 @@ fn malformed(name: &str, bytes: &[u8]) -> (PathBuf, String, Option<(usize, usize
     // The file is never modified.
     assert_eq!(fs::read(&path).unwrap(), bytes);
     match error {
-        LedgerError::Malformed { path: reported, reason, position } => {
+        LedgerError::Malformed {
+            path: reported,
+            reason,
+            position,
+        } => {
             assert_eq!(reported, path);
             (reported, reason, position)
         }
@@ -43,7 +47,10 @@ fn a_document_that_is_not_an_array_is_malformed() {
 fn an_entry_without_a_string_feature_name_is_malformed() {
     for (name, text) in [
         ("no-name", r#"[{"status": "pending"}]"#),
-        ("numeric-name", r#"[{"featureName": 7, "status": "pending"}]"#),
+        (
+            "numeric-name",
+            r#"[{"featureName": 7, "status": "pending"}]"#,
+        ),
     ] {
         let (_, reason, _) = malformed(name, text.as_bytes());
         assert!(reason.contains("featureName"), "{reason}");
@@ -52,7 +59,11 @@ fn an_entry_without_a_string_feature_name_is_malformed() {
 
 #[test]
 fn a_repeated_feature_name_is_malformed_naming_it() {
-    let text = r#"[{"featureName": "a", "status": "pending"}, {"featureName": "a", "status": "draft"}]"#;
+    let text =
+        r#"[{"featureName": "a", "status": "pending"}, {"featureName": "a", "status": "draft"}]"#;
     let (_, reason, _) = malformed("duplicate", text.as_bytes());
-    assert!(reason.contains("\"a\"") || reason.contains("'a'"), "{reason}");
+    assert!(
+        reason.contains("\"a\"") || reason.contains("'a'"),
+        "{reason}"
+    );
 }

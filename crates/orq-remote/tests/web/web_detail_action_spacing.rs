@@ -22,7 +22,9 @@ fn css() -> String {
 }
 
 fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
-    css.lines().find(|line| line.starts_with(&format!("{selector} {{"))).unwrap_or_else(|| panic!("a {selector} rule"))
+    css.lines()
+        .find(|line| line.starts_with(&format!("{selector} {{")))
+        .unwrap_or_else(|| panic!("a {selector} rule"))
 }
 
 #[test]
@@ -34,12 +36,25 @@ fn a_features_page_puts_its_actions_in_one_row() {
     let ledger = json!({"status": 200, "json": {"features": [{"name": "next-one", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}});
     let runs = json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}});
     let scenario = json!({"url": "/projects/alpha/features/next-one", "responses": [ledger, runs, projects()], "steps": [{"submit": TOKEN}], "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     let last = out["frames"].as_array().unwrap().last().unwrap();
     for selector in SELECTORS {
-        assert_eq!(last["settled"]["matches"][selector].as_u64().unwrap(), 1, "{selector}: {out}");
+        assert_eq!(
+            last["settled"]["matches"][selector].as_u64().unwrap(),
+            1,
+            "{selector}: {out}"
+        );
     }
 }
 
@@ -47,7 +62,13 @@ fn a_features_page_puts_its_actions_in_one_row() {
 fn the_action_rows_have_a_gap_and_space_above_and_below() {
     let css = css();
     let row = rule(&css, ".feature-detail-actions");
-    assert!(row.contains("display: flex") && row.contains("gap:") && row.contains("margin:"), "{row}");
+    assert!(
+        row.contains("display: flex") && row.contains("gap:") && row.contains("margin:"),
+        "{row}"
+    );
     let head = rule(&css, ".feature-detail-title > .run-actions");
-    assert!(head.contains("display: flex") && head.contains("margin:"), "{head}");
+    assert!(
+        head.contains("display: flex") && head.contains("margin:"),
+        "{head}"
+    );
 }

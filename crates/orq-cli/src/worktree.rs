@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use orq_core::retention::human_bytes;
-use orq_orchestrator::{delete_kept_worktree, list_kept_worktrees, ChangeKind, KeptWorktree, RunStore};
+use orq_orchestrator::{
+    delete_kept_worktree, list_kept_worktrees, ChangeKind, KeptWorktree, RunStore,
+};
 
 use crate::{fail, pipeline, printable, usage_error};
 
@@ -32,7 +34,12 @@ fn parse(args: &[OsString]) -> Option<Args> {
             _ => return None,
         }
     }
-    Some(Args { repo: repo?, branch, yes, force })
+    Some(Args {
+        repo: repo?,
+        branch,
+        yes,
+        force,
+    })
 }
 
 pub(crate) fn worktree(args: &[OsString]) -> ExitCode {
@@ -40,7 +47,15 @@ pub(crate) fn worktree(args: &[OsString]) -> ExitCode {
     let parsed = parse(args.get(1..).unwrap_or_default());
     let result = match (command, parsed) {
         (Some("list"), Some(a)) if a.branch.is_none() && !a.yes && !a.force => list(&a.repo),
-        (Some("remove"), Some(Args { repo, branch: Some(branch), yes, force })) => remove(&repo, &branch, yes, force),
+        (
+            Some("remove"),
+            Some(Args {
+                repo,
+                branch: Some(branch),
+                yes,
+                force,
+            }),
+        ) => remove(&repo, &branch, yes, force),
         _ => return usage_error(),
     };
     match result {
@@ -50,16 +65,22 @@ pub(crate) fn worktree(args: &[OsString]) -> ExitCode {
 }
 
 fn run_store() -> Result<RunStore, String> {
-    let state = pipeline::state_root().ok_or_else(|| "no state location: set XDG_STATE_HOME or HOME".to_string())?;
+    let state = pipeline::state_root()
+        .ok_or_else(|| "no state location: set XDG_STATE_HOME or HOME".to_string())?;
     Ok(RunStore::new(&state))
 }
 
 fn kept(store: &RunStore, repo: &Path) -> Result<Vec<KeptWorktree>, String> {
-    list_kept_worktrees(store, repo).map_err(|err| format!("cannot list the worktrees of {}: {err}", repo.display()))
+    list_kept_worktrees(store, repo)
+        .map_err(|err| format!("cannot list the worktrees of {}: {err}", repo.display()))
 }
 
 fn plural(n: u64, one: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
 }
 
 fn commits_text(entry: &KeptWorktree) -> String {
@@ -87,10 +108,17 @@ fn list(repo: &Path) -> Result<(), String> {
     let bytes: u64 = entries.iter().filter_map(|e| e.size).sum();
     println!("Kept worktrees: {}, {}", entries.len(), human_bytes(bytes));
     for entry in &entries {
-        let run = entry.run_id.as_deref().map_or("no run recorded".to_string(), |id| format!("run {id}"));
+        let run = entry
+            .run_id
+            .as_deref()
+            .map_or("no run recorded".to_string(), |id| format!("run {id}"));
         let ending = entry.ending.as_deref().unwrap_or("unknown");
         let size = entry.size.map_or("size unknown".to_string(), human_bytes);
-        let verdict = if entry.safe() { "safe to delete" } else { "needs --force" };
+        let verdict = if entry.safe() {
+            "safe to delete"
+        } else {
+            "needs --force"
+        };
         println!(
             "{}  {run}, ended {ending}, {}, {size}, {verdict}",
             printable(&entry.branch),
@@ -136,10 +164,20 @@ fn question(entry: &KeptWorktree) -> String {
         lost.push("files that could not be read".to_string());
     } else if !entry.files.is_empty() {
         let names: Vec<&str> = entry.files.iter().map(|f| f.path.as_str()).collect();
-        let more = if entry.more_files > 0 { format!(" and {} more", entry.more_files) } else { String::new() };
-        lost.push(format!("its changed files ({}{more})", printable(&names.join(", "))));
+        let more = if entry.more_files > 0 {
+            format!(" and {} more", entry.more_files)
+        } else {
+            String::new()
+        };
+        lost.push(format!(
+            "its changed files ({}{more})",
+            printable(&names.join(", "))
+        ));
     }
-    format!("Delete this worktree and its branch with {}? They are lost for good.", lost.join(" and "))
+    format!(
+        "Delete this worktree and its branch with {}? They are lost for good.",
+        lost.join(" and ")
+    )
 }
 
 fn answer() -> String {
@@ -152,7 +190,10 @@ fn remove(repo: &Path, branch: &str, yes: bool, force: bool) -> Result<(), Strin
     let store = run_store()?;
     let entries = kept(&store, repo)?;
     let Some(entry) = entries.iter().find(|e| e.branch == branch) else {
-        return Err(format!("no kept worktree is on {}; nothing was deleted", printable(branch)));
+        return Err(format!(
+            "no kept worktree is on {}; nothing was deleted",
+            printable(branch)
+        ));
     };
     let safe = entry.safe();
     if !safe && !force {
@@ -182,7 +223,11 @@ fn remove(repo: &Path, branch: &str, yes: bool, force: bool) -> Result<(), Strin
         .map_err(|err| format!("cannot delete {}: {err}", printable(branch)))?
     {
         Ok(deleted) => {
-            println!("Deleted {} (was at {}).", printable(&deleted.branch), deleted.sha);
+            println!(
+                "Deleted {} (was at {}).",
+                printable(&deleted.branch),
+                deleted.sha
+            );
             Ok(())
         }
         Err(refusal) => Err(refusal.to_string()),
@@ -193,10 +238,14 @@ fn remove(repo: &Path, branch: &str, yes: bool, force: bool) -> Result<(), Strin
 fn recorded_repos(store: &RunStore) -> Vec<PathBuf> {
     let mut repos: Vec<PathBuf> = Vec::new();
     for id in store.run_ids().unwrap_or_default() {
-        let Ok(record) = store.load(&id) else { continue };
+        let Ok(record) = store.load(&id) else {
+            continue;
+        };
         let repo = record.worktree.ancestors().find_map(|dir| {
             let parent = dir.parent()?;
-            (dir.file_name()? == "worktrees" && parent.file_name()? == ".claude").then(|| parent.parent()).flatten()
+            (dir.file_name()? == "worktrees" && parent.file_name()? == ".claude")
+                .then(|| parent.parent())
+                .flatten()
         });
         if let Some(repo) = repo.filter(|r| r.is_dir()) {
             if !repos.iter().any(|known| known == repo) {
@@ -221,8 +270,23 @@ pub(crate) fn status_line(store: &RunStore) -> String {
         return "kept worktrees: none".to_string();
     }
     let count: usize = found.iter().map(|(_, e)| e.len()).sum();
-    let bytes: u64 = found.iter().flat_map(|(_, e)| e.iter().filter_map(|w| w.size)).sum();
-    let hints: Vec<String> =
-        found.iter().map(|(repo, _)| format!("orq worktree list --repo {}", printable(&repo.display().to_string()))).collect();
-    format!("kept worktrees: {count} in {} project(s), {} ({})", found.len(), human_bytes(bytes), hints.join("; "))
+    let bytes: u64 = found
+        .iter()
+        .flat_map(|(_, e)| e.iter().filter_map(|w| w.size))
+        .sum();
+    let hints: Vec<String> = found
+        .iter()
+        .map(|(repo, _)| {
+            format!(
+                "orq worktree list --repo {}",
+                printable(&repo.display().to_string())
+            )
+        })
+        .collect();
+    format!(
+        "kept worktrees: {count} in {} project(s), {} ({})",
+        found.len(),
+        human_bytes(bytes),
+        hints.join("; ")
+    )
 }

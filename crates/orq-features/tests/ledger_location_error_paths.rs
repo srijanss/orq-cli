@@ -32,7 +32,10 @@ fn a_malformed_local_ledger_is_reported_even_when_main_has_a_valid_one() {
 
     let path = ledger_path(&project);
     assert_eq!(path, project.root.join(".tdd-features.json"));
-    assert!(matches!(load_ledger(&path), Err(LedgerError::Malformed { .. })));
+    assert!(matches!(
+        load_ledger(&path),
+        Err(LedgerError::Malformed { .. })
+    ));
 }
 
 #[test]
@@ -46,5 +49,8 @@ fn an_unreadable_local_ledger_is_reported_even_when_main_has_a_valid_one() {
 
     let path = ledger_path(&project);
     assert_eq!(path, project.root.join(".tdd-features.json"));
-    assert!(matches!(load_ledger(&path), Err(LedgerError::Unreadable { .. })));
+    assert!(matches!(
+        load_ledger(&path),
+        Err(LedgerError::Unreadable { .. })
+    ));
 }

@@ -6,9 +6,15 @@ use orq_core::storage::StorageRoots;
 const GOOD: &str = "0123456789abcdef0123456789abcdef0123";
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-remote-token-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-remote-token-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     roots
 }
@@ -62,7 +68,18 @@ fn a_stranger_and_a_wrong_token_get_exactly_the_same_refusal() {
     let roots = roots("same");
     let config = RemoteConfig { token: GOOD.into() };
     let ask = |peer: &str, auth: Option<&str>| {
-        let r = handle(&roots, &config, "p", "n", &Request { method: "GET", path: "/api/reviews", peer: peer.parse().unwrap(), authorization: auth });
+        let r = handle(
+            &roots,
+            &config,
+            "p",
+            "n",
+            &Request {
+                method: "GET",
+                path: "/api/reviews",
+                peer: peer.parse().unwrap(),
+                authorization: auth,
+            },
+        );
         (r.status, r.body)
     };
     let good = format!("Bearer {GOOD}");

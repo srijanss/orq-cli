@@ -21,7 +21,17 @@ const SENSITIVE_KEY_PARTS: &[&str] = &[
 ];
 
 const TOKEN_PREFIXES: &[&str] = &[
-    "sk-", "sk_", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "glpat-", "ya29.",
+    "sk-",
+    "sk_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+    "glpat-",
+    "ya29.",
 ];
 
 const EDGE: &[char] = &['"', '\'', ',', ';', '(', ')', '[', ']', '{', '}'];
@@ -31,7 +41,9 @@ const EDGE: &[char] = &['"', '\'', ',', ';', '(', ')', '[', ']', '{', '}'];
 const QUOTED_KEY_CAP: usize = 1024;
 
 fn is_sensitive_key(key: &str) -> bool {
-    let key = key.trim_matches(|c: char| EDGE.contains(&c) || c == '-' || c == ':').to_ascii_lowercase();
+    let key = key
+        .trim_matches(|c: char| EDGE.contains(&c) || c == '-' || c == ':')
+        .to_ascii_lowercase();
     !key.is_empty() && SENSITIVE_KEY_PARTS.iter().any(|part| key.contains(part))
 }
 
@@ -39,7 +51,9 @@ fn is_sensitive_key(key: &str) -> bool {
 fn is_env_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn looks_like_token(word: &str) -> bool {
@@ -57,7 +71,9 @@ fn looks_like_token(word: &str) -> bool {
         return true;
     }
     word.len() >= 32
-        && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-+/=.".contains(c))
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-+/=.".contains(c))
         && word.chars().any(|c| c.is_ascii_digit())
         && word.chars().any(|c| c.is_ascii_alphabetic())
 }
@@ -90,7 +106,11 @@ fn quoted_value_is_secret(before: &str) -> bool {
     // A quoted key (`"key": "v"`) is inspected whole between its quotes, so a
     // delimiter or space inside it cannot hide the credential word.
     if has_separator {
-        if let Some(&quote) = key_end.as_bytes().last().filter(|b| **b == b'"' || **b == b'\'') {
+        if let Some(&quote) = key_end
+            .as_bytes()
+            .last()
+            .filter(|b| **b == b'"' || **b == b'\'')
+        {
             let bytes = key_end.as_bytes();
             let end = bytes.len() - 1;
             let open = (0..end)
@@ -138,7 +158,10 @@ fn redact_quoted_values(line: &str) -> String {
     while i < line.len() {
         let c = line[i..].chars().next().unwrap_or(' ');
         let opens = (c == '"' || c == '\'')
-            && line[..i].chars().next_back().is_none_or(|p| !p.is_alphanumeric());
+            && line[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|p| !p.is_alphanumeric());
         if opens {
             match closing_quote(line, i) {
                 Some(close) => {
@@ -186,7 +209,9 @@ fn redact_line(line: &str) -> String {
         let word = &rest[..end];
         rest = &rest[end..];
 
-        let lowered = word.trim_matches(|c: char| EDGE.contains(&c) || c == ':').to_ascii_lowercase();
+        let lowered = word
+            .trim_matches(|c: char| EDGE.contains(&c) || c == ':')
+            .to_ascii_lowercase();
         if redact_next {
             redact_next = false;
             // `Authorization: Bearer x`: the scheme word is not the secret.
@@ -319,12 +344,25 @@ fn utc_stamp(since_epoch: Duration) -> String {
     let secs = since_epoch.as_secs() as i64;
     let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
     let rem = secs.rem_euclid(86_400);
-    format!("{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn utc_readable(since_epoch: Duration) -> String {
     let s = utc_stamp(since_epoch);
-    format!("{}-{}-{} {}:{}:{} UTC", &s[0..4], &s[4..6], &s[6..8], &s[9..11], &s[11..13], &s[13..15])
+    format!(
+        "{}-{}-{} {}:{}:{} UTC",
+        &s[0..4],
+        &s[4..6],
+        &s[6..8],
+        &s[9..11],
+        &s[11..13],
+        &s[13..15]
+    )
 }
 
 fn clip_head(text: &str) -> String {
@@ -346,8 +384,13 @@ fn clip_tail(text: &str) -> String {
 /// Writes `generation-<timestamp>.log` (owner-only, never overwriting) with
 /// every free-text field redacted, and returns its path.
 pub fn write_generation_report(dir: &Path, report: &GenerationReport) -> std::io::Result<PathBuf> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let argv = redact_argv(&report.argv).join(" ");
     let body = format!(
         "Orq generation report\n\
@@ -388,7 +431,12 @@ error: {error}\n\
             format!("generation-{stamp}-{attempt}.log")
         };
         let path = dir.join(name);
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
             Ok(mut file) => {
                 file.write_all(body.as_bytes())?;
                 return Ok(path);
@@ -397,5 +445,8 @@ error: {error}\n\
             Err(err) => return Err(err),
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not pick a unique report name"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not pick a unique report name",
+    ))
 }

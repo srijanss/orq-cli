@@ -61,9 +61,19 @@ fn rebase_verify_and_ci_check_can_each_be_disabled() {
             Stage::ReviewReady,
         ]
     );
-    assert_eq!(plan.next_after(Stage::ImplementAndReview), Some(Stage::Push));
-    assert_eq!(plan.next_after(Stage::CreateReview), Some(Stage::ReviewReady));
-    assert_eq!(plan.next_after(Stage::Rebase), None, "a disabled stage has no successor");
+    assert_eq!(
+        plan.next_after(Stage::ImplementAndReview),
+        Some(Stage::Push)
+    );
+    assert_eq!(
+        plan.next_after(Stage::CreateReview),
+        Some(Stage::ReviewReady)
+    );
+    assert_eq!(
+        plan.next_after(Stage::Rebase),
+        None,
+        "a disabled stage has no successor"
+    );
 
     let only_gate_off = StagePlan::new(StageOptions {
         verify: false,

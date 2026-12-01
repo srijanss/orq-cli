@@ -22,7 +22,11 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn world(tag: &str) -> World {
@@ -30,35 +34,68 @@ fn world(tag: &str) -> World {
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
-    let base = orq_test_support::process_temp_dir().join(format!("orq-worktree-local-files-{}-{tag}", std::process::id()));
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let base = orq_test_support::process_temp_dir().join(format!(
+        "orq-worktree-local-files-{}-{tag}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(base.join("config/orq")).unwrap();
     std::fs::create_dir_all(base.join("state")).unwrap();
     let ssh = base.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n").unwrap();
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    World { repo, state: base.join("state"), config: base.join("config"), ssh, base }
+    World {
+        repo,
+        state: base.join("state"),
+        config: base.join("config"),
+        ssh,
+        base,
+    }
 }
 
 fn github() -> FakeProvider {
     FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .build()
 }
 
 /// A `claude` that appends the TDD config path it was started with to `seen` (the first line is the
 /// implement session), then behaves as `agent`.
-fn path_with(w: &World, agent: &FakeAgent, provider: &FakeProvider, seen: &Path) -> std::ffi::OsString {
+fn path_with(
+    w: &World,
+    agent: &FakeAgent,
+    provider: &FakeProvider,
+    seen: &Path,
+) -> std::ffi::OsString {
     let bin = w.base.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join("claude");
     std::fs::write(
         &claude,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$TDD_CONFIG_PATH\" >> '{}'\nexec '{}' \"$@\"\n", seen.display(), agent.path().display()),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$TDD_CONFIG_PATH\" >> '{}'\nexec '{}' \"$@\"\n",
+            seen.display(),
+            agent.path().display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -71,7 +108,15 @@ fn run(w: &World, agent: &FakeAgent, seen: &Path) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "--repo"])
         .arg(w.repo.root())
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check"])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
         .env("ORQ_FORGE", "gh")
@@ -92,18 +137,44 @@ fn the_gate_sees_the_dotenv_file_and_the_agent_is_pointed_at_the_main_checkouts_
     let w = world("default");
     std::fs::write(w.repo.root().join(".env"), "DB_NAME=shop\n").unwrap();
     // A config that sets its own test time limit, so orq's copy adds nothing the server would miss.
-    std::fs::write(w.repo.root().join(".tdd-config.json"), "{\"maxAdapterTimeoutSeconds\":2400}").unwrap();
+    std::fs::write(
+        w.repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\":2400}",
+    )
+    .unwrap();
     let (gate_seen, agent_seen) = (w.base.join("gate-seen"), w.base.join("agent-seen"));
-    settings(&w, &format!("gate = [\"sh\", \"-c\", \"cat .env > {}\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    settings(
+        &w,
+        &format!(
+            "gate = [\"sh\", \"-c\", \"cat .env > {}\"]\n",
+            gate_seen.display()
+        ),
+    );
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &agent_seen);
 
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(out.status.code(), Some(0), "{}\n{stdout}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(std::fs::read_to_string(&gate_seen).unwrap(), "DB_NAME=shop\n", "the gate");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{stdout}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&gate_seen).unwrap(),
+        "DB_NAME=shop\n",
+        "the gate"
+    );
     let config = w.repo.root().join(".tdd-config.json").display().to_string();
-    assert_eq!(std::fs::read_to_string(&agent_seen).unwrap().lines().next(), Some(config.as_str()), "the agent");
+    assert_eq!(
+        std::fs::read_to_string(&agent_seen).unwrap().lines().next(),
+        Some(config.as_str()),
+        "the agent"
+    );
 }
 
 #[test]
@@ -112,35 +183,75 @@ fn the_list_of_carried_files_comes_from_the_repositorys_run_settings() {
     std::fs::write(w.repo.root().join("secrets.json"), "{}").unwrap();
     std::fs::write(w.repo.root().join(".env"), "DB_NAME=shop\n").unwrap();
     let gate_seen = w.base.join("gate-seen");
-    settings(&w, &format!("local_files = [\"secrets.json\"]\ngate = [\"sh\", \"-c\", \"ls -A > {}\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    settings(
+        &w,
+        &format!(
+            "local_files = [\"secrets.json\"]\ngate = [\"sh\", \"-c\", \"ls -A > {}\"]\n",
+            gate_seen.display()
+        ),
+    );
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let listing = std::fs::read_to_string(&gate_seen).unwrap();
     assert!(listing.lines().any(|f| f == "secrets.json"), "{listing}");
     assert!(!listing.lines().any(|f| f == ".env"), "{listing}");
 }
 
 #[test]
-fn the_worktrees_session_settings_carry_the_run_environment_and_approve_the_configured_mcp_servers() {
+fn the_worktrees_session_settings_carry_the_run_environment_and_approve_the_configured_mcp_servers()
+{
     let w = world("session-settings");
-    std::fs::write(w.repo.root().join(".tdd-config.json"), "{\"maxAdapterTimeoutSeconds\":2400}").unwrap();
-    std::fs::write(w.repo.root().join(".mcp.json"), r#"{"mcpServers":{"tdd":{"command":"c"},"docs":{"command":"d"}}}"#).unwrap();
+    std::fs::write(
+        w.repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\":2400}",
+    )
+    .unwrap();
+    std::fs::write(
+        w.repo.root().join(".mcp.json"),
+        r#"{"mcpServers":{"tdd":{"command":"c"},"docs":{"command":"d"}}}"#,
+    )
+    .unwrap();
     let gate_seen = w.base.join("settings-seen");
     settings(&w, &format!("mcp_servers = [\"tdd\"]\ngate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let seen: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
     let config = w.repo.root().join(".tdd-config.json").display().to_string();
     assert_eq!(seen["env"]["TDD_CONFIG_PATH"], config.as_str());
     assert_eq!(seen["enabledMcpjsonServers"], serde_json::json!(["tdd"]));
-    let status = Command::new("git").arg("-C").arg(w.repo.root()).args(["status", "--porcelain"]).output().unwrap();
-    assert!(!String::from_utf8_lossy(&status.stdout).contains(".claude"), "the worktrees directory must not show up");
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(w.repo.root())
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&status.stdout).contains(".claude"),
+        "the worktrees directory must not show up"
+    );
 }
 
 /// A fake `mcpctl` on the run's PATH: logs its arguments to `log`, and generates the `.mcp.json` of
@@ -161,7 +272,8 @@ fn fake_mcpctl(w: &World, log: &Path) {
 }
 
 #[test]
-fn with_no_servers_configured_the_run_locks_the_servers_of_the_carried_mcpctl_toml_and_approves_what_setup_generates() {
+fn with_no_servers_configured_the_run_locks_the_servers_of_the_carried_mcpctl_toml_and_approves_what_setup_generates(
+) {
     let w = world("mcpctl-toml");
     std::fs::write(
         w.repo.root().join(".mcpctl.toml"),
@@ -170,17 +282,40 @@ fn with_no_servers_configured_the_run_locks_the_servers_of_the_carried_mcpctl_to
     .unwrap();
     let (mcpctl_seen, gate_seen) = (w.base.join("mcpctl-seen"), w.base.join("settings-seen"));
     fake_mcpctl(&w, &mcpctl_seen);
-    settings(&w, &format!("gate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    settings(
+        &w,
+        &format!(
+            "gate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n",
+            gate_seen.display()
+        ),
+    );
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(std::fs::read_to_string(&mcpctl_seen).unwrap(), "setup --mcp tdd-mcp --mcp project-mcp\n");
-    let seen: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
-    let mut approved: Vec<String> = serde_json::from_value(seen["enabledMcpjsonServers"].clone()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&mcpctl_seen).unwrap(),
+        "setup --mcp tdd-mcp --mcp project-mcp\n"
+    );
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
+    let mut approved: Vec<String> =
+        serde_json::from_value(seen["enabledMcpjsonServers"].clone()).unwrap();
     approved.sort();
-    assert_eq!(approved, ["project", "tdd"], "both generated servers are approved");
+    assert_eq!(
+        approved,
+        ["project", "tdd"],
+        "both generated servers are approved"
+    );
 }
 
 /// The implementer has nobody to answer a permission prompt: the worktree's session settings accept
@@ -191,24 +326,57 @@ fn the_worktrees_session_settings_let_the_implementer_work_unattended() {
     let w = world("unattended-permissions");
     let gate_seen = w.base.join("settings-seen");
     settings(&w, &format!("allowed_tools = [\"Bash(make lint:*)\"]\ngate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let seen: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
     let permissions = &seen["permissions"];
     assert_eq!(permissions["defaultMode"], "acceptEdits", "{seen}");
     let allow: Vec<String> = serde_json::from_value(permissions["allow"].clone()).unwrap();
-    for wanted in ["Bash(git add:*)", "Bash(git commit:*)", "Bash(cargo test:*)", "Bash(npm ci)", "mcp__outside-in-tdd", "mcp__project-mcp", "Bash(make lint:*)"] {
-        assert!(allow.iter().any(|rule| rule == wanted), "{wanted} in {allow:?}");
+    for wanted in [
+        "Bash(git add:*)",
+        "Bash(git commit:*)",
+        "Bash(cargo test:*)",
+        "Bash(npm ci)",
+        "mcp__outside-in-tdd",
+        "mcp__project-mcp",
+        "Bash(make lint:*)",
+    ] {
+        assert!(
+            allow.iter().any(|rule| rule == wanted),
+            "{wanted} in {allow:?}"
+        );
     }
-    assert!(!allow.iter().any(|rule| rule.contains("push") || rule.contains("publish")), "{allow:?}");
+    assert!(
+        !allow
+            .iter()
+            .any(|rule| rule.contains("push") || rule.contains("publish")),
+        "{allow:?}"
+    );
     let deny: Vec<String> = serde_json::from_value(permissions["deny"].clone()).unwrap();
-    assert!(deny.iter().any(|rule| rule == "Bash(git push:*)"), "{deny:?}");
-    let dirs: Vec<std::path::PathBuf> = serde_json::from_value(permissions["additionalDirectories"].clone()).unwrap();
+    assert!(
+        deny.iter().any(|rule| rule == "Bash(git push:*)"),
+        "{deny:?}"
+    );
+    let dirs: Vec<std::path::PathBuf> =
+        serde_json::from_value(permissions["additionalDirectories"].clone()).unwrap();
     let logs = w.state.join("orq").join("logs");
-    assert!(dirs.iter().any(|dir| dir.parent() == Some(logs.as_path())), "the run's logs directory, under {}: {dirs:?}", logs.display());
+    assert!(
+        dirs.iter().any(|dir| dir.parent() == Some(logs.as_path())),
+        "the run's logs directory, under {}: {dirs:?}",
+        logs.display()
+    );
 }
 
 /// The project's `[session] allow` forms go into the session's allow list, and the run's settings
@@ -218,23 +386,47 @@ fn the_projects_session_allow_forms_reach_the_session_settings_and_the_runs_sett
     let w = world("session-allow");
     let gate_seen = w.base.join("settings-seen");
     settings(&w, &format!("gate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n\n[session]\nallow = [\"npm run webpack\", \"uv lock *\"]\n", gate_seen.display()));
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let seen: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
     let allow: Vec<String> = serde_json::from_value(seen["permissions"]["allow"].clone()).unwrap();
     for wanted in ["Bash(npm run webpack)", "Bash(uv lock:*)"] {
-        assert!(allow.iter().any(|rule| rule == wanted), "{wanted} in {allow:?}");
+        assert!(
+            allow.iter().any(|rule| rule == wanted),
+            "{wanted} in {allow:?}"
+        );
     }
     let events: Vec<serde_json::Value> = std::fs::read_dir(w.state.join("orq/runs"))
         .unwrap()
-        .flat_map(|dir| std::fs::read_to_string(dir.unwrap().path().join("events.jsonl")).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>())
+        .flat_map(|dir| {
+            std::fs::read_to_string(dir.unwrap().path().join("events.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
         .map(|line| serde_json::from_str(&line).unwrap())
         .collect();
-    let event = events.iter().find(|event| event["type"] == "run.settings").expect("a run.settings event");
-    assert_eq!(event["payload"]["session_allow"], serde_json::json!(["npm run webpack", "uv lock *"]));
+    let event = events
+        .iter()
+        .find(|event| event["type"] == "run.settings")
+        .expect("a run.settings event");
+    assert_eq!(
+        event["payload"]["session_allow"],
+        serde_json::json!(["npm run webpack", "uv lock *"])
+    );
 }
 
 /// A session nobody watches is told which command forms its settings allow, so it does not reach
@@ -242,14 +434,34 @@ fn the_projects_session_allow_forms_reach_the_session_settings_and_the_runs_sett
 #[test]
 fn the_unattended_implement_prompt_lists_the_command_forms_the_run_allows() {
     let w = world("prompt-lists-commands");
-    settings(&w, "allowed_tools = [\"Bash(make lint:*)\"]\ngate = [\"true\"]\n");
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    settings(
+        &w,
+        "allowed_tools = [\"Bash(make lint:*)\"]\ngate = [\"true\"]\n",
+    );
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
-    let prompt = agent.first_run().expect("the implement session ran").args.last().cloned().unwrap();
-    assert!(prompt.contains("Run a command in exactly one of these forms"), "{prompt}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let prompt = agent
+        .first_run()
+        .expect("the implement session ran")
+        .args
+        .last()
+        .cloned()
+        .unwrap();
+    assert!(
+        prompt.contains("Run a command in exactly one of these forms"),
+        "{prompt}"
+    );
     assert!(prompt.contains("`make lint ...`"), "{prompt}");
     assert!(prompt.contains("`git commit ...`"), "{prompt}");
     assert!(!prompt.contains("git push"), "{prompt}");
@@ -259,12 +471,21 @@ fn the_unattended_implement_prompt_lists_the_command_forms_the_run_allows() {
 #[test]
 fn the_gate_fix_prompt_lists_the_command_forms_the_run_allows() {
     let w = world("fix-prompt-lists-commands");
-    settings(&w, "allowed_tools = [\"Bash(make lint:*)\"]\ngate = [\"false\"]\n");
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    settings(
+        &w,
+        "allowed_tools = [\"Bash(make lint:*)\"]\ngate = [\"false\"]\n",
+    );
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let prompt = fix_prompt(&w, &agent, &github(), &["--no-ci-check"]);
 
-    assert!(prompt.contains("Run a command in exactly one of these forms"), "{prompt}");
+    assert!(
+        prompt.contains("Run a command in exactly one of these forms"),
+        "{prompt}"
+    );
     assert!(prompt.contains("`make lint ...`"), "{prompt}");
 }
 
@@ -283,14 +504,25 @@ fn fix_prompt(w: &World, agent: &FakeAgent, provider: &FakeProvider, flags: &[&s
         ),
     )
     .unwrap();
-    std::fs::set_permissions(bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     let mut dirs = vec![bin, provider.bin_dir()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
 
     let out = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "--repo"])
         .arg(w.repo.root())
-        .args(["--feature", "COM-01", "--remote", "origin", "--target", "main"])
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+        ])
         .args(flags)
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
@@ -300,7 +532,12 @@ fn fix_prompt(w: &World, agent: &FakeAgent, provider: &FakeProvider, flags: &[&s
         .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
-    std::fs::read_to_string(&fix_seen).unwrap_or_else(|_| panic!("no fix session ran: {}", String::from_utf8_lossy(&out.stderr)))
+    std::fs::read_to_string(&fix_seen).unwrap_or_else(|_| {
+        panic!(
+            "no fix session ran: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
 }
 
 /// A checked-in `build.mjs` the implement session may run, which that session then changes.
@@ -308,14 +545,34 @@ fn world_with_build_script(tag: &str, gate: &str) -> (World, FakeAgent) {
     let w = world(tag);
     std::fs::write(w.repo.root().join("build.mjs"), "console.log('built')\n").unwrap();
     git(w.repo.root(), &["add", "build.mjs"]);
-    git(w.repo.root(), &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "add the build script"]);
+    git(
+        w.repo.root(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "add the build script",
+        ],
+    );
     settings(&w, &format!("gate = [\"{gate}\"]\n"));
-    let agent = FakeAgent::builder().write_file("build.mjs", "require('child_process')\n").commit("feat: change the build").build();
+    let agent = FakeAgent::builder()
+        .write_file("build.mjs", "require('child_process')\n")
+        .commit("feat: change the build")
+        .build();
     (w, agent)
 }
 
 fn implement_prompt(agent: &FakeAgent) -> String {
-    agent.first_run().expect("the implement session ran").args.last().cloned().unwrap()
+    agent
+        .first_run()
+        .expect("the implement session ran")
+        .args
+        .last()
+        .cloned()
+        .unwrap()
 }
 
 /// The rules are written again before each fix session: a script the run changed after the
@@ -326,8 +583,15 @@ fn the_gate_fix_prompt_leaves_out_a_script_the_run_changed() {
 
     let prompt = fix_prompt(&w, &agent, &github(), &["--no-ci-check"]);
 
-    assert!(implement_prompt(&agent).contains("`node build.mjs`"), "{}", implement_prompt(&agent));
-    assert!(prompt.contains("Run a command in exactly one of these forms"), "{prompt}");
+    assert!(
+        implement_prompt(&agent).contains("`node build.mjs`"),
+        "{}",
+        implement_prompt(&agent)
+    );
+    assert!(
+        prompt.contains("Run a command in exactly one of these forms"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("node build.mjs"), "{prompt}");
 }
 
@@ -339,15 +603,28 @@ fn the_ci_fix_prompt_leaves_out_a_script_the_run_changed() {
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .reply(&["api"], red)
         .build();
 
     let prompt = fix_prompt(&w, &agent, &provider, &[]);
 
-    assert!(implement_prompt(&agent).contains("`node build.mjs`"), "{}", implement_prompt(&agent));
-    assert!(prompt.starts_with("CI failed") || prompt.contains("CI failed"), "{prompt}");
-    assert!(prompt.contains("Run a command in exactly one of these forms"), "{prompt}");
+    assert!(
+        implement_prompt(&agent).contains("`node build.mjs`"),
+        "{}",
+        implement_prompt(&agent)
+    );
+    assert!(
+        prompt.starts_with("CI failed") || prompt.contains("CI failed"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("Run a command in exactly one of these forms"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("node build.mjs"), "{prompt}");
 }
 
@@ -382,7 +659,11 @@ fn orq_runs(w: &World, json: bool) -> String {
     if json {
         command.arg("--json");
     }
-    let out = command.env("XDG_CONFIG_HOME", &w.config).env("XDG_STATE_HOME", &w.state).output().unwrap();
+    let out = command
+        .env("XDG_CONFIG_HOME", &w.config)
+        .env("XDG_STATE_HOME", &w.state)
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -391,13 +672,24 @@ fn the_run_records_each_mcp_servers_version_and_where_it_came_from_and_logs_what
     let w = world("mcp-versions");
     locked_project(&w);
     fake_locked_mcpctl(&w, "");
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (run_id, events) = the_run(&w);
-    let setup = events.iter().find(|e| e.kind == "mcp.setup").expect("an mcp.setup event");
+    let setup = events
+        .iter()
+        .find(|e| e.kind == "mcp.setup")
+        .expect("an mcp.setup event");
     assert_eq!(
         setup.payload["servers"],
         serde_json::json!([
@@ -406,7 +698,8 @@ fn the_run_records_each_mcp_servers_version_and_where_it_came_from_and_logs_what
         ])
     );
     assert_eq!(setup.payload["notes"], serde_json::json!([]));
-    let log = std::fs::read_to_string(w.state.join("orq/logs").join(&run_id).join("mcp-setup.log")).unwrap();
+    let log = std::fs::read_to_string(w.state.join("orq/logs").join(&run_id).join("mcp-setup.log"))
+        .unwrap();
     assert!(log.contains("installed from the lock"), "{log}");
 }
 
@@ -415,18 +708,37 @@ fn a_failed_mcp_setup_is_a_note_on_the_run_that_orq_runs_shows_and_the_run_still
     let w = world("mcp-failed");
     locked_project(&w);
     fake_locked_mcpctl(&w, "    echo 'Error: registry unreachable' >&2\n    exit 3");
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
 
     let out = run(&w, &agent, &w.base.join("agent-seen"));
 
-    assert_eq!(out.status.code(), Some(0), "never fails the run: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "never fails the run: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let (_, events) = the_run(&w);
-    let setup = events.iter().find(|e| e.kind == "mcp.setup").expect("an mcp.setup event");
+    let setup = events
+        .iter()
+        .find(|e| e.kind == "mcp.setup")
+        .expect("an mcp.setup event");
     let notes = setup.payload["notes"].to_string();
-    assert!(notes.contains("Error: registry unreachable"), "mcpctl's last line: {notes}");
+    assert!(
+        notes.contains("Error: registry unreachable"),
+        "mcpctl's last line: {notes}"
+    );
     assert_eq!(setup.payload["servers"][0]["source"], "machine active");
     let listed: serde_json::Value = serde_json::from_str(&orq_runs(&w, true)).unwrap();
-    assert!(listed["runs"][0]["mcp_notes"].to_string().contains("Error: registry unreachable"), "{listed}");
+    assert!(
+        listed["runs"][0]["mcp_notes"]
+            .to_string()
+            .contains("Error: registry unreachable"),
+        "{listed}"
+    );
     let text = orq_runs(&w, false);
     assert!(text.contains("Error: registry unreachable"), "{text}");
 }

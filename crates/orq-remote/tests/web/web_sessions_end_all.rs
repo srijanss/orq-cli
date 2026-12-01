@@ -8,17 +8,32 @@ use crate::web_deps;
 use serde_json::{json, Value};
 use std::process::Command;
 
-const SELECTORS: [&str; 4] = ["[data-sign-out-everywhere]", "[data-confirm]", "[data-cancel]", "[data-sign-out]"];
+const SELECTORS: [&str; 4] = [
+    "[data-sign-out-everywhere]",
+    "[data-confirm]",
+    "[data-cancel]",
+    "[data-sign-out]",
+];
 const PATH: &str = "/auth/sessions/end-all";
-const QUESTION: &str = "Sign out every device? You will need your passkey or the token to sign in again.";
+const QUESTION: &str =
+    "Sign out every device? You will need your passkey or the token to sign in again.";
 
 fn run(scenario: Value) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -38,7 +53,13 @@ fn as_session(replies: Value, failures: Value, steps: Value) -> Option<Value> {
 }
 
 fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -50,26 +71,47 @@ fn last(out: &Value) -> &Value {
 }
 
 fn posts(out: &Value) -> Vec<Value> {
-    out["authRequests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").cloned().collect()
+    out["authRequests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .cloned()
+        .collect()
 }
 
 #[test]
 fn sign_out_everywhere_asks_first_then_ends_every_session_and_signs_the_page_out() {
     let steps = json!([{"click": "[data-sign-out-everywhere]"}, {"click": "[data-confirm]"}]);
-    let Some(out) = as_session(json!({PATH: {"signed_out": true, "ended": 2}}), json!({}), steps) else { return };
+    let Some(out) = as_session(
+        json!({PATH: {"signed_out": true, "ended": 2}}),
+        json!({}),
+        steps,
+    ) else {
+        return;
+    };
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(count(&frames[0], "[data-sign-out-everywhere]"), 1, "{out}");
     assert!(shown(&frames[1]).iter().any(|t| t == QUESTION), "{out}");
     let sent = posts(&out);
-    assert_eq!(sent.first().map(|r| r["url"].clone()), Some(json!(PATH)), "{out}");
+    assert_eq!(
+        sent.first().map(|r| r["url"].clone()),
+        Some(json!(PATH)),
+        "{out}"
+    );
     assert_eq!(sent[0]["headers"]["X-CSRF-Token"], "c-1");
-    assert!(sent.iter().any(|r| r["url"] == "/auth/logout"), "the page signs out: {out}");
+    assert!(
+        sent.iter().any(|r| r["url"] == "/auth/logout"),
+        "the page signs out: {out}"
+    );
 }
 
 #[test]
 fn cancel_sends_nothing() {
     let steps = json!([{"click": "[data-sign-out-everywhere]"}, {"click": "[data-cancel]"}]);
-    let Some(out) = as_session(json!({}), json!({}), steps) else { return };
+    let Some(out) = as_session(json!({}), json!({}), steps) else {
+        return;
+    };
     assert!(posts(&out).is_empty(), "{out}");
     assert_eq!(count(last(&out), "[data-sign-out-everywhere]"), 1, "{out}");
 }
@@ -78,9 +120,17 @@ fn cancel_sends_nothing() {
 fn a_refusal_shows_the_servers_reason_and_stays_signed_in() {
     let refused = json!({PATH: {"status": 403, "json": {"error": "not allowed"}}});
     let steps = json!([{"click": "[data-sign-out-everywhere]"}, {"click": "[data-confirm]"}]);
-    let Some(out) = as_session(json!({}), refused, steps) else { return };
-    assert!(shown(last(&out)).iter().any(|t| t == "not allowed"), "{out}");
-    assert!(!posts(&out).iter().any(|r| r["url"] == "/auth/logout"), "{out}");
+    let Some(out) = as_session(json!({}), refused, steps) else {
+        return;
+    };
+    assert!(
+        shown(last(&out)).iter().any(|t| t == "not allowed"),
+        "{out}"
+    );
+    assert!(
+        !posts(&out).iter().any(|r| r["url"] == "/auth/logout"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -88,7 +138,12 @@ fn signed_in_with_the_token_alone_it_is_not_offered() {
     let Some(out) = run(json!({
         "url": "/settings", "token": "tok", "session": {"orq.token": "tok"}, "auth": {"passkeys": true, "signed_in": false},
         "responses": [settings()], "steps": [], "selectors": SELECTORS
-    })) else { return };
+    })) else {
+        return;
+    };
     assert_eq!(count(last(&out), "[data-sign-out-everywhere]"), 0, "{out}");
-    assert!(count(last(&out), "[data-sign-out]") >= 1, "Sign out is still there: {out}");
+    assert!(
+        count(last(&out), "[data-sign-out]") >= 1,
+        "Sign out is still there: {out}"
+    );
 }

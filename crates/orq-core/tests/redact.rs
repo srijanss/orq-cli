@@ -16,7 +16,10 @@ fn credentials_private_keys_and_tokens_are_removed_and_ordinary_text_is_kept() {
     for secret in secrets {
         let out = redact(&format!("before {secret} after"));
         assert!(!out.contains(secret), "{secret:?} survived: {out}");
-        assert!(out.starts_with("before ") && out.ends_with(" after"), "{out}");
+        assert!(
+            out.starts_with("before ") && out.ends_with(" after"),
+            "{out}"
+        );
         assert!(out.contains(REDACTED));
     }
 
@@ -29,7 +32,14 @@ fn credentials_private_keys_and_tokens_are_removed_and_ordinary_text_is_kept() {
         "git clone https://user:pa55w0rd@example.com/repo.git",
     ] {
         let out = redact(line);
-        for leaked in ["abc123def456ghi789", "hunter2hunter2", "s3cr3tvalue99", "abcd1234efgh", "shh-its-a-secret", "pa55w0rd"] {
+        for leaked in [
+            "abc123def456ghi789",
+            "hunter2hunter2",
+            "s3cr3tvalue99",
+            "abcd1234efgh",
+            "shh-its-a-secret",
+            "pa55w0rd",
+        ] {
             assert!(!out.contains(leaked), "{leaked} survived in {out:?}");
         }
         assert!(out.contains(REDACTED), "{out}");
@@ -37,7 +47,13 @@ fn credentials_private_keys_and_tokens_are_removed_and_ordinary_text_is_kept() {
     // The name of a secret-bearing key stays so the log remains readable.
     assert!(redact("password=hunter2hunter2").starts_with("password="));
 
-    for plain in ["running 12 tests: all passed", "fix(core): tighten modes", "see https://example.com/docs/page", "token count was 42", "the password field is required"] {
+    for plain in [
+        "running 12 tests: all passed",
+        "fix(core): tighten modes",
+        "see https://example.com/docs/page",
+        "token count was 42",
+        "the password field is required",
+    ] {
         assert_eq!(redact(plain), plain);
     }
     let once = redact("password=hunter2hunter2 and gh\x70_abcdefghijklmnopqrstuvwxyz0123456789");

@@ -1,10 +1,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use orq_features::{load_reviewer_config, resolve_reviewer, AgentProfile, EffectiveReviewer, ReviewerConfigError};
+use orq_features::{
+    load_reviewer_config, resolve_reviewer, AgentProfile, EffectiveReviewer, ReviewerConfigError,
+};
 
 fn config_file(label: &str, text: Option<&str>) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-tddcfg-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-tddcfg-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-config.json");
@@ -15,7 +18,10 @@ fn config_file(label: &str, text: Option<&str>) -> PathBuf {
 }
 
 fn model(harness: &str, name: &str) -> AgentProfile {
-    AgentProfile { harness: harness.into(), model: name.into() }
+    AgentProfile {
+        harness: harness.into(),
+        model: name.into(),
+    }
 }
 
 const FULL: &str = r#"{"adapter":"x","reviewers":{"default":{"reviewer":"pi","model":"openai/gpt-6-astra","thinking":"medium"},"allowedModels":["openai/gpt-6-astra","opus"]}}"#;
@@ -32,8 +38,14 @@ fn a_missing_config_says_nothing_and_is_not_an_error() {
 fn reviewers_default_and_allowed_models_are_read() {
     let config = load_reviewer_config(&config_file("full", Some(FULL))).unwrap();
 
-    assert_eq!(config.default_reviewer, Some(model("pi", "openai/gpt-6-astra")));
-    assert_eq!(config.allowed_models, Some(vec!["openai/gpt-6-astra".to_string(), "opus".to_string()]));
+    assert_eq!(
+        config.default_reviewer,
+        Some(model("pi", "openai/gpt-6-astra"))
+    );
+    assert_eq!(
+        config.allowed_models,
+        Some(vec!["openai/gpt-6-astra".to_string(), "opus".to_string()])
+    );
 }
 
 #[test]
@@ -53,7 +65,10 @@ fn malformed_or_mistyped_config_is_an_error_not_silence() {
         ("default-type", r#"{"reviewers":{"default":"pi"}}"#),
     ] {
         let error = load_reviewer_config(&config_file(label, Some(text))).unwrap_err();
-        assert!(matches!(error, ReviewerConfigError::Malformed { .. }), "{label}: {error:?}");
+        assert!(
+            matches!(error, ReviewerConfigError::Malformed { .. }),
+            "{label}: {error:?}"
+        );
     }
 }
 
@@ -73,7 +88,10 @@ fn the_config_default_wins_over_a_different_settings_reviewer() {
 
     let resolved = resolve_reviewer(Some(&model("claude", "opus")), &config);
 
-    assert_eq!(resolved.effective, EffectiveReviewer::Config(model("pi", "openai/gpt-6-astra")));
+    assert_eq!(
+        resolved.effective,
+        EffectiveReviewer::Config(model("pi", "openai/gpt-6-astra"))
+    );
     assert!(resolved.overrides_settings);
     assert_eq!(resolved.invalid, None);
 }
@@ -89,11 +107,18 @@ fn a_settings_reviewer_equal_to_the_config_default_is_not_an_override() {
 
 #[test]
 fn settings_apply_when_the_config_names_no_default() {
-    let config = load_reviewer_config(&config_file("settings", Some(r#"{"reviewers":{"allowedModels":["opus"]}}"#))).unwrap();
+    let config = load_reviewer_config(&config_file(
+        "settings",
+        Some(r#"{"reviewers":{"allowedModels":["opus"]}}"#),
+    ))
+    .unwrap();
 
     let resolved = resolve_reviewer(Some(&model("claude", "opus")), &config);
 
-    assert_eq!(resolved.effective, EffectiveReviewer::Settings(model("claude", "opus")));
+    assert_eq!(
+        resolved.effective,
+        EffectiveReviewer::Settings(model("claude", "opus"))
+    );
     assert!(!resolved.overrides_settings);
     assert_eq!(resolved.invalid, None);
 }
@@ -110,17 +135,25 @@ fn nothing_configured_anywhere_is_unset() {
 
 #[test]
 fn a_settings_reviewer_outside_allowed_models_is_flagged_invalid() {
-    let config = load_reviewer_config(&config_file("outside", Some(r#"{"reviewers":{"allowedModels":["opus"]}}"#))).unwrap();
+    let config = load_reviewer_config(&config_file(
+        "outside",
+        Some(r#"{"reviewers":{"allowedModels":["opus"]}}"#),
+    ))
+    .unwrap();
 
     let resolved = resolve_reviewer(Some(&model("pi", "gpt-9")), &config);
 
     let reason = resolved.invalid.expect("flagged");
-    assert!(reason.contains("gpt-9") && reason.contains("allowedModels"), "{reason}");
+    assert!(
+        reason.contains("gpt-9") && reason.contains("allowedModels"),
+        "{reason}"
+    );
 }
 
 #[test]
 fn the_config_default_is_checked_against_allowed_models_too() {
-    let text = r#"{"reviewers":{"default":{"reviewer":"pi","model":"gpt-9"},"allowedModels":["opus"]}}"#;
+    let text =
+        r#"{"reviewers":{"default":{"reviewer":"pi","model":"gpt-9"},"allowedModels":["opus"]}}"#;
     let config = load_reviewer_config(&config_file("default-outside", Some(text))).unwrap();
 
     let resolved = resolve_reviewer(None, &config);

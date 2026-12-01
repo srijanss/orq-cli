@@ -10,7 +10,8 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir().join(format!("orq-summary-{}-{tag}", std::process::id()));
+        let home = orq_test_support::process_temp_dir()
+            .join(format!("orq-summary-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::create_dir_all(home.join("config/orq")).unwrap();
@@ -24,7 +25,14 @@ impl Sandbox {
     /// A fake `claude` that records its arguments and prints `answer`.
     fn fake_claude(&self, body: &str) {
         let path = self.home.join("bin/claude");
-        std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n{body}\n", self.home.join("argv.txt").display())).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n{body}\n",
+                self.home.join("argv.txt").display()
+            ),
+        )
+        .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -36,7 +44,14 @@ impl Sandbox {
         command.env("XDG_STATE_HOME", self.home.join("state"));
         command.env("XDG_CONFIG_HOME", self.home.join("config"));
         command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env("PATH", format!("{}:{}", self.home.join("bin").display(), std::env::var("PATH").unwrap()));
+        command.env(
+            "PATH",
+            format!(
+                "{}:{}",
+                self.home.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        );
         command.env("ORQ_REVIEW_SUMMARY_TIMEOUT_MS", "1500");
         command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.output().unwrap()
@@ -44,8 +59,18 @@ impl Sandbox {
 }
 
 fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git").arg("-C").arg(repo).args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"]).args(args).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
@@ -55,9 +80,23 @@ fn report(sandbox: &Sandbox) -> serde_json::Value {
     std::fs::write(fixture.root().join("a.rs"), "fn a() {}\n").unwrap();
     git(fixture.root(), &["add", "-A"]);
     git(fixture.root(), &["commit", "--quiet", "-m", "a"]);
-    let args = ["review", "build", "run-1", "--repo", fixture.root().to_str().unwrap(), "--feature", "feat", "--base", &base];
+    let args = [
+        "review",
+        "build",
+        "run-1",
+        "--repo",
+        fixture.root().to_str().unwrap(),
+        "--feature",
+        "feat",
+        "--base",
+        &base,
+    ];
     let out = sandbox.orq(&args);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let shown = sandbox.orq(&["review", "show", "run-1", "--json"]);
     serde_json::from_slice(&shown.stdout).unwrap()
 }
@@ -68,7 +107,10 @@ fn no_model_is_run_unless_the_config_enables_the_summary() {
     sandbox.fake_claude("echo should not run");
     let value = report(&sandbox);
     assert!(value.get("generated_summary").is_none(), "{value}");
-    assert!(!sandbox.home.join("argv.txt").exists(), "claude was started");
+    assert!(
+        !sandbox.home.join("argv.txt").exists(),
+        "claude was started"
+    );
 }
 
 #[test]
@@ -81,7 +123,10 @@ fn an_enabled_summary_is_generated_labelled_and_run_without_tools() {
     assert_eq!(value["generated_summary"]["model"], "haiku");
     assert_eq!(value["generated_summary"]["text"], "One file changed.");
     let argv = std::fs::read_to_string(sandbox.home.join("argv.txt")).unwrap();
-    assert!(argv.contains("--setting-sources") && argv.contains("a.rs"), "{argv}");
+    assert!(
+        argv.contains("--setting-sources") && argv.contains("a.rs"),
+        "{argv}"
+    );
 }
 
 #[test]
@@ -97,7 +142,10 @@ fn a_failing_model_or_bad_config_still_builds_the_report_without_a_summary() {
     sandbox.fake_claude("echo nope");
     let value = report(&sandbox);
     assert!(value.get("generated_summary").is_none(), "{value}");
-    assert!(value["gaps"].to_string().contains("review_summary"), "{value}");
+    assert!(
+        value["gaps"].to_string().contains("review_summary"),
+        "{value}"
+    );
 }
 
 fn enabled(tag: &str, body: &str) -> (serde_json::Value, std::time::Duration) {
@@ -135,11 +183,18 @@ fn a_config_parse_error_does_not_copy_config_text_into_the_report() {
     sandbox.config("token = \"SENTINEL-SECRET-VALUE\nmore = 1\n");
     sandbox.fake_claude("echo nope");
     let value = report(&sandbox);
-    assert!(!value.to_string().contains("SENTINEL-SECRET-VALUE"), "{value}");
+    assert!(
+        !value.to_string().contains("SENTINEL-SECRET-VALUE"),
+        "{value}"
+    );
 }
 
 fn alive(pid: &str) -> bool {
-    Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[test]
@@ -147,7 +202,10 @@ fn a_timed_out_session_and_its_descendants_are_killed() {
     let sandbox = Sandbox::new("cleanup");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     let pids = sandbox.home.join("pids.txt");
-    sandbox.fake_claude(&format!("sleep 30 &\necho $! > \"{}\"\nsleep 30", pids.display()));
+    sandbox.fake_claude(&format!(
+        "sleep 30 &\necho $! > \"{}\"\nsleep 30",
+        pids.display()
+    ));
     report(&sandbox);
     let pid = std::fs::read_to_string(&pids).unwrap().trim().to_string();
     std::thread::sleep(std::time::Duration::from_millis(300));

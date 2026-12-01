@@ -6,14 +6,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use orq_features::{
-    extract_candidates, review_candidates, run_generation, AgentProfile, FeatureDraft, GenerationRequest,
-    LoadedLedger, Verdict,
+    extract_candidates, review_candidates, run_generation, AgentProfile, FeatureDraft,
+    GenerationRequest, LoadedLedger, Verdict,
 };
 use orq_test_support::FakeAgent;
 use serde_json::Value;
 
 fn disposable_repo() -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-mvp11-demo-{}", std::process::id()));
+    let dir =
+        orq_test_support::process_temp_dir().join(format!("orq-mvp11-demo-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("SPEC.md"), "# Demo spec\nA tiny app.\n").unwrap();
@@ -29,7 +30,13 @@ fn mcp_view(path: &PathBuf) -> Vec<(String, String, Vec<String>)> {
         .map(|item| {
             let deps = item
                 .get("dependsOn")
-                .map(|d| d.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect())
+                .map(|d| {
+                    d.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| s.as_str().unwrap().to_string())
+                        .collect()
+                })
                 .unwrap_or_default();
             (
                 item["featureName"].as_str().unwrap().to_string(),
@@ -48,13 +55,19 @@ fn a_feature_is_created_manually_and_from_a_spec_then_promoted_and_read_by_the_m
     // 1. Manual creation into an absent file.
     let mut manual = FeatureDraft::new("login");
     manual.description = Some("Sign in".into());
-    LoadedLedger::load_or_new(&ledger).unwrap().append(&manual).unwrap();
+    LoadedLedger::load_or_new(&ledger)
+        .unwrap()
+        .append(&manual)
+        .unwrap();
 
     // 2. Spec-assisted generation with a fake agent.
     let output = r#"[{"featureName":"logout","dependsOn":["login"],"parallelizable":true,"status":"completed"},
                      {"featureName":"login"},{"featureName":"orphan","dependsOn":["ghost"]}]"#;
     let agent = FakeAgent::builder().stdout(output).build();
-    let model = AgentProfile { harness: "claude".into(), model: "writer".into() };
+    let model = AgentProfile {
+        harness: "claude".into(),
+        model: "writer".into(),
+    };
     let artifacts = repo.join("artifacts");
     fs::create_dir_all(&artifacts).unwrap();
     let artifact = run_generation(&GenerationRequest {
@@ -73,8 +86,11 @@ fn a_feature_is_created_manually_and_from_a_spec_then_promoted_and_read_by_the_m
     assert_eq!(reviewed[0].verdict, Verdict::New);
     assert_eq!(reviewed[1].verdict, Verdict::DuplicateOfExisting);
     assert!(matches!(reviewed[2].verdict, Verdict::Invalid(_)));
-    let accepted: Vec<FeatureDraft> =
-        reviewed.iter().filter(|r| r.verdict == Verdict::New).map(|r| r.candidate.draft.clone()).collect();
+    let accepted: Vec<FeatureDraft> = reviewed
+        .iter()
+        .filter(|r| r.verdict == Verdict::New)
+        .map(|r| r.candidate.draft.clone())
+        .collect();
     loaded.append_many(&accepted).unwrap();
 
     // 3. Everything starts as a draft; promotion makes it schedulable.

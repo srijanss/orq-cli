@@ -5,11 +5,16 @@ use std::process::Output;
 use orq_orchestrator::{Event, RunRecord, RunStore};
 
 fn orq(state_home: &Path, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq")).args(args).env("XDG_STATE_HOME", state_home).output().unwrap()
+    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+        .args(args)
+        .env("XDG_STATE_HOME", state_home)
+        .output()
+        .unwrap()
 }
 
 fn seed(tag: &str, kind: &str, payload: serde_json::Value) -> (PathBuf, RunStore) {
-    let home = orq_test_support::process_temp_dir().join(format!("orq-run-pause-{}-{tag}", std::process::id()));
+    let home = orq_test_support::process_temp_dir()
+        .join(format!("orq-run-pause-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let store = RunStore::new(&home.join("orq"));
     store
@@ -49,9 +54,17 @@ fn seed(tag: &str, kind: &str, payload: serde_json::Value) -> (PathBuf, RunStore
 fn pausing_a_running_run_records_the_request() {
     let (home, store) = seed("ok", "stage.started", serde_json::json!({}));
     let out = orq(&home, &["run", "pause", "run-1"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("Pause requested"));
-    assert!(store.events("run-1").unwrap().iter().any(|e| e.kind == "run.pause_requested"));
+    assert!(store
+        .events("run-1")
+        .unwrap()
+        .iter()
+        .any(|e| e.kind == "run.pause_requested"));
 }
 
 #[test]

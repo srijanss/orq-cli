@@ -16,9 +16,19 @@ fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let scenario =
+        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -48,54 +58,170 @@ fn last(out: &Value) -> &Value {
 }
 
 fn run_links(frame: &Value) -> Vec<(String, String)> {
-    frame["settled"]["links"].as_array().unwrap().iter().filter(|l| l["href"].as_str().unwrap_or("").contains("/orchestrations/")).map(|l| (l["href"].as_str().unwrap().to_string(), l["text"].as_str().unwrap_or("").to_string())).collect()
+    frame["settled"]["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| {
+            l["href"]
+                .as_str()
+                .unwrap_or("")
+                .contains("/orchestrations/")
+        })
+        .map(|l| {
+            (
+                l["href"].as_str().unwrap().to_string(),
+                l["text"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect()
 }
 
 #[test]
 fn start_on_a_feature_page_links_to_the_new_runs_orchestration() {
-    let steps = vec![json!({"click": "[data-start]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), started("run-7")], steps) else { return };
-    assert_eq!(run_links(last(&out)), [("/projects/alpha/orchestrations/run-7".to_string(), "Open run".to_string())], "{out}");
-    assert_eq!(last(&out)["settled"]["matches"]["[data-open-run]"], 1, "{out}");
+    let steps = vec![
+        json!({"click": "[data-start]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), started("run-7")],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        run_links(last(&out)),
+        [(
+            "/projects/alpha/orchestrations/run-7".to_string(),
+            "Open run".to_string()
+        )],
+        "{out}"
+    );
+    assert_eq!(
+        last(&out)["settled"]["matches"]["[data-open-run]"],
+        1,
+        "{out}"
+    );
 }
 
 #[test]
 fn start_with_links_to_the_new_runs_orchestration() {
-    let steps = vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), profiles(), started("run-8")], steps) else { return };
-    assert_eq!(run_links(last(&out)), [("/projects/alpha/orchestrations/run-8".to_string(), "Open run".to_string())], "{out}");
+    let steps = vec![
+        json!({"click": "[data-start-with]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), profiles(), started("run-8")],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        run_links(last(&out)),
+        [(
+            "/projects/alpha/orchestrations/run-8".to_string(),
+            "Open run".to_string()
+        )],
+        "{out}"
+    );
 }
 
 #[test]
 fn start_marked_links_the_started_group_run() {
-    let steps = vec![json!({"click": "[data-mark=\"next-one\"]"}), json!({"click": "[data-mark=\"other\"]"}), json!({"click": "[data-start-marked]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features", vec![ledger(), projects(), profiles(), started("run-9")], steps) else { return };
-    assert_eq!(last(&out)["settled"]["matches"]["[data-marked-result]"], 1, "{out}");
-    assert_eq!(run_links(last(&out)), [("/projects/alpha/orchestrations/run-9".to_string(), "Open run".to_string())], "{out}");
+    let steps = vec![
+        json!({"click": "[data-mark=\"next-one\"]"}),
+        json!({"click": "[data-mark=\"other\"]"}),
+        json!({"click": "[data-start-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features",
+        vec![ledger(), projects(), profiles(), started("run-9")],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["matches"]["[data-marked-result]"],
+        1,
+        "{out}"
+    );
+    assert_eq!(
+        run_links(last(&out)),
+        [(
+            "/projects/alpha/orchestrations/run-9".to_string(),
+            "Open run".to_string()
+        )],
+        "{out}"
+    );
 }
 
 #[test]
 fn a_refused_group_start_links_no_run() {
     let refused = json!({"status": 409, "json": {"error": "no"}});
-    let steps = vec![json!({"click": "[data-mark=\"next-one\"]"}), json!({"click": "[data-mark=\"other\"]"}), json!({"click": "[data-start-marked]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features", vec![ledger(), projects(), profiles(), refused], steps) else { return };
-    assert_eq!(last(&out)["settled"]["matches"]["[data-marked-result]"], 1, "{out}");
+    let steps = vec![
+        json!({"click": "[data-mark=\"next-one\"]"}),
+        json!({"click": "[data-mark=\"other\"]"}),
+        json!({"click": "[data-start-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features",
+        vec![ledger(), projects(), profiles(), refused],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["matches"]["[data-marked-result]"],
+        1,
+        "{out}"
+    );
     assert!(run_links(last(&out)).is_empty(), "{out}");
 }
 
 /// A run id the page could not route to is reported but not linked.
 #[test]
 fn a_run_id_that_is_not_a_run_id_is_not_linked() {
-    let steps = vec![json!({"click": "[data-start]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), started("../settings")], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), started("../settings")],
+        steps,
+    ) else {
+        return;
+    };
     assert!(run_links(last(&out)).is_empty(), "{out}");
-    assert_eq!(last(&out)["settled"]["matches"]["[data-open-run]"], 0, "{out}");
+    assert_eq!(
+        last(&out)["settled"]["matches"]["[data-open-run]"],
+        0,
+        "{out}"
+    );
 }
 
 /// A plain click on the link opens the run's orchestration page within the app.
 #[test]
 fn the_link_opens_the_orchestration_page() {
-    let steps = vec![json!({"click": "[data-start]"}), json!({"click": "[data-confirm]"}), json!({"nav": "[data-open-run]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), started("run-7")], steps) else { return };
-    assert_eq!(last(&out)["settled"]["path"], "/projects/alpha/orchestrations/run-7", "{out}");
+    let steps = vec![
+        json!({"click": "[data-start]"}),
+        json!({"click": "[data-confirm]"}),
+        json!({"nav": "[data-open-run]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), started("run-7")],
+        steps,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        last(&out)["settled"]["path"],
+        "/projects/alpha/orchestrations/run-7",
+        "{out}"
+    );
 }

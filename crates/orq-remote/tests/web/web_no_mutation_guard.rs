@@ -24,7 +24,9 @@ fn core_source(name: &str) -> String {
 
 /// The text of `fn name(` in `code` up to the next top-level item.
 fn function<'a>(code: &'a str, name: &str) -> &'a str {
-    let start = code.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} is not in the source"));
+    let start = code
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("fn {name} is not in the source"));
     let body = &code[start..];
     let end = body.find("\n}\n").map_or(body.len(), |end| end + 3);
     &body[..end]
@@ -37,13 +39,25 @@ fn quoted(text: &str) -> Vec<&str> {
 
 /// The string a `const NAME: &str = "...";` in `code` holds.
 fn constant<'a>(code: &'a str, name: &str) -> &'a str {
-    let line = code.lines().find(|line| line.trim_start().starts_with(&format!("const {name}: &str = "))).unwrap_or_else(|| panic!("const {name} is not in the source"));
+    let line = code
+        .lines()
+        .find(|line| {
+            line.trim_start()
+                .starts_with(&format!("const {name}: &str = "))
+        })
+        .unwrap_or_else(|| panic!("const {name} is not in the source"));
     quoted(line)[0]
 }
 
 /// The leaf a `helper(path, LEAF)` call names, a literal or a constant of `code`.
 fn leaf<'a>(code: &'a str, condition: &'a str, helper: &str) -> &'a str {
-    let argument = condition.split(&format!("{helper}(path, ")).nth(1).unwrap().split(')').next().unwrap();
+    let argument = condition
+        .split(&format!("{helper}(path, "))
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap();
     match argument.strip_prefix('"') {
         Some(literal) => literal.strip_suffix('"').unwrap(),
         None => constant(code, argument),
@@ -56,10 +70,17 @@ fn leaf<'a>(code: &'a str, condition: &'a str, helper: &str) -> &'a str {
 fn inbox_routes() -> BTreeSet<String> {
     let code = core_source("remote_inbox.rs");
     let route = function(&code, "route");
-    let writes = route.split("if !matches!(request.method, \"GET\" | \"HEAD\")").next().unwrap();
+    let writes = route
+        .split("if !matches!(request.method, \"GET\" | \"HEAD\")")
+        .next()
+        .unwrap();
     let mut routes = BTreeSet::new();
     let mut add = |path: String| routes.insert(format!("POST {path}"));
-    for condition in writes.split("\n    if ").skip(1).map(|branch| branch.lines().next().unwrap()) {
+    for condition in writes
+        .split("\n    if ")
+        .skip(1)
+        .map(|branch| branch.lines().next().unwrap())
+    {
         let helper = |name: &str| function(&code, name);
         if condition.starts_with("!peer_allowed(") {
             continue; // The token check every request passes first.
@@ -67,48 +88,100 @@ fn inbox_routes() -> BTreeSet<String> {
             continue; // Ask orq's chats, read from its own router below.
         } else if condition.contains("run_start_target(path)") {
             assert!(condition.contains("(id, feature)"), "{condition}");
-            add(format!("/api/projects/{{project}}/features/{{feature}}/{}", leaf(&code, helper("run_start_target"), "feature_target")));
+            add(format!(
+                "/api/projects/{{project}}/features/{{feature}}/{}",
+                leaf(&code, helper("run_start_target"), "feature_target")
+            ));
         } else if condition.contains("run_control_target(path)") {
-            for line in helper("run_control_target").lines().filter(|line| line.contains("=> Some((id, run, RunControl::")) {
-                add(format!("/api/projects/{{project}}/runs/{{run}}/{}", quoted(line)[0]));
+            for line in helper("run_control_target")
+                .lines()
+                .filter(|line| line.contains("=> Some((id, run, RunControl::"))
+            {
+                add(format!(
+                    "/api/projects/{{project}}/runs/{{run}}/{}",
+                    quoted(line)[0]
+                ));
             }
         } else if condition.contains("review_action_target(path)") {
             let review = core_source("review_inbox.rs");
-            let as_str = function(&review, "as_str").split("\n    }\n").next().unwrap(); // a method: up to its own end
-            for line in as_str.lines().filter(|line| line.contains("ReviewAction::") && line.contains("=>")) {
+            let as_str = function(&review, "as_str")
+                .split("\n    }\n")
+                .next()
+                .unwrap(); // a method: up to its own end
+            for line in as_str
+                .lines()
+                .filter(|line| line.contains("ReviewAction::") && line.contains("=>"))
+            {
                 let action = quoted(line)[0];
                 add(format!("/api/reviews/{{run}}/{action}"));
-                add(format!("/api/projects/{{project}}/reviews/{{run}}/{action}"));
+                add(format!(
+                    "/api/projects/{{project}}/reviews/{{run}}/{action}"
+                ));
             }
         } else if condition.contains("run_target(path, ") {
-            add(format!("/api/projects/{{project}}/runs/{{run}}/{}", leaf(&code, condition, "run_target")));
+            add(format!(
+                "/api/projects/{{project}}/runs/{{run}}/{}",
+                leaf(&code, condition, "run_target")
+            ));
         } else if condition.contains("feature_target(path, ") {
-            add(format!("/api/projects/{{project}}/features/{{feature}}/{}", leaf(&code, condition, "feature_target")));
+            add(format!(
+                "/api/projects/{{project}}/features/{{feature}}/{}",
+                leaf(&code, condition, "feature_target")
+            ));
         } else if condition.contains("project_target(path, ") {
-            add(format!("/api/projects/{{project}}/{}", leaf(&code, condition, "project_target")));
+            add(format!(
+                "/api/projects/{{project}}/{}",
+                leaf(&code, condition, "project_target")
+            ));
         } else if condition.contains("feature_path(path)") {
             add("/api/projects/{project}/features/{feature}".to_string());
         } else if condition.starts_with("path == \"") {
             add(quoted(condition)[0].to_string());
         } else if condition.starts_with("path.starts_with(\"/api/storage/worktrees/\")") {
-            assert!(helper("worktree_target").contains("strip_suffix(\"/delete\")"), "a kept worktree's delete");
+            assert!(
+                helper("worktree_target").contains("strip_suffix(\"/delete\")"),
+                "a kept worktree's delete"
+            );
             add("/api/storage/worktrees/{project}/{branch...}/delete".to_string());
         } else if condition.contains("queue_target(path)") {
             let queue = helper("queue_target");
-            add(format!("/api/projects/{{project}}/{}", leaf(&code, queue, "project_target")));
-            let leaves = queue.split("[\"").nth(1).unwrap().split(']').next().unwrap();
+            add(format!(
+                "/api/projects/{{project}}/{}",
+                leaf(&code, queue, "project_target")
+            ));
+            let leaves = queue
+                .split("[\"")
+                .nth(1)
+                .unwrap()
+                .split(']')
+                .next()
+                .unwrap();
             for leaf in quoted(&format!("\"{leaves}")) {
                 add(format!("/api/projects/{{project}}/queue/{leaf}"));
             }
         } else if condition.contains("todo_plan_target(path)") {
-            assert!(helper("todo_plan_target").contains("strip_suffix(PLAN_LEAF)"), "a Todo item's plan");
-            add(format!("/api/todo/{{item}}/{}", constant(&code, "PLAN_LEAF")));
+            assert!(
+                helper("todo_plan_target").contains("strip_suffix(PLAN_LEAF)"),
+                "a Todo item's plan"
+            );
+            add(format!(
+                "/api/todo/{{item}}/{}",
+                constant(&code, "PLAN_LEAF")
+            ));
         } else if condition.contains("todo_target(path)") {
             let todo = helper("todo_target");
-            assert!(todo.contains("if path == \"/api/todo\"") && todo.contains("\"\" if !rest.ends_with('/') => TodoTarget::Edit"), "{todo}");
+            assert!(
+                todo.contains("if path == \"/api/todo\"")
+                    && todo.contains("\"\" if !rest.ends_with('/') => TodoTarget::Edit"),
+                "{todo}"
+            );
             add("/api/todo".to_string());
             add("/api/todo/{item}".to_string());
-            for line in todo.lines().filter(|line| line.trim_start().starts_with('"') && !line.trim_start().starts_with("\"\"") && line.contains("=> TodoTarget::")) {
+            for line in todo.lines().filter(|line| {
+                line.trim_start().starts_with('"')
+                    && !line.trim_start().starts_with("\"\"")
+                    && line.contains("=> TodoTarget::")
+            }) {
                 add(format!("/api/todo/{{item}}/{}", quoted(line)[0]));
             }
         } else {
@@ -122,14 +195,24 @@ fn inbox_routes() -> BTreeSet<String> {
 fn chat_routes() -> BTreeSet<String> {
     let code = core_source("ask_orq.rs");
     let mut routes = BTreeSet::new();
-    for line in function(&code, "answer").lines().map(str::trim_start).filter(|line| line.starts_with("([") && line.contains("], false, \"")) {
+    for line in function(&code, "answer")
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("([") && line.contains("], false, \""))
+    {
         let tail = line[2..].split(']').next().unwrap();
         let method = quoted(line.split("], false, ").nth(1).unwrap())[0];
-        let segments: String = tail.split(", ").filter(|part| !part.is_empty()).map(|part| match part.strip_prefix('"') {
-            Some(literal) => format!("/{}", literal.trim_end_matches('"')),
-            None => format!("/{{{part}}}"),
-        }).collect();
-        routes.insert(format!("{method} /api/projects/{{project}}/chats{segments}"));
+        let segments: String = tail
+            .split(", ")
+            .filter(|part| !part.is_empty())
+            .map(|part| match part.strip_prefix('"') {
+                Some(literal) => format!("/{}", literal.trim_end_matches('"')),
+                None => format!("/{{{part}}}"),
+            })
+            .collect();
+        routes.insert(format!(
+            "{method} /api/projects/{{project}}/chats{segments}"
+        ));
     }
     assert!(!routes.is_empty(), "Ask orq's routes were read");
     routes
@@ -147,7 +230,12 @@ fn auth_routes() -> BTreeSet<String> {
             routes.insert(format!("POST /auth/{}", quoted(line)[1]));
         }
     }
-    assert!(handle.contains("route.strip_prefix(\"sessions/\").and_then(|rest| rest.strip_suffix(\"/revoke\"))"), "a session's revoke");
+    assert!(
+        handle.contains(
+            "route.strip_prefix(\"sessions/\").and_then(|rest| rest.strip_suffix(\"/revoke\"))"
+        ),
+        "a session's revoke"
+    );
     routes.insert("POST /auth/sessions/{id}/revoke".to_string());
     routes
 }
@@ -156,16 +244,30 @@ fn auth_routes() -> BTreeSet<String> {
 fn push_routes() -> BTreeSet<String> {
     let code = read(crate_dir().join("src/web_push.rs"));
     let mut routes = BTreeSet::new();
-    for line in function(&code, "route").lines().map(str::trim_start).filter(|line| line.starts_with('(') && line.contains(") => ") || line.starts_with('(') && line.ends_with("=> {")) {
+    for line in function(&code, "route")
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            line.starts_with('(') && line.contains(") => ")
+                || line.starts_with('(') && line.ends_with("=> {")
+        })
+    {
         let head = line.split("=>").next().unwrap();
-        let methods: Vec<&str> = MUTATING.into_iter().filter(|method| head.contains(&format!("\"{method}\""))).collect();
+        let methods: Vec<&str> = MUTATING
+            .into_iter()
+            .filter(|method| head.contains(&format!("\"{method}\"")))
+            .collect();
         if methods.is_empty() {
             continue;
         }
         let after = |call: &str| head.split(call).nth(1).map(|rest| quoted(rest)[0]);
         let path = match after(".starts_with(") {
             Some(prefix) => format!("{prefix}{{id}}{}", after(".ends_with(").unwrap_or("")),
-            None => quoted(head).into_iter().find(|text| !MUTATING.contains(text)).unwrap_or_else(|| panic!("{head}")).to_string(),
+            None => quoted(head)
+                .into_iter()
+                .find(|text| !MUTATING.contains(text))
+                .unwrap_or_else(|| panic!("{head}"))
+                .to_string(),
         };
         for method in methods {
             routes.insert(format!("{method} /api/push/{path}"));
@@ -189,7 +291,13 @@ fn api_source() -> String {
 /// The routes `api.js` declares in `ROUTES`: a list of paths under each method, written in lower case.
 fn declared_routes() -> BTreeSet<String> {
     let code = api_source();
-    let list = code.split("export const ROUTES = {").nth(1).expect("api.js declares ROUTES").split("\n};").next().unwrap();
+    let list = code
+        .split("export const ROUTES = {")
+        .nth(1)
+        .expect("api.js declares ROUTES")
+        .split("\n};")
+        .next()
+        .unwrap();
     let mut routes = BTreeSet::new();
     let mut method = None;
     for line in list.lines().map(str::trim) {
@@ -197,8 +305,14 @@ fn declared_routes() -> BTreeSet<String> {
             method = Some(name.trim_matches('"').to_uppercase());
         } else if line.starts_with('"') {
             let method = method.as_deref().expect("a route under a method");
-            assert!(MUTATING.contains(&method), "{method} is not a method that changes something");
-            assert!(routes.insert(format!("{method} {}", quoted(line)[0])), "{method} {line} is declared twice");
+            assert!(
+                MUTATING.contains(&method),
+                "{method} is not a method that changes something"
+            );
+            assert!(
+                routes.insert(format!("{method} {}", quoted(line)[0])),
+                "{method} {line} is declared twice"
+            );
         }
     }
     routes
@@ -210,25 +324,38 @@ fn the_declared_routes_are_the_servers_mutating_routes() {
     let missing: Vec<&String> = server.difference(&declared).collect();
     let extra: Vec<&String> = declared.difference(&server).collect();
     assert!(missing.is_empty() && extra.is_empty(), "api.js ROUTES differs from the server's mutating routes; not declared: {missing:?}; not a server route: {extra:?}");
-    assert!(declared.contains("POST /api/projects/{project}/runs/{run}/pause") && declared.contains("DELETE /api/projects/{project}/chats/{chat}"), "{declared:#?}");
+    assert!(
+        declared.contains("POST /api/projects/{project}/runs/{run}/pause")
+            && declared.contains("DELETE /api/projects/{project}/chats/{chat}"),
+        "{declared:#?}"
+    );
 }
 
 /// The code of a web module without its comment lines.
 fn code_lines(text: &str) -> String {
-    text.lines().filter(|line| !line.trim_start().starts_with("//") && !line.trim_start().starts_with('*')).collect::<Vec<_>>().join("\n")
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//") && !line.trim_start().starts_with('*'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The arguments of each `fetch(` call in `code`, up to its closing parenthesis.
 fn fetch_arguments(code: &str) -> Vec<&str> {
-    code.match_indices("fetch(").map(|(at, call)| {
-        let rest = &code[at + call.len()..];
-        let mut depth = 1;
-        let end = rest.char_indices().find(|&(_, c)| {
-            depth += match c { '(' => 1, ')' => -1, _ => 0 };
-            depth == 0
-        });
-        &rest[..end.map_or(rest.len(), |(end, _)| end)]
-    }).collect()
+    code.match_indices("fetch(")
+        .map(|(at, call)| {
+            let rest = &code[at + call.len()..];
+            let mut depth = 1;
+            let end = rest.char_indices().find(|&(_, c)| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            });
+            &rest[..end.map_or(rest.len(), |(end, _)| end)]
+        })
+        .collect()
 }
 
 /// Whether `code` names the Request constructor: the word `Request` on its own, not part of a longer name such as
@@ -236,7 +363,9 @@ fn fetch_arguments(code: &str) -> Vec<&str> {
 /// so a module that can build one could send a change the fetch call does not show.
 fn builds_a_request(code: &str) -> bool {
     let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    code.match_indices("Request").any(|(at, word)| !code[..at].ends_with(name_char) && !code[at + word.len()..].starts_with(name_char))
+    code.match_indices("Request").any(|(at, word)| {
+        !code[..at].ends_with(name_char) && !code[at + word.len()..].starts_with(name_char)
+    })
 }
 
 /// The options a fetch call's `arguments` pass after the URL (after its first top-level comma), if any.
@@ -263,11 +392,22 @@ fn mutation(arguments: &str) -> Option<String> {
     if !options.starts_with('{') || options.contains("...") {
         return Some(format!("passes options the guard cannot read: {options}"));
     }
-    let methods = options.match_indices("method").map(|(at, word)| options[at + word.len()..].trim_start());
-    if let Some(method) = methods.into_iter().find(|after| !after.starts_with(": \"GET\"")) {
-        return Some(format!("sends method{}", method.split([',', '}']).next().unwrap()));
+    let methods = options
+        .match_indices("method")
+        .map(|(at, word)| options[at + word.len()..].trim_start());
+    if let Some(method) = methods
+        .into_iter()
+        .find(|after| !after.starts_with(": \"GET\""))
+    {
+        return Some(format!(
+            "sends method{}",
+            method.split([',', '}']).next().unwrap()
+        ));
     }
-    MUTATING.into_iter().find(|name| options.contains(&format!("\"{name}\""))).map(|name| format!("names {name}"))
+    MUTATING
+        .into_iter()
+        .find(|name| options.contains(&format!("\"{name}\"")))
+        .map(|name| format!("names {name}"))
 }
 
 /// The web modules (.js and .jsx) under `dir` and its folders, each with its path from `dir`, but for `dir`'s own
@@ -282,7 +422,11 @@ fn web_modules(dir: &Path) -> Vec<(String, PathBuf)> {
                 folders.push(path);
                 continue;
             }
-            let name = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+            let name = path
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             if name != "api.js" && (name.ends_with(".js") || name.ends_with(".jsx")) {
                 modules.push((name, path));
             }
@@ -309,32 +453,72 @@ fn no_web_module_but_api_js_sends_a_mutation() {
             }
         }
         if builds_a_request(&code) {
-            offences.push(format!("{name}: builds a Request, which a fetch sends with its own method"));
+            offences.push(format!(
+                "{name}: builds a Request, which a fetch sends with its own method"
+            ));
         }
     }
     assert!(fetches > 0, "the web modules' reads were found");
-    assert!(offences.is_empty(), "a change sent outside api.js, which declares the routes the page may change: {offences:?}");
+    assert!(
+        offences.is_empty(),
+        "a change sent outside api.js, which declares the routes the page may change: {offences:?}"
+    );
     // The check itself sees a mutation in the forms it is written in.
-    for sent in ["path, { method: \"POST\", headers }", "path, { method, headers }", "path, options", "path, { ...options }", "path, { method: \"GET\", body: \"DELETE\" }", "f(a, b), { method: m }", "new Request(path, { method: \"POST\" })", "new Request(path)"] {
+    for sent in [
+        "path, { method: \"POST\", headers }",
+        "path, { method, headers }",
+        "path, options",
+        "path, { ...options }",
+        "path, { method: \"GET\", body: \"DELETE\" }",
+        "f(a, b), { method: m }",
+        "new Request(path, { method: \"POST\" })",
+        "new Request(path)",
+    ] {
         assert!(mutation(sent).is_some(), "{sent} reads as a mutation");
     }
-    for read in ["path, { method: \"GET\", headers, signal }", "request", "\"/auth/status\", { cache: \"no-store\" }", "f(a, b)"] {
+    for read in [
+        "path, { method: \"GET\", headers, signal }",
+        "request",
+        "\"/auth/status\", { cache: \"no-store\" }",
+        "f(a, b)",
+    ] {
         assert!(mutation(read).is_none(), "{read} reads as a read");
     }
     // A module in a folder is read too; only the top api.js is the request module.
     let fixture = web_deps::private_temp_dir("mutation-guard-modules");
     std::fs::create_dir_all(fixture.join("views/deep")).unwrap();
-    for file in ["api.js", "main.jsx", "views/api.js", "views/deep/list.jsx", "views/notes.md"] {
+    for file in [
+        "api.js",
+        "main.jsx",
+        "views/api.js",
+        "views/deep/list.jsx",
+        "views/notes.md",
+    ] {
         std::fs::write(fixture.join(file), "").unwrap();
     }
-    let mut found: Vec<String> = web_modules(&fixture).into_iter().map(|(name, _)| name).collect();
+    let mut found: Vec<String> = web_modules(&fixture)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
     found.sort();
     std::fs::remove_dir_all(&fixture).unwrap();
     assert_eq!(found, ["main.jsx", "views/api.js", "views/deep/list.jsx"]);
     // A Request built elsewhere and fetched later carries its own method, so no module but api.js builds one.
-    assert_eq!(builds_a_request("const sent = new Request(path, { method: \"POST\" });"), true);
-    assert_eq!(builds_a_request("const request = event.request; new XMLHttpRequest();"), false);
-    for built in ["new Request (path, { method: \"POST\" })", "new Request\n(path)", "new Request/* x */(path)", "new window.Request(path)", "const R = Request; new R(path)"] {
+    assert_eq!(
+        builds_a_request("const sent = new Request(path, { method: \"POST\" });"),
+        true
+    );
+    assert_eq!(
+        builds_a_request("const request = event.request; new XMLHttpRequest();"),
+        false
+    );
+    for built in [
+        "new Request (path, { method: \"POST\" })",
+        "new Request\n(path)",
+        "new Request/* x */(path)",
+        "new window.Request(path)",
+        "const R = Request; new R(path)",
+    ] {
         assert!(builds_a_request(built), "{built} builds a Request");
     }
 }
@@ -390,9 +574,25 @@ fn api_js_refuses_a_route_it_does_not_declare() {
         return;
     }
     let api = crate_dir().join("web-src/src/api.js");
-    let output = std::process::Command::new("node").args(["--input-type=module", "-e", HEADLESS]).arg(&api).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let checks: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
-    let failed: Vec<&String> = checks.iter().filter(|(_, held)| held != &&serde_json::Value::Bool(true)).map(|(name, _)| name).collect();
-    assert!(checks.len() == 19 && failed.is_empty(), "api.js did not hold: {failed:?}");
+    let output = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", HEADLESS])
+        .arg(&api)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let checks: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&output.stdout).unwrap();
+    let failed: Vec<&String> = checks
+        .iter()
+        .filter(|(_, held)| held != &&serde_json::Value::Bool(true))
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        checks.len() == 19 && failed.is_empty(),
+        "api.js did not hold: {failed:?}"
+    );
 }

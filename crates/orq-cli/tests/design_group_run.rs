@@ -873,13 +873,25 @@ fn group_with_every_member_passed(
         agent,
         provider,
         &[
-            "run", "--repo", &root, "--group", "std,fa,fb", "--remote", "origin", "--target", "main",
+            "run",
+            "--repo",
+            &root,
+            "--group",
+            "std,fa,fb",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
             "--no-ci-check",
         ],
     );
     assert!(!first.status.success(), "{}", text(&first.stderr));
     let run_id = w.run_ids().pop().unwrap();
-    let log = w.home.join("state/orq/runs").join(&run_id).join("events.jsonl");
+    let log = w
+        .home
+        .join("state/orq/runs")
+        .join(&run_id)
+        .join("events.jsonl");
     let lines: Vec<String> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()
@@ -895,8 +907,10 @@ fn group_with_every_member_passed(
     for (index, member) in ["std", "fa", "fb"].iter().enumerate() {
         let mut passed = step.clone();
         passed["type"] = "design_group.member_passed".into();
-        passed["event_id"] = format!("{}-passed-{member}", step["event_id"].as_str().unwrap()).into();
-        passed["payload"] = serde_json::json!({"member": member, "index": index + 1, "of": 3, "step": "passed"});
+        passed["event_id"] =
+            format!("{}-passed-{member}", step["event_id"].as_str().unwrap()).into();
+        passed["payload"] =
+            serde_json::json!({"member": member, "index": index + 1, "of": 3, "step": "passed"});
         kept.push_str(&format!("{passed}\n"));
     }
     std::fs::write(&log, kept).unwrap();
@@ -907,11 +921,16 @@ fn group_with_every_member_passed(
 fn a_design_group_whose_members_all_passed_runs_the_whole_branch_reviews_once_then_delivers_once() {
     let w = group("finish");
     w.prepare();
-    let agent = orq_test_support::FakeAgent::builder().commit("feat: a member").build();
+    let agent = orq_test_support::FakeAgent::builder()
+        .commit("feat: a member")
+        .build();
     let provider = orq_test_support::FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
-        .reply(&["pr", "view"], "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n")
+        .reply(
+            &["pr", "view"],
+            "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n",
+        )
         .build();
     let root = w.repo.root().to_str().unwrap().to_string();
     let run_id = group_with_every_member_passed(&w, &agent, &provider);
@@ -920,29 +939,73 @@ fn a_design_group_whose_members_all_passed_runs_the_whole_branch_reviews_once_th
     let resumed = w.orq_run(
         &agent,
         &provider,
-        &["run", "resume", &run_id, "--yes", "--no-ci-check", "--repo", &root],
+        &[
+            "run",
+            "resume",
+            &run_id,
+            "--yes",
+            "--no-ci-check",
+            "--repo",
+            &root,
+        ],
     );
 
     let all = format!("{}{}", text(&resumed.stdout), text(&resumed.stderr));
     assert!(resumed.status.success(), "{all}");
     let sessions = w.sessions();
     assert!(
-        !sessions[before..].iter().any(|s| s.contains("/implement-and-review")),
+        !sessions[before..]
+            .iter()
+            .any(|s| s.contains("/implement-and-review")),
         "no member's session runs again: {sessions:#?}"
     );
-    let reviews: Vec<&String> = sessions[before..].iter().filter(|s| s.contains("/review-and-fix")).collect();
-    assert_eq!(reviews.len(), 2, "the two whole-branch reviews run once each: {reviews:#?}\n{all}");
-    assert!(reviews[0].contains("how the members' components fit the design together"), "the design code review first: {}", reviews[0]);
-    assert!(reviews[1].contains("review the whole branch once, as one change"), "then the code review: {}", reviews[1]);
+    let reviews: Vec<&String> = sessions[before..]
+        .iter()
+        .filter(|s| s.contains("/review-and-fix"))
+        .collect();
+    assert_eq!(
+        reviews.len(),
+        2,
+        "the two whole-branch reviews run once each: {reviews:#?}\n{all}"
+    );
+    assert!(
+        reviews[0].contains("how the members' components fit the design together"),
+        "the design code review first: {}",
+        reviews[0]
+    );
+    assert!(
+        reviews[1].contains("review the whole branch once, as one change"),
+        "then the code review: {}",
+        reviews[1]
+    );
     let resumed_id = w.run_ids().into_iter().find(|id| *id != run_id).unwrap();
     let events = w.events(&resumed_id);
-    assert!(member_steps(&events).is_empty(), "passed members are not redone: {events:#?}");
+    assert!(
+        member_steps(&events).is_empty(),
+        "passed members are not redone: {events:#?}"
+    );
     for stage in ["group_design_code_review", "group_code_review"] {
-        let completed = events.iter().filter(|e| e["type"] == "stage.completed" && e["stage"] == stage).count();
+        let completed = events
+            .iter()
+            .filter(|e| e["type"] == "stage.completed" && e["stage"] == stage)
+            .count();
         assert_eq!(completed, 1, "{stage} completes once: {events:#?}");
     }
-    assert_eq!(events.iter().filter(|e| e["type"] == "design_group.finished").count(), 1);
-    let created = provider.calls().iter().filter(|c| c.args.starts_with(&["pr".to_string(), "create".to_string()])).count();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "design_group.finished")
+            .count(),
+        1
+    );
+    let created = provider
+        .calls()
+        .iter()
+        .filter(|c| {
+            c.args
+                .starts_with(&["pr".to_string(), "create".to_string()])
+        })
+        .count();
     assert_eq!(created, 1, "the group is delivered once: {all}");
     let _ = std::fs::remove_dir_all(&w.home);
 }
@@ -951,11 +1014,16 @@ fn a_design_group_whose_members_all_passed_runs_the_whole_branch_reviews_once_th
 fn a_group_review_session_that_leaves_changes_uncommitted_blocks_the_group_before_delivery() {
     let w = group("review-dirty");
     w.prepare();
-    let agent = orq_test_support::FakeAgent::builder().commit("feat: a member").build();
+    let agent = orq_test_support::FakeAgent::builder()
+        .commit("feat: a member")
+        .build();
     let provider = orq_test_support::FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
-        .reply(&["pr", "view"], "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n")
+        .reply(
+            &["pr", "view"],
+            "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n",
+        )
         .build();
     let root = w.repo.root().to_str().unwrap().to_string();
     let run_id = group_with_every_member_passed(&w, &agent, &provider);
@@ -964,22 +1032,36 @@ fn a_group_review_session_that_leaves_changes_uncommitted_blocks_the_group_befor
     let resumed = w.orq_run(
         &agent,
         &provider,
-        &["run", "resume", &run_id, "--yes", "--no-ci-check", "--repo", &root],
+        &[
+            "run",
+            "resume",
+            &run_id,
+            "--yes",
+            "--no-ci-check",
+            "--repo",
+            &root,
+        ],
     );
 
     let all = format!("{}{}", text(&resumed.stdout), text(&resumed.stderr));
     assert!(!resumed.status.success(), "{all}");
     assert!(
-        all.contains("blocked") && all.contains("group_code_review") && all.contains("uncommitted changes"),
+        all.contains("blocked")
+            && all.contains("group_code_review")
+            && all.contains("uncommitted changes"),
         "the run says the group's code review left changes uncommitted: {all}"
     );
     assert!(
-        !provider.calls().iter().any(|c| c.args.starts_with(&["pr".to_string(), "create".to_string()])),
+        !provider.calls().iter().any(|c| c
+            .args
+            .starts_with(&["pr".to_string(), "create".to_string()])),
         "nothing is delivered: {all}"
     );
     let resumed_id = w.run_ids().into_iter().find(|id| *id != run_id).unwrap();
     assert!(
-        !w.events(&resumed_id).iter().any(|e| e["type"] == "design_group.finished"),
+        !w.events(&resumed_id)
+            .iter()
+            .any(|e| e["type"] == "design_group.finished"),
         "the group's reviews are not finished, so a resume runs them again"
     );
     let _ = std::fs::remove_dir_all(&w.home);

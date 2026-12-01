@@ -37,7 +37,12 @@ impl RunLauncher for Launcher {
         Ok(run)
     }
 
-    fn resume_with(&self, _repo: &Path, run: &str, _request: &ResumeRequest) -> Result<String, LaunchError> {
+    fn resume_with(
+        &self,
+        _repo: &Path,
+        run: &str,
+        _request: &ResumeRequest,
+    ) -> Result<String, LaunchError> {
         Err(LaunchError::Failed(format!("{run} is not resumed here")))
     }
 }
@@ -51,11 +56,28 @@ struct Setup {
 /// A machine whose config adds `runs`, with no project yet; its launches write no record.
 fn setup(label: &str, runs: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), format!("remote_actions = true\n{runs}")).unwrap();
-    let launcher = Arc::new(Launcher { state: roots.state.clone(), started: Mutex::default(), records: Mutex::new(false) });
-    Setup { scan: base.join("code"), roots, launcher }
+    std::fs::write(
+        roots.config_file(),
+        format!("remote_actions = true\n{runs}"),
+    )
+    .unwrap();
+    let launcher = Arc::new(Launcher {
+        state: roots.state.clone(),
+        started: Mutex::default(),
+        records: Mutex::new(false),
+    });
+    Setup {
+        scan: base.join("code"),
+        roots,
+        launcher,
+    }
 }
 
 /// A repository `name` whose ledger holds the independent pending `features`, with at most
@@ -63,15 +85,52 @@ fn setup(label: &str, runs: &str) -> Setup {
 fn git_repo(s: &Setup, name: &str, features: &[&str], max_active_runs: Option<u8>) -> PathBuf {
     let path = s.scan.join(name);
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
-        let out = Command::new("git").args(args).current_dir(&path).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let path = std::fs::canonicalize(path).unwrap();
-    let ledger: Vec<Value> = features.iter().map(|name| json!({"featureName": name, "dependsOn": [], "status": "pending"})).collect();
-    std::fs::write(path.join(".tdd-features.json"), Value::Array(ledger).to_string()).unwrap();
-    let settings = ProjectSettings { max_active_runs, queue_stop_on_failure: true, ..ProjectSettings::default() };
-    Store::open(&s.roots.database()).unwrap().save_project_settings(&path, 0, &settings).unwrap();
+    let ledger: Vec<Value> = features
+        .iter()
+        .map(|name| json!({"featureName": name, "dependsOn": [], "status": "pending"}))
+        .collect();
+    std::fs::write(
+        path.join(".tdd-features.json"),
+        Value::Array(ledger).to_string(),
+    )
+    .unwrap();
+    let settings = ProjectSettings {
+        max_active_runs,
+        queue_stop_on_failure: true,
+        ..ProjectSettings::default()
+    };
+    Store::open(&s.roots.database())
+        .unwrap()
+        .save_project_settings(&path, 0, &settings)
+        .unwrap();
     path
 }
 
@@ -80,14 +139,34 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider(s));
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider(s),
+    );
     (r.status, r.body)
 }
 
 fn queue_add(s: &Setup, project: &str, features: &[&str]) {
-    let (status, answer) = send(s, "POST", &format!("/api/projects/{project}/queue"), json!({"features": features}).to_string().as_bytes());
+    let (status, answer) = send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/queue"),
+        json!({"features": features}).to_string().as_bytes(),
+    );
     assert_eq!(status, 200, "{answer}");
 }
 
@@ -101,17 +180,32 @@ fn queue(s: &Setup, project: &str) -> Value {
 /// The page's entry for `feature`.
 fn entry(s: &Setup, project: &str, feature: &str) -> Value {
     let q = queue(s, project);
-    q["entries"].as_array().unwrap().iter().find(|entry| entry["feature"] == feature).cloned().unwrap_or_else(|| panic!("{feature} is not queued: {q}"))
+    q["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["feature"] == feature)
+        .cloned()
+        .unwrap_or_else(|| panic!("{feature} is not queued: {q}"))
 }
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound { minute_of_day: 12 * 60, restart_pending: false });
+    provider(s).queue_round(&QueueRound {
+        minute_of_day: 12 * 60,
+        restart_pending: false,
+    });
 }
 
 /// The features launched so far, in order.
 fn started(s: &Setup) -> Vec<String> {
-    s.launcher.started.lock().unwrap().iter().map(|(feature, _)| feature.clone()).collect()
+    s.launcher
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(feature, _)| feature.clone())
+        .collect()
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
@@ -156,7 +250,15 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 
 /// The run the queue launched for `feature`.
 fn run_of(s: &Setup, feature: &str) -> String {
-    s.launcher.started.lock().unwrap().iter().rev().find(|(started, _)| started == feature).map(|(_, run)| run.clone()).unwrap()
+    s.launcher
+        .started
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|(started, _)| started == feature)
+        .map(|(_, run)| run.clone())
+        .unwrap()
 }
 
 /// The runner of `run` refuses it, as `orq run` does, for the `limit` (`project` or `machine`) it found reached.
@@ -168,9 +270,17 @@ fn refuse(s: &Setup, run: &str, limit: orq_orchestrator::RunLimit) {
 /// The entry for `feature` waits again for a slot: no run, not failed, the queue not paused.
 fn waits_for_a_slot(s: &Setup, project: &str, feature: &str) {
     let q = queue(s, project);
-    assert_eq!(q["paused"], Value::Null, "a start its runner refused for a run limit waits: {q}");
+    assert_eq!(
+        q["paused"],
+        Value::Null,
+        "a start its runner refused for a run limit waits: {q}"
+    );
     let waiting = entry(s, project, feature);
-    assert_eq!((&waiting["run"], &waiting["state"], &waiting["reason"]), (&Value::Null, &json!("waiting"), &json!("run limit reached")), "{q}");
+    assert_eq!(
+        (&waiting["run"], &waiting["state"], &waiting["reason"]),
+        (&Value::Null, &json!("waiting"), &json!("run limit reached")),
+        "{q}"
+    );
 }
 
 #[test]
@@ -187,12 +297,28 @@ fn a_start_its_runner_refuses_on_the_project_limit_waits_for_a_slot() {
     waits_for_a_slot(&s, "alpha", "A-01");
     assert_eq!(started(&s), ["A-01"], "no start while the slot is taken");
 
-    event(&RunStore::new(&s.roots.state), "run-other", "run.completed", json!({"ending": "merged"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-other",
+        "run.completed",
+        json!({"ending": "merged"}),
+    );
     *s.launcher.records.lock().unwrap() = true;
     round(&s);
-    assert_eq!(started(&s), ["A-01", "A-01"], "started again once the slot freed");
+    assert_eq!(
+        started(&s),
+        ["A-01", "A-01"],
+        "started again once the slot freed"
+    );
     let started_again = entry(&s, "alpha", "A-01");
-    assert_eq!((&started_again["run"], &started_again["state"], &started_again["reason"]), (&json!(run_of(&s, "A-01")), &json!("running"), &Value::Null));
+    assert_eq!(
+        (
+            &started_again["run"],
+            &started_again["state"],
+            &started_again["reason"]
+        ),
+        (&json!(run_of(&s, "A-01")), &json!("running"), &Value::Null)
+    );
 }
 
 #[test]
@@ -208,14 +334,30 @@ fn a_start_its_runner_refuses_on_the_machine_limit_waits_for_a_slot() {
 
     round(&s);
     waits_for_a_slot(&s, "alpha", "A-01");
-    assert_eq!(started(&s), ["A-01"], "no start while the machine's slot is taken");
+    assert_eq!(
+        started(&s),
+        ["A-01"],
+        "no start while the machine's slot is taken"
+    );
 
-    event(&RunStore::new(&s.roots.state), "run-other", "run.completed", json!({"ending": "merged"}));
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-other",
+        "run.completed",
+        json!({"ending": "merged"}),
+    );
     *s.launcher.records.lock().unwrap() = true;
     round(&s);
-    assert_eq!(started(&s), ["A-01", "A-01"], "started again once the slot freed");
+    assert_eq!(
+        started(&s),
+        ["A-01", "A-01"],
+        "started again once the slot freed"
+    );
     let started_again = entry(&s, "alpha", "A-01");
-    assert_eq!((&started_again["run"], &started_again["state"]), (&json!(run_of(&s, "A-01")), &json!("running")));
+    assert_eq!(
+        (&started_again["run"], &started_again["state"]),
+        (&json!(run_of(&s, "A-01")), &json!("running"))
+    );
 }
 
 /// The queue may read a refusal while the runner writes it: once the refusal's file is there, it
@@ -224,14 +366,21 @@ fn a_start_its_runner_refuses_on_the_machine_limit_waits_for_a_slot() {
 fn a_refusal_being_recorded_never_reads_as_half_written() {
     let s = setup("qrlr-refusal-atomic", "");
     let runs = RunStore::new(&s.roots.state);
-    let file = s.roots.state.join("logs").join("run-refused").join(orq_orchestrator::LIMIT_REFUSAL_FILE);
+    let file = s
+        .roots
+        .state
+        .join("logs")
+        .join("run-refused")
+        .join(orq_orchestrator::LIMIT_REFUSAL_FILE);
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader = {
         let (done, runs, file) = (done.clone(), RunStore::new(&s.roots.state), file.clone());
         std::thread::spawn(move || {
             let mut torn = 0;
             while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                if file.exists() && orq_orchestrator::recorded_limit_refusal(&runs, "run-refused").is_none() {
+                if file.exists()
+                    && orq_orchestrator::recorded_limit_refusal(&runs, "run-refused").is_none()
+                {
                     torn += 1;
                 }
             }
@@ -240,13 +389,29 @@ fn a_refusal_being_recorded_never_reads_as_half_written() {
     };
     let long_reason = "alpha already has 1 active run ".repeat(4000);
     for _ in 0..300 {
-        let refusal = orq_orchestrator::LimitRefusal { reason: long_reason.clone(), limit: orq_orchestrator::RunLimit::Project };
+        let refusal = orq_orchestrator::LimitRefusal {
+            reason: long_reason.clone(),
+            limit: orq_orchestrator::RunLimit::Project,
+        };
         orq_orchestrator::record_limit_refusal(&runs, "run-refused", &refusal).unwrap();
     }
     done.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(reader.join().unwrap(), 0, "a refusal read while it was written must read whole");
-    let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, [std::ffi::OsString::from(orq_orchestrator::LIMIT_REFUSAL_FILE)], "nothing but the refusal is left behind");
+    assert_eq!(
+        reader.join().unwrap(),
+        0,
+        "a refusal read while it was written must read whole"
+    );
+    let left: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left,
+        [std::ffi::OsString::from(
+            orq_orchestrator::LIMIT_REFUSAL_FILE
+        )],
+        "nothing but the refusal is left behind"
+    );
 }
 
 #[test]
@@ -258,7 +423,12 @@ fn a_launched_run_with_no_record_and_no_refusal_still_fails_its_entry() {
 
     round(&s);
     let q = queue(&s, "alpha");
-    assert!(q["paused"].as_str().is_some_and(|why| why.contains("cannot be read")), "stop on failure pauses the queue: {q}");
+    assert!(
+        q["paused"]
+            .as_str()
+            .is_some_and(|why| why.contains("cannot be read")),
+        "stop on failure pauses the queue: {q}"
+    );
     let failed = entry(&s, "alpha", "A-01");
     assert_eq!(failed["state"], json!("failed"), "{q}");
     assert_eq!(started(&s), ["A-01"]);
@@ -271,11 +441,19 @@ fn a_run_started_earlier_in_the_round_holds_the_project_slot_before_its_record_e
     queue_add(&s, "alpha", &["A-01", "A-02"]);
 
     round(&s);
-    assert_eq!(started(&s), ["A-01"], "the second start waits for the slot the first holds");
+    assert_eq!(
+        started(&s),
+        ["A-01"],
+        "the second start waits for the slot the first holds"
+    );
     let q = queue(&s, "alpha");
     assert_eq!(q["paused"], Value::Null, "{q}");
     let second = entry(&s, "alpha", "A-02");
-    assert_eq!((&second["run"], &second["state"]), (&Value::Null, &json!("next")), "{q}");
+    assert_eq!(
+        (&second["run"], &second["state"]),
+        (&Value::Null, &json!("next")),
+        "{q}"
+    );
 }
 
 #[test]
@@ -287,7 +465,12 @@ fn a_run_started_earlier_in_the_round_holds_the_machine_slot_before_its_record_e
     queue_add(&s, "beta", &["B-01"]);
 
     round(&s);
-    assert_eq!(started(&s).len(), 1, "the machine's one slot is held by the first start: {:?}", started(&s));
+    assert_eq!(
+        started(&s).len(),
+        1,
+        "the machine's one slot is held by the first start: {:?}",
+        started(&s)
+    );
     for project in ["alpha", "beta"] {
         assert_eq!(queue(&s, project)["paused"], Value::Null, "{project}");
     }

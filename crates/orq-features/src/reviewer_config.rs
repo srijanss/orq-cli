@@ -13,8 +13,14 @@ pub struct TddReviewerConfig {
 
 #[derive(Debug)]
 pub enum ReviewerConfigError {
-    Malformed { path: PathBuf, message: String },
-    Io { path: PathBuf, source: std::io::Error },
+    Malformed {
+        path: PathBuf,
+        message: String,
+    },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for ReviewerConfigError {
@@ -37,10 +43,19 @@ pub fn load_reviewer_config(path: &Path) -> Result<TddReviewerConfig, ReviewerCo
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(TddReviewerConfig::default());
         }
-        Err(source) => return Err(ReviewerConfigError::Io { path: path.to_path_buf(), source }),
+        Err(source) => {
+            return Err(ReviewerConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            })
+        }
     };
-    let malformed = |message: String| ReviewerConfigError::Malformed { path: path.to_path_buf(), message };
-    let root: serde_json::Value = serde_json::from_str(&text).map_err(|e| malformed(e.to_string()))?;
+    let malformed = |message: String| ReviewerConfigError::Malformed {
+        path: path.to_path_buf(),
+        message,
+    };
+    let root: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| malformed(e.to_string()))?;
     let Some(root) = root.as_object() else {
         return Err(malformed("the file must hold a JSON object".into()));
     };
@@ -51,12 +66,17 @@ pub fn load_reviewer_config(path: &Path) -> Result<TddReviewerConfig, ReviewerCo
         return Err(malformed("reviewers must be an object".into()));
     };
     // A name must be a non-blank single-line string.
-    let name = |value: Option<&serde_json::Value>, what: &str| -> Result<String, ReviewerConfigError> {
-        match value.and_then(serde_json::Value::as_str).map(str::trim) {
-            Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => Ok(text.to_string()),
-            _ => Err(malformed(format!("{what} must be a non-blank single-line string"))),
-        }
-    };
+    let name =
+        |value: Option<&serde_json::Value>, what: &str| -> Result<String, ReviewerConfigError> {
+            match value.and_then(serde_json::Value::as_str).map(str::trim) {
+                Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                    Ok(text.to_string())
+                }
+                _ => Err(malformed(format!(
+                    "{what} must be a non-blank single-line string"
+                ))),
+            }
+        };
     let default_reviewer = match reviewers.get("default") {
         None => None,
         Some(serde_json::Value::Object(map)) => Some(AgentProfile {
@@ -75,7 +95,10 @@ pub fn load_reviewer_config(path: &Path) -> Result<TddReviewerConfig, ReviewerCo
         ),
         Some(_) => return Err(malformed("reviewers.allowedModels must be an array".into())),
     };
-    Ok(TddReviewerConfig { default_reviewer, allowed_models })
+    Ok(TddReviewerConfig {
+        default_reviewer,
+        allowed_models,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,11 +118,15 @@ pub struct ReviewerResolution {
 }
 
 /// `.tdd-config.json` stays authoritative: its default wins over the settings.
-pub fn resolve_reviewer(settings: Option<&AgentProfile>, config: &TddReviewerConfig) -> ReviewerResolution {
+pub fn resolve_reviewer(
+    settings: Option<&AgentProfile>,
+    config: &TddReviewerConfig,
+) -> ReviewerResolution {
     let (effective, overrides_settings) = match (&config.default_reviewer, settings) {
-        (Some(default), settings) => {
-            (EffectiveReviewer::Config(default.clone()), settings.is_some_and(|s| s != default))
-        }
+        (Some(default), settings) => (
+            EffectiveReviewer::Config(default.clone()),
+            settings.is_some_and(|s| s != default),
+        ),
         (None, Some(settings)) => (EffectiveReviewer::Settings(settings.clone()), false),
         (None, None) => (EffectiveReviewer::Unset, false),
     };
@@ -107,9 +134,16 @@ pub fn resolve_reviewer(settings: Option<&AgentProfile>, config: &TddReviewerCon
         (EffectiveReviewer::Config(p) | EffectiveReviewer::Settings(p), Some(allowed))
             if !allowed.contains(&p.model) =>
         {
-            Some(format!("model \"{}\" is not in .tdd-config.json reviewers.allowedModels", p.model))
+            Some(format!(
+                "model \"{}\" is not in .tdd-config.json reviewers.allowedModels",
+                p.model
+            ))
         }
         _ => None,
     };
-    ReviewerResolution { effective, overrides_settings, invalid }
+    ReviewerResolution {
+        effective,
+        overrides_settings,
+        invalid,
+    }
 }

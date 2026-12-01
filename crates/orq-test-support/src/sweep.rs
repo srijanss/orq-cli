@@ -18,7 +18,14 @@ impl Published {
     fn of(result: std::io::Result<()>) -> Published {
         match result {
             Ok(()) => Published::Done,
-            Err(error) if matches!(error.kind(), ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty) => Published::Taken,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::AlreadyExists | ErrorKind::DirectoryNotEmpty
+                ) =>
+            {
+                Published::Taken
+            }
             Err(error) => Published::Failed(error),
         }
     }
@@ -29,14 +36,24 @@ impl Published {
 /// file system has no such rename, the name is claimed first instead.
 pub(crate) fn publish(staged: &Path, dest: &Path) -> Published {
     match rename_no_replace(staged, dest) {
-        Some(Err(error)) if matches!(error.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => publish_by_claiming_the_name(staged, dest),
+        Some(Err(error))
+            if matches!(
+                error.kind(),
+                ErrorKind::Unsupported | ErrorKind::InvalidInput
+            ) =>
+        {
+            publish_by_claiming_the_name(staged, dest)
+        }
         Some(result) => Published::of(result),
         None => publish_by_claiming_the_name(staged, dest),
     }
 }
 
 fn c_paths(staged: &Path, dest: &Path) -> std::io::Result<(CString, CString)> {
-    let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(|_| std::io::Error::new(ErrorKind::InvalidFilename, "a NUL byte in the path"));
+    let c = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(ErrorKind::InvalidFilename, "a NUL byte in the path"))
+    };
     Ok((c(staged)?, c(dest)?))
 }
 
@@ -44,13 +61,27 @@ fn c_paths(staged: &Path, dest: &Path) -> std::io::Result<(CString, CString)> {
 #[cfg(target_os = "linux")]
 fn rename_no_replace(staged: &Path, dest: &Path) -> Option<std::io::Result<()>> {
     extern "C" {
-        fn renameat2(old_dir: i32, old: *const std::ffi::c_char, new_dir: i32, new: *const std::ffi::c_char, flags: u32) -> i32;
+        fn renameat2(
+            old_dir: i32,
+            old: *const std::ffi::c_char,
+            new_dir: i32,
+            new: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
     }
     const AT_FDCWD: i32 = -100;
     const RENAME_NOREPLACE: u32 = 1;
     Some(c_paths(staged, dest).and_then(|(old, new)| {
         // SAFETY: both paths are NUL-terminated strings that outlive the call.
-        match unsafe { renameat2(AT_FDCWD, old.as_ptr(), AT_FDCWD, new.as_ptr(), RENAME_NOREPLACE) } {
+        match unsafe {
+            renameat2(
+                AT_FDCWD,
+                old.as_ptr(),
+                AT_FDCWD,
+                new.as_ptr(),
+                RENAME_NOREPLACE,
+            )
+        } {
             0 => Ok(()),
             _ => Err(std::io::Error::last_os_error()),
         }
@@ -60,7 +91,11 @@ fn rename_no_replace(staged: &Path, dest: &Path) -> Option<std::io::Result<()>> 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn rename_no_replace(staged: &Path, dest: &Path) -> Option<std::io::Result<()>> {
     extern "C" {
-        fn renamex_np(old: *const std::ffi::c_char, new: *const std::ffi::c_char, flags: u32) -> i32;
+        fn renamex_np(
+            old: *const std::ffi::c_char,
+            new: *const std::ffi::c_char,
+            flags: u32,
+        ) -> i32;
     }
     const RENAME_EXCL: u32 = 0x4;
     Some(c_paths(staged, dest).and_then(|(old, new)| {
@@ -82,7 +117,9 @@ fn rename_no_replace(_staged: &Path, _dest: &Path) -> Option<std::io::Result<()>
 /// The claimed directory is unlocked for that moment, so the no-replace rename is preferred.
 pub(crate) fn publish_by_claiming_the_name(staged: &Path, dest: &Path) -> Published {
     use std::os::unix::fs::DirBuilderExt;
-    if let claim @ (Published::Taken | Published::Failed(_)) = Published::of(std::fs::DirBuilder::new().mode(0o700).create(dest)) {
+    if let claim @ (Published::Taken | Published::Failed(_)) =
+        Published::of(std::fs::DirBuilder::new().mode(0o700).create(dest))
+    {
         return claim;
     }
     match std::fs::rename(staged, dest) {
@@ -98,13 +135,27 @@ pub(crate) fn publish_by_claiming_the_name(staged: &Path, dest: &Path) -> Publis
 /// positive PID, a real directory owned by `me`, and its process `gone`. `metadata` answers
 /// `(is_dir, owner)` without following symlinks, `None` when the entry is gone; it is asked only
 /// for a root's name, so the unrelated entries of a shared temp dir cost no lookup.
-pub(crate) fn sweepable(name: &str, metadata: impl FnOnce() -> Option<(bool, u32)>, me: u32, gone: impl FnOnce(i32) -> bool) -> bool {
-    let Some((pid, unique)) = name.strip_prefix("orq-tests-").and_then(|rest| rest.split_once('-')) else { return false };
-    let (Ok(pid), Ok(_)) = (pid.parse::<i32>(), unique.parse::<u64>()) else { return false };
+pub(crate) fn sweepable(
+    name: &str,
+    metadata: impl FnOnce() -> Option<(bool, u32)>,
+    me: u32,
+    gone: impl FnOnce(i32) -> bool,
+) -> bool {
+    let Some((pid, unique)) = name
+        .strip_prefix("orq-tests-")
+        .and_then(|rest| rest.split_once('-'))
+    else {
+        return false;
+    };
+    let (Ok(pid), Ok(_)) = (pid.parse::<i32>(), unique.parse::<u64>()) else {
+        return false;
+    };
     if pid <= 0 {
         return false;
     }
-    let Some((is_dir, owner)) = metadata() else { return false };
+    let Some((is_dir, owner)) = metadata() else {
+        return false;
+    };
     is_dir && owner == me && gone(pid)
 }
 

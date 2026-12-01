@@ -28,8 +28,17 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -43,7 +52,11 @@ fn failed_run(failure: Value) -> Value {
 
 fn detail(run: Value, events: Value) -> Value {
     let body = json!({"run": run, "events": events, "next_cursor": null, "remote_actions": true});
-    let responses = vec![json!({"status": 200, "json": body}), projects(), json!({"status": 200, "stream": [], "end": "hold"})];
+    let responses = vec![
+        json!({"status": 200, "json": body}),
+        projects(),
+        json!({"status": 200, "stream": [], "end": "hold"}),
+    ];
     self::run(json!({"url": "/projects/alpha/orchestrations/r-rev", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS})).unwrap_or(Value::Null)
 }
 
@@ -56,7 +69,13 @@ fn count(frame: &Value, selector: &str) -> u64 {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 const LONG_NAME: &str = "orq-remote::ui_status_filter_names_and_a_very_long_module_path::unknown_statuses_are_listed_in_the_filter_after_the_known_ones";
@@ -69,7 +88,8 @@ fn two_tests() -> Value {
 }
 
 #[test]
-fn the_banner_lists_each_failing_test_opening_its_output_links_the_full_log_and_keeps_the_tail_collapsed() {
+fn the_banner_lists_each_failing_test_opening_its_output_links_the_full_log_and_keeps_the_tail_collapsed(
+) {
     let failure = json!({"reason": "2 tests failed: a, b", "output": "the end of the run", "at": "2026-11-19T10:00:00Z", "log": "accept-2.log", "failed_tests": two_tests(), "failed_tests_more": 4});
     let out = detail(failed_run(failure), json!([]));
     if out.is_null() {
@@ -77,19 +97,46 @@ fn the_banner_lists_each_failing_test_opening_its_output_links_the_full_log_and_
     }
     let end = last(&out);
     let all = texts(end);
-    assert!(all.iter().any(|t| t == "Accept failed: 2 tests failed: a, b"), "{all:?}");
-    assert_eq!(count(end, "[data-accept-failure] [data-failed-test]"), 2, "{out}");
-    assert_eq!(count(end, "[data-accept-failure] [data-failed-test] code"), 2, "each name is monospace: {out}");
-    assert_eq!(count(end, "[data-accept-failure] details[data-failed-test][open]"), 1, "only the first is open: {out}");
+    assert!(
+        all.iter()
+            .any(|t| t == "Accept failed: 2 tests failed: a, b"),
+        "{all:?}"
+    );
+    assert_eq!(
+        count(end, "[data-accept-failure] [data-failed-test]"),
+        2,
+        "{out}"
+    );
+    assert_eq!(
+        count(end, "[data-accept-failure] [data-failed-test] code"),
+        2,
+        "each name is monospace: {out}"
+    );
+    assert_eq!(
+        count(end, "[data-accept-failure] details[data-failed-test][open]"),
+        1,
+        "only the first is open: {out}"
+    );
     assert_eq!(count(end, "[data-failed-test-output]"), 2, "{out}");
     assert!(all.iter().any(|t| t == LONG_NAME), "{all:?}");
     assert!(all.iter().any(|t| t == "the store was empty"), "{all:?}");
     assert_eq!(count(end, "[data-failed-tests-more]"), 1, "{out}");
     assert!(all.iter().any(|t| t == "and 4 more"), "{all:?}");
-    assert_eq!(count(end, "a[data-accept-log][href$=\"/r-rev/logs/accept-2.log\"]"), 1, "the full log link: {out}");
+    assert_eq!(
+        count(
+            end,
+            "a[data-accept-log][href$=\"/r-rev/logs/accept-2.log\"]"
+        ),
+        1,
+        "the full log link: {out}"
+    );
     assert!(all.iter().any(|t| t == "Open the full log"), "{all:?}");
     assert_eq!(count(end, "details[data-accept-tail]"), 1, "{out}");
-    assert_eq!(count(end, "details[data-accept-tail][open]"), 0, "the tail is collapsed when tests are named: {out}");
+    assert_eq!(
+        count(end, "details[data-accept-tail][open]"),
+        0,
+        "the tail is collapsed when tests are named: {out}"
+    );
 }
 
 #[test]
@@ -100,7 +147,11 @@ fn with_no_test_names_the_tail_shows_open_and_no_log_named_gives_no_link() {
         return;
     }
     let end = last(&out);
-    assert_eq!(count(end, "[data-accept-failure] [data-failed-test]"), 0, "{out}");
+    assert_eq!(
+        count(end, "[data-accept-failure] [data-failed-test]"),
+        0,
+        "{out}"
+    );
     assert_eq!(count(end, "details[data-accept-tail][open]"), 1, "{out}");
     assert_eq!(count(end, "[data-accept-output]"), 1, "{out}");
     assert_eq!(count(end, "[data-accept-log]"), 0, "{out}");
@@ -121,5 +172,8 @@ fn a_failed_verify_gate_on_the_timeline_keeps_its_failing_tests_behind_a_closed_
     // The banner's open list is not the timeline's: there they sit behind one closed line (web_timeline_failed_tests).
     assert_eq!(count(end, ".run-step [data-failed-test]"), 0, "{out}");
     assert!(texts(end).iter().any(|t| t == "Failed tests: 2"), "{out}");
-    assert!(!texts(end).iter().any(|t| t == "orq-core::store saves"), "{out}");
+    assert!(
+        !texts(end).iter().any(|t| t == "orq-core::store saves"),
+        "{out}"
+    );
 }

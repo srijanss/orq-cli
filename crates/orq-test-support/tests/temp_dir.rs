@@ -7,7 +7,14 @@ fn a_temp_dir_is_private_distinct_and_removed_when_dropped() {
     let first = TempDir::new("orq-temp-dir-test");
     let second = TempDir::new("orq-temp-dir-test");
     assert_ne!(first.path(), second.path());
-    assert_eq!(std::fs::metadata(first.path()).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(first.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
     assert!(first.path().starts_with(std::env::temp_dir()));
 
     // It derefs to its path, and what is inside goes with it.

@@ -357,7 +357,10 @@ fn design_review_parses_session_and_rounds_defaults_to_rounds_and_refuses_others
     let repo = GitFixture::new();
     shared(&repo, "[design]\n");
     assert_eq!(design(&repo, &|_| None).review, DesignReviewBy::Rounds);
-    for (text, want) in [("session", DesignReviewBy::Session), ("rounds", DesignReviewBy::Rounds)] {
+    for (text, want) in [
+        ("session", DesignReviewBy::Session),
+        ("rounds", DesignReviewBy::Rounds),
+    ] {
         let repo = GitFixture::new();
         shared(&repo, &format!("[design]\nreview = \"{text}\"\n"));
         assert_eq!(design(&repo, &|_| None).review, want, "{text}");
@@ -366,17 +369,27 @@ fn design_review_parses_session_and_rounds_defaults_to_rounds_and_refuses_others
         let error = refusal(&format!("[design]\nreview = {bad}\n"));
         assert!(error.contains("design.review"), "{bad}: {error}");
         if bad != "1" {
-            assert!(error.contains("session") && error.contains("rounds"), "the allowed values are named: {error}");
+            assert!(
+                error.contains("session") && error.contains("rounds"),
+                "the allowed values are named: {error}"
+            );
         }
     }
 }
 
 #[test]
-fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_keys_and_wins_over_the_shared_file() {
+fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_keys_and_wins_over_the_shared_file(
+) {
     use orq_orchestrator::{save_design_review_setting, DesignReviewBy};
     let repo = GitFixture::new();
-    shared(&repo, "[design]\nreview = \"rounds\"\nready_path = \"/health\"\n");
-    private(&repo, "# mine\nmodel = \"opus\"\n\n[design]\nready_timeout_secs = 30\n");
+    shared(
+        &repo,
+        "[design]\nreview = \"rounds\"\nready_path = \"/health\"\n",
+    );
+    private(
+        &repo,
+        "# mine\nmodel = \"opus\"\n\n[design]\nready_timeout_secs = 30\n",
+    );
 
     save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
 
@@ -385,7 +398,10 @@ fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_
     assert_eq!(got.ready_path, "/health");
     assert_eq!(got.ready_timeout, Duration::from_secs(30));
     let text = fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap();
-    assert!(text.contains("# mine") && text.contains("model = \"opus\""), "{text}");
+    assert!(
+        text.contains("# mine") && text.contains("model = \"opus\""),
+        "{text}"
+    );
 
     save_design_review_setting(repo.root(), DesignReviewBy::Rounds).unwrap();
     assert_eq!(design(&repo, &|_| None).review, DesignReviewBy::Rounds);
@@ -393,14 +409,21 @@ fn saving_design_review_writes_the_private_files_design_table_keeping_its_other_
     // A private file that is not TOML is left as it is.
     private(&repo, "not = [toml\n");
     assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
-    assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "not = [toml\n");
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(),
+        "not = [toml\n"
+    );
 }
 
 #[test]
-fn saving_design_review_into_an_inline_design_table_keeps_its_other_keys_and_a_design_that_is_no_table_is_refused() {
+fn saving_design_review_into_an_inline_design_table_keeps_its_other_keys_and_a_design_that_is_no_table_is_refused(
+) {
     use orq_orchestrator::{save_design_review_setting, DesignReviewBy};
     let repo = GitFixture::new();
-    private(&repo, "design = { ready_path = \"/health\", ready_timeout_secs = 30 }\n");
+    private(
+        &repo,
+        "design = { ready_path = \"/health\", ready_timeout_secs = 30 }\n",
+    );
 
     save_design_review_setting(repo.root(), DesignReviewBy::Session).unwrap();
 
@@ -411,7 +434,10 @@ fn saving_design_review_into_an_inline_design_table_keeps_its_other_keys_and_a_d
 
     private(&repo, "design = 3\n");
     assert!(save_design_review_setting(repo.root(), DesignReviewBy::Session).is_err());
-    assert_eq!(fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(), "design = 3\n");
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap(),
+        "design = 3\n"
+    );
 }
 
 #[test]

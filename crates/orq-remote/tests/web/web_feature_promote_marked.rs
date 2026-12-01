@@ -8,15 +8,30 @@ use serde_json::{json, Value};
 use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 5] = ["[data-mark]", "[data-promote-marked]", "[data-confirm]", "[data-cancel]", "[data-marked-result]"];
+const SELECTORS: [&str; 5] = [
+    "[data-mark]",
+    "[data-promote-marked]",
+    "[data-confirm]",
+    "[data-cancel]",
+    "[data-marked-result]",
+];
 
 fn run(scenario: Value) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -34,7 +49,9 @@ fn list(actions: bool, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     responses.extend(extra);
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
-    run(json!({"url": "/projects/alpha/features", "responses": responses, "steps": all, "selectors": SELECTORS}))
+    run(
+        json!({"url": "/projects/alpha/features", "responses": responses, "steps": all, "selectors": SELECTORS}),
+    )
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -42,7 +59,13 @@ fn count(frame: &Value, selector: &str) -> u64 {
 }
 
 fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn last(out: &Value) -> &Value {
@@ -50,7 +73,13 @@ fn last(out: &Value) -> &Value {
 }
 
 fn posts(out: &Value) -> Vec<Value> {
-    out["requests"].as_array().unwrap().iter().filter(|r| r["method"] == "POST").cloned().collect()
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .cloned()
+        .collect()
 }
 
 fn mark(name: &str) -> Value {
@@ -59,14 +88,39 @@ fn mark(name: &str) -> Value {
 
 #[test]
 fn rows_can_be_marked_only_with_actions_on_and_promote_counts_the_marked_drafts() {
-    let Some(out) = list(false, vec![], vec![]) else { return };
+    let Some(out) = list(false, vec![], vec![]) else {
+        return;
+    };
     assert_eq!(count(last(&out), "[data-mark]"), 0, "{out}");
-    let Some(out) = list(true, vec![], vec![mark("d-draft"), mark("a-draft"), mark("d-draft")]) else { return };
-    assert_eq!(count(&out["frames"][1], "[data-mark]"), 4, "a checkbox on each draft and the pending row: {out}");
-    assert_eq!(count(&out["frames"][1], "[data-promote-marked]"), 0, "nothing marked, no button: {out}");
-    assert!(texts(&out["frames"][2]).iter().any(|t| t == "Promote 1"), "{out}");
-    assert!(texts(&out["frames"][3]).iter().any(|t| t == "Promote 2"), "{out}");
-    assert!(texts(&out["frames"][4]).iter().any(|t| t == "Promote 1"), "unmarking counts down: {out}");
+    let Some(out) = list(
+        true,
+        vec![],
+        vec![mark("d-draft"), mark("a-draft"), mark("d-draft")],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        count(&out["frames"][1], "[data-mark]"),
+        4,
+        "a checkbox on each draft and the pending row: {out}"
+    );
+    assert_eq!(
+        count(&out["frames"][1], "[data-promote-marked]"),
+        0,
+        "nothing marked, no button: {out}"
+    );
+    assert!(
+        texts(&out["frames"][2]).iter().any(|t| t == "Promote 1"),
+        "{out}"
+    );
+    assert!(
+        texts(&out["frames"][3]).iter().any(|t| t == "Promote 2"),
+        "{out}"
+    );
+    assert!(
+        texts(&out["frames"][4]).iter().any(|t| t == "Promote 1"),
+        "unmarking counts down: {out}"
+    );
     assert!(posts(&out).is_empty(), "marking sends nothing: {out}");
 }
 
@@ -74,33 +128,94 @@ fn rows_can_be_marked_only_with_actions_on_and_promote_counts_the_marked_drafts(
 fn a_confirmed_promote_marked_posts_once_per_feature_in_ledger_order_and_reports_each_result() {
     let ok = json!({"status": 200, "json": {"feature": "a-draft", "status": "pending"}});
     let refused = json!({"status": 409, "json": {"error": "feature d-draft: Pending to Pending is not allowed"}});
-    let steps = vec![mark("d-draft"), mark("a-draft"), json!({"click": "[data-promote-marked]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = list(true, vec![ok, refused, ledger(true, "pending"), projects()], steps) else { return };
+    let steps = vec![
+        mark("d-draft"),
+        mark("a-draft"),
+        json!({"click": "[data-promote-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = list(
+        true,
+        vec![ok, refused, ledger(true, "pending"), projects()],
+        steps,
+    ) else {
+        return;
+    };
     let asked = texts(&out["frames"][4]);
-    assert!(asked.iter().any(|t| t == "Promote 2 features: a-draft, d-draft?"), "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .any(|t| t == "Promote 2 features: a-draft, d-draft?"),
+        "{asked:?}"
+    );
     assert!(asked.iter().any(|t| t == "Yes, promote"), "{asked:?}");
     let sent = posts(&out);
     let urls: Vec<&str> = sent.iter().map(|r| r["url"].as_str().unwrap()).collect();
-    assert_eq!(urls, ["/api/projects/alpha/features/a-draft/promote", "/api/projects/alpha/features/d-draft/promote"], "ledger order, one each: {out}");
+    assert_eq!(
+        urls,
+        [
+            "/api/projects/alpha/features/a-draft/promote",
+            "/api/projects/alpha/features/d-draft/promote"
+        ],
+        "ledger order, one each: {out}"
+    );
     for request in &sent {
         assert_eq!(request["body"], "{}");
-        assert_eq!(request["headers"]["Authorization"], format!("Bearer {TOKEN}"));
+        assert_eq!(
+            request["headers"]["Authorization"],
+            format!("Bearer {TOKEN}")
+        );
     }
     let shown = texts(last(&out));
-    assert!(shown.iter().any(|t| t == "Promoted a-draft; it is pending."), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "d-draft: feature d-draft: Pending to Pending is not allowed"), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "Promoted a-draft; it is pending."),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|t| t == "d-draft: feature d-draft: Pending to Pending is not allowed"),
+        "{shown:?}"
+    );
     assert_eq!(count(last(&out), "[data-marked-result]"), 2, "{out}");
-    assert_eq!(count(last(&out), "[data-promote-marked]"), 0, "the marks are cleared: {out}");
+    assert_eq!(
+        count(last(&out), "[data-promote-marked]"),
+        0,
+        "the marks are cleared: {out}"
+    );
 }
 
 #[test]
 fn cancelling_sends_nothing_and_a_refused_sign_in_stops_the_rest() {
-    let steps = vec![mark("a-draft"), json!({"click": "[data-promote-marked]"}), json!({"click": "[data-cancel]"})];
-    let Some(out) = list(true, vec![], steps) else { return };
+    let steps = vec![
+        mark("a-draft"),
+        json!({"click": "[data-promote-marked]"}),
+        json!({"click": "[data-cancel]"}),
+    ];
+    let Some(out) = list(true, vec![], steps) else {
+        return;
+    };
     assert!(posts(&out).is_empty(), "{out}");
-    assert_eq!(count(last(&out), "[data-promote-marked]"), 1, "the marks stay after a cancel: {out}");
+    assert_eq!(
+        count(last(&out), "[data-promote-marked]"),
+        1,
+        "the marks stay after a cancel: {out}"
+    );
 
-    let steps = vec![mark("a-draft"), mark("c-draft"), json!({"click": "[data-promote-marked]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = list(true, vec![json!({"status": 401})], steps) else { return };
-    assert_eq!(posts(&out).len(), 1, "nothing more is sent once signed out: {out}");
+    let steps = vec![
+        mark("a-draft"),
+        mark("c-draft"),
+        json!({"click": "[data-promote-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = list(true, vec![json!({"status": 401})], steps) else {
+        return;
+    };
+    assert_eq!(
+        posts(&out).len(),
+        1,
+        "nothing more is sent once signed out: {out}"
+    );
 }

@@ -10,7 +10,10 @@ mod plan;
 mod push_target;
 mod queue;
 pub use queue::release::{HarnessAgent, ReleaseAgent};
-pub use queue::{action_label, change_queue, project_queue_json, queue_json, start_queue_rounds, QueueRound, QueueRounds, QUEUE_ROUND_EVERY};
+pub use queue::{
+    action_label, change_queue, project_queue_json, queue_json, start_queue_rounds, QueueRound,
+    QueueRounds, QUEUE_ROUND_EVERY,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
@@ -32,11 +35,20 @@ pub fn default_root(home: Option<&Path>, override_root: Option<&Path>) -> PathBu
 /// is then checked to still resolve to a direct child of that real root, so a folder swapped for a
 /// link to somewhere else is dropped. A missing or unreadable root, or entry, gives no project.
 pub fn discover(root: &Path) -> Vec<Project> {
-    let Ok(real_root) = std::fs::canonicalize(root) else { return Vec::new() };
+    let Ok(real_root) = std::fs::canonicalize(root) else {
+        return Vec::new();
+    };
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     collect(&real_root, "", GROUP_DEPTH, &mut found);
     found.sort();
-    found.into_iter().map(|(name, path)| Project { id: project_id(&name), name, path }).collect()
+    found
+        .into_iter()
+        .map(|(name, path)| Project {
+            id: project_id(&name),
+            name,
+            path,
+        })
+        .collect()
 }
 
 /// What a run's event log said when it was last read, and the size and time it had then.
@@ -69,13 +81,25 @@ type LogCache = std::collections::HashMap<String, LogSummary>;
 /// or was removed after its record was read; an unreadable event log is an error. A log whose size
 /// and time are what they were is not read again (the log only ever grows), so polling the list
 /// costs a stat per run, not a replay of its history.
-fn run_row(store: &orq_orchestrator::RunStore, state: &Path, cache: &mut LogCache, record: orq_orchestrator::RunRecord, key: &str) -> Result<Option<ListedRun>, String> {
+fn run_row(
+    store: &orq_orchestrator::RunStore,
+    state: &Path,
+    cache: &mut LogCache,
+    record: orq_orchestrator::RunRecord,
+    key: &str,
+) -> Result<Option<ListedRun>, String> {
     use orq_orchestrator::StoreError;
     if record.project_id != key {
         return Ok(None);
     }
-    let stat = std::fs::metadata(state.join("runs").join(&record.run_id).join("events.jsonl")).ok().map(|meta| (meta.len(), meta.modified().ok()));
-    let fresh = stat.is_some_and(|(len, modified)| cache.get(&record.run_id).is_some_and(|known| known.len == len && known.modified == modified && modified.is_some()));
+    let stat = std::fs::metadata(state.join("runs").join(&record.run_id).join("events.jsonl"))
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()));
+    let fresh = stat.is_some_and(|(len, modified)| {
+        cache.get(&record.run_id).is_some_and(|known| {
+            known.len == len && known.modified == modified && modified.is_some()
+        })
+    });
     if !fresh {
         let events = match store.events(&record.run_id) {
             Ok(events) => events,
@@ -88,7 +112,9 @@ fn run_row(store: &orq_orchestrator::RunStore, state: &Path, cache: &mut LogCach
         let summary = orq_orchestrator::summarize_run(&events);
         let planning = plan::is_plan(&events);
         // Read with the log: a run that needs review changes its ledger only by a resume, which its log records.
-        let review_again_possible = (!planning &&summary.phase == orq_orchestrator::RunPhase::NeedsReview).then(|| queue::review_again_possible(&record));
+        let review_again_possible = (!planning
+            && summary.phase == orq_orchestrator::RunPhase::NeedsReview)
+            .then(|| queue::review_again_possible(&record));
         let learned = LogSummary {
             len: stat.map_or(0, |(len, _)| len),
             modified: stat.and_then(|(_, modified)| modified),
@@ -119,12 +145,22 @@ fn run_row(store: &orq_orchestrator::RunStore, state: &Path, cache: &mut LogCach
 
 /// How a completed run that delivered its work without a review ended: `pushed` or `merged`
 /// (into its base, locally). `None` for any other run, a run that ended in a review among them.
-fn delivered_ending(events: &[orq_orchestrator::Event], phase: orq_orchestrator::RunPhase) -> Option<&'static str> {
+fn delivered_ending(
+    events: &[orq_orchestrator::Event],
+    phase: orq_orchestrator::RunPhase,
+) -> Option<&'static str> {
     if phase != orq_orchestrator::RunPhase::Completed {
         return None;
     }
-    let completed = events.iter().rev().find(|event| event.kind == "run.completed")?;
-    match completed.payload.get("ending").and_then(|ending| ending.as_str()) {
+    let completed = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "run.completed")?;
+    match completed
+        .payload
+        .get("ending")
+        .and_then(|ending| ending.as_str())
+    {
         Some("pushed") => Some("pushed"),
         Some("merged") => Some("merged"),
         _ => None,
@@ -133,13 +169,27 @@ fn delivered_ending(events: &[orq_orchestrator::Event], phase: orq_orchestrator:
 
 /// Why a blocked or failed run ended: the `reason` of its last `run.completed`, redacted, when that ended it
 /// `blocked` or `failed` and the run still is. `None` for any other run, a run a resume took over among them.
-fn ending_reason(events: &[orq_orchestrator::Event], summary: &orq_orchestrator::RunSummary) -> Option<String> {
+fn ending_reason(
+    events: &[orq_orchestrator::Event],
+    summary: &orq_orchestrator::RunSummary,
+) -> Option<String> {
     use orq_orchestrator::RunPhase;
-    if handed_over_to(summary).is_some() || !matches!(summary.phase, RunPhase::Blocked | RunPhase::Failed) {
+    if handed_over_to(summary).is_some()
+        || !matches!(summary.phase, RunPhase::Blocked | RunPhase::Failed)
+    {
         return None;
     }
-    let completed = events.iter().rev().find(|event| event.kind == "run.completed")?;
-    if !matches!(completed.payload.get("ending").and_then(|ending| ending.as_str()), Some("blocked" | "failed")) {
+    let completed = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "run.completed")?;
+    if !matches!(
+        completed
+            .payload
+            .get("ending")
+            .and_then(|ending| ending.as_str()),
+        Some("blocked" | "failed")
+    ) {
         return None;
     }
     let reason = completed.payload.get("reason")?.as_str()?.trim();
@@ -152,11 +202,18 @@ const NOT_LEFT_FOR_LATER: &str = "finding for later: ";
 /// The findings a review escalation's reason names, each `{id, severity, category}` as `id (severity, category)`
 /// gives them, with `file` and `line` when the worktree's review findings give them. Empty for any other reason.
 fn ending_findings(reason: &str, worktree: &Path) -> Vec<serde_json::Value> {
-    let Some((_, mut rest)) = reason.split_once(NOT_LEFT_FOR_LATER) else { return Vec::new() };
+    let Some((_, mut rest)) = reason.split_once(NOT_LEFT_FOR_LATER) else {
+        return Vec::new();
+    };
     let mut named = Vec::new();
     while let Some((id, after)) = rest.split_once(" (") {
-        let Some((inside, tail)) = after.split_once(')') else { break };
-        let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        let Some((inside, tail)) = after.split_once(')') else {
+            break;
+        };
+        let valid = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         if !valid {
             break;
         }
@@ -193,13 +250,35 @@ fn ending_findings(reason: &str, worktree: &Path) -> Vec<serde_json::Value> {
 
 /// Where each finding of a review findings ledger is, by id, read in one pass over every scope: its file and line,
 /// or `None` when its scopes disagree on them, as then none of them can be trusted to be the escalated one.
-fn finding_places(ledger: Option<&serde_json::Value>) -> std::collections::HashMap<&str, Option<(&str, Option<u64>)>> {
+fn finding_places(
+    ledger: Option<&serde_json::Value>,
+) -> std::collections::HashMap<&str, Option<(&str, Option<u64>)>> {
     let mut places = std::collections::HashMap::new();
-    let entries = ledger.and_then(|l| l.as_object()).into_iter().flat_map(|scopes| scopes.values()).filter_map(|v| v.as_array()).flatten();
+    let entries = ledger
+        .and_then(|l| l.as_object())
+        .into_iter()
+        .flat_map(|scopes| scopes.values())
+        .filter_map(|v| v.as_array())
+        .flatten();
     for entry in entries {
-        let (Some(id), Some(file)) = (entry.get("id").and_then(|v| v.as_str()), entry.get("file").and_then(|v| v.as_str()).filter(|file| !file.is_empty())) else { continue };
+        let (Some(id), Some(file)) = (
+            entry.get("id").and_then(|v| v.as_str()),
+            entry
+                .get("file")
+                .and_then(|v| v.as_str())
+                .filter(|file| !file.is_empty()),
+        ) else {
+            continue;
+        };
         let place = (file, entry.get("line").and_then(|v| v.as_u64()));
-        places.entry(id).and_modify(|known: &mut Option<_>| if known.is_some_and(|seen| seen != place) { *known = None }).or_insert(Some(place));
+        places
+            .entry(id)
+            .and_modify(|known: &mut Option<_>| {
+                if known.is_some_and(|seen| seen != place) {
+                    *known = None
+                }
+            })
+            .or_insert(Some(place));
     }
     places
 }
@@ -212,12 +291,18 @@ const MAX_FINDINGS_BYTES: u64 = 4 * 1024 * 1024;
 fn read_review_findings(worktree: &Path) -> Option<serde_json::Value> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(worktree.join(".tdd-review-findings.json")).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(worktree.join(".tdd-review-findings.json"))
+        .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FINDINGS_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    file.take(MAX_FINDINGS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() as u64 > MAX_FINDINGS_BYTES {
         return None;
     }
@@ -235,7 +320,10 @@ fn listed_state(summary: &orq_orchestrator::RunSummary) -> &'static str {
 
 /// The run that continued this one, when a resume took it over and so ended it.
 fn handed_over_to(summary: &orq_orchestrator::RunSummary) -> Option<String> {
-    summary.resumed_as.clone().filter(|_| summary.phase == orq_orchestrator::RunPhase::Completed)
+    summary
+        .resumed_as
+        .clone()
+        .filter(|_| summary.phase == orq_orchestrator::RunPhase::Completed)
 }
 
 /// The run this one was resumed from, as the sessions or the finished agent session it carried over
@@ -261,7 +349,11 @@ fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path)
     if launched.payload.get("answer").and_then(|v| v.as_bool()) != Some(true) {
         return None;
     }
-    let (_, file) = open_run_log_with(&logs_dir.join(orq_orchestrator::RESUME_ANSWER_LOG), logs_dir, || {})?;
+    let (_, file) = open_run_log_with(
+        &logs_dir.join(orq_orchestrator::RESUME_ANSWER_LOG),
+        logs_dir,
+        || {},
+    )?;
     let mut bytes = Vec::new();
     file.take(MOST).read_to_end(&mut bytes).ok()?;
     let answer = String::from_utf8_lossy(&bytes);
@@ -269,7 +361,11 @@ fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path)
 }
 
 /// Adds `resumed_as` and `resumed_from` to a run's JSON, each only when the run has one.
-fn add_resume_links(row: &mut serde_json::Value, resumed_as: Option<&String>, resumed_from: Option<&String>) {
+fn add_resume_links(
+    row: &mut serde_json::Value,
+    resumed_as: Option<&String>,
+    resumed_from: Option<&String>,
+) {
     if let Some(id) = resumed_as {
         row["resumed_as"] = id.as_str().into();
     }
@@ -280,17 +376,33 @@ fn add_resume_links(row: &mut serde_json::Value, resumed_as: Option<&String>, re
 
 /// The files a blocked run's last merge attempt found with uncommitted changes in the checkout, when that is
 /// what it waits on; `None` for any other run.
-fn dirty_files(events: &[orq_orchestrator::Event], phase: orq_orchestrator::RunPhase) -> Option<Vec<String>> {
-    if phase != orq_orchestrator::RunPhase::Blocked || !orq_orchestrator::waiting_on_dirty_checkout(events) {
+fn dirty_files(
+    events: &[orq_orchestrator::Event],
+    phase: orq_orchestrator::RunPhase,
+) -> Option<Vec<String>> {
+    if phase != orq_orchestrator::RunPhase::Blocked
+        || !orq_orchestrator::waiting_on_dirty_checkout(events)
+    {
         return None;
     }
-    let refused = events.iter().rev().find(|event| event.kind == "merge.refused")?;
+    let refused = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "merge.refused")?;
     Some(texts(&refused.payload["files"]))
 }
 
 /// The strings of a JSON list, redacted; anything else in it is left out.
 fn texts(list: &serde_json::Value) -> Vec<String> {
-    list.as_array().map(|items| items.iter().filter_map(|item| item.as_str()).map(orq_core::redact::redact).collect()).unwrap_or_default()
+    list.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(orq_core::redact::redact)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Adds `dirty_files` to a run's JSON when the run waits on uncommitted changes to them.
@@ -303,16 +415,27 @@ fn add_dirty_files(row: &mut serde_json::Value, files: Option<&[String]>) {
 /// Adds what the run's accepts say to a run's JSON: `accepting_since` while its tests run, `accept_failure`
 /// (reason, output tail, when, the name of its own log in `logs_dir` and the tests it failed) after the latest one
 /// failed, and `accepted` once a passing accept ended it.
-fn add_accept(row: &mut serde_json::Value, events: &[orq_orchestrator::Event], summary: &orq_orchestrator::RunSummary, logs_dir: &std::path::Path) {
+fn add_accept(
+    row: &mut serde_json::Value,
+    events: &[orq_orchestrator::Event],
+    summary: &orq_orchestrator::RunSummary,
+    logs_dir: &std::path::Path,
+) {
     use orq_core::redact::redact;
     if summary.phase == orq_orchestrator::RunPhase::Accepting {
         row["accepting_since"] = serde_json::json!(summary.phase_at);
     }
     if let Some(failure) = &summary.accept_failure {
         let mut shown = serde_json::json!({"reason": redact(&failure.reason), "output": redact(&failure.output), "at": failure.at});
-        if let Some(failed) = events.iter().rev().find(|event| event.kind == "run.accept_failed") {
+        if let Some(failed) = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "run.accept_failed")
+        {
             let log = failed.payload.get("log").and_then(|v| v.as_str());
-            if let Some(name) = log.and_then(|log| run_log_name(std::path::Path::new(log), logs_dir)) {
+            if let Some(name) =
+                log.and_then(|log| run_log_name(std::path::Path::new(log), logs_dir))
+            {
                 shown["log"] = serde_json::json!(name);
             }
             add_failed_tests(&mut shown, &failed.payload);
@@ -320,7 +443,13 @@ fn add_accept(row: &mut serde_json::Value, events: &[orq_orchestrator::Event], s
         row["accept_failure"] = shown;
     }
     let accepted = summary.phase == orq_orchestrator::RunPhase::Completed
-        && events.iter().rev().find(|event| event.kind == "run.completed").and_then(|event| event.payload.get("note")).and_then(|note| note.as_str()) == Some("accepted: tests passed");
+        && events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "run.completed")
+            .and_then(|event| event.payload.get("note"))
+            .and_then(|note| note.as_str())
+            == Some("accepted: tests passed");
     if accepted {
         row["accepted"] = serde_json::json!(true);
     }
@@ -335,26 +464,49 @@ const FAILED_TEST_OUTPUT_SHOWN: usize = 4000;
 /// empty list when its event named none.
 fn add_failed_tests(shown: &mut serde_json::Value, payload: &serde_json::Value) {
     use orq_core::redact::redact;
-    let text = |test: &serde_json::Value, key: &str| test.get(key).and_then(|v| v.as_str()).map(redact);
-    let listed = payload.get("failed_tests").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or_default();
+    let text =
+        |test: &serde_json::Value, key: &str| test.get(key).and_then(|v| v.as_str()).map(redact);
+    let listed = payload
+        .get("failed_tests")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let tests: Vec<_> = listed
         .iter()
         .filter_map(|test| {
             let name = text(test, "name")?;
-            let output: String = text(test, "output").unwrap_or_default().chars().take(FAILED_TEST_OUTPUT_SHOWN).collect();
+            let output: String = text(test, "output")
+                .unwrap_or_default()
+                .chars()
+                .take(FAILED_TEST_OUTPUT_SHOWN)
+                .collect();
             Some(serde_json::json!({"name": name, "output": output}))
         })
         .take(FAILED_TESTS_SHOWN)
         .collect();
-    let more = payload.get("failed_tests_more").and_then(|v| v.as_u64()).unwrap_or(0) + listed.len().saturating_sub(FAILED_TESTS_SHOWN) as u64;
+    let more = payload
+        .get("failed_tests_more")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0)
+        + listed.len().saturating_sub(FAILED_TESTS_SHOWN) as u64;
     shown["failed_tests"] = serde_json::json!(tests);
     shown["failed_tests_more"] = serde_json::json!(more);
 }
 
 /// Adds `missing_report` (why it could not be built) to a run's JSON when the run ended without its report.
-fn add_missing_report(row: &mut serde_json::Value, roots: &orq_core::storage::StorageRoots, run: &str) {
+fn add_missing_report(
+    row: &mut serde_json::Value,
+    roots: &orq_core::storage::StorageRoots,
+    run: &str,
+) {
     let database = roots.database();
-    let Some(store) = database.exists().then(|| orq_core::store::Store::open_read_only(&database).ok()).flatten() else { return };
+    let Some(store) = database
+        .exists()
+        .then(|| orq_core::store::Store::open_read_only(&database).ok())
+        .flatten()
+    else {
+        return;
+    };
     if let Some(missing) = missing_report(roots, &store, run) {
         row["missing_report"] = serde_json::json!({"head_sha": missing.head_sha, "reason": orq_core::redact::redact(&missing.reason)});
     }
@@ -371,61 +523,136 @@ fn design_record(path: &Path) -> Option<serde_json::Value> {
         return None;
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(DESIGN_RECORD_CAP).read_to_end(&mut bytes)).ok()?;
+    std::fs::File::open(path)
+        .and_then(|file| file.take(DESIGN_RECORD_CAP).read_to_end(&mut bytes))
+        .ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// A design path as recorded, when it stays inside its folder: relative, with plain segments only.
 fn plain_design_path(path: &str) -> bool {
-    !path.is_empty() && !path.starts_with('/') && !path.contains('\\') && !path.chars().any(char::is_control) && path.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 /// The reference images of the run's frozen package, as (viewport, width, height, path from the design folder).
 fn design_references(manifest: Option<&serde_json::Value>) -> Vec<(String, u64, u64, String)> {
-    let files = manifest.and_then(|manifest| manifest["files"].as_array()).cloned().unwrap_or_default();
+    let files = manifest
+        .and_then(|manifest| manifest["files"].as_array())
+        .cloned()
+        .unwrap_or_default();
     files
         .iter()
         .filter(|file| file["kind"] == "reference")
         .filter_map(|file| {
             let viewport = &file["viewport"];
-            let (name, path) = (viewport["name"].as_str()?, file["path"].as_str().filter(|path| plain_design_path(path))?);
-            Some((name.to_string(), viewport["width"].as_u64().unwrap_or(0), viewport["height"].as_u64().unwrap_or(0), format!("package/{path}")))
+            let (name, path) = (
+                viewport["name"].as_str()?,
+                file["path"]
+                    .as_str()
+                    .filter(|path| plain_design_path(path))?,
+            );
+            Some((
+                name.to_string(),
+                viewport["width"].as_u64().unwrap_or(0),
+                viewport["height"].as_u64().unwrap_or(0),
+                format!("package/{path}"),
+            ))
         })
         .collect()
 }
 
 /// How many design reviews the run allows at most, as its latest design review event says.
-fn design_reviews_of<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator::Event>) -> Option<u64> {
-    events.into_iter().filter(|event| event.stage.as_deref() == Some("design_review")).filter_map(|event| event.payload.get("reviews_of").or_else(|| event.payload.get("of")).and_then(serde_json::Value::as_u64)).last()
+fn design_reviews_of<'a>(
+    events: impl IntoIterator<Item = &'a orq_orchestrator::Event>,
+) -> Option<u64> {
+    events
+        .into_iter()
+        .filter(|event| event.stage.as_deref() == Some("design_review"))
+        .filter_map(|event| {
+            event
+                .payload
+                .get("reviews_of")
+                .or_else(|| event.payload.get("of"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .last()
 }
 
 /// The highest design review round the run's events name.
 fn design_last_round<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator::Event>) -> u64 {
-    events.into_iter().filter(|event| event.stage.as_deref() == Some("design_review")).filter_map(|event| event.payload.get("round").and_then(serde_json::Value::as_u64)).max().unwrap_or(0)
+    events
+        .into_iter()
+        .filter(|event| event.stage.as_deref() == Some("design_review"))
+        .filter_map(|event| {
+            event
+                .payload
+                .get("round")
+                .and_then(serde_json::Value::as_u64)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn shown_text(value: &serde_json::Value) -> serde_json::Value {
-    value.as_str().map_or(serde_json::Value::Null, |text| orq_core::redact::redact(text).into())
+    value.as_str().map_or(serde_json::Value::Null, |text| {
+        orq_core::redact::redact(text).into()
+    })
 }
 
 fn shown_texts(value: &serde_json::Value) -> Vec<serde_json::Value> {
-    value.as_array().map(|all| all.iter().map(shown_text).filter(|text| !text.is_null()).collect()).unwrap_or_default()
+    value
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .map(shown_text)
+                .filter(|text| !text.is_null())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One design review round as the run page shows it, `None` when it left neither captures nor a review.
-fn design_round_shown(dir: &Path, round: u64, references: &[(String, u64, u64, String)], prefix: &str) -> Option<serde_json::Value> {
+fn design_round_shown(
+    dir: &Path,
+    round: u64,
+    references: &[(String, u64, u64, String)],
+    prefix: &str,
+) -> Option<serde_json::Value> {
     use serde_json::json;
     let round_dir = dir.join(format!("round-{round}"));
-    let (capture, record) = (design_record(&round_dir.join("capture.json")), design_record(&round_dir.join("review.json")));
+    let (capture, record) = (
+        design_record(&round_dir.join("capture.json")),
+        design_record(&round_dir.join("review.json")),
+    );
     if capture.is_none() && record.is_none() {
         return None;
     }
-    let pages = capture.as_ref().and_then(|capture| capture["pages"].as_array()).cloned().unwrap_or_default();
-    let mut viewports: Vec<(String, u64, u64, Option<String>)> = references.iter().map(|(name, width, height, path)| (name.clone(), *width, *height, Some(path.clone()))).collect();
+    let pages = capture
+        .as_ref()
+        .and_then(|capture| capture["pages"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut viewports: Vec<(String, u64, u64, Option<String>)> = references
+        .iter()
+        .map(|(name, width, height, path)| (name.clone(), *width, *height, Some(path.clone())))
+        .collect();
     for page in &pages {
-        let Some(name) = page["viewport"].as_str() else { continue };
+        let Some(name) = page["viewport"].as_str() else {
+            continue;
+        };
         if !viewports.iter().any(|known| known.0 == name) {
-            viewports.push((name.to_string(), page["viewport_width"].as_u64().unwrap_or(0), page["viewport_height"].as_u64().unwrap_or(0), None));
+            viewports.push((
+                name.to_string(),
+                page["viewport_width"].as_u64().unwrap_or(0),
+                page["viewport_height"].as_u64().unwrap_or(0),
+                None,
+            ));
         }
     }
     let viewports: Vec<serde_json::Value> = viewports
@@ -484,7 +711,11 @@ fn design_shown(events: &[orq_orchestrator::Event], logs_dir: &Path) -> Option<s
 
 /// The design rounds `events` name, read from design folder `dir`, as the run page shows them; every image path
 /// starts with `prefix`, the folder's place under the run's design image route. `None` without a round.
-fn design_rounds_shown<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator::Event> + Clone, dir: &Path, prefix: &str) -> Option<serde_json::Value> {
+fn design_rounds_shown<'a>(
+    events: impl IntoIterator<Item = &'a orq_orchestrator::Event> + Clone,
+    dir: &Path,
+    prefix: &str,
+) -> Option<serde_json::Value> {
     let last = design_last_round(events.clone());
     if last == 0 {
         return None;
@@ -493,7 +724,9 @@ fn design_rounds_shown<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator
     for reference in &mut references {
         reference.3.insert_str(0, prefix);
     }
-    let rounds: Vec<serde_json::Value> = (1..=last).filter_map(|round| design_round_shown(dir, round, &references, prefix)).collect();
+    let rounds: Vec<serde_json::Value> = (1..=last)
+        .filter_map(|round| design_round_shown(dir, round, &references, prefix))
+        .collect();
     if rounds.is_empty() {
         return None;
     }
@@ -504,37 +737,82 @@ fn design_rounds_shown<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator
 const GROUP_MEMBERS_DIR: &str = "members";
 
 /// The events of design group member `member`: those whose payload names it.
-fn member_events<'a>(events: &'a [orq_orchestrator::Event], member: &'a str) -> impl Iterator<Item = &'a orq_orchestrator::Event> + Clone + 'a {
-    events.iter().filter(move |event| event.payload.get("member").and_then(serde_json::Value::as_str) == Some(member))
+fn member_events<'a>(
+    events: &'a [orq_orchestrator::Event],
+    member: &'a str,
+) -> impl Iterator<Item = &'a orq_orchestrator::Event> + Clone + 'a {
+    events.iter().filter(move |event| {
+        event
+            .payload
+            .get("member")
+            .and_then(serde_json::Value::as_str)
+            == Some(member)
+    })
 }
 
 /// The members of a design group run, in order, as its `run.grouped` names them. `None` for any other run,
 /// a group run whose members have no design loop among them.
 fn design_group_members(events: &[orq_orchestrator::Event]) -> Option<Vec<String>> {
-    if !events.iter().any(|event| event.kind.starts_with("design_group.")) {
+    if !events
+        .iter()
+        .any(|event| event.kind.starts_with("design_group."))
+    {
         return None;
     }
-    let grouped = events.iter().rev().find(|event| event.kind == "run.grouped")?;
-    let members: Vec<String> = grouped.payload["features"].as_array()?.iter().filter_map(|feature| feature.as_str().filter(|name| plain_design_path(name) && !name.contains('/')).map(str::to_string)).collect();
+    let grouped = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "run.grouped")?;
+    let members: Vec<String> = grouped.payload["features"]
+        .as_array()?
+        .iter()
+        .filter_map(|feature| {
+            feature
+                .as_str()
+                .filter(|name| plain_design_path(name) && !name.contains('/'))
+                .map(str::to_string)
+        })
+        .collect();
     (!members.is_empty()).then_some(members)
 }
 
 /// The member a design group run is at, as its latest step says: (member, which one, of how many, step).
 fn design_group_at(events: &[orq_orchestrator::Event]) -> Option<(&str, u64, u64, &str)> {
-    let step = events.iter().rev().find(|event| event.kind == "design_group.member_step")?;
+    let step = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "design_group.member_step")?;
     let payload = &step.payload;
-    Some((payload["member"].as_str()?, payload["index"].as_u64()?, payload["of"].as_u64()?, payload["step"].as_str().unwrap_or_default()))
+    Some((
+        payload["member"].as_str()?,
+        payload["index"].as_u64()?,
+        payload["of"].as_u64()?,
+        payload["step"].as_str().unwrap_or_default(),
+    ))
 }
 
 /// A design group run's members as the run page shows them: which one it is at of how many, the member it
 /// stopped with, and each member's state, components (its frozen scope's, else its ledger description's) and
 /// own design rounds. `None` for any other run.
-fn design_group_shown(run_id: &str, events: &[orq_orchestrator::Event], phase: orq_orchestrator::RunPhase, logs_dir: &Path, ledger: impl FnOnce() -> Vec<orq_features::FeatureEntry>) -> Option<serde_json::Value> {
+fn design_group_shown(
+    run_id: &str,
+    events: &[orq_orchestrator::Event],
+    phase: orq_orchestrator::RunPhase,
+    logs_dir: &Path,
+    ledger: impl FnOnce() -> Vec<orq_features::FeatureEntry>,
+) -> Option<serde_json::Value> {
     use orq_orchestrator::RunPhase;
     use serde_json::json;
     let members = design_group_members(events)?;
     let at = design_group_at(events);
-    let halted = matches!(phase, RunPhase::Failed | RunPhase::Blocked | RunPhase::NeedsReview | RunPhase::Paused | RunPhase::DesignFilesNeeded);
+    let halted = matches!(
+        phase,
+        RunPhase::Failed
+            | RunPhase::Blocked
+            | RunPhase::NeedsReview
+            | RunPhase::Paused
+            | RunPhase::DesignFilesNeeded
+    );
     let mut ledger = Some(ledger);
     let mut entries: Option<Vec<orq_features::FeatureEntry>> = None;
     // The features awaiting delivery that this run holds, read from the ledger once.
@@ -580,7 +858,9 @@ fn design_group_shown(run_id: &str, events: &[orq_orchestrator::Event], phase: o
             shown
         })
         .collect();
-    Some(json!({"at": at.map(|(_, index, ..)| index), "of": at.map_or(members.len() as u64, |(_, _, of, _)| of), "stopped": stopped, "members": shown}))
+    Some(
+        json!({"at": at.map(|(_, index, ..)| index), "of": at.map_or(members.len() as u64, |(_, _, of, _)| of), "stopped": stopped, "members": shown}),
+    )
 }
 
 /// The most bytes a design image may have to be served.
@@ -589,19 +869,40 @@ const DESIGN_IMAGE_CAP: u64 = 16 * 1024 * 1024;
 /// Whether the run's own design records list the image at `path`, relative to its design folder: a package
 /// reference or approved asset its manifest names, or a capture of a round its events name, as that round's
 /// capture record names it. Only the one record the path points into is read.
-fn design_image_listed<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator::Event>, dir: &Path, path: &str) -> bool {
+fn design_image_listed<'a>(
+    events: impl IntoIterator<Item = &'a orq_orchestrator::Event>,
+    dir: &Path,
+    path: &str,
+) -> bool {
     if let Some(file) = path.strip_prefix("package/") {
         let manifest = design_record(&dir.join("manifest.json"));
-        let files = manifest.as_ref().and_then(|manifest| manifest["files"].as_array());
-        return files.is_some_and(|files| files.iter().any(|listed| (listed["kind"] == "reference" || listed["kind"] == "asset") && listed["path"] == file));
+        let files = manifest
+            .as_ref()
+            .and_then(|manifest| manifest["files"].as_array());
+        return files.is_some_and(|files| {
+            files.iter().any(|listed| {
+                (listed["kind"] == "reference" || listed["kind"] == "asset")
+                    && listed["path"] == file
+            })
+        });
     }
-    let Some((folder, image)) = path.split_once('/') else { return false };
-    let Some(round) = folder.strip_prefix("round-").filter(|n| !n.starts_with('0')).and_then(|n| n.parse::<u64>().ok()) else { return false };
+    let Some((folder, image)) = path.split_once('/') else {
+        return false;
+    };
+    let Some(round) = folder
+        .strip_prefix("round-")
+        .filter(|n| !n.starts_with('0'))
+        .and_then(|n| n.parse::<u64>().ok())
+    else {
+        return false;
+    };
     if round == 0 || round > design_last_round(events) {
         return false;
     }
     let capture = design_record(&dir.join(folder).join("capture.json"));
-    let pages = capture.as_ref().and_then(|capture| capture["pages"].as_array());
+    let pages = capture
+        .as_ref()
+        .and_then(|capture| capture["pages"].as_array());
     pages.is_some_and(|pages| pages.iter().any(|page| page["image"] == image))
 }
 
@@ -620,9 +921,15 @@ fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
         for at in 0..4 {
-            out.push(if at <= chunk.len() { ALPHABET[(n >> (18 - 6 * at) & 63) as usize] as char } else { '=' });
+            out.push(if at <= chunk.len() {
+                ALPHABET[(n >> (18 - 6 * at) & 63) as usize] as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -632,32 +939,64 @@ fn base64(bytes: &[u8]) -> String {
 /// the file itself must be real (no link), the file an image under the cap. `None` otherwise. Each step is
 /// opened from the folder already open, never following a link, and the file is checked once open, so a
 /// link swapped in between a check and the read is refused all the same.
-fn design_image(logs_root: &Path, run: &str, design_dir: &[&str], path: &str) -> Result<Option<serde_json::Value>, String> {
+fn design_image(
+    logs_root: &Path,
+    run: &str,
+    design_dir: &[&str],
+    path: &str,
+) -> Result<Option<serde_json::Value>, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
-    let Some(content_type) = design_image_type(path) else { return Ok(None) };
+    let Some(content_type) = design_image_type(path) else {
+        return Ok(None);
+    };
     let at = |dir: &std::fs::File, entry: &str, flags: libc::c_int| -> Option<std::fs::File> {
         let entry = std::ffi::CString::new(entry).ok()?;
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), entry.as_ptr(), flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                entry.as_ptr(),
+                flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
         (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
     };
-    let Ok(mut dir) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(logs_root) else { return Ok(None) };
+    let Ok(mut dir) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(logs_root)
+    else {
+        return Ok(None);
+    };
     let mut steps: Vec<&str> = vec![run];
     steps.extend(design_dir);
     steps.extend(path.split('/'));
-    let Some((name, folders)) = steps.split_last() else { return Ok(None) };
+    let Some((name, folders)) = steps.split_last() else {
+        return Ok(None);
+    };
     for folder in folders {
-        let Some(next) = at(&dir, folder, libc::O_DIRECTORY) else { return Ok(None) };
+        let Some(next) = at(&dir, folder, libc::O_DIRECTORY) else {
+            return Ok(None);
+        };
         dir = next;
     }
-    let Some(file) = at(&dir, name, libc::O_NONBLOCK) else { return Ok(None) };
-    if !file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= DESIGN_IMAGE_CAP) {
+    let Some(file) = at(&dir, name, libc::O_NONBLOCK) else {
+        return Ok(None);
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= DESIGN_IMAGE_CAP)
+    {
         return Ok(None);
     }
     let mut bytes = Vec::new();
-    file.take(DESIGN_IMAGE_CAP).read_to_end(&mut bytes).map_err(|error| format!("design image {path} is unreadable: {error}"))?;
-    Ok(Some(serde_json::json!({"content_type": content_type, "data": base64(&bytes)})))
+    file.take(DESIGN_IMAGE_CAP)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("design image {path} is unreadable: {error}"))?;
+    Ok(Some(
+        serde_json::json!({"content_type": content_type, "data": base64(&bytes)}),
+    ))
 }
 
 /// The viewport a needed reference is for, as its request names it: `the mobile reference, 390x844 (...)`
@@ -667,7 +1006,9 @@ fn needed_viewport(what: &str, path: &str) -> Option<serde_json::Value> {
     let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let size = what.split_once(", ")?.1.split_whitespace().next()?;
     let (width, height) = size.split_once('x')?;
-    Some(serde_json::json!({"name": name, "width": width.parse::<u64>().ok()?, "height": height.parse::<u64>().ok()?}))
+    Some(
+        serde_json::json!({"name": name, "width": width.parse::<u64>().ok()?, "height": height.parse::<u64>().ok()?}),
+    )
 }
 
 /// Why a needed design file is needed, by what it is.
@@ -683,8 +1024,15 @@ fn needed_why(what: &str, path: &str) -> &'static str {
 
 /// What a run waiting for design files still needs, from its last request: the package folder they go in
 /// (`designs/<package>/`), and each file's description, path in it, why it is needed and, for a reference, its viewport.
-fn design_files_needed(events: &[orq_orchestrator::Event], logs_dir: &Path) -> Option<serde_json::Value> {
-    let payload = &events.iter().rev().find(|event| event.kind == "design.files_needed")?.payload;
+fn design_files_needed(
+    events: &[orq_orchestrator::Event],
+    logs_dir: &Path,
+) -> Option<serde_json::Value> {
+    let payload = &events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "design.files_needed")?
+        .payload;
     let package = needed_package(&payload["feature"], &payload["files"], logs_dir);
     let files: Vec<serde_json::Value> = payload["files"]
         .as_array()?
@@ -694,7 +1042,9 @@ fn design_files_needed(events: &[orq_orchestrator::Event], logs_dir: &Path) -> O
             Some(serde_json::json!({"what": orq_core::redact::redact(what), "path": orq_core::redact::redact(path), "why": needed_why(what, path), "viewport": needed_viewport(what, path)}))
         })
         .collect();
-    Some(serde_json::json!({"feature": shown_text(&payload["feature"]), "package": package, "files": files}))
+    Some(
+        serde_json::json!({"feature": shown_text(&payload["feature"]), "package": package, "files": files}),
+    )
 }
 
 /// The design package folder in `root`'s `designs/` that `feature` resolves to: the shared one its description
@@ -704,17 +1054,30 @@ fn design_package_of(root: &Path, feature: &str, description: Option<&str>) -> O
         Ok(scope) => scope.map_or_else(|| feature.to_string(), |scope| scope.package),
         Err(_) => return None,
     };
-    let plain = !package.is_empty() && package.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') && package != "." && package != "..";
+    let plain = !package.is_empty()
+        && package
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && package != "."
+        && package != "..";
     (plain && root.join("designs").join(&package).is_dir()).then_some(package)
 }
 
 /// The package a run waiting for files of `feature` reads: its frozen scope's (a group member's own, else the
 /// run's); for a run stopped before its package was frozen, the one `designs/<package>/` folder its `files` are
 /// all asked in; else the feature's name.
-fn needed_package(feature: &serde_json::Value, files: &serde_json::Value, logs_dir: &Path) -> serde_json::Value {
-    let member = feature.as_str().filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && *name != "." && *name != "..");
+fn needed_package(
+    feature: &serde_json::Value,
+    files: &serde_json::Value,
+    logs_dir: &Path,
+) -> serde_json::Value {
+    let member = feature.as_str().filter(|name| {
+        !name.is_empty() && !name.contains(['/', '\\']) && *name != "." && *name != ".."
+    });
     let scope = member
-        .and_then(|name| orq_orchestrator::frozen_design_scope(&logs_dir.join(GROUP_MEMBERS_DIR).join(name)))
+        .and_then(|name| {
+            orq_orchestrator::frozen_design_scope(&logs_dir.join(GROUP_MEMBERS_DIR).join(name))
+        })
         .or_else(|| orq_orchestrator::frozen_design_scope(logs_dir));
     if let Some(scope) = scope {
         return shown_text(&serde_json::json!(scope.package));
@@ -731,10 +1094,15 @@ fn asked_in_package(files: &serde_json::Value) -> Option<String> {
     let mut packages = files.as_array()?.iter().map(|file| {
         let mut parts = file["path"].as_str()?.split('/');
         (parts.next() == Some("designs")).then_some(())?;
-        parts.next().filter(|package| !package.is_empty() && *package != "." && *package != "..").map(str::to_string)
+        parts
+            .next()
+            .filter(|package| !package.is_empty() && *package != "." && *package != "..")
+            .map(str::to_string)
     });
     let first = packages.next()??;
-    packages.all(|package| package.as_deref() == Some(first.as_str())).then_some(first)
+    packages
+        .all(|package| package.as_deref() == Some(first.as_str()))
+        .then_some(first)
 }
 
 /// Records as failed every accept a server that stopped left without a result: nothing runs its tests anymore.
@@ -742,25 +1110,35 @@ fn fail_interrupted_accepts(store: &orq_orchestrator::RunStore) {
     let Ok(runs) = store.run_ids() else { return };
     for run in runs {
         match orq_orchestrator::fail_interrupted_accept(store, &run) {
-            Ok(true) => eprintln!("orq serve: {run} was being accepted when the server stopped; recorded as failed"),
+            Ok(true) => eprintln!(
+                "orq serve: {run} was being accepted when the server stopped; recorded as failed"
+            ),
             Ok(false) => {}
-            Err(why) => eprintln!("orq serve: cannot check whether {run} was being accepted: {}", orq_core::redact::redact(&why)),
+            Err(why) => eprintln!(
+                "orq serve: cannot check whether {run} was being accepted: {}",
+                orq_core::redact::redact(&why)
+            ),
         }
     }
 }
 
 /// Whether run `run` in `store` is a merge-local run accepted before an accept merged it, still to be merged.
 fn merge_after_accept_pending(store: &orq_orchestrator::RunStore, run: &str) -> bool {
-    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else { return false };
+    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else {
+        return false;
+    };
     orq_orchestrator::merge_after_accept_pending(&record, &events)
 }
 
 /// Whether `run` stopped for design files at the design_package stage, before the implementer ran: an
 /// accept of it would deliver nothing.
 fn stopped_before_building(store: &orq_orchestrator::RunStore, run: &str) -> bool {
-    let Ok(events) = store.events(run) else { return false };
+    let Ok(events) = store.events(run) else {
+        return false;
+    };
     let summary = orq_orchestrator::summarize_run(&events);
-    summary.phase == orq_orchestrator::RunPhase::DesignFilesNeeded && summary.stage.as_deref() == Some("design_package")
+    summary.phase == orq_orchestrator::RunPhase::DesignFilesNeeded
+        && summary.stage.as_deref() == Some("design_package")
 }
 
 /// Sets `features` completed in the ledger of the project at `repo`, recorded at `at`, as a run that
@@ -771,18 +1149,32 @@ fn complete_in_ledger(repo: &Path, features: &[String], at: &str) -> Result<Vec<
 }
 
 /// Takes a run out of the accepting set when dropped.
-struct Released(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>, String);
+struct Released(
+    std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    String,
+);
 
 impl Drop for Released {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.1);
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.1);
     }
 }
 
-type ListedRun = (Option<u64>, String, serde_json::Value, orq_orchestrator::RunRecord);
+type ListedRun = (
+    Option<u64>,
+    String,
+    serde_json::Value,
+    orq_orchestrator::RunRecord,
+);
 
 fn row_of(record: orq_orchestrator::RunRecord, log: &LogSummary) -> ListedRun {
-    let sort_key = log.updated.as_deref().and_then(orq_orchestrator::parse_rfc3339);
+    let sort_key = log
+        .updated
+        .as_deref()
+        .and_then(orq_orchestrator::parse_rfc3339);
     let mut row = serde_json::json!({"run_id": record.run_id, "feature": record.feature_id, "target_branch": record.target_branch, "state": log.state, "stage": log.stage, "started_at": log.started, "updated_at": log.updated, "delivery": record.delivery.as_str(), "ending": log.ending});
     add_resume_links(&mut row, log.resumed_as.as_ref(), log.resumed_from.as_ref());
     add_dirty_files(&mut row, log.dirty_files.as_deref());
@@ -813,8 +1205,15 @@ fn row_of(record: orq_orchestrator::RunRecord, log: &LogSummary) -> ListedRun {
 struct MergedCache(std::collections::HashMap<String, (String, String, bool)>);
 
 impl MergedCache {
-    fn merged(&mut self, record: &orq_orchestrator::RunRecord, tips: &std::collections::HashMap<String, String>, check: impl FnOnce() -> bool) -> bool {
-        let (Some(branch), Some(target)) = (tips.get(&record.branch), tips.get(&record.target_branch)) else {
+    fn merged(
+        &mut self,
+        record: &orq_orchestrator::RunRecord,
+        tips: &std::collections::HashMap<String, String>,
+        check: impl FnOnce() -> bool,
+    ) -> bool {
+        let (Some(branch), Some(target)) =
+            (tips.get(&record.branch), tips.get(&record.target_branch))
+        else {
             self.0.remove(&record.run_id);
             return false;
         };
@@ -824,28 +1223,53 @@ impl MergedCache {
             }
         }
         let answer = check();
-        self.0.insert(record.run_id.clone(), (branch.clone(), target.clone(), answer));
+        self.0.insert(
+            record.run_id.clone(),
+            (branch.clone(), target.clone(), answer),
+        );
         answer
     }
 }
 
 /// The commit each local branch of `repo` is at, by branch name, read with one git call; empty when git cannot say.
 fn branch_tips(repo: &Path) -> std::collections::HashMap<String, String> {
-    let Ok(out) = std::process::Command::new("git").arg("-C").arg(repo).args(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads"]).output() else { return Default::default() };
+    let Ok(out) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads",
+        ])
+        .output()
+    else {
+        return Default::default();
+    };
     if !out.status.success() {
         return Default::default();
     }
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .filter_map(|(sha, name)| Some((name.strip_prefix("refs/heads/")?.to_string(), sha.to_string())))
+        .filter_map(|(sha, name)| {
+            Some((
+                name.strip_prefix("refs/heads/")?.to_string(),
+                sha.to_string(),
+            ))
+        })
         .collect()
 }
 
 /// The state the popup shows: a failed or review-waiting run whose work is on its target branch in `repo`
 /// is merged. It is asked of git each time, as a merge leaves the run's log as it was.
-fn shown_state(repo: &Path, record: &orq_orchestrator::RunRecord, state: &'static str) -> &'static str {
-    if matches!(state, "failed" | "needs_review") && orq_orchestrator::work_is_on_target(repo, record) {
+fn shown_state(
+    repo: &Path,
+    record: &orq_orchestrator::RunRecord,
+    state: &'static str,
+) -> &'static str {
+    if matches!(state, "failed" | "needs_review")
+        && orq_orchestrator::work_is_on_target(repo, record)
+    {
         "merged"
     } else {
         state
@@ -878,7 +1302,9 @@ fn collect(dir: &Path, prefix: &str, groups: usize, found: &mut Vec<(String, Pat
 /// The names of the real directories directly inside `dir`: a link, a file or an unreadable
 /// entry is left out, and so is a folder that no longer resolves to itself.
 fn child_folders(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     entries
         .flatten()
         .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
@@ -892,13 +1318,23 @@ fn child_folders(dir: &Path) -> Vec<String> {
 
 /// A `.git` directory, or a `.git` file as linked worktrees have, that is not itself a symlink.
 fn is_repository(dir: &Path) -> bool {
-    std::fs::symlink_metadata(dir.join(".git")).map(|meta| !meta.file_type().is_symlink()).unwrap_or(false)
+    std::fs::symlink_metadata(dir.join(".git"))
+        .map(|meta| !meta.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 fn slug(name: &str) -> String {
-    let cleaned: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let cleaned: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     let parts: Vec<&str> = cleaned.split('-').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() { "project".to_string() } else { parts.join("-") }
+    if parts.is_empty() {
+        "project".to_string()
+    } else {
+        parts.join("-")
+    }
 }
 
 /// The id comes from the folder name alone, so it never changes when other folders come or go.
@@ -917,7 +1353,12 @@ fn project_id(name: &str) -> String {
     // A long name would overflow what the page accepts: keep a short readable start and a fixed
     // 128-bit digest instead. The `__` never occurs in the other two kinds, so they cannot meet.
     let start: String = readable.chars().take(40).collect();
-    format!("{}__{:016x}{:016x}", start.trim_end_matches('-'), fnv1a(name, 0xcbf2_9ce4_8422_2325), fnv1a(name, 0x8422_2325_cbf2_9ce4))
+    format!(
+        "{}__{:016x}{:016x}",
+        start.trim_end_matches('-'),
+        fnv1a(name, 0xcbf2_9ce4_8422_2325),
+        fnv1a(name, 0x8422_2325_cbf2_9ce4)
+    )
 }
 
 /// The longest id the page accepts is 128 characters; stay well under it.
@@ -925,26 +1366,44 @@ const MAX_ID_LEN: usize = 100;
 
 /// FNV-1a: a stable hash that never changes between releases, unlike the standard hasher.
 fn fnv1a(text: &str, seed: u64) -> u64 {
-    text.bytes().fold(seed, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    text.bytes().fold(seed, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// Before serve opens orq.db: an upgrade that would leave active runs of an older Orq unable to use the database
 /// waits for them unless `upgrade_now`, which applies it and records `store.upgraded_under_runs` on each of them.
 /// The error lists those runs. A run launched before runs recorded their schema was started by an Orq from before
 /// the compat marker, and blocks any upgrade.
-pub fn check_upgrade(roots: &orq_core::storage::StorageRoots, upgrade_now: bool) -> Result<(), String> {
+pub fn check_upgrade(
+    roots: &orq_core::storage::StorageRoots,
+    upgrade_now: bool,
+) -> Result<(), String> {
     use orq_core::store::Store;
     let database = roots.database();
-    let Some((from, needed)) = Store::pending_upgrade(&database).map_err(|error| format!("cannot read orq.db: {error}"))? else { return Ok(()) };
+    let Some((from, needed)) = Store::pending_upgrade(&database)
+        .map_err(|error| format!("cannot read orq.db: {error}"))?
+    else {
+        return Ok(());
+    };
     let runs = orq_orchestrator::RunStore::new(&roots.state);
-    let active = runs.active_machine_runs().map_err(|error| format!("cannot read the runs: {error:?}"))?;
+    let active = runs
+        .active_machine_runs()
+        .map_err(|error| format!("cannot read the runs: {error:?}"))?;
     let mut older = Vec::new();
     for (_, run_id) in active {
-        let events = runs.events(&run_id).map_err(|error| format!("cannot read {run_id}: {error:?}"))?;
-        let launched = events.iter().rev().find(|event| event.kind == "run.launched");
+        let events = runs
+            .events(&run_id)
+            .map_err(|error| format!("cannot read {run_id}: {error:?}"))?;
+        let launched = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "run.launched");
         // A run whose launch names no schema was started by an Orq from before the compat marker, which refuses
         // any newer schema: every upgrade leaves it unable to record its reviews.
-        let schema = launched.and_then(|event| event.payload.get("schema")).and_then(serde_json::Value::as_u64);
+        let schema = launched
+            .and_then(|event| event.payload.get("schema"))
+            .and_then(serde_json::Value::as_u64);
         if schema.is_none_or(|schema| schema < u64::from(needed)) {
             older.push(run_id);
         }
@@ -961,7 +1420,8 @@ pub fn check_upgrade(roots: &orq_core::storage::StorageRoots, upgrade_now: bool)
         ));
     }
     drop(Store::open(&database).map_err(|error| format!("cannot upgrade orq.db: {error}"))?);
-    orq_orchestrator::record_upgraded_under_runs(&runs, &older, from, to).map_err(|error| format!("cannot record the upgrade on the runs: {error:?}"))
+    orq_orchestrator::record_upgraded_under_runs(&runs, &older, from, to)
+        .map_err(|error| format!("cannot record the upgrade on the runs: {error:?}"))
 }
 
 /// The server's repair rounds, stopped and joined when dropped.
@@ -971,15 +1431,24 @@ pub struct RepairRounds {
 }
 
 /// Repairs missing reviews at once, then every `every`, as the review refresh looks at reviews again.
-pub fn start_repair_rounds(projects: std::sync::Arc<StoreProjects>, every: std::time::Duration) -> RepairRounds {
+pub fn start_repair_rounds(
+    projects: std::sync::Arc<StoreProjects>,
+    every: std::time::Duration,
+) -> RepairRounds {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let thread = std::thread::spawn(move || loop {
         projects.repair_missing_reviews();
-        if !matches!(stopped.recv_timeout(every), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        if !matches!(
+            stopped.recv_timeout(every),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
             break;
         }
     });
-    RepairRounds { stop: Some(stop), thread: Some(thread) }
+    RepairRounds {
+        stop: Some(stop),
+        thread: Some(thread),
+    }
 }
 
 impl Drop for RepairRounds {
@@ -999,20 +1468,36 @@ pub struct PushRounds {
 
 /// Tells the devices the server came back when `restarted`, then pushes what runs record every `every`, from
 /// what they had recorded when the rounds began. Every push goes out on a thread of its own.
-pub fn start_push_rounds(projects: std::sync::Arc<StoreProjects>, every: std::time::Duration, restarted: bool) -> PushRounds {
+pub fn start_push_rounds(
+    projects: std::sync::Arc<StoreProjects>,
+    every: std::time::Duration,
+    restarted: bool,
+) -> PushRounds {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let mut watch = crate::web_push::RunWatch::new(&projects.roots);
     if restarted {
-        let push = crate::web_push::Push { kind: "restarted", project_id: "server".into(), run_id: None, event_id: Some("restarted".into()), once: None };
+        let push = crate::web_push::Push {
+            kind: "restarted",
+            project_id: "server".into(),
+            run_id: None,
+            event_id: Some("restarted".into()),
+            once: None,
+        };
         drop(crate::web_push::notify_later(&projects.roots, push));
     }
     let thread = std::thread::spawn(move || loop {
         drop(projects.push_round(&mut watch));
-        if !matches!(stopped.recv_timeout(every), Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+        if !matches!(
+            stopped.recv_timeout(every),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
             break;
         }
     });
-    PushRounds { stop: Some(stop), thread: Some(thread) }
+    PushRounds {
+        stop: Some(stop),
+        thread: Some(thread),
+    }
 }
 
 impl Drop for PushRounds {
@@ -1027,22 +1512,49 @@ impl Drop for PushRounds {
 impl StoreProjects {
     /// The id the web shows for the project a run's record names by its git project id; `None` when serve does not see it.
     pub(crate) fn web_project_of(&self, git_project_id: &str) -> Option<String> {
-        discover(&self.scan_root).into_iter().find(|project| orq_git::resolve_project(&project.path).is_ok_and(|git| orq_git::project_id(&git) == git_project_id)).map(|project| project.id)
+        discover(&self.scan_root)
+            .into_iter()
+            .find(|project| {
+                orq_git::resolve_project(&project.path)
+                    .is_ok_and(|git| orq_git::project_id(&git) == git_project_id)
+            })
+            .map(|project| project.id)
     }
 
     /// One look at what runs recorded since the last: each event worth a notification is pushed, under its
     /// project's id as the web shows it, off this thread. The handles give how many devices each reached.
-    pub fn push_round(&self, watch: &mut crate::web_push::RunWatch) -> Vec<crate::web_push::Sending> {
+    pub fn push_round(
+        &self,
+        watch: &mut crate::web_push::RunWatch,
+    ) -> Vec<crate::web_push::Sending> {
         let mut web_ids: Option<std::collections::HashMap<String, String>> = None;
         let mut sends = Vec::new();
         for event in watch.new_events(&self.roots) {
-            let Some(kind) = crate::web_push::kind_of(&event) else { continue };
+            let Some(kind) = crate::web_push::kind_of(&event) else {
+                continue;
+            };
             // The projects are scanned once a look, and only when there is something to send.
             let web_ids = web_ids.get_or_insert_with(|| {
-                discover(&self.scan_root).into_iter().filter_map(|project| Some((orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?), project.id))).collect()
+                discover(&self.scan_root)
+                    .into_iter()
+                    .filter_map(|project| {
+                        Some((
+                            orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
+                            project.id,
+                        ))
+                    })
+                    .collect()
             });
-            let Some(project_id) = web_ids.get(&event.project_id) else { continue };
-            let push = crate::web_push::Push { kind, project_id: project_id.clone(), run_id: Some(event.run_id.clone()), event_id: Some(event.event_id.clone()), once: None };
+            let Some(project_id) = web_ids.get(&event.project_id) else {
+                continue;
+            };
+            let push = crate::web_push::Push {
+                kind,
+                project_id: project_id.clone(),
+                run_id: Some(event.run_id.clone()),
+                event_id: Some(event.event_id.clone()),
+                once: None,
+            };
             sends.extend(crate::web_push::notify_later(&self.roots, push));
         }
         sends
@@ -1050,34 +1562,83 @@ impl StoreProjects {
 
     /// The words of a push about `event`: one of `run`'s events (or the news its review gave), one of project
     /// `id`'s queue, or the server's restart. `None` for what this server does not show.
-    fn push_text_of(&self, id: &str, run: Option<&str>, event: &str) -> Result<Option<crate::web_push::PushText>, String> {
+    fn push_text_of(
+        &self,
+        id: &str,
+        run: Option<&str>,
+        event: &str,
+    ) -> Result<Option<crate::web_push::PushText>, String> {
         use crate::web_push::{push_text, PushPage};
         let Some(run) = run else {
             if id == "server" && event == "restarted" {
-                return Ok(Some(push_text("restarted", false, "", None, PushPage::Dashboard)));
+                return Ok(Some(push_text(
+                    "restarted",
+                    false,
+                    "",
+                    None,
+                    PushPage::Dashboard,
+                )));
             }
             let kind = match event {
                 "queue_finished" => "queue_finished",
-                paused if paused == "queue_paused" || paused.starts_with("queue_paused:") => "queue_paused",
+                paused if paused == "queue_paused" || paused.starts_with("queue_paused:") => {
+                    "queue_paused"
+                }
                 _ => return Ok(None),
             };
-            let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-            return Ok(Some(push_text(kind, false, &project.name, None, PushPage::Queue { project: &project.id })));
+            let Some(project) = discover(&self.scan_root)
+                .into_iter()
+                .find(|project| project.id == id)
+            else {
+                return Ok(None);
+            };
+            return Ok(Some(push_text(
+                kind,
+                false,
+                &project.name,
+                None,
+                PushPage::Queue {
+                    project: &project.id,
+                },
+            )));
         };
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(None) };
-        let feature = store.load(run).map_err(|error| format!("run {run} is unreadable: {error:?}"))?.feature_id;
-        let review = PushPage::Review { project: &project.id, run };
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(None);
+        };
+        let feature = store
+            .load(run)
+            .map_err(|error| format!("run {run} is unreadable: {error:?}"))?
+            .feature_id;
+        let review = PushPage::Review {
+            project: &project.id,
+            run,
+        };
         if event == "merged" {
             return Ok(Some(push_text("merged", false, &feature, None, review)));
         }
         if event.starts_with("stale:") {
             return Ok(Some(push_text("review", true, &feature, None, review)));
         }
-        let events = store.events(run).map_err(|error| format!("run {run}'s events are unreadable: {error:?}"))?;
-        let Some(found) = events.iter().find(|recorded| recorded.event_id == event) else { return Ok(None) };
-        let Some(kind) = crate::web_push::kind_of(found) else { return Ok(None) };
-        let detail = ["question", "reason"].iter().find_map(|key| found.payload.get(*key).and_then(serde_json::Value::as_str));
-        let page = if kind == "review" { review } else { PushPage::Run { project: &project.id, run } };
+        let events = store
+            .events(run)
+            .map_err(|error| format!("run {run}'s events are unreadable: {error:?}"))?;
+        let Some(found) = events.iter().find(|recorded| recorded.event_id == event) else {
+            return Ok(None);
+        };
+        let Some(kind) = crate::web_push::kind_of(found) else {
+            return Ok(None);
+        };
+        let detail = ["question", "reason"]
+            .iter()
+            .find_map(|key| found.payload.get(*key).and_then(serde_json::Value::as_str));
+        let page = if kind == "review" {
+            review
+        } else {
+            PushPage::Run {
+                project: &project.id,
+                run,
+            }
+        };
         Ok(Some(push_text(kind, false, &feature, detail, page)))
     }
 }
@@ -1096,7 +1657,12 @@ pub struct StoreProjects {
     run_logs: std::sync::Mutex<LogCache>,
     merged: std::sync::Mutex<MergedCache>,
     /// What the last Stats refresh learned of every run, and when: reused for [`STATS_FRESH_FOR`].
-    stats: std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<crate::run_stats::RunFacts>>)>>,
+    stats: std::sync::Mutex<
+        Option<(
+            std::time::Instant,
+            std::sync::Arc<Vec<crate::run_stats::RunFacts>>,
+        )>,
+    >,
     log_snapshot: std::sync::Mutex<Option<LogSnapshot>>,
     accept_tests: AcceptTests,
     accepting: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -1129,7 +1695,8 @@ pub struct ReportRepair {
 }
 
 /// Builds and records the report a [`ReportRepair`] asks for; the path of the report, or why it could not be built.
-pub type ReportBuilder = std::sync::Arc<dyn Fn(&ReportRepair) -> Result<std::path::PathBuf, String> + Send + Sync>;
+pub type ReportBuilder =
+    std::sync::Arc<dyn Fn(&ReportRepair) -> Result<std::path::PathBuf, String> + Send + Sync>;
 
 /// The report a run ended without: the head it is missing for and why the run could not build it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1144,31 +1711,58 @@ const REPAIRED: &str = "repaired by orq serve";
 /// Adds `note` to `run_id`'s review-report log; a log that cannot be written is let go.
 fn note_report_log(roots: &orq_core::storage::StorageRoots, run_id: &str, note: &str) {
     use std::io::Write;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(report_log(roots, run_id));
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(report_log(roots, run_id));
     let _ = log.and_then(|mut file| writeln!(file, "{note}"));
 }
 
 fn report_log(roots: &orq_core::storage::StorageRoots, run_id: &str) -> std::path::PathBuf {
-    roots.state.join("logs").join(run_id).join("review-report.log")
+    roots
+        .state
+        .join("logs")
+        .join(run_id)
+        .join("review-report.log")
 }
 
 /// The report `run_id` ended without: it ended review_ready or merged, the last line its review-report log has about a
 /// report says it could not be built, and orq.db holds none for that head. A run id that could name a path elsewhere has none.
-pub fn missing_report(roots: &orq_core::storage::StorageRoots, store: &orq_core::store::Store, run_id: &str) -> Option<MissingReport> {
+pub fn missing_report(
+    roots: &orq_core::storage::StorageRoots,
+    store: &orq_core::store::Store,
+    run_id: &str,
+) -> Option<MissingReport> {
     orq_core::storage::check_run_id(run_id).ok()?;
-    let events = orq_orchestrator::RunStore::new(&roots.state).events(run_id).ok()?;
-    let ending = events.iter().rev().find(|e| e.kind == "run.completed")?.payload.get("ending")?.as_str()?;
-    if !matches!(ending, "review_ready" | "merged") || orq_orchestrator::summarize_run(&events).phase != orq_orchestrator::RunPhase::Completed {
+    let events = orq_orchestrator::RunStore::new(&roots.state)
+        .events(run_id)
+        .ok()?;
+    let ending = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "run.completed")?
+        .payload
+        .get("ending")?
+        .as_str()?;
+    if !matches!(ending, "review_ready" | "merged")
+        || orq_orchestrator::summarize_run(&events).phase != orq_orchestrator::RunPhase::Completed
+    {
         return None;
     }
     let log = std::fs::read_to_string(report_log(roots, run_id)).ok()?;
-    let last = log.lines().rev().find(|line| line.starts_with("no report for ") || line.starts_with("report for "))?;
+    let last = log
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("no report for ") || line.starts_with("report for "))?;
     let (head_sha, reason) = last.strip_prefix("no report for ")?.split_once(": ")?;
     let reported = store.reviews_for_run(run_id).ok()?;
     if reported.iter().any(|report| report.head_sha == head_sha) {
         return None;
     }
-    Some(MissingReport { head_sha: head_sha.to_string(), reason: reason.to_string() })
+    Some(MissingReport {
+        head_sha: head_sha.to_string(),
+        reason: reason.to_string(),
+    })
 }
 
 /// When the review of `run_id` stopped waiting by a merge or a closure, in seconds since the epoch: the
@@ -1176,8 +1770,12 @@ pub fn missing_report(roots: &orq_core::storage::StorageRoots, store: &orq_core:
 fn review_ended_at(reviews: &orq_core::store::Store, run_id: &str) -> Option<u64> {
     use orq_core::review_lifecycle::{Gate, ProviderState};
     let lifecycles = reviews.lifecycles_for_run(run_id).ok()?;
-    let ended = lifecycles.iter().rev().find(|lifecycle| lifecycle.state != ProviderState::Open || lifecycle.gate == Gate::Resolved)?;
-    let checked = reviews.lifecycle_checked_at(run_id, &ended.reported_head_sha).ok()??;
+    let ended = lifecycles.iter().rev().find(|lifecycle| {
+        lifecycle.state != ProviderState::Open || lifecycle.gate == Gate::Resolved
+    })?;
+    let checked = reviews
+        .lifecycle_checked_at(run_id, &ended.reported_head_sha)
+        .ok()??;
     u64::try_from(checked).ok()
 }
 
@@ -1219,7 +1817,9 @@ impl StoreProjects {
             merged: Default::default(),
             stats: Default::default(),
             log_snapshot: Default::default(),
-            accept_tests: std::sync::Arc::new(|worktree: &Path| orq_orchestrator::run_worktree_tests(worktree, None)),
+            accept_tests: std::sync::Arc::new(|worktree: &Path| {
+                orq_orchestrator::run_worktree_tests(worktree, None)
+            }),
             accepting: Default::default(),
             before_queue_slot_count: None,
             backfilled: std::sync::Once::new(),
@@ -1236,16 +1836,30 @@ impl StoreProjects {
 
     /// What every run of `projects` says for the Stats page, read from their events at most once per
     /// [`STATS_FRESH_FOR`]: within it the last refresh's facts are reused, whatever window is asked.
-    fn stats_facts(&self, projects: &[Project]) -> Result<std::sync::Arc<Vec<crate::run_stats::RunFacts>>, String> {
+    fn stats_facts(
+        &self,
+        projects: &[Project],
+    ) -> Result<std::sync::Arc<Vec<crate::run_stats::RunFacts>>, String> {
         use orq_orchestrator::StoreError;
         // A poisoned lock only means an earlier request panicked; what it holds is still valid.
-        let mut cached = self.stats.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((_, facts)) = cached.as_ref().filter(|(at, _)| at.elapsed() < STATS_FRESH_FOR) {
+        let mut cached = self
+            .stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, facts)) = cached
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < STATS_FRESH_FOR)
+        {
             return Ok(facts.clone());
         }
         let names: std::collections::HashMap<String, String> = projects
             .iter()
-            .filter_map(|project| Some((orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?), project.id.clone())))
+            .filter_map(|project| {
+                Some((
+                    orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
+                    project.id.clone(),
+                ))
+            })
             .collect();
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         let mut facts = Vec::new();
@@ -1255,7 +1869,9 @@ impl StoreProjects {
                 Err(StoreError::NotFound(_)) | Err(StoreError::InvalidRunId(_)) => continue,
                 Err(error) => return Err(format!("run {run_id} is unreadable: {error:?}")),
             };
-            let Some(project) = names.get(&record.project_id) else { continue };
+            let Some(project) = names.get(&record.project_id) else {
+                continue;
+            };
             let events = match store.events(&run_id) {
                 Ok(events) => events,
                 Err(StoreError::NotFound(_)) => continue,
@@ -1264,18 +1880,33 @@ impl StoreProjects {
             facts.extend(crate::run_stats::facts(&run_id, project, &events));
         }
         // A discard that could not remove the run after listing it leaves the run, counted as it is.
-        let present: std::collections::HashSet<String> = facts.iter().map(|run| run.run_id.clone()).collect();
-        for run in store.discarded_runs().map_err(|error| format!("the discarded runs are unreadable: {error:?}"))? {
-            let Some(project) = names.get(&run.project_id) else { continue };
+        let present: std::collections::HashSet<String> =
+            facts.iter().map(|run| run.run_id.clone()).collect();
+        for run in store
+            .discarded_runs()
+            .map_err(|error| format!("the discarded runs are unreadable: {error:?}"))?
+        {
+            let Some(project) = names.get(&run.project_id) else {
+                continue;
+            };
             if !present.contains(&run.run_id) {
                 facts.extend(crate::run_stats::discarded(&run, project));
             }
         }
         // A review merged or closed at its provider has no event: its lifecycle, as last checked, says when.
-        let waiting = facts.iter().any(|run| run.review_ready.is_some() && run.review_done.is_none());
-        if let Some(reviews) = waiting.then(|| orq_core::store::Store::open(&self.roots.database()).ok()).flatten() {
-            for run in facts.iter_mut().filter(|run| run.review_ready.is_some() && run.review_done.is_none()) {
-                run.review_done = review_ended_at(&reviews, &run.run_id).map(|at| at.max(run.review_ready.unwrap_or(0)));
+        let waiting = facts
+            .iter()
+            .any(|run| run.review_ready.is_some() && run.review_done.is_none());
+        if let Some(reviews) = waiting
+            .then(|| orq_core::store::Store::open(&self.roots.database()).ok())
+            .flatten()
+        {
+            for run in facts
+                .iter_mut()
+                .filter(|run| run.review_ready.is_some() && run.review_done.is_none())
+            {
+                run.review_done = review_ended_at(&reviews, &run.run_id)
+                    .map(|at| at.max(run.review_ready.unwrap_or(0)));
             }
         }
         let facts = std::sync::Arc::new(facts);
@@ -1308,7 +1939,10 @@ impl StoreProjects {
     }
 
     /// Gives the web the server's own controls: its builds and a restart when idle.
-    pub fn with_server(mut self, server: std::sync::Arc<dyn orq_core::remote_inbox::ServerControl>) -> Self {
+    pub fn with_server(
+        mut self,
+        server: std::sync::Arc<dyn orq_core::remote_inbox::ServerControl>,
+    ) -> Self {
         self.server = Some(server);
         self
     }
@@ -1321,29 +1955,66 @@ impl StoreProjects {
 
     /// Builds `missing`, the report `run_id` ended without, from the evidence its events hold, and notes it in its log;
     /// a build that fails is noted there with why, and stays missing for the next round to try again.
-    fn build_missing_report(&self, runs: &orq_orchestrator::RunStore, run_id: &str, missing: &MissingReport, repo: Option<std::path::PathBuf>) -> Result<(), String> {
-        let builder = self.report_builder.as_ref().ok_or("this server cannot build review reports")?;
-        let evidence = orq_orchestrator::recorded_evidence(runs, run_id, &missing.head_sha).map_err(|error| format!("cannot read the evidence of {run_id}: {error:?}"))?;
-        let path = builder(&ReportRepair { run_id: run_id.to_string(), repo, head_sha: missing.head_sha.clone(), evidence }).inspect_err(|error| {
+    fn build_missing_report(
+        &self,
+        runs: &orq_orchestrator::RunStore,
+        run_id: &str,
+        missing: &MissingReport,
+        repo: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
+        let builder = self
+            .report_builder
+            .as_ref()
+            .ok_or("this server cannot build review reports")?;
+        let evidence = orq_orchestrator::recorded_evidence(runs, run_id, &missing.head_sha)
+            .map_err(|error| format!("cannot read the evidence of {run_id}: {error:?}"))?;
+        let path = builder(&ReportRepair {
+            run_id: run_id.to_string(),
+            repo,
+            head_sha: missing.head_sha.clone(),
+            evidence,
+        })
+        .inspect_err(|error| {
             // Why the repair failed becomes the reason the run's page shows; the same failure again is not said again.
             let reason = format!("{error} (orq serve could not repair it)");
             if missing.reason != reason {
-                note_report_log(&self.roots, run_id, &format!("no report for {}: {reason}", missing.head_sha));
+                note_report_log(
+                    &self.roots,
+                    run_id,
+                    &format!("no report for {}: {reason}", missing.head_sha),
+                );
             }
         })?;
-        note_report_log(&self.roots, run_id, &format!("report for {}: {} ({REPAIRED})", missing.head_sha, path.display()));
+        note_report_log(
+            &self.roots,
+            run_id,
+            &format!(
+                "report for {}: {} ({REPAIRED})",
+                missing.head_sha,
+                path.display()
+            ),
+        );
         Ok(())
     }
 
     /// The web's Build it now: builds the report `run` of `project` ended without, then records its PR/MR.
-    fn build_report_now(&self, project: &Project, run: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn build_report_now(
+        &self,
+        project: &Project,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
         if self.report_builder.is_none() {
-            return Ok(RunControlOutcome::Refused("this server cannot build review reports".to_string()));
+            return Ok(RunControlOutcome::Refused(
+                "this server cannot build review reports".to_string(),
+            ));
         }
-        let store = orq_core::store::Store::open(&self.roots.database()).map_err(|error| format!("cannot open the review index: {error}"))?;
+        let store = orq_core::store::Store::open(&self.roots.database())
+            .map_err(|error| format!("cannot open the review index: {error}"))?;
         let Some(missing) = missing_report(&self.roots, &store, run) else {
-            return Ok(RunControlOutcome::Refused("this run's review report is not missing".to_string()));
+            return Ok(RunControlOutcome::Refused(
+                "this run's review report is not missing".to_string(),
+            ));
         };
         let runs = orq_orchestrator::RunStore::new(&self.roots.state);
         self.build_missing_report(&runs, run, &missing, Some(project.path.clone()))?;
@@ -1363,20 +2034,34 @@ impl StoreProjects {
         let runs = orq_orchestrator::RunStore::new(&self.roots.state);
         let store = match orq_core::store::Store::open(&database) {
             Ok(store) => store,
-            Err(error) => return eprintln!("orq: cannot repair missing reviews: cannot open the review index: {error}"),
+            Err(error) => {
+                return eprintln!(
+                    "orq: cannot repair missing reviews: cannot open the review index: {error}"
+                )
+            }
         };
         if self.report_builder.is_some() {
             let mut repos: Option<std::collections::HashMap<String, std::path::PathBuf>> = None;
             for run_id in runs.run_ids().unwrap_or_default() {
-                let Some(missing) = missing_report(&self.roots, &store, &run_id) else { continue };
+                let Some(missing) = missing_report(&self.roots, &store, &run_id) else {
+                    continue;
+                };
                 // Looked up once, and only when a report is missing.
                 let repos = repos.get_or_insert_with(|| {
                     discover(&self.scan_root)
                         .into_iter()
-                        .filter_map(|project| Some((orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?), project.path)))
+                        .filter_map(|project| {
+                            Some((
+                                orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
+                                project.path,
+                            ))
+                        })
                         .collect()
                 });
-                let repo = runs.load(&run_id).ok().and_then(|record| repos.get(&record.project_id).cloned());
+                let repo = runs
+                    .load(&run_id)
+                    .ok()
+                    .and_then(|record| repos.get(&record.project_id).cloned());
                 if let Err(error) = self.build_missing_report(&runs, &run_id, &missing, repo) {
                     eprintln!("orq: cannot build the missing report of {run_id}: {error}");
                 }
@@ -1390,23 +2075,48 @@ impl StoreProjects {
     /// Records the review state of each run (only `only` when given) whose report is now there, as `orq review
     /// backfill` does: a run merged here first, so it reads as merged and its PR/MR is left alone; then each other
     /// run's created or adopted PR/MR, noted in the run's log. A run whose record fails is said and the others go on.
-    fn record_reviews_of(&self, runs: &orq_orchestrator::RunStore, store: &orq_core::store::Store, only: Option<&str>) -> Result<(), String> {
+    fn record_reviews_of(
+        &self,
+        runs: &orq_orchestrator::RunStore,
+        store: &orq_core::store::Store,
+        only: Option<&str>,
+    ) -> Result<(), String> {
         let wanted = |run_id: &str| only.is_none_or(|only| only == run_id);
-        let merges = orq_orchestrator::local_merges(runs).map_err(|error| format!("cannot read the runs' local merges: {error:?}"))?;
+        let merges = orq_orchestrator::local_merges(runs)
+            .map_err(|error| format!("cannot read the runs' local merges: {error:?}"))?;
         for merge in merges.iter().filter(|(run_id, _)| wanted(run_id)) {
-            if let Err(error) = orq_core::review_inbox::backfill_local_merges(store, std::slice::from_ref(merge)) {
-                eprintln!("orq: cannot resolve the review of {}, merged here: {error}", merge.0);
+            if let Err(error) =
+                orq_core::review_inbox::backfill_local_merges(store, std::slice::from_ref(merge))
+            {
+                eprintln!(
+                    "orq: cannot resolve the review of {}, merged here: {error}",
+                    merge.0
+                );
             }
         }
-        let created = orq_orchestrator::created_reviews(runs).map_err(|error| format!("cannot read the runs' review requests: {error:?}"))?;
+        let created = orq_orchestrator::created_reviews(runs)
+            .map_err(|error| format!("cannot read the runs' review requests: {error:?}"))?;
         // A run merged here is its local merge's, even when recording that failed this round: its PR/MR kept now would
         // stand in the way of the next round's try.
         let merged_here = |run_id: &str| merges.iter().any(|(merged, _)| merged == run_id);
-        for review in created.iter().filter(|review| wanted(&review.run_id) && !merged_here(&review.run_id)) {
-            match orq_core::review_inbox::backfill_created_reviews(store, std::slice::from_ref(review)) {
+        for review in created
+            .iter()
+            .filter(|review| wanted(&review.run_id) && !merged_here(&review.run_id))
+        {
+            match orq_core::review_inbox::backfill_created_reviews(
+                store,
+                std::slice::from_ref(review),
+            ) {
                 Ok(0) => {}
-                Ok(_) => note_report_log(&self.roots, &review.run_id, &format!("review {} recorded ({REPAIRED})", review.url)),
-                Err(error) => eprintln!("orq: cannot record the review request of {}: {error}", review.run_id),
+                Ok(_) => note_report_log(
+                    &self.roots,
+                    &review.run_id,
+                    &format!("review {} recorded ({REPAIRED})", review.url),
+                ),
+                Err(error) => eprintln!(
+                    "orq: cannot record the review request of {}: {error}",
+                    review.run_id
+                ),
             }
         }
         Ok(())
@@ -1419,12 +2129,14 @@ impl StoreProjects {
             if !self.roots.database().exists() {
                 return;
             }
-            let result = orq_orchestrator::local_merges(&orq_orchestrator::RunStore::new(&self.roots.state))
-                .map_err(|error| format!("{error:?}"))
-                .and_then(|merges| {
-                    let store = orq_core::store::Store::open(&self.roots.database()).map_err(|error| error.to_string())?;
-                    orq_core::review_inbox::backfill_local_merges(&store, &merges)
-                });
+            let result =
+                orq_orchestrator::local_merges(&orq_orchestrator::RunStore::new(&self.roots.state))
+                    .map_err(|error| format!("{error:?}"))
+                    .and_then(|merges| {
+                        let store = orq_core::store::Store::open(&self.roots.database())
+                            .map_err(|error| error.to_string())?;
+                        orq_core::review_inbox::backfill_local_merges(&store, &merges)
+                    });
             if let Err(error) = result {
                 eprintln!("orq: cannot backfill the reviews of locally merged runs: {error}");
             }
@@ -1449,7 +2161,10 @@ impl StoreProjects {
     }
 
     /// Lets this provider start runs through `launcher`; without one it says it cannot.
-    pub fn with_launcher(mut self, launcher: std::sync::Arc<dyn RunLauncher + Send + Sync>) -> Self {
+    pub fn with_launcher(
+        mut self,
+        launcher: std::sync::Arc<dyn RunLauncher + Send + Sync>,
+    ) -> Self {
         self.launcher = Some(launcher);
         self
     }
@@ -1462,8 +2177,16 @@ impl StoreProjects {
 
     /// Project `id`'s git project and the main checkout its own settings are kept under, so a linked
     /// worktree shares them; `None` when there is no such project.
-    fn settings_key(&self, id: &str) -> Result<Option<(orq_git::Project, std::path::PathBuf)>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+    fn settings_key(
+        &self,
+        id: &str,
+    ) -> Result<Option<(orq_git::Project, std::path::PathBuf)>, String> {
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
         Ok(Some((git, root)))
@@ -1471,18 +2194,36 @@ impl StoreProjects {
 
     /// Project `id`'s git and its own settings in this machine's orq.db, keyed by its main checkout.
     /// orq.db is only read; without it the project has no record (revision 0). None for an unknown project.
-    fn stored_settings_of(&self, id: &str) -> Result<Option<(orq_git::Project, orq_core::project_settings::StoredProjectSettings)>, String> {
-        let Some((git, root)) = self.settings_key(id)? else { return Ok(None) };
+    fn stored_settings_of(
+        &self,
+        id: &str,
+    ) -> Result<
+        Option<(
+            orq_git::Project,
+            orq_core::project_settings::StoredProjectSettings,
+        )>,
+        String,
+    > {
+        let Some((git, root)) = self.settings_key(id)? else {
+            return Ok(None);
+        };
         Ok(Some((git, self.stored_settings_at(&root)?)))
     }
 
     /// The settings saved in orq.db for the project whose main checkout is `root`; without orq.db, none.
-    fn stored_settings_at(&self, root: &Path) -> Result<orq_core::project_settings::StoredProjectSettings, String> {
+    fn stored_settings_at(
+        &self,
+        root: &Path,
+    ) -> Result<orq_core::project_settings::StoredProjectSettings, String> {
         let database = self.roots.database();
         if !database.exists() {
-            return Ok(orq_core::project_settings::StoredProjectSettings { settings: Default::default(), revision: 0 });
+            return Ok(orq_core::project_settings::StoredProjectSettings {
+                settings: Default::default(),
+                revision: 0,
+            });
         }
-        orq_core::store::Store::read_project_settings(&database, root).map_err(|error| error.to_string())
+        orq_core::store::Store::read_project_settings(&database, root)
+            .map_err(|error| error.to_string())
     }
 
     /// Why project `git`'s settings refuse a run start now, redacted for the page; `None` when it may start.
@@ -1496,37 +2237,70 @@ impl StoreProjects {
             Vec::new()
         };
         let machine = self.machine_runs_now()?;
-        Ok(start_blocked(git, &settings, &active, &machine)?.map(|why| orq_core::redact::redact(&why)))
+        Ok(start_blocked(git, &settings, &active, &machine)?
+            .map(|why| orq_core::redact::redact(&why)))
     }
 
     /// This machine's `[runs]` limits and, under a run limit, its active runs; a malformed setting
     /// is kept to refuse every start with.
     pub(super) fn machine_runs_now(&self) -> Result<MachineRuns, String> {
-        let limits = match orq_features::Settings::load(&self.roots.config_file()).map_err(|error| error.to_string()).and_then(|settings| settings.machine_run_limits()) {
+        let limits = match orq_features::Settings::load(&self.roots.config_file())
+            .map_err(|error| error.to_string())
+            .and_then(|settings| settings.machine_run_limits())
+        {
             Ok(limits) => limits,
-            Err(why) => return Ok(MachineRuns { malformed: Some(why), ..MachineRuns::default() }),
+            Err(why) => {
+                return Ok(MachineRuns {
+                    malformed: Some(why),
+                    ..MachineRuns::default()
+                })
+            }
         };
         let active = match limits.max_active {
-            Some(_) => orq_orchestrator::RunStore::new(&self.roots.state).active_machine_runs().map_err(|error| format!("{error:?}"))?,
+            Some(_) => orq_orchestrator::RunStore::new(&self.roots.state)
+                .active_machine_runs()
+                .map_err(|error| format!("{error:?}"))?,
             None => Vec::new(),
         };
-        Ok(MachineRuns { limits, active, malformed: None })
+        Ok(MachineRuns {
+            limits,
+            active,
+            malformed: None,
+        })
     }
 
     /// The web's Resume or Review again of `run` of `project`, now: refused over the run limit, else
     /// through the launcher with what `request` adds.
-    fn resume_now(&self, project: &Project, store: &orq_orchestrator::RunStore, run: &str, request: &ResumeRequest) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn resume_now(
+        &self,
+        project: &Project,
+        store: &orq_orchestrator::RunStore,
+        run: &str,
+        request: &ResumeRequest,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some(launcher) = &self.launcher else { return Ok(RunControlOutcome::Refused("this server cannot resume runs".to_string())) };
+        let Some(launcher) = &self.launcher else {
+            return Ok(RunControlOutcome::Refused(
+                "this server cannot resume runs".to_string(),
+            ));
+        };
         if let Some(why) = self.resume_over_limit(project, store, run)? {
             return Ok(RunControlOutcome::Refused(why));
         }
-        carried_on(launcher.resume_with(&project.path, run, request), &project.path)
+        carried_on(
+            launcher.resume_with(&project.path, run, request),
+            &project.path,
+        )
     }
 
     /// Why resuming `run` of `project` would take the project over its run limit, redacted for the page: a
     /// blocked run holds no slot, so its resume is a start. `None` when it may resume.
-    fn resume_over_limit(&self, project: &Project, store: &orq_orchestrator::RunStore, run: &str) -> Result<Option<String>, String> {
+    fn resume_over_limit(
+        &self,
+        project: &Project,
+        store: &orq_orchestrator::RunStore,
+        run: &str,
+    ) -> Result<Option<String>, String> {
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let settings = self.settings_of_git(&git)?;
         let machine = self.machine_runs_now()?;
@@ -1536,27 +2310,46 @@ impl StoreProjects {
         if machine.limits.min_free_disk_gb.is_some() {
             // A resume continues in the worktree its run recorded, which may be on another filesystem.
             let free = match store.load(run).ok().map(|record| record.worktree) {
-                Some(worktree) => orq_orchestrator::free_disk(worktree.ancestors().find(|path| path.exists()).unwrap_or(&worktree)),
+                Some(worktree) => orq_orchestrator::free_disk(
+                    worktree
+                        .ancestors()
+                        .find(|path| path.exists())
+                        .unwrap_or(&worktree),
+                ),
                 None => orq_orchestrator::worktrees_free_disk(&git.root),
             }
             .map_err(|error| format!("cannot measure the free disk of {}: {error}", git.name))?;
-            if let Some(why) = orq_orchestrator::machine_disk_refusal(machine.limits.min_free_disk_gb, &free) {
+            if let Some(why) =
+                orq_orchestrator::machine_disk_refusal(machine.limits.min_free_disk_gb, &free)
+            {
                 return Ok(Some(orq_core::redact::redact(&why)));
             }
         }
-        let takes_a_slot = (settings.max_active_runs.is_some() || machine.limits.max_active.is_some()) && orq_orchestrator::resume_takes_a_slot(store, run)?;
+        let takes_a_slot = (settings.max_active_runs.is_some()
+            || machine.limits.max_active.is_some())
+            && orq_orchestrator::resume_takes_a_slot(store, run)?;
         if !takes_a_slot {
             return Ok(None);
         }
-        if let Some(why) = orq_orchestrator::machine_limit_refusal(machine.limits.max_active, &machine.active) {
+        if let Some(why) =
+            orq_orchestrator::machine_limit_refusal(machine.limits.max_active, &machine.active)
+        {
             return Ok(Some(orq_core::redact::redact(&why)));
         }
-        let active = store.active_project_runs(&orq_git::project_id(&git)).map_err(|error| format!("{error:?}"))?;
-        Ok(orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active).map(|why| orq_core::redact::redact(&why)))
+        let active = store
+            .active_project_runs(&orq_git::project_id(&git))
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(
+            orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
+                .map(|why| orq_core::redact::redact(&why)),
+        )
     }
 
     /// The settings of project `git`, read from its main checkout's record.
-    fn settings_of_git(&self, git: &orq_git::Project) -> Result<orq_core::project_settings::ProjectSettings, String> {
+    fn settings_of_git(
+        &self,
+        git: &orq_git::Project,
+    ) -> Result<orq_core::project_settings::ProjectSettings, String> {
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
         Ok(self.stored_settings_at(&root)?.settings)
     }
@@ -1564,7 +2357,11 @@ impl StoreProjects {
     /// Project `git`'s `stored` settings as the web reads them: each role's own choice and what a
     /// run would use if it named none, with where that comes from, all redacted. It cannot fail: a
     /// fallback that cannot be worked out is null.
-    fn settings_answer(&self, git: &orq_git::Project, stored: &orq_core::project_settings::StoredProjectSettings) -> serde_json::Value {
+    fn settings_answer(
+        &self,
+        git: &orq_git::Project,
+        stored: &orq_core::project_settings::StoredProjectSettings,
+    ) -> serde_json::Value {
         use orq_features::AgentRole;
         // A fallback that cannot be worked out (a broken config a run may never read) is unknown, so
         // the project's own settings can still be seen and changed. Each role needs only its own
@@ -1574,12 +2371,17 @@ impl StoreProjects {
         let reviewers = orq_features::load_reviewer_config(&git.root.join(".tdd-config.json")).ok();
         let fallback_of = |role| {
             let (profiles, reviewers) = match role {
-                AgentRole::Implementer => (profiles.clone()?, orq_features::TddReviewerConfig::default()),
+                AgentRole::Implementer => (
+                    profiles.clone()?,
+                    orq_features::TddReviewerConfig::default(),
+                ),
                 AgentRole::Reviewer => {
                     let reviewers = reviewers.clone()?;
                     match profiles.clone() {
                         Some(profiles) => (profiles, reviewers),
-                        None if reviewers.default_reviewer.is_some() => (orq_features::ModelProfiles::default(), reviewers),
+                        None if reviewers.default_reviewer.is_some() => {
+                            (orq_features::ModelProfiles::default(), reviewers)
+                        }
                         None => return None,
                     }
                 }
@@ -1589,7 +2391,9 @@ impl StoreProjects {
         let name = |text: &str| orq_core::redact::redact(text);
         let effort = |effort: Option<&String>| effort.map(|effort| name(effort));
         // A design role has no machine default, so it is the project's choice alone.
-        let chosen_agent = |chosen: &Option<orq_core::project_settings::ProjectAgent>| chosen.as_ref().map(|agent| serde_json::json!({ "harness": name(&agent.harness), "model": name(&agent.model), "effort": effort(agent.effort.as_ref()) }));
+        let chosen_agent = |chosen: &Option<orq_core::project_settings::ProjectAgent>| {
+            chosen.as_ref().map(|agent| serde_json::json!({ "harness": name(&agent.harness), "model": name(&agent.model), "effort": effort(agent.effort.as_ref()) }))
+        };
         let role = |chosen: &Option<orq_core::project_settings::ProjectAgent>, role| {
             let fallback = fallback_of(role);
             let fallback = fallback.map(|(model, source)| serde_json::json!({ "harness": name(&model.harness), "model": name(&model.model), "effort": effort(model.thinking.as_ref()), "source": source.as_str() }));
@@ -1616,7 +2420,9 @@ impl StoreProjects {
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
         answer["test_time_limit_minutes"] = test_time_limit_minutes(&root).into();
         // And the commands its run sessions may run beside orq's own, for a project whose run settings read.
-        if let Ok(settings) = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()) {
+        if let Ok(settings) =
+            orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok())
+        {
             if let Some(design) = &settings.design {
                 answer["design_review"] = design.review.as_str().into();
             }
@@ -1628,12 +2434,18 @@ impl StoreProjects {
     /// Lets the web choose the implementer's and reviewer's harness and model from what `source`
     /// finds: each harness with the models it allows. It is asked once, on first use.
     pub fn with_agent_options(mut self, source: std::sync::Arc<AgentOptionsSource>) -> Self {
-        self.agent_options = Some(AgentOptions { source, found: Default::default() });
+        self.agent_options = Some(AgentOptions {
+            source,
+            found: Default::default(),
+        });
         self
     }
 
     /// Lets the web clean up storage through `storage`, as `orq storage prune` does; without one it cannot.
-    pub fn with_storage(mut self, storage: std::sync::Arc<dyn StorageCleanup + Send + Sync>) -> Self {
+    pub fn with_storage(
+        mut self,
+        storage: std::sync::Arc<dyn StorageCleanup + Send + Sync>,
+    ) -> Self {
         self.storage = Some(storage);
         self
     }
@@ -1641,8 +2453,13 @@ impl StoreProjects {
     /// Why `run` cannot be acted on while this server is accepting it: its tests are running in its worktree,
     /// and the run must not be resumed, stopped, paused, switched or discarded under them.
     fn being_accepted(&self, run: &str) -> Option<String> {
-        let accepting = self.accepting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        accepting.contains(run).then(|| format!("{run}: an accept is running; try again when its tests have finished"))
+        let accepting = self
+            .accepting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        accepting
+            .contains(run)
+            .then(|| format!("{run}: an accept is running; try again when its tests have finished"))
     }
 
     /// The popup's Accept: the run is checked now, as the popup checks it, and its tests then run in the
@@ -1650,17 +2467,33 @@ impl StoreProjects {
     /// refused; one that passes ends review ready, and one that fails stays as it was, its reason logged here.
     /// A merge-local run that passes is merged into its target, and its features are completed in the ledger
     /// of the project at `repo`; a merge-local run accepted before an accept merged it is merged now.
-    fn accept(&self, repo: &Path, store: orq_orchestrator::RunStore, run: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn accept(
+        &self,
+        repo: &Path,
+        store: orq_orchestrator::RunStore,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let mut accepting = self.accepting.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut accepting = self
+            .accepting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if accepting.contains(run) {
-            return Ok(RunControlOutcome::Refused(format!("{run} is already being accepted")));
+            return Ok(RunControlOutcome::Refused(format!(
+                "{run} is already being accepted"
+            )));
         }
         if stopped_before_building(&store, run) {
-            return Ok(RunControlOutcome::Refused("nothing has been built yet: add the files and resume".into()));
+            return Ok(RunControlOutcome::Refused(
+                "nothing has been built yet: add the files and resume".into(),
+            ));
         }
         let merge_only = merge_after_accept_pending(&store, run);
-        let checked = if merge_only { orq_orchestrator::merge_accepted_check(&store, run) } else { orq_orchestrator::accept_check(&store, run) };
+        let checked = if merge_only {
+            orq_orchestrator::merge_accepted_check(&store, run)
+        } else {
+            orq_orchestrator::accept_check(&store, run)
+        };
         // A failed git command is for this machine's operator; any other answer is why the run cannot be accepted.
         match checked {
             Ok(()) => {}
@@ -1669,11 +2502,17 @@ impl StoreProjects {
         }
         accepting.insert(run.to_string());
         drop(accepting);
-        let (tests, in_flight, run_id, repo) = (self.accept_tests.clone(), self.accepting.clone(), run.to_string(), repo.to_path_buf());
+        let (tests, in_flight, run_id, repo) = (
+            self.accept_tests.clone(),
+            self.accepting.clone(),
+            run.to_string(),
+            repo.to_path_buf(),
+        );
         std::thread::spawn(move || {
             // Let go of the run however this thread ends, an unwind included, so it can be accepted again.
             let _release = Released(in_flight, run_id.clone());
-            let complete = |_: &str, features: &[String], at: &str| complete_in_ledger(&repo, features, at);
+            let complete =
+                |_: &str, features: &[String], at: &str| complete_in_ledger(&repo, features, at);
             let accepted = if merge_only {
                 orq_orchestrator::merge_accepted_run(&store, &run_id, "web", &*tests, &complete)
             } else {
@@ -1681,7 +2520,10 @@ impl StoreProjects {
             };
             // A failure is recorded on the run (run.accept_failed), so every device sees it; the log keeps a line too.
             if let Err(why) = accepted {
-                eprintln!("orq serve: accepting {run_id} failed: {}", orq_core::redact::redact(&why));
+                eprintln!(
+                    "orq serve: accepting {run_id} failed: {}",
+                    orq_core::redact::redact(&why)
+                );
             }
         });
         Ok(RunControlOutcome::Done(run.to_string()))
@@ -1691,33 +2533,72 @@ impl StoreProjects {
     /// Starts a run of one feature, or one group run of several, in project `id`, with the chosen profiles or
     /// the launch defaults. The CLI's eligibility rule comes first, and a group is put in its dependsOn order
     /// as the CLI's group rule says; a chosen profile must be one the launch picker lists.
-    fn launch(&self, id: &str, target: Launch, profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<orq_core::remote_inbox::RunStart, String> {
+    fn launch(
+        &self,
+        id: &str,
+        target: Launch,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
         use orq_core::remote_inbox::RunStart;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(RunStart::Unknown) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(RunStart::Unknown);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let ledger = read_ledger(&orq_features::ledger_path(&git))?;
         // A group's members in the order to run them; a run of one feature has none.
-        let archived = orq_features::archive::archived_completed_names(&self.roots.data, &orq_git::project_id(&git));
+        let archived = orq_features::archive::archived_completed_names(
+            &self.roots.data,
+            &orq_git::project_id(&git),
+        );
         let ordered: Vec<String> = match target {
-            Launch::One(feature) | Launch::Queued(feature) => match orq_features::check_run_eligibility_with_archive(&ledger, feature, &archived) {
-                Ok(_) => Vec::new(),
-                Err(orq_features::Ineligible::NotFound) => return Ok(RunStart::Unknown),
-                Err(why) => return Ok(RunStart::Refused(orq_core::redact::redact(&why.to_string()))),
-            },
-            Launch::Group(features) => match orq_features::order_run_group_with_archive(&ledger, features, &archived) {
-                Ok(members) => members.into_iter().map(|member| member.feature_name.clone()).collect(),
-                Err(why) => return Ok(RunStart::Refused(orq_core::redact::redact(&why.to_string()))),
-            },
+            Launch::One(feature) | Launch::Queued(feature) => {
+                match orq_features::check_run_eligibility_with_archive(&ledger, feature, &archived)
+                {
+                    Ok(_) => Vec::new(),
+                    Err(orq_features::Ineligible::NotFound) => return Ok(RunStart::Unknown),
+                    Err(why) => {
+                        return Ok(RunStart::Refused(orq_core::redact::redact(
+                            &why.to_string(),
+                        )))
+                    }
+                }
+            }
+            Launch::Group(features) => {
+                match orq_features::order_run_group_with_archive(&ledger, features, &archived) {
+                    Ok(members) => members
+                        .into_iter()
+                        .map(|member| member.feature_name.clone())
+                        .collect(),
+                    Err(why) => {
+                        return Ok(RunStart::Refused(orq_core::redact::redact(
+                            &why.to_string(),
+                        )))
+                    }
+                }
+            }
         };
         if let Some(chosen) = profiles {
             let listed = self.model_profiles(&git.root)?;
             for name in [&chosen.implementer, &chosen.reviewer] {
-                if !listed.profiles().iter().any(|profile| &profile.name == name) {
-                    return Ok(RunStart::Refused(orq_core::redact::redact(&format!("the profile {name} is not defined in the model profiles"))));
+                if !listed
+                    .profiles()
+                    .iter()
+                    .any(|profile| &profile.name == name)
+                {
+                    return Ok(RunStart::Refused(orq_core::redact::redact(&format!(
+                        "the profile {name} is not defined in the model profiles"
+                    ))));
                 }
             }
         }
-        let Some(launcher) = &self.launcher else { return Ok(RunStart::Refused("this server cannot start runs".to_string())) };
+        let Some(launcher) = &self.launcher else {
+            return Ok(RunStart::Refused(
+                "this server cannot start runs".to_string(),
+            ));
+        };
         // Checked here so a refusal is the reason itself; the run checks again as it is recorded.
         if let Some(why) = self.start_blocked_of(&git)? {
             return Ok(RunStart::Refused(why));
@@ -1730,17 +2611,27 @@ impl StoreProjects {
         };
         let started = match (target, profiles) {
             (Launch::Group(_), profiles) => launcher.start_group(&project.path, &ordered, profiles),
-            (Launch::One(feature), Some(chosen)) => launcher.start_with(&project.path, feature, chosen),
+            (Launch::One(feature), Some(chosen)) => {
+                launcher.start_with(&project.path, feature, chosen)
+            }
             (Launch::One(feature), None) => launcher.start(&project.path, feature),
-            (Launch::Queued(feature), profiles) => launcher.start_unattended(&project.path, feature, profiles),
+            (Launch::Queued(feature), profiles) => {
+                launcher.start_unattended(&project.path, feature, profiles)
+            }
         };
         match started {
             Ok(run) => {
-                let warnings: Vec<String> = waiting.into_iter().chain(launcher.start_warning(&project.path)).collect();
+                let warnings: Vec<String> = waiting
+                    .into_iter()
+                    .chain(launcher.start_warning(&project.path))
+                    .collect();
                 Ok(if warnings.is_empty() {
                     RunStart::Started(run)
                 } else {
-                    RunStart::StartedWithWarning { run, warning: orq_core::redact::redact(&warnings.join("; ")) }
+                    RunStart::StartedWithWarning {
+                        run,
+                        warning: orq_core::redact::redact(&warnings.join("; ")),
+                    }
                 })
             }
             Err(LaunchError::Refused(why)) => Ok(RunStart::Refused(orq_core::redact::redact(&why))),
@@ -1749,22 +2640,39 @@ impl StoreProjects {
     }
 
     fn model_profiles(&self, root: &Path) -> Result<orq_features::ModelProfiles, String> {
-        orq_features::load_model_profiles(&self.roots.config_file(), &root.join(".orq.toml")).map_err(|error| error.to_string())
+        orq_features::load_model_profiles(&self.roots.config_file(), &root.join(".orq.toml"))
+            .map_err(|error| error.to_string())
     }
 
     /// Project `id` and the run store, when `run` is a run of that project; only such a run can be
     /// acted on through it. `None` when either is unknown.
     /// Where the feature ledger of project `id` is; `None` when there is no such project.
     fn ledger_of(&self, id: &str) -> Result<Option<PathBuf>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         Ok(Some(orq_features::ledger_path(&git)))
     }
 
-    fn own_run(&self, id: &str, run: &str) -> Result<Option<(Project, orq_orchestrator::RunStore)>, String> {
+    fn own_run(
+        &self,
+        id: &str,
+        run: &str,
+    ) -> Result<Option<(Project, orq_orchestrator::RunStore)>, String> {
         use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-        let key = orq_git::project_id(&orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?);
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let key = orq_git::project_id(
+            &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
+        );
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         match store.load(run) {
             Ok(record) if record.project_id == key => Ok(Some((project, store))),
@@ -1808,20 +2716,39 @@ pub trait RunLauncher {
     fn start(&self, repo: &Path, feature: &str) -> Result<String, LaunchError>;
 
     /// Starts a run as `start` does, with the chosen implementer and reviewer instead of the launch defaults.
-    fn start_with(&self, _repo: &Path, _feature: &str, _profiles: &orq_core::remote_inbox::LaunchProfiles) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused("this server cannot choose the profiles".to_string()))
+    fn start_with(
+        &self,
+        _repo: &Path,
+        _feature: &str,
+        _profiles: &orq_core::remote_inbox::LaunchProfiles,
+    ) -> Result<String, LaunchError> {
+        Err(LaunchError::Refused(
+            "this server cannot choose the profiles".to_string(),
+        ))
     }
 
     /// Starts one group run of `features` in the project at `repo`, in that order, with the chosen implementer
     /// and reviewer or the launch defaults, and returns its id.
-    fn start_group(&self, _repo: &Path, _features: &[String], _profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused("this server cannot start a group run".to_string()))
+    fn start_group(
+        &self,
+        _repo: &Path,
+        _features: &[String],
+        _profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
+        Err(LaunchError::Refused(
+            "this server cannot start a group run".to_string(),
+        ))
     }
 
     /// Starts a run of `feature` as the queue does: unattended, as nobody watches it, so its session
     /// never waits for an answer. A launcher that cannot start one so starts it as `start` or
     /// `start_with` does.
-    fn start_unattended(&self, repo: &Path, feature: &str, profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<String, LaunchError> {
+    fn start_unattended(
+        &self,
+        repo: &Path,
+        feature: &str,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
         match profiles {
             Some(chosen) => self.start_with(repo, feature, chosen),
             None => self.start(repo, feature),
@@ -1836,29 +2763,47 @@ pub trait RunLauncher {
 
     /// Continues run `run` of the project at `repo` and returns the id of the run that carries on.
     fn resume(&self, _repo: &Path, _run: &str) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused("this server cannot resume runs".to_string()))
+        Err(LaunchError::Refused(
+            "this server cannot resume runs".to_string(),
+        ))
     }
 
     /// Continues run `run` as `resume` does, with what `request` adds: an answer for the resumed
     /// session, or a review again of the commits after its last review.
-    fn resume_with(&self, repo: &Path, run: &str, request: &ResumeRequest) -> Result<String, LaunchError> {
+    fn resume_with(
+        &self,
+        repo: &Path,
+        run: &str,
+        request: &ResumeRequest,
+    ) -> Result<String, LaunchError> {
         if request.answer.is_none() && !request.review_again {
             return self.resume(repo, run);
         }
-        Err(LaunchError::Refused("this server cannot resume a run with an answer or a review again".to_string()))
+        Err(LaunchError::Refused(
+            "this server cannot resume a run with an answer or a review again".to_string(),
+        ))
     }
 
     /// Continues run `run` of the project at `repo` with a person's design issues, `issues` being the JSON
     /// array `orq run resume --design-issues` reads, for one more correction round, and returns the id of the
     /// run that carries on.
-    fn resume_with_design_issues(&self, _repo: &Path, _run: &str, _issues: &str) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused("this server cannot resume a run with design issues".to_string()))
+    fn resume_with_design_issues(
+        &self,
+        _repo: &Path,
+        _run: &str,
+        _issues: &str,
+    ) -> Result<String, LaunchError> {
+        Err(LaunchError::Refused(
+            "this server cannot resume a run with design issues".to_string(),
+        ))
     }
 
     /// Merges run `run` of the project at `repo`, blocked by uncommitted changes in the checkout to files it
     /// changes, with those changes set aside meanwhile, and returns the id of the run that carries on.
     fn merge_set_aside(&self, _repo: &Path, _run: &str) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused("this server cannot merge runs".to_string()))
+        Err(LaunchError::Refused(
+            "this server cannot merge runs".to_string(),
+        ))
     }
 }
 
@@ -1883,9 +2828,24 @@ pub enum CleanupError {
 /// The hash of a cleanup set: the files (run, path, size) and the runs whose metadata would go, in a stable
 /// order, so a prune can tell whether the set is still the one previewed.
 fn cleanup_hash(plan: &PrunePlan) -> String {
-    let mut files: Vec<String> = plan.candidates.iter().map(|c| format!("file\0{}\0{}\0{}\n", c.artifact.run_id, c.artifact.rel.display(), c.artifact.bytes)).collect();
+    let mut files: Vec<String> = plan
+        .candidates
+        .iter()
+        .map(|c| {
+            format!(
+                "file\0{}\0{}\0{}\n",
+                c.artifact.run_id,
+                c.artifact.rel.display(),
+                c.artifact.bytes
+            )
+        })
+        .collect();
     files.sort();
-    let mut metadata: Vec<String> = plan.metadata.iter().map(|run| format!("metadata\0{run}\n")).collect();
+    let mut metadata: Vec<String> = plan
+        .metadata
+        .iter()
+        .map(|run| format!("metadata\0{run}\n"))
+        .collect();
     metadata.sort();
     files.extend(metadata);
     ledger_version(files.concat().as_bytes())
@@ -1893,11 +2853,16 @@ fn cleanup_hash(plan: &PrunePlan) -> String {
 
 /// What the web is told of a launch that continues a run: the run that carries on, or the launch's own
 /// refusal with this machine's paths left out; any other failure is for this machine's operator.
-fn carried_on(launched: Result<String, LaunchError>, project: &Path) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+fn carried_on(
+    launched: Result<String, LaunchError>,
+    project: &Path,
+) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
     use orq_core::remote_inbox::RunControlOutcome;
     match launched {
         Ok(run) => Ok(RunControlOutcome::Done(run)),
-        Err(LaunchError::Refused(why)) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(&crate::discard::paths_within_project(&why, project)))),
+        Err(LaunchError::Refused(why)) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(
+            &crate::discard::paths_within_project(&why, project),
+        ))),
         Err(LaunchError::Failed(why)) => Err(why),
     }
 }
@@ -1945,14 +2910,20 @@ impl MachineRuns {
         if let Some(why) = &self.malformed {
             return Ok(Some(why.clone()));
         }
-        if let Some(why) = orq_orchestrator::machine_limit_refusal(self.limits.max_active, &self.active) {
+        if let Some(why) =
+            orq_orchestrator::machine_limit_refusal(self.limits.max_active, &self.active)
+        {
             return Ok(Some(why));
         }
         if self.limits.min_free_disk_gb.is_none() {
             return Ok(None);
         }
-        let free = orq_orchestrator::worktrees_free_disk(&git.root).map_err(|error| format!("cannot measure the free disk of {}: {error}", git.name))?;
-        Ok(orq_orchestrator::machine_disk_refusal(self.limits.min_free_disk_gb, &free))
+        let free = orq_orchestrator::worktrees_free_disk(&git.root)
+            .map_err(|error| format!("cannot measure the free disk of {}: {error}", git.name))?;
+        Ok(orq_orchestrator::machine_disk_refusal(
+            self.limits.min_free_disk_gb,
+            &free,
+        ))
     }
 }
 
@@ -1963,7 +2934,9 @@ const TEST_TIME_LIMIT_KEY: &str = "maxAdapterTimeoutSeconds";
 
 /// The text of the regular file at `path`; a link or anything else is refused, so a save never writes through it.
 fn read_plain_file(path: &Path) -> Result<String, String> {
-    let meta = path.symlink_metadata().map_err(|error| format!("{}: {error}", path.display()))?;
+    let meta = path
+        .symlink_metadata()
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("{} is not a regular file", path.display()));
     }
@@ -1973,7 +2946,12 @@ fn read_plain_file(path: &Path) -> Result<String, String> {
 /// What a config save at `path` answers once its write gave `outcome`: the text it replaced, `previous`, to put
 /// back. A write that failed after `written` was put in place (its directory could not be synced) still
 /// took, so it answers that text too, never a failure that leaves the change with nothing to undo it.
-fn config_saved(outcome: std::io::Result<()>, path: &Path, written: &str, previous: String) -> Result<Option<String>, String> {
+fn config_saved(
+    outcome: std::io::Result<()>,
+    path: &Path,
+    written: &str,
+    previous: String,
+) -> Result<Option<String>, String> {
     match outcome {
         Ok(()) => Ok(Some(previous)),
         Err(_) if read_plain_file(path).is_ok_and(|now| now == written) => Ok(Some(previous)),
@@ -1984,27 +2962,44 @@ fn config_saved(outcome: std::io::Result<()>, path: &Path, written: &str, previo
 /// The test time limit, in whole minutes, the TDD config of the main checkout at `root` gives, the default
 /// when it sets none; `None` when the project has no config to keep one in.
 fn test_time_limit_minutes(root: &Path) -> Option<u64> {
-    let config = serde_json::from_str::<serde_json::Value>(&read_plain_file(&root.join(TDD_CONFIG)).ok()?).ok()?;
+    let config =
+        serde_json::from_str::<serde_json::Value>(&read_plain_file(&root.join(TDD_CONFIG)).ok()?)
+            .ok()?;
     let config = config.as_object()?;
-    let seconds = config.get(TEST_TIME_LIMIT_KEY).and_then(serde_json::Value::as_u64).filter(|seconds| *seconds > 0).unwrap_or(orq_orchestrator::DEFAULT_TEST_TIME_LIMIT_SECONDS);
+    let seconds = config
+        .get(TEST_TIME_LIMIT_KEY)
+        .and_then(serde_json::Value::as_u64)
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(orq_orchestrator::DEFAULT_TEST_TIME_LIMIT_SECONDS);
     Some(seconds.div_ceil(60))
 }
 
 /// Why a run of project `git` may not start now under the `machine`'s limits and its own
 /// `settings`, with `active` its runs that have not ended: a run limit or a disk floor, as `orq run`
 /// words it. `None` when it may.
-fn start_blocked(git: &orq_git::Project, settings: &orq_core::project_settings::ProjectSettings, active: &[(String, String)], machine: &MachineRuns) -> Result<Option<String>, String> {
+fn start_blocked(
+    git: &orq_git::Project,
+    settings: &orq_core::project_settings::ProjectSettings,
+    active: &[(String, String)],
+    machine: &MachineRuns,
+) -> Result<Option<String>, String> {
     if let Some(why) = machine.refusal(git)? {
         return Ok(Some(why));
     }
-    if let Some(why) = orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, active) {
+    if let Some(why) = orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, active)
+    {
         return Ok(Some(why));
     }
     if settings.min_free_disk_gb.is_none() {
         return Ok(None);
     }
-    let free = orq_orchestrator::worktrees_free_disk(&git.root).map_err(|error| format!("cannot measure the free disk of {}: {error}", git.name))?;
-    Ok(orq_orchestrator::disk_refusal(&git.name, settings.min_free_disk_gb, &free))
+    let free = orq_orchestrator::worktrees_free_disk(&git.root)
+        .map_err(|error| format!("cannot measure the free disk of {}: {error}", git.name))?;
+    Ok(orq_orchestrator::disk_refusal(
+        &git.name,
+        settings.min_free_disk_gb,
+        &free,
+    ))
 }
 
 impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
@@ -2012,7 +3007,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.server.as_deref()
     }
 
-    fn start_plan(&self, id: &str, request: &orq_core::remote_inbox::PlanRequest) -> Result<orq_core::remote_inbox::PlanStart, String> {
+    fn start_plan(
+        &self,
+        id: &str,
+        request: &orq_core::remote_inbox::PlanRequest,
+    ) -> Result<orq_core::remote_inbox::PlanStart, String> {
         self.start_plan_run(id, request)
     }
 
@@ -2020,34 +3019,71 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.plan_of(id, run)
     }
 
-    fn decide_plan(&self, id: &str, run: &str, replace: bool) -> Result<orq_core::remote_inbox::PlanDecision, String> {
+    fn decide_plan(
+        &self,
+        id: &str,
+        run: &str,
+        replace: bool,
+    ) -> Result<orq_core::remote_inbox::PlanDecision, String> {
         self.decide_plan_run(id, run, replace)
     }
 
     fn chat_place(&self, id: &str) -> Result<Option<orq_core::ask_orq::ChatPlace>, String> {
-        let Some((git, root)) = self.settings_key(id)? else { return Ok(None) };
+        let Some((git, root)) = self.settings_key(id)? else {
+            return Ok(None);
+        };
         Ok(Some(orq_core::ask_orq::ChatPlace {
             root,
             project: orq_git::project_id(&git),
-            program: self.chat_agent.clone().unwrap_or_else(|| PathBuf::from("claude")),
-            time_limit: self.chat_time_limit.unwrap_or(orq_core::ask_orq::TIME_LIMIT),
+            program: self
+                .chat_agent
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("claude")),
+            time_limit: self
+                .chat_time_limit
+                .unwrap_or(orq_core::ask_orq::TIME_LIMIT),
         }))
     }
 
-    fn push_text(&self, id: &str, run: Option<&str>, event: &str) -> Result<Option<serde_json::Value>, String> {
-        Ok(self.push_text_of(id, run, event)?.map(|text| serde_json::json!({"title": text.title, "body": text.body, "path": text.path})))
+    fn push_text(
+        &self,
+        id: &str,
+        run: Option<&str>,
+        event: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        Ok(self.push_text_of(id, run, event)?.map(
+            |text| serde_json::json!({"title": text.title, "body": text.body, "path": text.path}),
+        ))
     }
 
-    fn review_scope(&self, id: &str) -> Result<Option<orq_core::remote_inbox::ReviewScope>, String> {
+    fn review_scope(
+        &self,
+        id: &str,
+    ) -> Result<Option<orq_core::remote_inbox::ReviewScope>, String> {
         // Only a project found by the scan counts; the id is matched, never used as a path.
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        Ok(Some(orq_core::remote_inbox::ReviewScope { review_key: orq_git::project_id(&git), name: project.name }))
+        Ok(Some(orq_core::remote_inbox::ReviewScope {
+            review_key: orq_git::project_id(&git),
+            name: project.name,
+        }))
     }
 
-    fn review_acted(&self, _project: &str, run: &str, action: orq_core::review_inbox::ReviewAction, head: &str) -> Result<(), String> {
+    fn review_acted(
+        &self,
+        _project: &str,
+        run: &str,
+        action: orq_core::review_inbox::ReviewAction,
+        head: &str,
+    ) -> Result<(), String> {
         let runs = orq_orchestrator::RunStore::new(&self.roots.state);
-        orq_orchestrator::record_review_action(&runs, run, action.event_kind(), head, "web").map_err(|error| format!("cannot record {} on run {run}: {error:?}", action.as_str()))
+        orq_orchestrator::record_review_action(&runs, run, action.event_kind(), head, "web")
+            .map_err(|error| format!("cannot record {} on run {run}: {error:?}", action.as_str()))
     }
 
     fn settings(&self) -> Result<Option<serde_json::Value>, String> {
@@ -2055,7 +3091,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     }
 
     fn setting_options(&self) -> Result<Option<serde_json::Value>, String> {
-        let Some(options) = &self.agent_options else { return Ok(None) };
+        let Some(options) = &self.agent_options else {
+            return Ok(None);
+        };
         if let Some(found) = options.found.get() {
             return Ok(Some(found.clone()));
         }
@@ -2083,7 +3121,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(list_pi_models(&program, std::time::Duration::from_secs(5)))
     }
 
-    fn start_run(&self, id: &str, feature: &str) -> Result<orq_core::remote_inbox::RunStart, String> {
+    fn start_run(
+        &self,
+        id: &str,
+        feature: &str,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
         self.launch(id, Launch::One(feature), None)
     }
 
@@ -2091,7 +3133,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.queue_answer(id)
     }
 
-    fn change_queue(&self, id: &str, change: &orq_core::remote_inbox::QueueChange) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn change_queue(
+        &self,
+        id: &str,
+        change: &orq_core::remote_inbox::QueueChange,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         self.change_queue_of(id, change)
     }
 
@@ -2103,16 +3149,32 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.push_target_state_of(id)
     }
 
-    fn push_target(&self, id: &str, sha: &str) -> Result<orq_core::remote_inbox::TargetPushResult, String> {
+    fn push_target(
+        &self,
+        id: &str,
+        sha: &str,
+    ) -> Result<orq_core::remote_inbox::TargetPushResult, String> {
         self.push_target_of(id, sha)
     }
 
-    fn upload_design_package(&self, id: &str, name: &str, replace: bool, zip: &[u8]) -> Result<orq_core::remote_inbox::DesignUpload, String> {
+    fn upload_design_package(
+        &self,
+        id: &str,
+        name: &str,
+        replace: bool,
+        zip: &[u8],
+    ) -> Result<orq_core::remote_inbox::DesignUpload, String> {
         use crate::design_upload::{install, UploadError};
         use orq_core::remote_inbox::DesignUpload;
-        let Some((_, root)) = self.settings_key(id)? else { return Ok(DesignUpload::Unknown) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Ok(DesignUpload::Unknown);
+        };
         match install(zip, &root, name, replace) {
-            Ok(installed) => Ok(DesignUpload::Installed { package: installed.package, files: installed.files, bytes: installed.bytes }),
+            Ok(installed) => Ok(DesignUpload::Installed {
+                package: installed.package,
+                files: installed.files,
+                bytes: installed.bytes,
+            }),
             Err(UploadError::Refused(why)) => Ok(DesignUpload::Refused(why)),
             Err(UploadError::Exists(why)) => Ok(DesignUpload::Exists(why)),
             Err(UploadError::Failed(why)) => Err(why),
@@ -2123,116 +3185,242 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.queue_wish_of(id, feature)
     }
 
-    fn set_queue_wish(&self, id: &str, feature: &str, wanted: bool) -> Result<Option<Result<(), String>>, String> {
+    fn set_queue_wish(
+        &self,
+        id: &str,
+        feature: &str,
+        wanted: bool,
+    ) -> Result<Option<Result<(), String>>, String> {
         self.set_queue_wish_of(id, feature, wanted)
     }
 
-    fn set_feature_kind(&self, id: &str, feature: &str, kind: orq_core::store::FeatureKind) -> Result<Option<Result<(), String>>, String> {
-        let Some((git, root)) = self.settings_key(id)? else { return Ok(None) };
-        Ok(Some(set_feature_kind_at(&self.roots.database(), &git, &root, feature, kind.as_str())?.map(|_| ())))
+    fn set_feature_kind(
+        &self,
+        id: &str,
+        feature: &str,
+        kind: orq_core::store::FeatureKind,
+    ) -> Result<Option<Result<(), String>>, String> {
+        let Some((git, root)) = self.settings_key(id)? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            set_feature_kind_at(&self.roots.database(), &git, &root, feature, kind.as_str())?
+                .map(|_| ()),
+        ))
     }
 
-    fn start_run_with(&self, id: &str, feature: &str, profiles: &orq_core::remote_inbox::LaunchProfiles) -> Result<orq_core::remote_inbox::RunStart, String> {
+    fn start_run_with(
+        &self,
+        id: &str,
+        feature: &str,
+        profiles: &orq_core::remote_inbox::LaunchProfiles,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
         self.launch(id, Launch::One(feature), Some(profiles))
     }
 
-    fn start_group_run(&self, id: &str, features: &[String], profiles: Option<&orq_core::remote_inbox::LaunchProfiles>) -> Result<orq_core::remote_inbox::RunStart, String> {
+    fn start_group_run(
+        &self,
+        id: &str,
+        features: &[String],
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
         self.launch(id, Launch::Group(features), profiles)
     }
 
-    fn control_run(&self, id: &str, run: &str, control: orq_core::remote_inbox::RunControl) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn control_run(
+        &self,
+        id: &str,
+        run: &str,
+        control: orq_core::remote_inbox::RunControl,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::{RunControl, RunControlOutcome};
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
-        if let (false, Some(busy)) = (matches!(control, RunControl::Accept), self.being_accepted(run)) {
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
+        if let (false, Some(busy)) = (
+            matches!(control, RunControl::Accept),
+            self.being_accepted(run),
+        ) {
             return Ok(RunControlOutcome::Refused(busy));
         }
         match control {
             // The orchestrator words its own refusals "<run> is ..."; any other failure is for this machine's operator.
             RunControl::Pause => match orq_orchestrator::request_pause(&store, run) {
                 Ok(()) => Ok(RunControlOutcome::Done(run.to_string())),
-                Err(why) if why.starts_with(&format!("{run} is ")) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
+                Err(why) if why.starts_with(&format!("{run} is ")) => {
+                    Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
+                }
                 Err(why) => Err(why),
             },
             // The popup's Stop: the owner process is ended only when its recorded start time proves it is the run's.
-            RunControl::Stop => match orq_orchestrator::stop_run(&store, run, &orq_orchestrator::owner_state, &orq_orchestrator::terminate_process, &std::thread::sleep) {
+            RunControl::Stop => match orq_orchestrator::stop_run(
+                &store,
+                run,
+                &orq_orchestrator::owner_state,
+                &orq_orchestrator::terminate_process,
+                &std::thread::sleep,
+            ) {
                 Ok(()) => Ok(RunControlOutcome::Done(run.to_string())),
-                Err(why) if why.starts_with(&format!("{run} is ")) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
+                Err(why) if why.starts_with(&format!("{run} is ")) => {
+                    Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
+                }
                 Err(why) => Err(why),
             },
             RunControl::Resume => self.resume_now(&project, &store, run, &ResumeRequest::default()),
             RunControl::ReviewAgain => {
-                let events = store.events(run).map_err(|error| format!("run {run} is unreadable: {error:?}"))?;
+                let events = store
+                    .events(run)
+                    .map_err(|error| format!("run {run} is unreadable: {error:?}"))?;
                 let phase = orq_orchestrator::summarize_run(&events).phase;
-                if !matches!(phase, orq_orchestrator::RunPhase::NeedsReview | orq_orchestrator::RunPhase::Failed) {
+                if !matches!(
+                    phase,
+                    orq_orchestrator::RunPhase::NeedsReview | orq_orchestrator::RunPhase::Failed
+                ) {
                     let phase = phase.as_str().replace('_', " ");
                     return Ok(RunControlOutcome::Refused(format!("{run} is {phase}: only a run that needs review or failed can be reviewed again")));
                 }
-                self.resume_now(&project, &store, run, &ResumeRequest { answer: None, review_again: true })
+                self.resume_now(
+                    &project,
+                    &store,
+                    run,
+                    &ResumeRequest {
+                        answer: None,
+                        review_again: true,
+                    },
+                )
             }
             RunControl::Accept => self.accept(&project.path, store, run),
             RunControl::BuildReport => self.build_report_now(&project, run),
             RunControl::MergeSetAside => {
                 // Only a run whose last merge was refused over the checkout's changes may set them aside.
-                let events = store.events(run).map_err(|error| format!("run {run} is unreadable: {error:?}"))?;
+                let events = store
+                    .events(run)
+                    .map_err(|error| format!("run {run} is unreadable: {error:?}"))?;
                 if !orq_orchestrator::waiting_on_dirty_checkout(&events) {
-                    return Ok(RunControlOutcome::Refused("this run is not waiting on uncommitted changes in the checkout".to_string()));
+                    return Ok(RunControlOutcome::Refused(
+                        "this run is not waiting on uncommitted changes in the checkout"
+                            .to_string(),
+                    ));
                 }
-                let Some(launcher) = &self.launcher else { return Ok(RunControlOutcome::Refused("this server cannot merge runs".to_string())) };
+                let Some(launcher) = &self.launcher else {
+                    return Ok(RunControlOutcome::Refused(
+                        "this server cannot merge runs".to_string(),
+                    ));
+                };
                 carried_on(launcher.merge_set_aside(&project.path, run), &project.path)
             }
         }
     }
 
-    fn resume_with_answer(&self, id: &str, run: &str, answer: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn resume_with_answer(
+        &self,
+        id: &str,
+        run: &str,
+        answer: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
         if let Some(busy) = self.being_accepted(run) {
             return Ok(RunControlOutcome::Refused(busy));
         }
-        self.resume_now(&project, &store, run, &ResumeRequest { answer: Some(answer), review_again: false })
+        self.resume_now(
+            &project,
+            &store,
+            run,
+            &ResumeRequest {
+                answer: Some(answer),
+                review_again: false,
+            },
+        )
     }
 
     /// Checks a person's design issues as `orq run resume --design-issues` does, against the run's viewports,
     /// and resumes the run with them; the launch checks and records them again before the run carries on.
-    fn resume_with_design_issues(&self, id: &str, run: &str, issues: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn resume_with_design_issues(
+        &self,
+        id: &str,
+        run: &str,
+        issues: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
         if let Some(busy) = self.being_accepted(run) {
             return Ok(RunControlOutcome::Refused(busy));
         }
-        let design = orq_orchestrator::load_run_settings(&project.path, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.design);
-        let viewports = orq_orchestrator::design_run_viewports(&self.roots.state.join("logs").join(run), design.as_ref());
-        if let Err(why) = orq_orchestrator::check_design_person_issues(&store, run, issues, &viewports) {
-            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&crate::discard::paths_within_project(&why, &project.path))));
+        let design =
+            orq_orchestrator::load_run_settings(&project.path, &|name| std::env::var(name).ok())
+                .ok()
+                .and_then(|settings| settings.design);
+        let viewports = orq_orchestrator::design_run_viewports(
+            &self.roots.state.join("logs").join(run),
+            design.as_ref(),
+        );
+        if let Err(why) =
+            orq_orchestrator::check_design_person_issues(&store, run, issues, &viewports)
+        {
+            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(
+                &crate::discard::paths_within_project(&why, &project.path),
+            )));
         }
-        let Some(launcher) = &self.launcher else { return Ok(RunControlOutcome::Refused("this server cannot resume runs".to_string())) };
+        let Some(launcher) = &self.launcher else {
+            return Ok(RunControlOutcome::Refused(
+                "this server cannot resume runs".to_string(),
+            ));
+        };
         if let Some(why) = self.resume_over_limit(&project, &store, run)? {
             return Ok(RunControlOutcome::Refused(why));
         }
-        carried_on(launcher.resume_with_design_issues(&project.path, run, issues), &project.path)
+        carried_on(
+            launcher.resume_with_design_issues(&project.path, run, issues),
+            &project.path,
+        )
     }
 
-    fn resume_check(&self, id: &str, run: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn resume_check(
+        &self,
+        id: &str,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
         // The orchestrator's "cannot ..." is a failure on this machine; any other answer is why the run cannot resume.
         match orq_orchestrator::resume_check(&store, &project.path, run) {
             Ok(next) => Ok(RunControlOutcome::Done(orq_core::redact::redact(&next))),
             Err(why) if why.starts_with("cannot ") => Err(why),
-            Err(why) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(&crate::discard::paths_within_project(&why, &project.path)))),
+            Err(why) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(
+                &crate::discard::paths_within_project(&why, &project.path),
+            ))),
         }
     }
 
     /// The popup's launch picker: the profiles of this machine's config and the project's `.orq.toml`, and the
     /// implementer and reviewer it preselects. A role whose default cannot be worked out has none.
     fn launch_profiles(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-        let root = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?.root;
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let root = orq_git::resolve_project(&project.path)
+            .map_err(|error| format!("{error:?}"))?
+            .root;
         let user_config = self.roots.config_file();
         let profiles = self.model_profiles(&root)?;
-        let reviewers = orq_features::load_reviewer_config(&root.join(".tdd-config.json")).unwrap_or_default();
+        let reviewers =
+            orq_features::load_reviewer_config(&root.join(".tdd-config.json")).unwrap_or_default();
         let settings = orq_features::Settings::load(&user_config).ok();
-        let agent = |role| settings.as_ref().and_then(|settings| settings.agent(role).ok().flatten());
+        let agent = |role| {
+            settings
+                .as_ref()
+                .and_then(|settings| settings.agent(role).ok().flatten())
+        };
         let (machine_implementer, machine_reviewer) = orq_features::default_role_profiles(
             &profiles,
             &reviewers,
@@ -2242,52 +3430,97 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         // The project's own agent for a role is what a run naming no profile uses, so it comes first:
         // the profile that runs as it does, with its harness, model and effort as the thinking level,
         // or none, and then only "Project default" starts with it.
-        let own = self.stored_settings_of(id)?.map(|(_, stored)| stored.settings).unwrap_or_default();
+        let own = self
+            .stored_settings_of(id)?
+            .map(|(_, stored)| stored.settings)
+            .unwrap_or_default();
         let mut project_default = false;
-        let mut pick = |own: Option<orq_core::project_settings::ProjectAgent>, machine: Option<String>| match own {
+        let mut pick = |own: Option<orq_core::project_settings::ProjectAgent>,
+                        machine: Option<String>| match own {
             None => machine,
             Some(agent) => {
-                let found = profiles.profiles().iter().find(|p| p.harness == agent.harness && p.model == agent.model && p.thinking == agent.effort).map(|p| p.name.clone());
+                let found = profiles
+                    .profiles()
+                    .iter()
+                    .find(|p| {
+                        p.harness == agent.harness
+                            && p.model == agent.model
+                            && p.thinking == agent.effort
+                    })
+                    .map(|p| p.name.clone());
                 project_default |= found.is_none();
                 found
             }
         };
         let implementer = pick(own.implementer, machine_implementer);
         let reviewer = pick(own.reviewer, machine_reviewer);
-        let names: Vec<&str> = profiles.profiles().iter().map(|profile| profile.name.as_str()).collect();
-        Ok(Some(serde_json::json!({ "profiles": names, "implementer": implementer, "reviewer": reviewer, "project_default": project_default })))
+        let names: Vec<&str> = profiles
+            .profiles()
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        Ok(Some(
+            serde_json::json!({ "profiles": names, "implementer": implementer, "reviewer": reviewer, "project_default": project_default }),
+        ))
     }
 
     /// The project's own settings in this machine's orq.db, keyed by its main checkout, and for each
     /// role what a run would use if the project named none, with where it comes from. orq.db is only
     /// read; without it the project has no record (revision 0).
     fn project_settings(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
-        let Some((git, stored)) = self.stored_settings_of(id)? else { return Ok(None) };
+        let Some((git, stored)) = self.stored_settings_of(id)? else {
+            return Ok(None);
+        };
         Ok(Some(self.settings_answer(&git, &stored)))
     }
 
     /// The design roles stored in this machine's orq.db for the project, as saved, so a save that leaves one
     /// out keeps it.
-    fn design_agents(&self, id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        let Some((_, stored)) = self.stored_settings_of(id)? else { return Ok(None) };
+    fn design_agents(
+        &self,
+        id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+        let Some((_, stored)) = self.stored_settings_of(id)? else {
+            return Ok(None);
+        };
         let settings = stored.settings;
-        Ok(Some([settings.design_preparer, settings.design_reviewer, settings.design_verifier]))
+        Ok(Some([
+            settings.design_preparer,
+            settings.design_reviewer,
+            settings.design_verifier,
+        ]))
     }
 
     /// Saves the project's own settings in this machine's orq.db, keyed by its main checkout like a
     /// read, if its record is still at `revision`; then gives the saved settings as a read gives them.
-    fn save_project_settings(&self, id: &str, revision: u64, settings: &orq_core::project_settings::ProjectSettings) -> Result<orq_core::remote_inbox::ProjectSettingsSave, String> {
+    fn save_project_settings(
+        &self,
+        id: &str,
+        revision: u64,
+        settings: &orq_core::project_settings::ProjectSettings,
+    ) -> Result<orq_core::remote_inbox::ProjectSettingsSave, String> {
         use orq_core::project_settings::SaveOutcome;
         use orq_core::remote_inbox::ProjectSettingsSave;
-        let Some((git, root)) = self.settings_key(id)? else { return Ok(ProjectSettingsSave::Unknown) };
-        let mut store = orq_core::store::Store::open(&self.roots.database()).map_err(|error| error.to_string())?;
-        match store.save_project_settings(&root, revision, settings).map_err(|error| error.to_string())? {
+        let Some((git, root)) = self.settings_key(id)? else {
+            return Ok(ProjectSettingsSave::Unknown);
+        };
+        let mut store = orq_core::store::Store::open(&self.roots.database())
+            .map_err(|error| error.to_string())?;
+        match store
+            .save_project_settings(&root, revision, settings)
+            .map_err(|error| error.to_string())?
+        {
             SaveOutcome::Conflict => Ok(ProjectSettingsSave::Conflict),
             // Once committed, the answer is built from what was saved and the project already found,
             // so nothing read afterwards can report a save that happened as refused.
             SaveOutcome::Saved { revision } => {
-                let saved = orq_core::project_settings::StoredProjectSettings { settings: settings.clone(), revision };
-                Ok(ProjectSettingsSave::Saved(self.settings_answer(&git, &saved)))
+                let saved = orq_core::project_settings::StoredProjectSettings {
+                    settings: settings.clone(),
+                    revision,
+                };
+                Ok(ProjectSettingsSave::Saved(
+                    self.settings_answer(&git, &saved),
+                ))
             }
         }
     }
@@ -2295,12 +3528,19 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     /// Saves who reviews the project's frontend design as `[design] review` in its main checkout's private
     /// run settings, which every run of the project reads.
     fn save_design_review(&self, id: &str, review: &str) -> Result<Option<String>, String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
-        orq_orchestrator::save_design_review_setting(&root, orq_orchestrator::DesignReviewBy::parse(review)?)
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
+        orq_orchestrator::save_design_review_setting(
+            &root,
+            orq_orchestrator::DesignReviewBy::parse(review)?,
+        )
     }
 
     fn restore_design_review(&self, id: &str, previous: Option<String>) -> Result<(), String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
         orq_orchestrator::restore_private_settings(&root, previous.as_deref())
     }
 
@@ -2311,37 +3551,53 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     /// Saves the commands the project's run sessions may run as `[session] allow` in its main checkout's
     /// private run settings, which every run of the project reads.
     fn save_session_allow(&self, id: &str, forms: &[String]) -> Result<Option<String>, String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
         orq_orchestrator::save_session_allow_setting(&root, forms)
     }
 
     fn restore_session_allow(&self, id: &str, previous: Option<String>) -> Result<(), String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
         orq_orchestrator::restore_private_settings(&root, previous.as_deref())
     }
 
     /// Saves the project's test time limit as `maxAdapterTimeoutSeconds` in its main checkout's .tdd-config.json,
     /// keeping every other key; a project without one, or whose config is a link or no JSON object, is refused.
     fn save_test_time_limit(&self, id: &str, seconds: u64) -> Result<Option<String>, String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
         let path = root.join(TDD_CONFIG);
         let text = read_plain_file(&path)?;
-        let mut config = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| format!("{TDD_CONFIG} is not JSON: {error}"))?;
-        let Some(object) = config.as_object_mut() else { return Err(format!("{TDD_CONFIG} is not a JSON object")) };
+        let mut config = serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|error| format!("{TDD_CONFIG} is not JSON: {error}"))?;
+        let Some(object) = config.as_object_mut() else {
+            return Err(format!("{TDD_CONFIG} is not a JSON object"));
+        };
         object.insert(TEST_TIME_LIMIT_KEY.to_string(), seconds.into());
-        let mut written = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
+        let mut written =
+            serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
         written.push('\n');
         // Put in place whole, so a TDD server reading it meanwhile sees the old config or the new one.
-        let outcome = orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), written.as_bytes());
+        let outcome =
+            orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), written.as_bytes());
         config_saved(outcome, &path, &written, text)
     }
 
     /// Puts the project's .tdd-config.json back to `previous`, the text a test time limit save replaced, whole
     /// and in place of whatever is there now, a link included, never through it.
     fn restore_test_time_limit(&self, id: &str, previous: Option<String>) -> Result<(), String> {
-        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
         match previous {
-            Some(text) => orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), text.as_bytes()).map_err(|error| format!("{}: {error}", root.join(TDD_CONFIG).display())),
+            Some(text) => {
+                orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), text.as_bytes())
+                    .map_err(|error| format!("{}: {error}", root.join(TDD_CONFIG).display()))
+            }
             None => Ok(()),
         }
     }
@@ -2349,10 +3605,19 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     /// The popup's editor fields of one feature, and the version of the ledger they were read from.
     fn feature_fields(&self, id: &str, feature: &str) -> Result<Option<serde_json::Value>, String> {
         use orq_core::redact::redact;
-        let Some(path) = self.ledger_of(id)? else { return Ok(None) };
-        let Some(bytes) = read_ledger_bytes(&path)? else { return Ok(None) };
+        let Some(path) = self.ledger_of(id)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = read_ledger_bytes(&path)? else {
+            return Ok(None);
+        };
         let version = ledger_version(&bytes);
-        let Some(entry) = parse_ledger_bytes(bytes)?.into_iter().find(|entry| entry.feature_name == feature) else { return Ok(None) };
+        let Some(entry) = parse_ledger_bytes(bytes)?
+            .into_iter()
+            .find(|entry| entry.feature_name == feature)
+        else {
+            return Ok(None);
+        };
         let fields = serde_json::json!({
             "name": redact(&entry.feature_name),
             "description": entry.description.as_deref().map(redact),
@@ -2362,57 +3627,106 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "target_files": entry.target_files.iter().map(|path| redact(path)).collect::<Vec<_>>(),
             "kind": entry.kind.as_str(),
         });
-        Ok(Some(serde_json::json!({ "fields": fields, "version": version })))
+        Ok(Some(
+            serde_json::json!({ "fields": fields, "version": version }),
+        ))
     }
 
     /// The popup's Promote: draft to pending under the ledger's lock. A refusal is worded as the CLI's
     /// `orq feature promote` words it; a ledger that cannot be read or written is this machine's failure.
-    fn promote_feature(&self, id: &str, feature: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn promote_feature(
+        &self,
+        id: &str,
+        feature: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
         use orq_features::{LedgerError, PromoteError};
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(RunControlOutcome::Unknown) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(RunControlOutcome::Unknown);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let refused = |why: String| Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
         match orq_features::promote_feature(&orq_features::ledger_path(&git), feature) {
             Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
-            Err(PromoteError::UnknownFeature(_)) | Err(PromoteError::Ledger(LedgerError::Missing { .. })) => Ok(RunControlOutcome::Unknown),
-            Err(PromoteError::UnrecognisedStatus(text)) => refused(format!("feature {feature} has unrecognised status {text:?} and is left alone")),
-            Err(PromoteError::IllegalTransition(t)) => refused(format!("feature {feature}: {:?} to {:?} is not allowed", t.from, t.to)),
-            Err(PromoteError::Conflict) => refused("ledger changed while it was being edited; nothing was written, try again".to_string()),
-            Err(PromoteError::Locked) => refused("ledger is locked by another writer; nothing was written, try again".to_string()),
+            Err(PromoteError::UnknownFeature(_))
+            | Err(PromoteError::Ledger(LedgerError::Missing { .. })) => {
+                Ok(RunControlOutcome::Unknown)
+            }
+            Err(PromoteError::UnrecognisedStatus(text)) => refused(format!(
+                "feature {feature} has unrecognised status {text:?} and is left alone"
+            )),
+            Err(PromoteError::IllegalTransition(t)) => refused(format!(
+                "feature {feature}: {:?} to {:?} is not allowed",
+                t.from, t.to
+            )),
+            Err(PromoteError::Conflict) => refused(
+                "ledger changed while it was being edited; nothing was written, try again"
+                    .to_string(),
+            ),
+            Err(PromoteError::Locked) => refused(
+                "ledger is locked by another writer; nothing was written, try again".to_string(),
+            ),
             Err(error) => Err(format!("{error:?}")),
         }
     }
 
     /// The popup's Add and Edit for the web's editor, saved against the ledger exactly as the editor read it:
     /// a version that no longer matches, or a file changed before the write, is a conflict and nothing is written.
-    fn save_feature(&self, id: &str, feature: Option<&str>, fields: &orq_core::remote_inbox::FeatureInput, version: Option<&str>) -> Result<orq_core::remote_inbox::FeatureSave, String> {
+    fn save_feature(
+        &self,
+        id: &str,
+        feature: Option<&str>,
+        fields: &orq_core::remote_inbox::FeatureInput,
+        version: Option<&str>,
+    ) -> Result<orq_core::remote_inbox::FeatureSave, String> {
         use orq_core::remote_inbox::FeatureSave;
         use orq_features::{AppendError, EditFieldsError, SaveError};
-        let Some(path) = self.ledger_of(id)? else { return Ok(FeatureSave::Unknown) };
-        let changed = || Ok(FeatureSave::Conflict("The ledger changed since you opened it; nothing was written".to_string()));
+        let Some(path) = self.ledger_of(id)? else {
+            return Ok(FeatureSave::Unknown);
+        };
+        let changed = || {
+            Ok(FeatureSave::Conflict(
+                "The ledger changed since you opened it; nothing was written".to_string(),
+            ))
+        };
         let refused = |why: String| Ok(FeatureSave::Invalid(orq_core::redact::redact(&why)));
         let loaded = match (read_ledger_bytes(&path)?, version) {
             (None, _) if feature.is_some() => return Ok(FeatureSave::Unknown),
             (None, Some(_)) => return changed(),
             (None, None) => orq_features::LoadedLedger::absent(&path),
             (Some(bytes), Some(version)) if ledger_version(&bytes) != version => return changed(),
-            (Some(bytes), _) => orq_features::LoadedLedger::from_bytes(&path, bytes).map_err(|error| format!("{error:?}"))?,
+            (Some(bytes), _) => orq_features::LoadedLedger::from_bytes(&path, bytes)
+                .map_err(|error| format!("{error:?}"))?,
         };
         // A dependency on an archived completed feature is accepted and dropped, as the CLI's save does.
-        let loaded = match discover(&self.scan_root).into_iter().find(|project| project.id == id).and_then(|project| orq_git::resolve_project(&project.path).ok()) {
-            Some(git) => loaded.with_archive(orq_features::archive::archived_completed_names(&self.roots.data, &orq_git::project_id(&git))),
+        let loaded = match discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+            .and_then(|project| orq_git::resolve_project(&project.path).ok())
+        {
+            Some(git) => loaded.with_archive(orq_features::archive::archived_completed_names(
+                &self.roots.data,
+                &orq_git::project_id(&git),
+            )),
             None => loaded,
         };
         let save_error = |error: SaveError| match error {
             SaveError::Conflict => changed(),
-            SaveError::Locked => Ok(FeatureSave::Conflict("the ledger is locked by another writer; nothing was written, try again".to_string())),
+            SaveError::Locked => Ok(FeatureSave::Conflict(
+                "the ledger is locked by another writer; nothing was written, try again"
+                    .to_string(),
+            )),
             SaveError::Io(error) => Err(format!("{error}")),
         };
         let kind = match fields.kind.as_deref().map(orq_features::LedgerKind::parse) {
             None => None,
             Some(Some(kind)) => Some(kind),
-            Some(None) => return refused("kind must be tdd, refactor, chore or investigate".to_string()),
+            Some(None) => {
+                return refused("kind must be tdd, refactor, chore or investigate".to_string())
+            }
         };
         let Some(feature) = feature else {
             let name = fields.name.clone().unwrap_or_default();
@@ -2426,7 +3740,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 depends_on: fields.depends_on.clone().filter(|names| !names.is_empty()),
                 parallelizable: fields.parallelizable,
                 test_file: fields.test_file.clone(),
-                target_files: fields.target_files.clone().filter(|paths| !paths.is_empty()),
+                target_files: fields
+                    .target_files
+                    .clone()
+                    .filter(|paths| !paths.is_empty()),
                 kind,
             };
             return match loaded.append(&draft) {
@@ -2435,23 +3752,54 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 Err(AppendError::Save(error)) => save_error(error),
             };
         };
-        let Some(current) = loaded.entries().iter().find(|entry| entry.feature_name == feature) else { return Ok(FeatureSave::Unknown) };
+        let Some(current) = loaded
+            .entries()
+            .iter()
+            .find(|entry| entry.feature_name == feature)
+        else {
+            return Ok(FeatureSave::Unknown);
+        };
         // As the popup's Edit: only what differs is sent, a field left out stays as it is, and one sent empty is cleared.
         // The editor was shown redacted values, so one sent back as shown keeps the original it stands for.
-        let text = |new: &Option<String>, old: &Option<String>| new.as_ref().map(|value| unredacted(value, old.iter()));
-        let list = |new: &Option<Vec<String>>, old: &[String]| new.as_ref().map(|values| values.iter().map(|value| unredacted(value, old.iter())).collect::<Vec<_>>());
-        let differs = |new: Option<String>, old: &Option<String>| new.filter(|value| Some(value) != old.as_ref());
+        let text = |new: &Option<String>, old: &Option<String>| {
+            new.as_ref().map(|value| unredacted(value, old.iter()))
+        };
+        let list = |new: &Option<Vec<String>>, old: &[String]| {
+            new.as_ref().map(|values| {
+                values
+                    .iter()
+                    .map(|value| unredacted(value, old.iter()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let differs = |new: Option<String>, old: &Option<String>| {
+            new.filter(|value| Some(value) != old.as_ref())
+        };
         let edits = orq_features::FieldEdits {
-            description: differs(text(&fields.description, &current.description), &current.description),
-            depends_on: list(&fields.depends_on, &current.depends_on).filter(|names| *names != current.depends_on),
-            parallelizable: fields.parallelizable.filter(|value| Some(*value) != current.parallelizable),
-            test_file: differs(text(&fields.test_file, &current.test_file), &current.test_file),
-            target_files: list(&fields.target_files, &current.target_files).filter(|paths| *paths != current.target_files),
+            description: differs(
+                text(&fields.description, &current.description),
+                &current.description,
+            ),
+            depends_on: list(&fields.depends_on, &current.depends_on)
+                .filter(|names| *names != current.depends_on),
+            parallelizable: fields
+                .parallelizable
+                .filter(|value| Some(*value) != current.parallelizable),
+            test_file: differs(
+                text(&fields.test_file, &current.test_file),
+                &current.test_file,
+            ),
+            target_files: list(&fields.target_files, &current.target_files)
+                .filter(|paths| *paths != current.target_files),
             kind: kind.filter(|kind| *kind != current.kind),
         };
         // The kind says how a run works the feature, so it changes only before the feature is queued.
-        if edits.kind.is_some() && current.status != orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Draft) {
-            return refused(format!("the kind of {feature} can be changed only while it is a draft"));
+        if edits.kind.is_some()
+            && current.status != orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Draft)
+        {
+            return refused(format!(
+                "the kind of {feature} can be changed only while it is a draft"
+            ));
         }
         match loaded.edit_fields(feature, &edits) {
             Ok(_) => Ok(FeatureSave::Saved),
@@ -2459,46 +3807,85 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Err(EditFieldsError::Invalid(why)) => refused(why.to_string()),
             Err(why @ EditFieldsError::KindLocked { .. }) => refused(why.to_string()),
             Err(EditFieldsError::Save(error)) => save_error(error),
-            Err(EditFieldsError::Malformed) => Err("the ledger could not be edited safely".to_string()),
+            Err(EditFieldsError::Malformed) => {
+                Err("the ledger could not be edited safely".to_string())
+            }
         }
     }
 
-    fn switch_model(&self, id: &str, run: &str, role: &str, profile: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn switch_model(
+        &self,
+        id: &str,
+        run: &str,
+        role: &str,
+        profile: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, store)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
         if let Some(busy) = self.being_accepted(run) {
             return Ok(RunControlOutcome::Refused(busy));
         }
-        let root = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?.root;
+        let root = orq_git::resolve_project(&project.path)
+            .map_err(|error| format!("{error:?}"))?
+            .root;
         // Only a profile the launch picker offers, as the popup's Switch model allows.
         if self.model_profiles(&root)?.get(profile).is_none() {
-            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&format!("the profile {profile} is not defined in the model profiles"))));
+            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(
+                &format!("the profile {profile} is not defined in the model profiles"),
+            )));
         }
         match orq_orchestrator::request_model_switch(&store, run, role, profile) {
             Ok(()) => Ok(RunControlOutcome::Done(run.to_string())),
-            Err(why) if why.starts_with(&format!("{run} is ")) => Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
+            Err(why) if why.starts_with(&format!("{run} is ")) => {
+                Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
+            }
             Err(why) => Err(why),
         }
     }
 
-    fn discard_warning(&self, id: &str, run: &str) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+    fn discard_warning(
+        &self,
+        id: &str,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, _)) = self.own_run(id, run)? else { return Ok(RunControlOutcome::Unknown) };
-        Ok(match crate::discard::discard_warning_or_refusal(&self.roots.state, run, &project.path) {
-            Ok(warning) => RunControlOutcome::Done(orq_core::redact::redact(&warning)),
-            Err(why) => RunControlOutcome::Refused(orq_core::redact::redact(&why)),
-        })
+        let Some((project, _)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
+        Ok(
+            match crate::discard::discard_warning_or_refusal(&self.roots.state, run, &project.path)
+            {
+                Ok(warning) => RunControlOutcome::Done(orq_core::redact::redact(&warning)),
+                Err(why) => RunControlOutcome::Refused(orq_core::redact::redact(&why)),
+            },
+        )
     }
 
     fn storage_preview(&self) -> Result<Option<serde_json::Value>, String> {
-        let Some(storage) = &self.storage else { return Ok(None) };
+        let Some(storage) = &self.storage else {
+            return Ok(None);
+        };
         let (lines, plan) = storage.preview()?;
-        let runs: std::collections::BTreeSet<&str> = plan.candidates.iter().map(|c| c.artifact.run_id.as_str()).collect();
+        let runs: std::collections::BTreeSet<&str> = plan
+            .candidates
+            .iter()
+            .map(|c| c.artifact.run_id.as_str())
+            .collect();
         let bytes = plan.total_bytes();
         // Snapshots are never part of a cleanup; they are listed so the card shows their size and age.
-        let names: std::collections::BTreeMap<String, String> =
-            discover(&self.scan_root).into_iter().filter_map(|p| Some((orq_git::project_id(&orq_git::resolve_project(&p.path).ok()?), p.name))).collect();
-        let (snapshot_bytes, snapshot_lines) = orq_core::storage::snapshot_summary(&self.roots.data, &|id| names.get(id).cloned());
+        let names: std::collections::BTreeMap<String, String> = discover(&self.scan_root)
+            .into_iter()
+            .filter_map(|p| {
+                Some((
+                    orq_git::project_id(&orq_git::resolve_project(&p.path).ok()?),
+                    p.name,
+                ))
+            })
+            .collect();
+        let (snapshot_bytes, snapshot_lines) =
+            orq_core::storage::snapshot_summary(&self.roots.data, &|id| names.get(id).cloned());
         Ok(Some(serde_json::json!({
             "snapshots": {
                 "bytes": snapshot_bytes,
@@ -2515,19 +3902,34 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
-    fn storage_prune(&self, hash: &str) -> Result<Option<orq_core::remote_inbox::StoragePrune>, String> {
+    fn storage_prune(
+        &self,
+        hash: &str,
+    ) -> Result<Option<orq_core::remote_inbox::StoragePrune>, String> {
         use orq_core::remote_inbox::StoragePrune;
-        let Some(storage) = &self.storage else { return Ok(None) };
+        let Some(storage) = &self.storage else {
+            return Ok(None);
+        };
         // Planned again now, so only the set the person saw is removed.
         let (_, plan) = storage.preview()?;
         if cleanup_hash(&plan) != hash {
             return Ok(Some(StoragePrune::Changed));
         }
         match storage.prune(&plan) {
-            Ok(lines) => Ok(Some(StoragePrune::Pruned(lines.iter().map(|line| orq_core::redact::redact(line)).collect()))),
-            Err(CleanupError::Refused(why)) => Ok(Some(StoragePrune::Refused(orq_core::redact::redact(&why)))),
+            Ok(lines) => Ok(Some(StoragePrune::Pruned(
+                lines
+                    .iter()
+                    .map(|line| orq_core::redact::redact(line))
+                    .collect(),
+            ))),
+            Err(CleanupError::Refused(why)) => {
+                Ok(Some(StoragePrune::Refused(orq_core::redact::redact(&why))))
+            }
             Err(CleanupError::Failed(why)) => {
-                eprintln!("orq serve: storage cleanup failed: {}", orq_core::redact::redact(&why));
+                eprintln!(
+                    "orq serve: storage cleanup failed: {}",
+                    orq_core::redact::redact(&why)
+                );
                 Err(why)
             }
         }
@@ -2538,16 +3940,29 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         // Every project's listing reads the same run records, so they are read once.
         // A store that cannot be read shows no kept worktrees, as when each project's listing failed.
         let index = orq_orchestrator::RunIndex::load(&store)
-            .inspect_err(|why| eprintln!("orq serve: the kept worktrees could not be read: {}", orq_core::redact::redact(&why.to_string())))
+            .inspect_err(|why| {
+                eprintln!(
+                    "orq serve: the kept worktrees could not be read: {}",
+                    orq_core::redact::redact(&why.to_string())
+                )
+            })
             .ok();
-        let projects = if index.is_some() { discover(&self.scan_root) } else { Vec::new() };
+        let projects = if index.is_some() {
+            discover(&self.scan_root)
+        } else {
+            Vec::new()
+        };
         let (mut count, mut bytes) = (0usize, 0u64);
         let mut groups = Vec::new();
         for (project, index) in projects.iter().zip(index.iter().cycle()) {
             let kept = match index.list(&store, &project.path) {
                 Ok(kept) => kept,
                 Err(why) => {
-                    eprintln!("orq serve: the kept worktrees of {} could not be read: {}", project.name, orq_core::redact::redact(&why.to_string()));
+                    eprintln!(
+                        "orq serve: the kept worktrees of {} could not be read: {}",
+                        project.name,
+                        orq_core::redact::redact(&why.to_string())
+                    );
                     continue;
                 }
             };
@@ -2555,7 +3970,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 continue;
             }
             count += kept.len();
-            bytes += kept.iter().filter_map(|worktree| worktree.size).sum::<u64>();
+            bytes += kept
+                .iter()
+                .filter_map(|worktree| worktree.size)
+                .sum::<u64>();
             let worktrees: Vec<serde_json::Value> = kept.iter().map(kept_worktree_json).collect();
             groups.push(serde_json::json!({ "id": project.id, "name": project.name, "worktrees": worktrees }));
         }
@@ -2567,11 +3985,23 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
-    fn delete_kept_worktree(&self, id: &str, branch: &str, version: &str, force: bool) -> Result<orq_core::remote_inbox::WorktreeDelete, String> {
-        self.delete_kept_worktrees(&[(id, branch, version)], force).pop().unwrap_or(Ok(orq_core::remote_inbox::WorktreeDelete::Unknown))
+    fn delete_kept_worktree(
+        &self,
+        id: &str,
+        branch: &str,
+        version: &str,
+        force: bool,
+    ) -> Result<orq_core::remote_inbox::WorktreeDelete, String> {
+        self.delete_kept_worktrees(&[(id, branch, version)], force)
+            .pop()
+            .unwrap_or(Ok(orq_core::remote_inbox::WorktreeDelete::Unknown))
     }
 
-    fn delete_kept_worktrees(&self, items: &[(&str, &str, &str)], force: bool) -> Vec<Result<orq_core::remote_inbox::WorktreeDelete, String>> {
+    fn delete_kept_worktrees(
+        &self,
+        items: &[(&str, &str, &str)],
+        force: bool,
+    ) -> Vec<Result<orq_core::remote_inbox::WorktreeDelete, String>> {
         // The projects are found and the run records read once for the batch; each delete still reads the
         // records of runs started since, and the events of the runs it checks, just before it deletes.
         let projects = discover(&self.scan_root);
@@ -2580,7 +4010,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Ok(index) => index,
             Err(why) => {
                 let why = why.to_string();
-                eprintln!("orq serve: a kept worktree could not be deleted: {}", orq_core::redact::redact(&why));
+                eprintln!(
+                    "orq serve: a kept worktree could not be deleted: {}",
+                    orq_core::redact::redact(&why)
+                );
                 return items.iter().map(|_| Err(why.clone())).collect();
             }
         };
@@ -2588,26 +4021,46 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .iter()
             .map(|(id, branch, version)| {
                 let project = projects.iter().find(|project| project.id == *id);
-                project.map_or(Ok(orq_core::remote_inbox::WorktreeDelete::Unknown), |project| delete_with(&mut index, &store, project, branch, version, force))
+                project.map_or(
+                    Ok(orq_core::remote_inbox::WorktreeDelete::Unknown),
+                    |project| delete_with(&mut index, &store, project, branch, version, force),
+                )
             })
             .collect()
     }
 
-    fn clean_up_run(&self, id: &str, run: &str) -> Result<orq_core::remote_inbox::RunCleanup, String> {
+    fn clean_up_run(
+        &self,
+        id: &str,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunCleanup, String> {
         self.clean_up(id, run)
     }
 
-    fn discard_run(&self, id: &str, run: &str) -> Result<orq_core::remote_inbox::RunDiscard, String> {
+    fn discard_run(
+        &self,
+        id: &str,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunDiscard, String> {
         use orq_core::remote_inbox::RunDiscard;
-        let Some((project, _)) = self.own_run(id, run)? else { return Ok(RunDiscard::Unknown) };
+        let Some((project, _)) = self.own_run(id, run)? else {
+            return Ok(RunDiscard::Unknown);
+        };
         if let Some(busy) = self.being_accepted(run) {
             return Ok(RunDiscard::Refused(busy));
         }
         // The orchestrator words why a run cannot go as "<run> ...", "... refusing ..." or "... is not the
         // repository of <run>"; any other failure is for this machine's operator.
         match crate::discard::discard_and_reopen(&self.roots.state, run, &project.path) {
-            Ok(done) => Ok(RunDiscard::Discarded { note: orq_core::redact::redact(&done.web_note), cleared: done.merged }),
-            Err(why) if why.starts_with(&format!("{run} ")) || why.contains("refusing") || why.ends_with(&format!("is not the repository of {run}")) => {
+            Ok(done) => Ok(RunDiscard::Discarded {
+                note: orq_core::redact::redact(&done.web_note),
+                cleared: done.merged,
+            }),
+            Err(why)
+                if why.starts_with(&format!("{run} "))
+                    || why.contains("refusing")
+                    || why.ends_with(&format!("is not the repository of {run}")) =>
+            {
                 Ok(RunDiscard::Refused(orq_core::redact::redact(&why)))
             }
             Err(why) => Err(why),
@@ -2620,29 +4073,54 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if limits.max_active.is_none() && limits.min_free_disk_gb.is_none() {
             return Ok(None);
         }
-        let measured = self.scan_root.ancestors().find(|path| path.exists()).unwrap_or(&self.scan_root);
+        let measured = self
+            .scan_root
+            .ancestors()
+            .find(|path| path.exists())
+            .unwrap_or(&self.scan_root);
         // Shown to one decimal, rounded down, as a refusal words it.
-        let free_disk_gb = orq_orchestrator::free_disk(measured).ok().map(|free| (free.bytes / 100_000_000) as f64 / 10.0);
+        let free_disk_gb = orq_orchestrator::free_disk(measured)
+            .ok()
+            .map(|free| (free.bytes / 100_000_000) as f64 / 10.0);
         // Without a run limit the active runs were not counted for a refusal; the line still shows them.
         let active = match limits.max_active {
             Some(_) => machine.active.len(),
-            None => orq_orchestrator::RunStore::new(&self.roots.state).active_machine_runs().map_err(|error| format!("{error:?}"))?.len(),
+            None => orq_orchestrator::RunStore::new(&self.roots.state)
+                .active_machine_runs()
+                .map_err(|error| format!("{error:?}"))?
+                .len(),
         };
-        Ok(Some(serde_json::json!({"active_runs": active, "max_active_runs": limits.max_active, "min_free_disk_gb": limits.min_free_disk_gb, "free_disk_gb": free_disk_gb})))
+        Ok(Some(
+            serde_json::json!({"active_runs": active, "max_active_runs": limits.max_active, "min_free_disk_gb": limits.min_free_disk_gb, "free_disk_gb": free_disk_gb}),
+        ))
     }
 
     fn start_blocked(&self, id: &str) -> Result<Option<String>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         self.start_blocked_of(&git)
     }
 
     fn features(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let entries = read_ledger(&orq_features::ledger_path(&git))?;
         let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
-        let frontend = if entries.is_empty() { Default::default() } else { frontend_features_at(&self.roots.database(), &root)? };
+        let frontend = if entries.is_empty() {
+            Default::default()
+        } else {
+            frontend_features_at(&self.roots.database(), &root)?
+        };
         let list = entries
             .into_iter()
             .map(|entry| {
@@ -2664,10 +4142,24 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     /// The archived features, shaped like the features list plus when each was archived. The records
     /// that only note which dependencies were dropped are not features and are left out.
     fn archived_features(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        let entries = orq_features::archive::read_archive(&orq_features::archive::archive_path(&self.roots.data, &orq_git::project_id(&git))).map_err(|error| error.to_string())?;
-        let text = |entry: &serde_json::Value, key: &str| entry.get(key).and_then(|v| v.as_str()).map(orq_core::redact::redact);
+        let entries = orq_features::archive::read_archive(&orq_features::archive::archive_path(
+            &self.roots.data,
+            &orq_git::project_id(&git),
+        ))
+        .map_err(|error| error.to_string())?;
+        let text = |entry: &serde_json::Value, key: &str| {
+            entry
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(orq_core::redact::redact)
+        };
         let list: Vec<serde_json::Value> = entries
             .iter()
             .filter(|entry| entry.get("status").is_some())
@@ -2679,30 +4171,59 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(serde_json::json!({ "archived": list })))
     }
 
-    fn archive_features(&self, id: &str, dry_run: bool) -> Result<orq_core::remote_inbox::ArchiveOutcome, String> {
+    fn archive_features(
+        &self,
+        id: &str,
+        dry_run: bool,
+    ) -> Result<orq_core::remote_inbox::ArchiveOutcome, String> {
         use orq_core::remote_inbox::ArchiveOutcome;
         use orq_features::archive::{archive_ledger, ArchiveError};
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(ArchiveOutcome::Unknown) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(ArchiveOutcome::Unknown);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let ledger = orq_features::ledger_path(&git);
         if !ledger.exists() {
             return Ok(ArchiveOutcome::Unknown);
         }
         let project_id = orq_git::project_id(&git);
-        let active = orq_orchestrator::RunStore::new(&self.roots.state).active_project_runs(&project_id).map_err(|error| format!("{error:?}"))?.len();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let active = orq_orchestrator::RunStore::new(&self.roots.state)
+            .active_project_runs(&project_id)
+            .map_err(|error| format!("{error:?}"))?
+            .len();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         let stamp = orq_core::storage::readable_utc(now);
-        match archive_ledger(&ledger, &self.roots.data, &project_id, 100, dry_run, active, &stamp) {
+        match archive_ledger(
+            &ledger,
+            &self.roots.data,
+            &project_id,
+            100,
+            dry_run,
+            active,
+            &stamp,
+        ) {
             Ok(plan) => {
                 let stripped: Vec<serde_json::Value> = plan
                     .stripped
                     .iter()
                     .map(|(feature, names)| serde_json::json!({"feature": orq_core::redact::redact(feature), "names": names.iter().map(|n| orq_core::redact::redact(n)).collect::<Vec<_>>()}))
                     .collect();
-                Ok(ArchiveOutcome::Done(serde_json::json!({"archived": plan.archived.len(), "dry_run": dry_run, "stripped": stripped})))
+                Ok(ArchiveOutcome::Done(
+                    serde_json::json!({"archived": plan.archived.len(), "dry_run": dry_run, "stripped": stripped}),
+                ))
             }
-            Err(ArchiveError::ActiveRun) => Ok(ArchiveOutcome::Refused("a run of this project is active; wait for it to finish before archiving".to_string())),
-            Err(ArchiveError::Ledger(why)) => Ok(ArchiveOutcome::Refused(orq_core::redact::redact(&format!("the ledger cannot be archived: {why}")))),
+            Err(ArchiveError::ActiveRun) => Ok(ArchiveOutcome::Refused(
+                "a run of this project is active; wait for it to finish before archiving"
+                    .to_string(),
+            )),
+            Err(ArchiveError::Ledger(why)) => Ok(ArchiveOutcome::Refused(
+                orq_core::redact::redact(&format!("the ledger cannot be archived: {why}")),
+            )),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -2713,19 +4234,29 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         }
         let facts = self.stats_facts(&projects)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
         Ok(Some(crate::run_stats::compute(&facts, id, days, now)))
     }
 
     fn runs(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
         use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let key = orq_git::project_id(&git);
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         let mut rows = Vec::new();
         // A poisoned lock only means an earlier request panicked; what it holds is still valid to re-check.
-        let mut cache = self.run_logs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = self
+            .run_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let run_ids = store.run_ids().map_err(|error| format!("{error:?}"))?;
         // Runs that are gone are forgotten, so the cache never outgrows the store.
         let live: std::collections::HashSet<&String> = run_ids.iter().collect();
@@ -2741,18 +4272,37 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
         }
         drop(cache);
-        let frontend = if rows.is_empty() { Default::default() } else { frontend_features_at(&self.roots.database(), &orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone()))? };
+        let frontend = if rows.is_empty() {
+            Default::default()
+        } else {
+            frontend_features_at(
+                &self.roots.database(),
+                &orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone()),
+            )?
+        };
         for row in &mut rows {
-            let is_frontend = row.2["feature"].as_str().is_some_and(|feature| frontend.contains(feature));
+            let is_frontend = row.2["feature"]
+                .as_str()
+                .is_some_and(|feature| frontend.contains(feature));
             row.2["feature_kind"] = if is_frontend { "frontend" } else { "standard" }.into();
         }
         // A merge leaves a run's log as it was, so a failed or review-waiting run is checked against git,
         // which is asked again only for a run whose branch or target has moved since it last was.
-        if rows.iter().any(|row| matches!(row.2["state"].as_str(), Some("failed" | "needs_review"))) {
+        if rows
+            .iter()
+            .any(|row| matches!(row.2["state"].as_str(), Some("failed" | "needs_review")))
+        {
             let tips = branch_tips(&project.path);
-            let mut merged = self.merged.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut merged = self
+                .merged
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for row in &mut rows {
-                if matches!(row.2["state"].as_str(), Some("failed" | "needs_review")) && merged.merged(&row.3, &tips, || orq_orchestrator::work_is_on_target(&project.path, &row.3)) {
+                if matches!(row.2["state"].as_str(), Some("failed" | "needs_review"))
+                    && merged.merged(&row.3, &tips, || {
+                        orq_orchestrator::work_is_on_target(&project.path, &row.3)
+                    })
+                {
                     row.2["state"] = "merged".into();
                 }
             }
@@ -2764,14 +4314,29 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => a.1.cmp(&b.1),
         });
-        Ok(Some(serde_json::Value::Array(rows.into_iter().map(|row| row.2).collect())))
+        Ok(Some(serde_json::Value::Array(
+            rows.into_iter().map(|row| row.2).collect(),
+        )))
     }
 
-    fn run_logs(&self, id: &str, run: &str, file: Option<&str>, after: Option<&str>) -> Result<Option<serde_json::Value>, String> {
-        use std::io::Read;
+    fn run_logs(
+        &self,
+        id: &str,
+        run: &str,
+        file: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, String> {
         use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-        let key = orq_git::project_id(&orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?);
+        use std::io::Read;
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let key = orq_git::project_id(
+            &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
+        );
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         let record = match store.load(run) {
             Ok(record) => record,
@@ -2799,9 +4364,13 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             match std::fs::read_dir(&dir) {
                 Ok(entries) => {
                     for entry in entries {
-                        let entry = entry.map_err(|error| format!("logs of {run} are unreadable: {error}"))?;
+                        let entry = entry
+                            .map_err(|error| format!("logs of {run} are unreadable: {error}"))?;
                         let name = entry.file_name().to_string_lossy().into_owned();
-                        let meta = entry.path().symlink_metadata().map_err(|error| format!("log {name} is unreadable: {error}"))?;
+                        let meta = entry
+                            .path()
+                            .symlink_metadata()
+                            .map_err(|error| format!("log {name} is unreadable: {error}"))?;
                         if meta.is_file() && plain(&name) {
                             files.push(serde_json::json!({"name": name, "bytes": meta.len()}));
                         }
@@ -2828,19 +4397,41 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Ok(meta) if meta.is_file() => {}
             _ => return Ok(None),
         }
-        let meta = path.symlink_metadata().map_err(|error| format!("log {file} is unreadable: {error}"))?;
+        let meta = path
+            .symlink_metadata()
+            .map_err(|error| format!("log {file} is unreadable: {error}"))?;
         let (len, modified) = (meta.len(), meta.modified().ok());
-        let mut slot = self.log_snapshot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let snapshot = match slot.as_ref().filter(|known| after.is_some() && known.path == path && known.len == len && known.modified == modified && modified.is_some()) {
+        let mut slot = self
+            .log_snapshot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = match slot.as_ref().filter(|known| {
+            after.is_some()
+                && known.path == path
+                && known.len == len
+                && known.modified == modified
+                && modified.is_some()
+        }) {
             Some(known) => (known.text.clone(), known.truncated),
             None => {
                 let mut bytes = Vec::new();
-                std::fs::File::open(&path).and_then(|f| f.take(LOG_READ_CAP + 1).read_to_end(&mut bytes)).map_err(|error| format!("log {file} is unreadable: {error}"))?;
+                std::fs::File::open(&path)
+                    .and_then(|f| f.take(LOG_READ_CAP + 1).read_to_end(&mut bytes))
+                    .map_err(|error| format!("log {file} is unreadable: {error}"))?;
                 let truncated = bytes.len() as u64 > LOG_READ_CAP;
                 bytes.truncate(LOG_READ_CAP as usize);
                 // The whole readable text is redacted at once so a secret that spans lines is found.
-                let text: std::sync::Arc<str> = String::from_utf8_lossy(&orq_core::redact::redact_bytes(&bytes)).into_owned().into();
-                *slot = Some(LogSnapshot { path: path.clone(), len, modified, truncated, text: text.clone() });
+                let text: std::sync::Arc<str> =
+                    String::from_utf8_lossy(&orq_core::redact::redact_bytes(&bytes))
+                        .into_owned()
+                        .into();
+                *slot = Some(LogSnapshot {
+                    path: path.clone(),
+                    len,
+                    modified,
+                    truncated,
+                    text: text.clone(),
+                });
                 (text, truncated)
             }
         };
@@ -2851,14 +4442,32 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         }
         let page: Vec<&str> = text.lines().skip(skip).take(LOG_PAGE).collect();
-        let next = if skip + page.len() < total { Some((skip + page.len()).to_string()) } else { None };
-        Ok(Some(serde_json::json!({"name": file, "lines": page, "next_cursor": next, "truncated": truncated})))
+        let next = if skip + page.len() < total {
+            Some((skip + page.len()).to_string())
+        } else {
+            None
+        };
+        Ok(Some(
+            serde_json::json!({"name": file, "lines": page, "next_cursor": next, "truncated": truncated}),
+        ))
     }
 
-    fn run_design_image(&self, id: &str, run: &str, path: &str) -> Result<Option<serde_json::Value>, String> {
+    fn run_design_image(
+        &self,
+        id: &str,
+        run: &str,
+        path: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
         use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-        let key = orq_git::project_id(&orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?);
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let key = orq_git::project_id(
+            &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
+        );
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         let record = match store.load(run) {
             Ok(record) => record,
@@ -2878,16 +4487,28 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         }
         // A design group member's image is in its own design folder, listed by its own records.
-        if let Some(rest) = path.strip_prefix(GROUP_MEMBERS_DIR).and_then(|rest| rest.strip_prefix('/')) {
-            let Some((member, image)) = rest.split_once('/') else { return Ok(None) };
-            if !design_group_members(&events).is_some_and(|members| members.iter().any(|known| known == member)) {
+        if let Some(rest) = path
+            .strip_prefix(GROUP_MEMBERS_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            let Some((member, image)) = rest.split_once('/') else {
+                return Ok(None);
+            };
+            if !design_group_members(&events)
+                .is_some_and(|members| members.iter().any(|known| known == member))
+            {
                 return Ok(None);
             }
             let dir = logs_dir.join(GROUP_MEMBERS_DIR).join(member).join("design");
             if !design_image_listed(member_events(&events, member), &dir, image) {
                 return Ok(None);
             }
-            return design_image(&self.roots.state.join("logs"), run, &[GROUP_MEMBERS_DIR, member, "design"], image);
+            return design_image(
+                &self.roots.state.join("logs"),
+                run,
+                &[GROUP_MEMBERS_DIR, member, "design"],
+                image,
+            );
         }
         if !design_image_listed(&events, &logs_dir.join("design"), path) {
             return Ok(None);
@@ -2895,10 +4516,22 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         design_image(&self.roots.state.join("logs"), run, &["design"], path)
     }
 
-    fn run_timeline(&self, id: &str, run: &str, after: Option<&str>) -> Result<Option<serde_json::Value>, String> {
+    fn run_timeline(
+        &self,
+        id: &str,
+        run: &str,
+        after: Option<&str>,
+    ) -> Result<Option<serde_json::Value>, String> {
         use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root).into_iter().find(|project| project.id == id) else { return Ok(None) };
-        let key = orq_git::project_id(&orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?);
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let key = orq_git::project_id(
+            &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
+        );
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
         let record = match store.load(run) {
             Ok(record) => record,
@@ -2923,13 +4556,26 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let summary = orq_orchestrator::summarize_run(&events);
         let page: Vec<_> = events.iter().skip(start).take(TIMELINE_PAGE).collect();
         let more = start + page.len() < events.len();
-        let next_cursor = if more { page.last().map(|event| event.event_id.clone()) } else { None };
+        let next_cursor = if more {
+            page.last().map(|event| event.event_id.clone())
+        } else {
+            None
+        };
         // The payload is left out: it can hold reasons and paths the page has no need of.
         // A review round starts with each review stage start, counted over the whole run so a later page
         // still names its round; only review events carry one.
-        let advance = |round: u64, event: &orq_orchestrator::Event| if event.kind == "stage.started" || round == 0 { round + 1 } else { round };
+        let advance = |round: u64, event: &orq_orchestrator::Event| {
+            if event.kind == "stage.started" || round == 0 {
+                round + 1
+            } else {
+                round
+            }
+        };
         let is_review = |event: &orq_orchestrator::Event| event.stage.as_deref() == Some("review");
-        let mut round = events[..start].iter().filter(|event| is_review(event)).fold(0, advance);
+        let mut round = events[..start]
+            .iter()
+            .filter(|event| is_review(event))
+            .fold(0, advance);
         let logs_dir = self.roots.state.join("logs").join(run);
         let listed: Vec<_> = page
             .iter()
@@ -2982,9 +4628,16 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             })
             .collect();
         // How many review rounds the whole run has, so live events can carry on counting.
-        let review_rounds = events.iter().filter(|event| is_review(event)).fold(0, advance);
+        let review_rounds = events
+            .iter()
+            .filter(|event| is_review(event))
+            .fold(0, advance);
         let mut shown = serde_json::json!({"run_id": record.run_id, "feature": record.feature_id, "target_branch": record.target_branch, "state": shown_state(&project.path, &record, listed_state(&summary)), "stage": summary.stage, "started_at": events.first().map(|event| &event.occurred_at), "updated_at": events.last().map(|event| &event.occurred_at), "delivery": record.delivery.as_str(), "ending": delivered_ending(&events, summary.phase)});
-        add_resume_links(&mut shown, handed_over_to(&summary).as_ref(), resumed_from(&events).as_ref());
+        add_resume_links(
+            &mut shown,
+            handed_over_to(&summary).as_ref(),
+            resumed_from(&events).as_ref(),
+        );
         if let Some(answer) = resume_answer(&events, &logs_dir) {
             shown["answer"] = answer.into();
         }
@@ -3007,19 +4660,29 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         }
         add_accept(&mut shown, &events, &summary, &logs_dir);
         // A merge-local run accepted before an accept merged it, whose work its target lacks (the page's Merge).
-        if orq_orchestrator::merge_after_accept_pending(&record, &events) && !orq_orchestrator::work_is_on_target(&project.path, &record) {
+        if orq_orchestrator::merge_after_accept_pending(&record, &events)
+            && !orq_orchestrator::work_is_on_target(&project.path, &record)
+        {
             shown["merge_pending"] = serde_json::json!(true);
         }
         add_missing_report(&mut shown, &self.roots, run);
         // Read once, for the run's first page: a followed run asks for its later pages every second.
         if after.is_none() {
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.
-            let ledger = orq_git::resolve_project(&project.path).ok().and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok()).unwrap_or_default();
+            let ledger = orq_git::resolve_project(&project.path)
+                .ok()
+                .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
+                .unwrap_or_default();
             // How the run's feature is done (its ledger kind), so the page says a chore is one.
-            if let Some(entry) = ledger.iter().find(|entry| entry.feature_name == record.feature_id) {
+            if let Some(entry) = ledger
+                .iter()
+                .find(|entry| entry.feature_name == record.feature_id)
+            {
                 shown["ledger_kind"] = serde_json::json!(entry.kind.as_str());
             }
-            if let Some(group) = design_group_shown(run, &events, summary.phase, &logs_dir, || ledger) {
+            if let Some(group) =
+                design_group_shown(run, &events, summary.phase, &logs_dir, || ledger)
+            {
                 shown["design_group"] = group;
             } else if let Some(design) = design_shown(&events, &logs_dir) {
                 shown["design"] = design;
@@ -3038,21 +4701,29 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         // A failed run with commits its last review never saw may be reviewed again (the page's Review again).
         let reviewable_again = !planning
             && summary.phase == orq_orchestrator::RunPhase::Failed
-            && orq_orchestrator::last_review(&record.worktree, &record.base_sha).ok().flatten().is_some_and(|review| !review.unreviewed_commits.is_empty());
+            && orq_orchestrator::last_review(&record.worktree, &record.base_sha)
+                .ok()
+                .flatten()
+                .is_some_and(|review| !review.unreviewed_commits.is_empty());
         if reviewable_again {
             shown["reviewable_again"] = serde_json::json!(true);
         }
         // A run that needs review is reviewed again only from an escalated review (the page's Review again).
         if !planning && summary.phase == orq_orchestrator::RunPhase::NeedsReview {
-            shown["review_again_possible"] = serde_json::json!(queue::review_again_possible(&record));
+            shown["review_again_possible"] =
+                serde_json::json!(queue::review_again_possible(&record));
         }
         if cleanup::merged_review(&self.roots, run).is_some() {
             shown["cleanup"] = cleanup::card(&events);
         }
         // A run merged locally may have left its target ahead of origin: the page's Push.
-        let merged_locally = record.delivery == orq_core::project_settings::Delivery::MergeLocal && events.iter().any(|event| event.kind == "merge.completed");
+        let merged_locally = record.delivery == orq_core::project_settings::Delivery::MergeLocal
+            && events.iter().any(|event| event.kind == "merge.completed");
         if merged_locally {
-            let root = orq_git::resolve_project(&project.path).ok().and_then(|git| orq_git::main_checkout_root(&git)).unwrap_or_else(|| project.path.clone());
+            let root = orq_git::resolve_project(&project.path)
+                .ok()
+                .and_then(|git| orq_git::main_checkout_root(&git))
+                .unwrap_or_else(|| project.path.clone());
             if let Some(unpushed) = cleanup::unpushed(&root) {
                 shown["unpushed"] = unpushed;
             }
@@ -3069,7 +4740,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         use serde_json::json;
         self.backfill_local_merges();
         let reviews = if self.roots.database().exists() {
-            Some(orq_core::store::Store::open_read_only(&self.roots.database()).map_err(|error| format!("cannot open the review index: {error}"))?)
+            Some(
+                orq_core::store::Store::open_read_only(&self.roots.database())
+                    .map_err(|error| format!("cannot open the review index: {error}"))?,
+            )
         } else {
             None
         };
@@ -3106,17 +4780,36 @@ fn flaky_shown(event: &orq_orchestrator::Event) -> Option<serde_json::Value> {
         "gate.rerun_failed" | "ci.rerun_failed" => false,
         _ => return None,
     };
-    let text = |key: &str| event.payload.get(key).and_then(|value| value.as_str()).map(orq_core::redact::redact);
+    let text = |key: &str| {
+        event
+            .payload
+            .get(key)
+            .and_then(|value| value.as_str())
+            .map(orq_core::redact::redact)
+    };
     let mut shown = serde_json::json!({"summary": text("summary"), "passed": passed});
     // A retry the provider refused never ran: say why, not that it failed again.
-    if !passed && event.payload.get("started").and_then(|value| value.as_bool()) == Some(false) {
-        shown["not_started"] = text("reason").unwrap_or_else(|| "no reason given".to_string()).into();
+    if !passed
+        && event
+            .payload
+            .get("started")
+            .and_then(|value| value.as_bool())
+            == Some(false)
+    {
+        shown["not_started"] = text("reason")
+            .unwrap_or_else(|| "no reason given".to_string())
+            .into();
     }
     Some(shown)
 }
 
 fn set_aside_shown(run: &str, payload: &serde_json::Value) -> serde_json::Value {
-    let text = |key: &str| payload.get(key).and_then(|value| value.as_str()).map(orq_core::redact::redact);
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(|value| value.as_str())
+            .map(orq_core::redact::redact)
+    };
     let mut shown = serde_json::json!({
         "stash": text("stash"),
         "message": format!("orq set-aside {run}"),
@@ -3143,7 +4836,11 @@ fn gate_scope_shown(event: &orq_orchestrator::Event) -> Option<serde_json::Value
         shown["member"] = serde_json::json!(member);
     }
     if let Some(apps) = payload["apps"].as_array() {
-        shown["apps"] = apps.iter().filter_map(|app| app.as_str()).map(|app| serde_json::json!(app)).collect();
+        shown["apps"] = apps
+            .iter()
+            .filter_map(|app| app.as_str())
+            .map(|app| serde_json::json!(app))
+            .collect();
     }
     Some(shown)
 }
@@ -3168,7 +4865,13 @@ fn flaky_tests_shown(payload: &serde_json::Value) -> serde_json::Value {
 /// its features' files, redacted; of a `session.format_reverted` event, each file whose formatting was
 /// undone. Anything else the payload holds is left out.
 fn undeclared_files_shown(payload: &serde_json::Value) -> serde_json::Value {
-    let files: Vec<_> = payload.get("files").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|file| Some(orq_core::redact::redact(file.as_str()?))).collect();
+    let files: Vec<_> = payload
+        .get("files")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|file| Some(orq_core::redact::redact(file.as_str()?)))
+        .collect();
     serde_json::json!(files)
 }
 
@@ -3176,13 +4879,23 @@ fn undeclared_files_shown(payload: &serde_json::Value) -> serde_json::Value {
 /// person: each redacted, once, in the order recorded.
 fn tasks_for_you_shown(tasks: &[String]) -> Vec<String> {
     let mut known = std::collections::HashSet::new();
-    tasks.iter().map(|task| orq_core::redact::redact(task)).filter(|task| known.insert(task.clone())).collect()
+    tasks
+        .iter()
+        .map(|task| orq_core::redact::redact(task))
+        .filter(|task| known.insert(task.clone()))
+        .collect()
 }
 
 /// What the run page shows of a `target.pull_warning` event: why the start could not pull its target,
 /// its message redacted. Anything else the payload holds is left out.
 fn target_pull_shown(payload: &serde_json::Value) -> serde_json::Value {
-    let text = |key: &str| payload.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
     serde_json::json!({ "outcome": text("outcome"), "message": orq_core::redact::redact(&text("message")) })
 }
 
@@ -3206,7 +4919,11 @@ pub enum LogPart {
     /// The lines after line `start` up to line `end`, or to the end of the file when `None`.
     Lines { start: usize, end: Option<usize> },
     /// The lines after line `line` up to line `end`, read from byte `offset`, where line `line` ends, on.
-    After { line: usize, offset: u64, end: Option<usize> },
+    After {
+        line: usize,
+        offset: u64,
+        end: Option<usize>,
+    },
     /// The `n`th attempt (from 1), each starting with the log's first line again; when the log does not
     /// have that many, the whole file and its last failure line.
     Attempt(usize),
@@ -3264,16 +4981,30 @@ impl Capture {
     /// add it to the held excerpt while that has room.
     fn offer(&mut self, (number, offset): (usize, u64), line: &str, marker: bool, replace: bool) {
         match &mut self.spot {
-            Some(_) if marker && replace => self.spot = Some(LogSpot { line: number, offset, excerpt: vec![line.to_string()] }),
+            Some(_) if marker && replace => {
+                self.spot = Some(LogSpot {
+                    line: number,
+                    offset,
+                    excerpt: vec![line.to_string()],
+                })
+            }
             Some(spot) if spot.excerpt.len() < EXCERPT_LINES => spot.excerpt.push(line.to_string()),
             Some(_) => {}
-            None if marker => self.spot = Some(LogSpot { line: number, offset, excerpt: vec![line.to_string()] }),
+            None if marker => {
+                self.spot = Some(LogSpot {
+                    line: number,
+                    offset,
+                    excerpt: vec![line.to_string()],
+                })
+            }
             None => {}
         }
     }
 
     fn full(&self) -> bool {
-        self.spot.as_ref().is_some_and(|spot| spot.excerpt.len() == EXCERPT_LINES)
+        self.spot
+            .as_ref()
+            .is_some_and(|spot| spot.excerpt.len() == EXCERPT_LINES)
     }
 }
 
@@ -3294,8 +5025,10 @@ impl PartScan {
         if line.starts_with("Traceback") {
             self.traceback = true;
         }
-        self.strong.offer(at, line, marker == Some(Marker::Strong), self.last);
-        self.weak.offer(at, line, marker == Some(Marker::Weak), self.last);
+        self.strong
+            .offer(at, line, marker == Some(Marker::Strong), self.last);
+        self.weak
+            .offer(at, line, marker == Some(Marker::Weak), self.last);
         if self.tail.len() == TAIL_LINES + 1 {
             self.tail.pop_front();
         }
@@ -3312,18 +5045,33 @@ impl PartScan {
             return Some(spot);
         }
         let ((line, offset), _) = *self.tail.front()?;
-        let excerpt = self.tail.into_iter().take(EXCERPT_LINES).map(|(_, text)| text).collect();
-        Some(LogSpot { line, offset, excerpt })
+        let excerpt = self
+            .tail
+            .into_iter()
+            .take(EXCERPT_LINES)
+            .map(|(_, text)| text)
+            .collect();
+        Some(LogSpot {
+            line,
+            offset,
+            excerpt,
+        })
     }
 }
 
 /// The first failure line of `part` of the log at `path`, read once, line by line, stopping at the part's end.
-pub fn find_failure_line(path: &std::path::Path, part: LogPart) -> std::io::Result<Option<LogSpot>> {
+pub fn find_failure_line(
+    path: &std::path::Path,
+    part: LogPart,
+) -> std::io::Result<Option<LogSpot>> {
     find_failure_line_in(std::fs::File::open(path)?, part)
 }
 
 /// The first failure line of `part` of the log read from `log`, from its start or, for `After`, its offset.
-fn find_failure_line_in(mut log: impl std::io::Read + std::io::Seek, part: LogPart) -> std::io::Result<Option<LogSpot>> {
+fn find_failure_line_in(
+    mut log: impl std::io::Read + std::io::Seek,
+    part: LogPart,
+) -> std::io::Result<Option<LogSpot>> {
     use std::io::BufRead;
     // An attempt read from its offset numbers its lines on from the line count recorded there.
     let (mut number, mut offset, part) = match part {
@@ -3337,7 +5085,10 @@ fn find_failure_line_in(mut log: impl std::io::Read + std::io::Seek, part: LogPa
     let mut attempts = 0;
     let mut found = PartScan::default();
     // The whole file, for an attempt the log does not have.
-    let mut whole = PartScan { last: true, ..PartScan::default() };
+    let mut whole = PartScan {
+        last: true,
+        ..PartScan::default()
+    };
     loop {
         buffer.clear();
         let read = reader.read_until(b'\n', &mut buffer)?;
@@ -3347,7 +5098,9 @@ fn find_failure_line_in(mut log: impl std::io::Read + std::io::Seek, part: LogPa
         number += 1;
         let at = (number, offset);
         offset += read as u64;
-        let line = String::from_utf8_lossy(&buffer).trim_end_matches(['\n', '\r']).to_string();
+        let line = String::from_utf8_lossy(&buffer)
+            .trim_end_matches(['\n', '\r'])
+            .to_string();
         match part {
             LogPart::Lines { start, end } => {
                 if end.is_some_and(|end| number > end) {
@@ -3396,37 +5149,64 @@ fn plain_log_name(name: &str) -> bool {
 /// itself no link either; `None` for anything else.
 fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<String> {
     let is_dir = |path: &std::path::Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    if path.parent() != Some(logs_dir) || !logs_dir.parent().is_some_and(is_dir) || !is_dir(logs_dir) {
+    if path.parent() != Some(logs_dir)
+        || !logs_dir.parent().is_some_and(is_dir)
+        || !is_dir(logs_dir)
+    {
         return None;
     }
     let name = path.file_name()?.to_str()?;
-    (plain_log_name(name) && path.symlink_metadata().is_ok_and(|meta| meta.is_file())).then(|| name.to_string())
+    (plain_log_name(name) && path.symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .then(|| name.to_string())
 }
 
 /// The run's own log at `path`, checked by `run_log_name` and then opened through handles that follow no
 /// link: the logs directory, the run's directory in it and the file itself. A path swapped for a link or
 /// a pipe after it was checked is not opened, or not read. `between` runs between the check and the open.
-fn open_run_log_with(path: &std::path::Path, logs_dir: &std::path::Path, between: impl FnOnce()) -> Option<(String, std::fs::File)> {
+fn open_run_log_with(
+    path: &std::path::Path,
+    logs_dir: &std::path::Path,
+    between: impl FnOnce(),
+) -> Option<(String, std::fs::File)> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
     let name = run_log_name(path, logs_dir)?;
     between();
-    let open_dir = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(logs_dir.parent()?).ok()?;
-    let at = |dir: &std::fs::File, entry: &std::ffi::OsStr, flags: libc::c_int| -> Option<std::fs::File> {
+    let open_dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(logs_dir.parent()?)
+        .ok()?;
+    let at = |dir: &std::fs::File,
+              entry: &std::ffi::OsStr,
+              flags: libc::c_int|
+     -> Option<std::fs::File> {
         let entry = std::ffi::CString::new(entry.as_bytes()).ok()?;
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), entry.as_ptr(), flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                entry.as_ptr(),
+                flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
         (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
     };
     let run_dir = at(&open_dir, logs_dir.file_name()?, libc::O_DIRECTORY)?;
     let file = at(&run_dir, std::ffi::OsStr::new(&name), libc::O_NONBLOCK)?;
-    file.metadata().is_ok_and(|meta| meta.is_file()).then_some((name, file))
+    file.metadata()
+        .is_ok_and(|meta| meta.is_file())
+        .then_some((name, file))
 }
 
 /// What the run page shows of the failure event at `at`: its reason (also without a log) and, when it names one of the run's own
 /// logs, the line in it where this attempt's error is, all redacted. The attempt's part of an appended log
 /// runs from the line count its stage start recorded to the next start's.
-fn failure_shown(events: &[orq_orchestrator::Event], at: usize, logs_dir: &std::path::Path) -> Option<serde_json::Value> {
+fn failure_shown(
+    events: &[orq_orchestrator::Event],
+    at: usize,
+    logs_dir: &std::path::Path,
+) -> Option<serde_json::Value> {
     use orq_core::redact::redact;
     let event = &events[at];
     let reason = event.payload.get("reason").and_then(|v| v.as_str());
@@ -3436,18 +5216,36 @@ fn failure_shown(events: &[orq_orchestrator::Event], at: usize, logs_dir: &std::
     if event.payload.get("failed_tests").is_some() {
         add_failed_tests(&mut failure, &event.payload);
     }
-    let Some(log) = log else { return reason.map(|_| failure) };
+    let Some(log) = log else {
+        return reason.map(|_| failure);
+    };
     let path = std::path::Path::new(log);
-    let Some((file, opened)) = open_run_log_with(path, logs_dir, || {}) else { return Some(failure) };
-    let starts_of_log = |event: &&orq_orchestrator::Event| event.kind == "stage.started" && event.payload.get("log").and_then(|v| v.as_str()) == Some(log);
-    let log_line = |event: &orq_orchestrator::Event| event.payload.get("log_line").and_then(|v| v.as_u64()).map(|n| n as usize);
-    let log_offset = |event: &orq_orchestrator::Event| event.payload.get("log_offset").and_then(|v| v.as_u64());
+    let Some((file, opened)) = open_run_log_with(path, logs_dir, || {}) else {
+        return Some(failure);
+    };
+    let starts_of_log = |event: &&orq_orchestrator::Event| {
+        event.kind == "stage.started"
+            && event.payload.get("log").and_then(|v| v.as_str()) == Some(log)
+    };
+    let log_line = |event: &orq_orchestrator::Event| {
+        event
+            .payload
+            .get("log_line")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+    };
+    let log_offset =
+        |event: &orq_orchestrator::Event| event.payload.get("log_offset").and_then(|v| v.as_u64());
     let started = events[..at].iter().rev().find(starts_of_log);
     let end = || events[at..].iter().find(starts_of_log).and_then(log_line);
     // A start that recorded where the log ended is read from there; one that recorded only its line count
     // is found by counting lines; a run from before either is split at the log's repeated first line.
     let part = match (started.and_then(log_line), started.and_then(log_offset)) {
-        (Some(line), Some(offset)) => LogPart::After { line, offset, end: end() },
+        (Some(line), Some(offset)) => LogPart::After {
+            line,
+            offset,
+            end: end(),
+        },
         (Some(start), None) => LogPart::Lines { start, end: end() },
         (None, _) => LogPart::Attempt(events[..at].iter().filter(starts_of_log).count().max(1)),
     };
@@ -3459,10 +5257,18 @@ fn failure_shown(events: &[orq_orchestrator::Event], at: usize, logs_dir: &std::
 /// What the run page shows of the log `file`, `size` bytes long and read from `log`: its name and, when
 /// it is small enough to search and reads to the end of `part`, the error's line and the redacted lines
 /// from it. A log that fails to read part way is named only, since what was read may not hold the error.
-fn log_shown(file: String, log: impl std::io::Read + std::io::Seek, size: u64, part: LogPart) -> serde_json::Value {
+fn log_shown(
+    file: String,
+    log: impl std::io::Read + std::io::Seek,
+    size: u64,
+    part: LogPart,
+) -> serde_json::Value {
     let mut shown = serde_json::json!({"file": file});
     let small = size <= FAILURE_SEARCH_CAP;
-    if let Some(spot) = small.then(|| find_failure_line_in(log, part).ok().flatten()).flatten() {
+    if let Some(spot) = small
+        .then(|| find_failure_line_in(log, part).ok().flatten())
+        .flatten()
+    {
         // The logs page reads only a log's first part, so a line past it could not be opened.
         if spot.offset < LOG_READ_CAP {
             shown["line"] = serde_json::json!(spot.line);
@@ -3475,7 +5281,8 @@ fn log_shown(file: String, log: impl std::io::Read + std::io::Seek, size: u64, p
 /// What the run page shows of an `mcp.setup` event: each server's name, version and source, and the
 /// notes, all as text. Anything else the payload holds is left out.
 fn mcp_setup_shown(payload: &serde_json::Value) -> serde_json::Value {
-    let text = |value: Option<&serde_json::Value>| value.and_then(|v| v.as_str()).map(str::to_string);
+    let text =
+        |value: Option<&serde_json::Value>| value.and_then(|v| v.as_str()).map(str::to_string);
     let servers: Vec<_> = payload
         .get("servers")
         .and_then(|v| v.as_array())
@@ -3486,34 +5293,66 @@ fn mcp_setup_shown(payload: &serde_json::Value) -> serde_json::Value {
             Some(serde_json::json!({"name": name, "version": text(server.get("version")), "source": text(server.get("source"))}))
         })
         .collect();
-    let notes: Vec<_> = payload.get("notes").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|note| text(Some(note))).collect();
+    let notes: Vec<_> = payload
+        .get("notes")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|note| text(Some(note)))
+        .collect();
     serde_json::json!({"servers": servers, "notes": notes})
 }
 
 /// What the run page shows of a `run.settings` event: the command forms the project let the run's
 /// sessions run, as text. Anything else the payload holds is left out.
 fn session_allow_shown(payload: &serde_json::Value) -> serde_json::Value {
-    let forms: Vec<_> = payload.get("session_allow").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|form| form.as_str()).collect();
+    let forms: Vec<_> = payload
+        .get("session_allow")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|form| form.as_str())
+        .collect();
     serde_json::json!(forms)
 }
 
-fn counts(project: &Project, reviews: Option<&orq_core::store::Store>, active: &Result<std::collections::HashMap<String, RunCounts>, String>) -> Result<Counts, String> {
+fn counts(
+    project: &Project,
+    reviews: Option<&orq_core::store::Store>,
+    active: &Result<std::collections::HashMap<String, RunCounts>, String>,
+) -> Result<Counts, String> {
     let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
     let key = orq_git::project_id(&git);
     let features = ledger_entries(&orq_features::ledger_path(&git))?;
-    let runs = active.as_ref().map_err(Clone::clone)?.get(&key).cloned().unwrap_or_default();
+    let runs = active
+        .as_ref()
+        .map_err(Clone::clone)?
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
     let reviews_waiting = match reviews {
         Some(store) => orq_core::review_inbox::waiting_count(store, &key)?,
         None => 0,
     };
-    Ok(Counts { git, features, active: runs.active, failed_runs: runs.failed, reviews_waiting })
+    Ok(Counts {
+        git,
+        features,
+        active: runs.active,
+        failed_runs: runs.failed,
+        reviews_waiting,
+    })
 }
 
 /// Active runs per project id, read in one pass over the run store. A record or event log that
 /// cannot be read has no known owner, so no project's count can be trusted and this is an error.
-fn active_runs_by_project(runs: &orq_orchestrator::RunStore) -> Result<std::collections::HashMap<String, RunCounts>, String> {
+fn active_runs_by_project(
+    runs: &orq_orchestrator::RunStore,
+) -> Result<std::collections::HashMap<String, RunCounts>, String> {
     use orq_orchestrator::{RunPhase, StoreError};
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut counts: std::collections::HashMap<String, RunCounts> = std::collections::HashMap::new();
     let mut all = Vec::new();
     for run_id in runs.run_ids().map_err(|error| format!("{error:?}"))? {
@@ -3522,7 +5361,9 @@ fn active_runs_by_project(runs: &orq_orchestrator::RunStore) -> Result<std::coll
             Err(StoreError::NotFound(_)) | Err(StoreError::InvalidRunId(_)) => continue,
             Err(error) => return Err(format!("run {run_id} is unreadable: {error:?}")),
         };
-        let events = runs.events(&run_id).map_err(|error| format!("run {run_id} is unreadable: {error:?}"))?;
+        let events = runs
+            .events(&run_id)
+            .map_err(|error| format!("run {run_id} is unreadable: {error:?}"))?;
         let entry = counts.entry(record.project_id.clone()).or_default();
         let summary = orq_orchestrator::summarize_run(&events);
         if summary.phase == RunPhase::Failed && failed_recently(summary.phase_at.as_deref(), now) {
@@ -3531,10 +5372,17 @@ fn active_runs_by_project(runs: &orq_orchestrator::RunStore) -> Result<std::coll
         all.push((run_id, record, events));
     }
     // Active as a project's run limit counts them: the one rule the limit itself uses.
-    let projects: std::collections::HashMap<&str, &str> = all.iter().map(|(run_id, record, _)| (run_id.as_str(), record.project_id.as_str())).collect();
+    let projects: std::collections::HashMap<&str, &str> = all
+        .iter()
+        .map(|(run_id, record, _)| (run_id.as_str(), record.project_id.as_str()))
+        .collect();
     for (run_id, feature) in orq_orchestrator::active_runs(&all) {
         let project = projects[run_id.as_str()].to_string();
-        counts.entry(project).or_default().active.push((run_id, feature));
+        counts
+            .entry(project)
+            .or_default()
+            .active
+            .push((run_id, feature));
     }
     Ok(counts)
 }
@@ -3542,7 +5390,9 @@ fn active_runs_by_project(runs: &orq_orchestrator::RunStore) -> Result<std::coll
 /// Whether the event that failed the run is no older than the window. A failure with no readable
 /// time, or one from the future, is not counted.
 fn failed_recently(failed_at: Option<&str>, now: u64) -> bool {
-    let Some(at) = failed_at.and_then(orq_orchestrator::parse_rfc3339) else { return false };
+    let Some(at) = failed_at.and_then(orq_orchestrator::parse_rfc3339) else {
+        return false;
+    };
     at <= now && now - at <= FAILED_WINDOW_HOURS * 3600
 }
 
@@ -3559,25 +5409,47 @@ fn ledger_entries(path: &Path) -> Result<usize, String> {
 /// The features marked frontend of the project whose main checkout is `root`, from orq.db at `database`.
 /// Without orq.db there are none, and reading never creates, migrates or writes it, so a project with no kinds set
 /// is as before.
-pub fn frontend_features_at(database: &Path, root: &Path) -> Result<std::collections::HashSet<String>, String> {
+pub fn frontend_features_at(
+    database: &Path,
+    root: &Path,
+) -> Result<std::collections::HashSet<String>, String> {
     if !database.exists() {
         return Ok(Default::default());
     }
-    let names = orq_core::store::Store::read_frontend_features(database, root).map_err(|error| format!("cannot read the feature kinds: {error}"))?;
+    let names = orq_core::store::Store::read_frontend_features(database, root)
+        .map_err(|error| format!("cannot read the feature kinds: {error}"))?;
     Ok(names.into_iter().collect())
 }
 
 /// Sets the kind (`frontend` or `standard`) of `feature` of project `git`, whose main checkout is `root`, in orq.db
 /// at `database`. `Ok(Err(why))` when it is refused: an unknown kind, or a feature that is not in the ledger.
-pub fn set_feature_kind_at(database: &Path, git: &orq_git::Project, root: &Path, feature: &str, kind: &str) -> Result<Result<orq_core::store::FeatureKind, String>, String> {
+pub fn set_feature_kind_at(
+    database: &Path,
+    git: &orq_git::Project,
+    root: &Path,
+    feature: &str,
+    kind: &str,
+) -> Result<Result<orq_core::store::FeatureKind, String>, String> {
     let Some(kind) = orq_core::store::FeatureKind::parse(kind) else {
-        return Ok(Err(format!("unknown kind {:?}: a feature is frontend or standard", orq_core::redact::redact(kind))));
+        return Ok(Err(format!(
+            "unknown kind {:?}: a feature is frontend or standard",
+            orq_core::redact::redact(kind)
+        )));
     };
-    if !read_ledger(&orq_features::ledger_path(git))?.iter().any(|entry| entry.feature_name == feature) {
-        return Ok(Err(format!("{} is not in this project's ledger", orq_core::redact::redact(feature))));
+    if !read_ledger(&orq_features::ledger_path(git))?
+        .iter()
+        .any(|entry| entry.feature_name == feature)
+    {
+        return Ok(Err(format!(
+            "{} is not in this project's ledger",
+            orq_core::redact::redact(feature)
+        )));
     }
-    let store = orq_core::store::Store::open(database).map_err(|error| format!("cannot open orq.db: {error}"))?;
-    store.set_feature_kind(root, feature, kind).map_err(|error| format!("cannot save the kind: {error}"))?;
+    let store = orq_core::store::Store::open(database)
+        .map_err(|error| format!("cannot open orq.db: {error}"))?;
+    store
+        .set_feature_kind(root, feature, kind)
+        .map_err(|error| format!("cannot save the kind: {error}"))?;
     Ok(Ok(kind))
 }
 
@@ -3599,12 +5471,18 @@ fn parse_ledger_bytes(bytes: Vec<u8>) -> Result<Vec<orq_features::FeatureEntry>,
 fn read_ledger_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(path) {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("the ledger cannot be opened: {:?}", error.kind())),
     };
-    let meta = file.metadata().map_err(|error| format!("the ledger cannot be inspected: {:?}", error.kind()))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("the ledger cannot be inspected: {:?}", error.kind()))?;
     if !meta.is_file() {
         return Err("the ledger is not a regular file".to_string());
     }
@@ -3612,7 +5490,9 @@ fn read_ledger_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
         return Err("the ledger is too large".to_string());
     }
     let mut bytes = Vec::new();
-    file.take(LEDGER_LIMIT + 1).read_to_end(&mut bytes).map_err(|error| format!("the ledger cannot be read: {:?}", error.kind()))?;
+    file.take(LEDGER_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("the ledger cannot be read: {:?}", error.kind()))?;
     if bytes.len() as u64 > LEDGER_LIMIT {
         return Err("the ledger is too large".to_string());
     }
@@ -3621,7 +5501,10 @@ fn read_ledger_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 /// The stored value a redacted one stands for: `value` if it is not the redacted form of one of `stored`.
 fn unredacted<'a>(value: &str, mut stored: impl Iterator<Item = &'a String>) -> String {
-    stored.find(|original| original.as_str() != value && orq_core::redact::redact(original) == value).cloned().unwrap_or_else(|| value.to_string())
+    stored
+        .find(|original| original.as_str() != value && orq_core::redact::redact(original) == value)
+        .cloned()
+        .unwrap_or_else(|| value.to_string())
 }
 
 /// What `program --list-models` prints, or None when it cannot run, fails, says more than 256 KiB
@@ -3668,13 +5551,17 @@ fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Option<String
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
     let output = output.flatten()?;
-    (status.success() && output.len() as u64 <= CAP).then(|| String::from_utf8_lossy(&output).into_owned())
+    (status.success() && output.len() as u64 <= CAP)
+        .then(|| String::from_utf8_lossy(&output).into_owned())
 }
 
 /// The version of a ledger as it was read, for a later save to compare against: the SHA-256 of its bytes.
 fn ledger_version(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -3683,7 +5570,8 @@ mod config_saved_tests {
 
     #[test]
     fn a_write_that_fails_after_the_new_config_is_in_place_still_answers_the_text_to_put_back() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-config-saved-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-config-saved-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tdd-config.json");
@@ -3691,11 +5579,17 @@ mod config_saved_tests {
 
         // The rename happened, then syncing its directory failed: the save took, so it can be undone.
         std::fs::write(&path, "new\n").unwrap();
-        assert_eq!(config_saved(failed(), &path, "new\n", "old\n".to_string()), Ok(Some("old\n".to_string())));
+        assert_eq!(
+            config_saved(failed(), &path, "new\n", "old\n".to_string()),
+            Ok(Some("old\n".to_string()))
+        );
         // Nothing was put in place: a failure, with nothing to undo.
         std::fs::write(&path, "old\n").unwrap();
         assert!(config_saved(failed(), &path, "new\n", "old\n".to_string()).is_err());
-        assert_eq!(config_saved(Ok(()), &path, "new\n", "old\n".to_string()), Ok(Some("old\n".to_string())));
+        assert_eq!(
+            config_saved(Ok(()), &path, "new\n", "old\n".to_string()),
+            Ok(Some("old\n".to_string()))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
@@ -3707,7 +5601,8 @@ mod failure_log_open_tests {
     use std::path::{Path, PathBuf};
 
     fn root(tag: &str) -> PathBuf {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-failure-log-open-{}-{tag}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-failure-log-open-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("logs/r1")).unwrap();
         std::fs::create_dir_all(dir.join("private")).unwrap();
@@ -3751,25 +5646,39 @@ mod failure_log_open_tests {
 
     fn failing() -> Failing {
         // Partly read before the error: a command, then a line that is no failure yet.
-        Failing { good: std::io::Cursor::new(b"$ cargo test\nrunning 3 tests\n".to_vec()) }
+        Failing {
+            good: std::io::Cursor::new(b"$ cargo test\nrunning 3 tests\n".to_vec()),
+        }
     }
 
     #[test]
     fn failure_log_open_a_read_error_after_part_of_the_log_is_an_error_of_the_scan() {
-        let part = super::LogPart::Lines { start: 0, end: None };
+        let part = super::LogPart::Lines {
+            start: 0,
+            end: None,
+        };
         assert!(super::find_failure_line_in(failing(), part).is_err());
     }
 
     #[test]
     fn failure_log_open_a_log_that_fails_to_read_is_still_named_without_a_line_or_excerpt() {
-        let part = super::LogPart::Lines { start: 0, end: None };
-        assert_eq!(super::log_shown("gate.log".to_string(), failing(), 30, part), serde_json::json!({"file": "gate.log"}));
+        let part = super::LogPart::Lines {
+            start: 0,
+            end: None,
+        };
+        assert_eq!(
+            super::log_shown("gate.log".to_string(), failing(), 30, part),
+            serde_json::json!({"file": "gate.log"})
+        );
     }
 
     #[test]
     fn failure_log_open_reads_the_runs_own_log() {
         let dir = root("plain");
-        assert_eq!(open(&dir, || {}), Some(("gate.log".to_string(), "gate\n".to_string())));
+        assert_eq!(
+            open(&dir, || {}),
+            Some(("gate.log".to_string(), "gate\n".to_string()))
+        );
     }
 
     #[test]
@@ -3777,7 +5686,8 @@ mod failure_log_open_tests {
         let dir = root("file-swap");
         let got = open(&dir, || {
             std::fs::remove_file(dir.join("logs/r1/gate.log")).unwrap();
-            std::os::unix::fs::symlink(dir.join("private/gate.log"), dir.join("logs/r1/gate.log")).unwrap();
+            std::os::unix::fs::symlink(dir.join("private/gate.log"), dir.join("logs/r1/gate.log"))
+                .unwrap();
         });
         assert_eq!(got, None);
     }
@@ -3795,7 +5705,11 @@ mod failure_log_open_tests {
     #[test]
     fn failure_log_open_gives_nothing_for_a_log_removed_after_it_was_checked() {
         let dir = root("removed");
-        assert_eq!(open(&dir, || std::fs::remove_file(dir.join("logs/r1/gate.log")).unwrap()), None);
+        assert_eq!(
+            open(&dir, || std::fs::remove_file(dir.join("logs/r1/gate.log"))
+                .unwrap()),
+            None
+        );
     }
 
     #[test]
@@ -3818,11 +5732,25 @@ mod run_row_tests {
 
     #[test]
     fn run_row_skips_a_run_removed_after_its_record_was_read() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-run-row-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-run-row-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = RunStore::new(&dir);
-        let record = RunRecord { run_id: "gone".into(), project_id: "p".into(), feature_id: "f".into(), remote: String::new(), provider: String::new(), target_branch: "main".into(), base_sha: "a".repeat(40), branch: "b".into(), worktree: dir.join("w"), repository: String::new(), profiles: Default::default(), delivery: Default::default() };
+        let record = RunRecord {
+            run_id: "gone".into(),
+            project_id: "p".into(),
+            feature_id: "f".into(),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: "main".into(),
+            base_sha: "a".repeat(40),
+            branch: "b".into(),
+            worktree: dir.join("w"),
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        };
         store.create(&record).unwrap();
         let loaded = store.load("gone").unwrap();
         // Cleanup removes the run between the two reads.
@@ -3830,7 +5758,10 @@ mod run_row_tests {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
             let _ = std::fs::remove_dir_all(entry.path());
         }
-        assert!(matches!(run_row(&store, &dir, &mut Default::default(), loaded, "p"), Ok(None)));
+        assert!(matches!(
+            run_row(&store, &dir, &mut Default::default(), loaded, "p"),
+            Ok(None)
+        ));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
@@ -3842,11 +5773,27 @@ mod merged_cache_tests {
     use std::collections::HashMap;
 
     fn record(run: &str) -> RunRecord {
-        RunRecord { run_id: run.into(), project_id: "p".into(), feature_id: "f".into(), remote: String::new(), provider: String::new(), target_branch: "main".into(), base_sha: "a".repeat(40), branch: format!("orq/{run}"), worktree: "w".into(), repository: String::new(), profiles: Default::default(), delivery: Default::default() }
+        RunRecord {
+            run_id: run.into(),
+            project_id: "p".into(),
+            feature_id: "f".into(),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: "main".into(),
+            base_sha: "a".repeat(40),
+            branch: format!("orq/{run}"),
+            worktree: "w".into(),
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        }
     }
 
     fn tips(branch: &str, main: &str) -> HashMap<String, String> {
-        HashMap::from([("orq/r-1".to_string(), branch.to_string()), ("main".to_string(), main.to_string())])
+        HashMap::from([
+            ("orq/r-1".to_string(), branch.to_string()),
+            ("main".to_string(), main.to_string()),
+        ])
     }
 
     #[test]
@@ -3858,10 +5805,19 @@ mod merged_cache_tests {
             answer
         };
         assert!(!cache.merged(&record("r-1"), &tips("b1", "m1"), || check(false)));
-        assert!(!cache.merged(&record("r-1"), &tips("b1", "m1"), || check(true)), "the same commits give the same answer");
-        assert!(cache.merged(&record("r-1"), &tips("b1", "m2"), || check(true)), "the target moved, so git is asked again");
+        assert!(
+            !cache.merged(&record("r-1"), &tips("b1", "m1"), || check(true)),
+            "the same commits give the same answer"
+        );
+        assert!(
+            cache.merged(&record("r-1"), &tips("b1", "m2"), || check(true)),
+            "the target moved, so git is asked again"
+        );
         assert!(cache.merged(&record("r-1"), &tips("b1", "m2"), || check(false)));
-        assert!(!cache.merged(&record("r-1"), &HashMap::new(), || check(true)), "a branch that is gone is not merged");
+        assert!(
+            !cache.merged(&record("r-1"), &HashMap::new(), || check(true)),
+            "a branch that is gone is not merged"
+        );
         assert_eq!(asked, 2);
     }
 }
@@ -3901,7 +5857,14 @@ fn kept_worktree_json(worktree: &orq_orchestrator::KeptWorktree) -> serde_json::
 }
 
 /// Deletes `project`'s kept worktree on `branch` through `index`, as the web is told it went.
-fn delete_with(index: &mut orq_orchestrator::RunIndex, store: &orq_orchestrator::RunStore, project: &Project, branch: &str, version: &str, force: bool) -> Result<orq_core::remote_inbox::WorktreeDelete, String> {
+fn delete_with(
+    index: &mut orq_orchestrator::RunIndex,
+    store: &orq_orchestrator::RunStore,
+    project: &Project,
+    branch: &str,
+    version: &str,
+    force: bool,
+) -> Result<orq_core::remote_inbox::WorktreeDelete, String> {
     use orq_core::remote_inbox::WorktreeDelete;
     use orq_orchestrator::DeleteRefusal;
     match index.delete(store, &project.path, branch, version, force) {
@@ -3912,10 +5875,15 @@ fn delete_with(index: &mut orq_orchestrator::RunIndex, store: &orq_orchestrator:
             "run": deleted.run_id,
         }))),
         Ok(Err(DeleteRefusal::NotFound)) => Ok(WorktreeDelete::Unknown),
-        Ok(Err(refusal)) => Ok(WorktreeDelete::Refused(orq_core::redact::redact(&refusal.to_string()))),
+        Ok(Err(refusal)) => Ok(WorktreeDelete::Refused(orq_core::redact::redact(
+            &refusal.to_string(),
+        ))),
         Err(why) => {
             let why = why.to_string();
-            eprintln!("orq serve: a kept worktree could not be deleted: {}", orq_core::redact::redact(&why));
+            eprintln!(
+                "orq serve: a kept worktree could not be deleted: {}",
+                orq_core::redact::redact(&why)
+            );
             Err(why)
         }
     }

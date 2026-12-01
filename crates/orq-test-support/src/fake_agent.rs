@@ -110,7 +110,9 @@ impl FakeAgentBuilder {
             !path.is_empty()
                 && !path.starts_with('/')
                 && !path.contains('\n')
-                && path.split('/').all(|part| !part.is_empty() && part != "." && part != ".."),
+                && path
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != ".."),
             "write_file needs a relative path inside the cwd, got {path:?}"
         );
         self.steps.push(Step::Write {
@@ -133,7 +135,10 @@ impl FakeAgentBuilder {
     /// Print `{"session_id":"<id>"}` on the first line of standard output.
     pub fn session_id(mut self, id: &str) -> Self {
         assert!(
-            !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             "session id must be letters, digits, - or _, got {id:?}"
         );
         self.session_id = Some(id.to_string());
@@ -157,12 +162,15 @@ impl FakeAgentBuilder {
         for (index, step) in self.steps.iter().enumerate() {
             match step {
                 Step::Write { path, body } => {
-                    fs::write(dir.join(format!("step{index}.path")), format!("{path}\n")).expect("write step path");
-                    fs::write(dir.join(format!("step{index}.body")), body).expect("write step body");
+                    fs::write(dir.join(format!("step{index}.path")), format!("{path}\n"))
+                        .expect("write step path");
+                    fs::write(dir.join(format!("step{index}.body")), body)
+                        .expect("write step body");
                     steps.push_str(&format!("write_step {index}\n"));
                 }
                 Step::Commit { message } => {
-                    fs::write(dir.join(format!("step{index}.msg")), message).expect("write step message");
+                    fs::write(dir.join(format!("step{index}.msg")), message)
+                        .expect("write step message");
                     steps.push_str(&format!("commit_step {index}\n"));
                 }
             }
@@ -172,7 +180,11 @@ impl FakeAgentBuilder {
             None => String::new(),
         };
         let stderr = "cat \"$dir/stderr\" >&2\n";
-        let (before, after) = if self.stderr_first { (stderr, "") } else { ("", stderr) };
+        let (before, after) = if self.stderr_first {
+            (stderr, "")
+        } else {
+            ("", stderr)
+        };
         // The script locates its own directory via $0, so no path is embedded
         // in shell source and nothing needs quoting.
         let body = format!(

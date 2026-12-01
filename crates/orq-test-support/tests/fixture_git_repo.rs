@@ -3,7 +3,12 @@ use std::process::Command;
 use orq_test_support::GitFixture;
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "git {args:?} failed");
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
@@ -12,7 +17,10 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 fn plain_repo_has_a_commit_and_a_nested_subdirectory() {
     let fixture = GitFixture::new();
 
-    assert_eq!(git(fixture.root(), &["rev-parse", "--is-inside-work-tree"]), "true");
+    assert_eq!(
+        git(fixture.root(), &["rev-parse", "--is-inside-work-tree"]),
+        "true"
+    );
     assert_eq!(git(fixture.root(), &["rev-list", "--count", "HEAD"]), "1");
     assert!(fixture.nested_dir().starts_with(fixture.root()));
     assert!(fixture.nested_dir().is_dir());

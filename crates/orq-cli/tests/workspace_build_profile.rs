@@ -17,7 +17,9 @@ fn workspace_manifest() -> DocumentMut {
 fn the_dev_profile_keeps_line_tables_only_and_drops_dependency_debug_info() {
     let manifest = workspace_manifest();
     let profile = manifest.get("profile").and_then(|p| p.as_table_like());
-    let dev = profile.and_then(|p| p.get("dev")).and_then(|d| d.as_table_like());
+    let dev = profile
+        .and_then(|p| p.get("dev"))
+        .and_then(|d| d.as_table_like());
 
     assert_eq!(
         dev.and_then(|d| d.get("debug")).and_then(|v| v.as_str()),
@@ -30,7 +32,9 @@ fn the_dev_profile_keeps_line_tables_only_and_drops_dependency_debug_info() {
         .and_then(|p| p.get("*"))
         .and_then(|p| p.as_table_like());
     assert_eq!(
-        all_packages.and_then(|p| p.get("debug")).and_then(|v| v.as_bool()),
+        all_packages
+            .and_then(|p| p.get("debug"))
+            .and_then(|v| v.as_bool()),
         Some(false),
         "profile.dev.package.\"*\".debug"
     );
@@ -38,7 +42,10 @@ fn the_dev_profile_keeps_line_tables_only_and_drops_dependency_debug_info() {
         .and_then(|p| p.get("release"))
         .and_then(|r| r.as_table_like())
         .and_then(|r| r.get("debug"));
-    assert!(release_debug.is_none(), "profile.release.debug must not be set");
+    assert!(
+        release_debug.is_none(),
+        "profile.release.debug must not be set"
+    );
 }
 
 #[test]
@@ -64,15 +71,20 @@ fn a_caught_panic_reports_this_file_and_a_line() {
     let seen = Arc::clone(&location);
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        *seen.lock().unwrap() = info
-            .location()
-            .map(|at| (at.file().to_owned(), at.line()));
+        *seen.lock().unwrap() = info.location().map(|at| (at.file().to_owned(), at.line()));
     }));
     let outcome = std::panic::catch_unwind(|| panic!("a test panic"));
     std::panic::set_hook(previous_hook);
 
     assert!(outcome.is_err());
-    let (file, line) = location.lock().unwrap().clone().expect("the hook saw no location");
-    assert!(file.ends_with("workspace_build_profile.rs"), "panic file: {file}");
+    let (file, line) = location
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the hook saw no location");
+    assert!(
+        file.ends_with("workspace_build_profile.rs"),
+        "panic file: {file}"
+    );
     assert!(line > 0, "panic line: {line}");
 }

@@ -35,9 +35,14 @@ pub const MAX_ANSWER_CHARS: usize = 8000;
 /// than a new line or tab. Checked before anything is resumed or queued.
 pub fn checked_answer(text: &str) -> std::result::Result<Option<&str>, String> {
     if text.chars().count() > MAX_ANSWER_CHARS {
-        return Err(format!("the answer is longer than {MAX_ANSWER_CHARS} characters"));
+        return Err(format!(
+            "the answer is longer than {MAX_ANSWER_CHARS} characters"
+        ));
     }
-    if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+    if text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+    {
         return Err("the answer holds a control character".to_string());
     }
     let trimmed = text.trim();
@@ -66,7 +71,9 @@ impl QueueKind {
 
     /// The kind named `name`; a feature's start is not one.
     pub fn parse(name: &str) -> Option<QueueKind> {
-        [QueueKind::Resume, QueueKind::ReviewAgain, QueueKind::Accept].into_iter().find(|kind| kind.as_str() == name)
+        [QueueKind::Resume, QueueKind::ReviewAgain, QueueKind::Accept]
+            .into_iter()
+            .find(|kind| kind.as_str() == name)
     }
 }
 
@@ -128,12 +135,19 @@ impl Store {
                 let kind: String = row.get(7)?;
                 let target: Option<String> = row.get(8)?;
                 let answer: Option<String> = row.get(9)?;
-                let action = QueueKind::parse(&kind).zip(target).map(|(kind, run)| QueueAction { kind, run, answer });
+                let action = QueueKind::parse(&kind)
+                    .zip(target)
+                    .map(|(kind, run)| QueueAction { kind, run, answer });
                 Ok(QueuedFeature {
                     feature: row.get(0)?,
                     added_at: row.get(1)?,
                     added_by: row.get(2)?,
-                    profiles: implementer.zip(reviewer).map(|(implementer, reviewer)| QueueProfiles { implementer, reviewer }),
+                    profiles: implementer.zip(reviewer).map(|(implementer, reviewer)| {
+                        QueueProfiles {
+                            implementer,
+                            reviewer,
+                        }
+                    }),
                     run: row.get(5)?,
                     failed: row.get(6)?,
                     action,
@@ -141,10 +155,16 @@ impl Store {
                 })
             })
             .map_err(db)?;
-        let entries = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)?;
+        let entries = rows
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(db)?;
         let paused = self
             .conn
-            .query_row("SELECT reason FROM run_queue_paused WHERE project_root = ?1", params![key], |row| row.get(0))
+            .query_row(
+                "SELECT reason FROM run_queue_paused WHERE project_root = ?1",
+                params![key],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(db)?;
         Ok(RunQueue { entries, paused })
@@ -164,22 +184,47 @@ impl Store {
     /// ones it added.
     /// Adds `additions` in order, skipping a feature queued already; refused with `InvalidInput`
     /// when the queue would hold more than [`QUEUE_LIMIT`] features.
-    pub fn queue_add(&self, root: &Path, additions: &[QueueAddition], added_by: &str, now: i64) -> Result<Vec<String>> {
+    pub fn queue_add(
+        &self,
+        root: &Path,
+        additions: &[QueueAddition],
+        added_by: &str,
+        now: i64,
+    ) -> Result<Vec<String>> {
         let key = project_key(root)?;
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
         let mut position: i64 = tx
-            .query_row("SELECT COALESCE(MAX(position), 0) FROM run_queue WHERE project_root = ?1", params![key], |row| row.get(0))
+            .query_row(
+                "SELECT COALESCE(MAX(position), 0) FROM run_queue WHERE project_root = ?1",
+                params![key],
+                |row| row.get(0),
+            )
             .map_err(db)?;
         // Checked in this write, so two adders at once cannot both pass the limit.
         let queued: Vec<String> = {
-            let mut statement = tx.prepare("SELECT feature FROM run_queue WHERE project_root = ?1").map_err(db)?;
-            let rows = statement.query_map(params![key], |row| row.get(0)).map_err(db)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)?
+            let mut statement = tx
+                .prepare("SELECT feature FROM run_queue WHERE project_root = ?1")
+                .map_err(db)?;
+            let rows = statement
+                .query_map(params![key], |row| row.get(0))
+                .map_err(db)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db)?
         };
-        let new: std::collections::BTreeSet<&str> =
-            additions.iter().map(|addition| addition.feature.as_str()).filter(|feature| !queued.iter().any(|queued| queued == feature)).collect();
+        let new: std::collections::BTreeSet<&str> = additions
+            .iter()
+            .map(|addition| addition.feature.as_str())
+            .filter(|feature| !queued.iter().any(|queued| queued == feature))
+            .collect();
         if queued.len() + new.len() > QUEUE_LIMIT {
-            return Err(Error::new(ErrorKind::InvalidInput, format!("the queue holds at most {QUEUE_LIMIT} features; {} are queued", queued.len())));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "the queue holds at most {QUEUE_LIMIT} features; {} are queued",
+                    queued.len()
+                ),
+            ));
         }
         let mut added = Vec::new();
         for addition in additions {
@@ -204,10 +249,17 @@ impl Store {
 
     /// Adds run `action` to the end of the queue and returns its entry name; `None` when the same
     /// action on the same run is queued already. Refused with `InvalidInput` when the queue is full.
-    pub fn queue_add_action(&self, root: &Path, action: &QueueAction, added_by: &str, now: i64) -> Result<Option<String>> {
+    pub fn queue_add_action(
+        &self,
+        root: &Path,
+        action: &QueueAction,
+        added_by: &str,
+        now: i64,
+    ) -> Result<Option<String>> {
         let key = project_key(root)?;
         let entry = action.entry_name();
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
         let (count, position, queued): (i64, i64, bool) = tx
             .query_row(
                 "SELECT COUNT(*), COALESCE(MAX(position), 0), COALESCE(MAX(feature = ?2), 0) FROM run_queue WHERE project_root = ?1",
@@ -219,7 +271,10 @@ impl Store {
             return Ok(None);
         }
         if count as usize >= QUEUE_LIMIT {
-            return Err(Error::new(ErrorKind::InvalidInput, format!("the queue holds at most {QUEUE_LIMIT} features; {count} are queued")));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("the queue holds at most {QUEUE_LIMIT} features; {count} are queued"),
+            ));
         }
         tx.execute(
             "INSERT INTO run_queue (project_root, feature, position, added_at, added_by, kind, target_run, answer) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -234,7 +289,10 @@ impl Store {
     pub fn queue_skip(&self, root: &Path, feature: &str, reason: &str) -> Result<()> {
         let key = project_key(root)?;
         self.conn
-            .execute("UPDATE run_queue SET skipped = ?3 WHERE project_root = ?1 AND feature = ?2", params![key, feature, reason])
+            .execute(
+                "UPDATE run_queue SET skipped = ?3 WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature, reason],
+            )
             .map(drop)
             .map_err(db)
     }
@@ -242,28 +300,46 @@ impl Store {
     /// Removes `feature` from the queue; `false` when it was not queued.
     pub fn queue_remove(&self, root: &Path, feature: &str) -> Result<bool> {
         let key = project_key(root)?;
-        let removed = self.conn.execute("DELETE FROM run_queue WHERE project_root = ?1 AND feature = ?2", params![key, feature]).map_err(db)?;
+        let removed = self
+            .conn
+            .execute(
+                "DELETE FROM run_queue WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature],
+            )
+            .map_err(db)?;
         Ok(removed == 1)
     }
 
     /// Puts the queue in `order`, which must name every entry exactly once.
     pub fn queue_reorder(&self, root: &Path, order: &[String]) -> Result<()> {
         let key = project_key(root)?;
-        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate).map_err(db)?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
         let mut current: Vec<String> = {
-            let mut statement = tx.prepare("SELECT feature FROM run_queue WHERE project_root = ?1").map_err(db)?;
-            let rows = statement.query_map(params![key], |row| row.get(0)).map_err(db)?;
-            rows.collect::<std::result::Result<Vec<_>, _>>().map_err(db)?
+            let mut statement = tx
+                .prepare("SELECT feature FROM run_queue WHERE project_root = ?1")
+                .map_err(db)?;
+            let rows = statement
+                .query_map(params![key], |row| row.get(0))
+                .map_err(db)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(db)?
         };
         let mut given = order.to_vec();
         current.sort();
         given.sort();
         if current != given {
-            return Err(Error::new(ErrorKind::InvalidInput, "the new order must name every queued feature exactly once"));
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the new order must name every queued feature exactly once",
+            ));
         }
         for (index, feature) in order.iter().enumerate() {
-            tx.execute("UPDATE run_queue SET position = ?3 WHERE project_root = ?1 AND feature = ?2", params![key, feature, index as i64 + 1])
-                .map_err(db)?;
+            tx.execute(
+                "UPDATE run_queue SET position = ?3 WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature, index as i64 + 1],
+            )
+            .map_err(db)?;
         }
         tx.commit().map_err(db)
     }
@@ -290,20 +366,35 @@ impl Store {
     /// Marks `feature`'s run as failed; the entry stays in the queue.
     pub fn queue_failed(&self, root: &Path, feature: &str) -> Result<()> {
         let key = project_key(root)?;
-        self.conn.execute("UPDATE run_queue SET failed = 1 WHERE project_root = ?1 AND feature = ?2", params![key, feature]).map(drop).map_err(db)
+        self.conn
+            .execute(
+                "UPDATE run_queue SET failed = 1 WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature],
+            )
+            .map(drop)
+            .map_err(db)
     }
 
     /// Pauses the queue with `reason`, replacing an earlier one.
     pub fn queue_pause(&self, root: &Path, reason: &str) -> Result<()> {
         let key = project_key(root)?;
         self.conn
-            .execute("INSERT OR REPLACE INTO run_queue_paused (project_root, reason) VALUES (?1, ?2)", params![key, reason])
+            .execute(
+                "INSERT OR REPLACE INTO run_queue_paused (project_root, reason) VALUES (?1, ?2)",
+                params![key, reason],
+            )
             .map(drop)
             .map_err(db)
     }
 
     pub fn queue_resume(&self, root: &Path) -> Result<()> {
         let key = project_key(root)?;
-        self.conn.execute("DELETE FROM run_queue_paused WHERE project_root = ?1", params![key]).map(drop).map_err(db)
+        self.conn
+            .execute(
+                "DELETE FROM run_queue_paused WHERE project_root = ?1",
+                params![key],
+            )
+            .map(drop)
+            .map_err(db)
     }
 }

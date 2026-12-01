@@ -37,7 +37,11 @@ fn a_herdr_that_floods_stdout_is_cut_off_and_reported_unavailable() {
     }
     let text = reader.join().unwrap();
 
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
     assert!(text.contains("herdr version: unavailable"), "{text}");
     assert!(!text.contains("flood"), "{text}");
     assert!(text.len() < 4096, "{}", text.len());

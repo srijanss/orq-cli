@@ -17,8 +17,17 @@ fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     all.extend(steps);
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": ["[data-marked-result]"]});
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
@@ -45,29 +54,70 @@ fn warned(run: &str) -> Value {
 
 fn texts(out: &Value) -> Vec<String> {
     let frame = out["frames"].as_array().unwrap().last().unwrap();
-    frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
+    frame["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .map(String::from)
+        .collect()
 }
 
 #[test]
 fn start_shows_the_servers_warning_with_the_started_run() {
-    let steps = vec![json!({"click": "[data-start]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), warned("run-7")], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), warned("run-7")],
+        steps,
+    ) else {
+        return;
+    };
     let expected = format!("Started run run-7. Warning: {WARNING}.");
     assert!(texts(&out).contains(&expected), "{out}");
 }
 
 #[test]
 fn start_with_shows_the_servers_warning_with_the_started_run() {
-    let steps = vec![json!({"click": "[data-start-with]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features/next-one", vec![ledger(), runs(), projects(), profiles(), warned("run-8")], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-start-with]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features/next-one",
+        vec![ledger(), runs(), projects(), profiles(), warned("run-8")],
+        steps,
+    ) else {
+        return;
+    };
     let expected = format!("Started run run-8. Warning: {WARNING}.");
     assert!(texts(&out).contains(&expected), "{out}");
 }
 
 #[test]
 fn start_marked_shows_the_group_runs_warning() {
-    let steps = vec![json!({"click": "[data-mark=\"next-one\"]"}), json!({"click": "[data-mark=\"other\"]"}), json!({"click": "[data-start-marked]"}), json!({"click": "[data-confirm]"})];
-    let Some(out) = run("/projects/alpha/features", vec![ledger(), projects(), profiles(), warned("run-9")], steps) else { return };
+    let steps = vec![
+        json!({"click": "[data-mark=\"next-one\"]"}),
+        json!({"click": "[data-mark=\"other\"]"}),
+        json!({"click": "[data-start-marked]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = run(
+        "/projects/alpha/features",
+        vec![ledger(), projects(), profiles(), warned("run-9")],
+        steps,
+    ) else {
+        return;
+    };
     let shown = texts(&out);
-    assert!(shown.iter().any(|t| t.starts_with("Started group run run-9 for ") && t.ends_with(&format!(". Warning: {WARNING}."))), "{shown:?}");
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.starts_with("Started group run run-9 for ")
+                && t.ends_with(&format!(". Warning: {WARNING}."))),
+        "{shown:?}"
+    );
 }

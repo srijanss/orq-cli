@@ -488,14 +488,17 @@ const SESSION_RULES: &str = "orq-session-allow.json";
 
 fn session_rules_path(worktree: &Path) -> Option<std::path::PathBuf> {
     let out = crate::outcome::git_raw(worktree, &["rev-parse", "--absolute-git-dir"]).ok()?;
-    out.success.then(|| std::path::PathBuf::from(out.stdout.trim()).join(SESSION_RULES))
+    out.success
+        .then(|| std::path::PathBuf::from(out.stdout.trim()).join(SESSION_RULES))
 }
 
 /// The session rules an earlier refresh added; none when nothing was recorded.
 /// None for a worktree with no record, or no git directory to hold one; a record that is there but
 /// cannot be read is an error, since orq could not then tell which rules to take back.
 fn installed_session_rules(record: Option<&Path>) -> Result<Vec<String>, String> {
-    let Some(path) = record else { return Ok(Vec::new()) };
+    let Some(path) = record else {
+        return Ok(Vec::new());
+    };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -515,7 +518,11 @@ fn write_session_rules(record: Option<&Path>, rules: &[&str]) -> Result<(), Stri
 
 /// Records `rules` at `record` as the session rules orq added; a note when they could not be recorded
 /// and any are, or were, held. The record written before the settings still names every one of them.
-fn record_session_rules(record: Option<&Path>, rules: &[&str], installed: &[String]) -> Option<String> {
+fn record_session_rules(
+    record: Option<&Path>,
+    rules: &[&str],
+    installed: &[String],
+) -> Option<String> {
     if rules.is_empty() && installed.is_empty() {
         return None;
     }
@@ -771,7 +778,10 @@ fn apply_run_permissions(
         Ok(installed) => installed,
         // Fails closed: a rule orq added and cannot now name could be one the project took back.
         Err(why) => {
-            let shown = record.as_deref().map_or_else(|| SESSION_RULES.to_string(), |path| path.display().to_string());
+            let shown = record.as_deref().map_or_else(
+                || SESSION_RULES.to_string(),
+                |path| path.display().to_string(),
+            );
             return (Vec::new(), Some(format!("the record of the session.allow rules orq added, {shown}, could not be read ({why}): orq cannot tell which to take back, so the session's permissions were not refreshed")), Vec::new());
         }
     };
@@ -790,7 +800,11 @@ fn apply_run_permissions(
     let added: Vec<(&str, &str, Option<Option<&str>>)> = extra
         .iter()
         .map(|rule| ("allowed_tools", rule.as_str(), interpreter_script(rule)))
-        .chain(session_rules.iter().map(|rule| ("session.allow", rule.as_str(), session_script(rule))))
+        .chain(
+            session_rules
+                .iter()
+                .map(|rule| ("session.allow", rule.as_str(), session_script(rule))),
+        )
         .collect();
     let scripts: Vec<&str> = ALLOWED_SCRIPTS
         .iter()
@@ -881,7 +895,12 @@ fn apply_run_permissions(
     // A rule left out for one reason stays out, however else it was allowed.
     allowed.retain(|rule| !withdrawn.contains(rule));
     // A form orq added for an earlier list and the project no longer allows goes as any left out rule.
-    withdrawn.extend(installed.iter().map(String::as_str).filter(|rule| !allowed.contains(rule)));
+    withdrawn.extend(
+        installed
+            .iter()
+            .map(String::as_str)
+            .filter(|rule| !allowed.contains(rule)),
+    );
     let mut commands: Vec<String> = Vec::new();
     // The session rules the file did not hold before this write: orq's to take back later.
     let mut added_now: Vec<&str> = Vec::new();
@@ -922,10 +941,25 @@ fn apply_run_permissions(
         }
         // A session rule is recorded as orq's before the file allows it, so a write cut short after
         // this still leaves orq able to take it back; one that cannot be recorded leaves the file as it was.
-        let adding: Vec<&str> = added_now.iter().copied().filter(|rule| session_rules.iter().any(|ours| ours == rule)).collect();
+        let adding: Vec<&str> = added_now
+            .iter()
+            .copied()
+            .filter(|rule| session_rules.iter().any(|ours| ours == rule))
+            .collect();
         if !adding.is_empty() {
-            let pending: Vec<&str> = installed.iter().map(String::as_str).chain(adding.iter().copied().filter(|rule| !installed.iter().any(|held| held == rule))).collect();
-            write_session_rules(record.as_deref(), &pending).map_err(|why| format!("the session.allow rules it would add could not be recorded first ({why})"))?;
+            let pending: Vec<&str> = installed
+                .iter()
+                .map(String::as_str)
+                .chain(
+                    adding
+                        .iter()
+                        .copied()
+                        .filter(|rule| !installed.iter().any(|held| held == rule)),
+                )
+                .collect();
+            write_session_rules(record.as_deref(), &pending).map_err(|why| {
+                format!("the session.allow rules it would add could not be recorded first ({why})")
+            })?;
         }
         // The rules the file now holds, those it already held too, but for any a deny rule refuses.
         let rules = |key: &str| {
@@ -953,9 +987,16 @@ fn apply_run_permissions(
         let managed: Vec<&str> = session_rules
             .iter()
             .map(String::as_str)
-            .filter(|rule| allowed.contains(rule) && (added_now.contains(rule) || installed.iter().any(|held| held == rule)))
+            .filter(|rule| {
+                allowed.contains(rule)
+                    && (added_now.contains(rule) || installed.iter().any(|held| held == rule))
+            })
             .collect();
-        notes.extend(record_session_rules(record.as_deref(), &managed, &installed));
+        notes.extend(record_session_rules(
+            record.as_deref(),
+            &managed,
+            &installed,
+        ));
         return (notes, refused, commands);
     };
     // Rules a file Claude Code still reads allows; one it cannot parse allows nothing.

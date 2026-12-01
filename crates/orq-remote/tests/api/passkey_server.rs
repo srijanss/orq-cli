@@ -21,26 +21,64 @@ impl ProjectsProvider for NoProjects {
 }
 
 fn start(tag: &str) -> (Server, StorageRoots) {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-remote-passkey-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-remote-passkey-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
-    let state = Arc::new(ServerState { roots: roots.clone(), config: RemoteConfig { token: TOKEN.to_string() }, project_id: "p-0a1b2c3d".into(), project_name: "orq-cli".into() });
-    let auth = Arc::new(PasskeyAuth::new(PasskeyHost::from_setting("box.tail1234.ts.net").unwrap()));
-    let server = Server::start_with_auth(TcpListener::bind("127.0.0.1:0").unwrap(), state, Arc::new(NoProjects), auth).unwrap();
+    let state = Arc::new(ServerState {
+        roots: roots.clone(),
+        config: RemoteConfig {
+            token: TOKEN.to_string(),
+        },
+        project_id: "p-0a1b2c3d".into(),
+        project_name: "orq-cli".into(),
+    });
+    let auth = Arc::new(PasskeyAuth::new(
+        PasskeyHost::from_setting("box.tail1234.ts.net").unwrap(),
+    ));
+    let server = Server::start_with_auth(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        state,
+        Arc::new(NoProjects),
+        auth,
+    )
+    .unwrap();
     (server, roots)
 }
 
 fn register_a_key(roots: &StorageRoots) {
-    let key = Passkey { credential_id: "AAAAAAAAAAAAAAAA".into(), public_key: "AAAA".into(), sign_count: 0, label: "phone".into(), created_at: 1 };
+    let key = Passkey {
+        credential_id: "AAAAAAAAAAAAAAAA".into(),
+        public_key: "AAAA".into(),
+        sign_count: 0,
+        label: "phone".into(),
+        created_at: 1,
+    };
     PasskeyStore::open(roots).add_first(key).unwrap();
 }
 
 /// Status line, header block and body.
-fn send(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (String, String, String) {
+fn send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> (String, String, String) {
     let mut stream = TcpStream::connect(addr).unwrap();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-    let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let extra: String = headers
+        .iter()
+        .map(|(k, v)| format!("{k}: {v}\r\n"))
+        .collect();
     let head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n", body.len());
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(body).unwrap();
@@ -61,11 +99,23 @@ fn status_says_whether_a_passkey_exists_and_that_nobody_is_signed_in() {
     let (server, roots) = start("status");
     let (status, _, body) = send(server.addr(), "GET", "/auth/status", &[], b"");
     assert!(status.contains("200"), "{status}");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), serde_json::json!({"passkeys": false, "signed_in": false, "host": "box.tail1234.ts.net"}));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"passkeys": false, "signed_in": false, "host": "box.tail1234.ts.net"})
+    );
     register_a_key(&roots);
-    let (_, _, body) = send(server.addr(), "GET", "/auth/status", &[("Cookie", "__Host-orq-session=forged")], b"");
+    let (_, _, body) = send(
+        server.addr(),
+        "GET",
+        "/auth/status",
+        &[("Cookie", "__Host-orq-session=forged")],
+        b"",
+    );
     let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((value["passkeys"].clone(), value["signed_in"].clone()), (true.into(), false.into()));
+    assert_eq!(
+        (value["passkeys"].clone(), value["signed_in"].clone()),
+        (true.into(), false.into())
+    );
 }
 
 #[test]
@@ -75,7 +125,13 @@ fn the_token_enrols_the_first_passkey_but_not_without_it() {
     assert!(status.contains("401"), "{status}");
     assert!(!body.contains("challenge"));
     let auth = bearer();
-    let (status, _, body) = send(server.addr(), "POST", "/auth/register/begin", &[("Authorization", &auth)], b"{}");
+    let (status, _, body) = send(
+        server.addr(),
+        "POST",
+        "/auth/register/begin",
+        &[("Authorization", &auth)],
+        b"{}",
+    );
     assert!(status.contains("200"), "{status} {body}");
     assert!(body.contains("challenge") && body.contains("box.tail1234.ts.net"));
 }
@@ -85,22 +141,61 @@ fn once_a_passkey_exists_the_token_no_longer_enrols_or_opens_the_api_through_a_p
     let (server, roots) = start("policy");
     let auth = bearer();
     // Even before any passkey, a proxied token opens nothing but the first enrolment.
-    let (status, _, _) = send(server.addr(), "GET", "/api/projects", &[("Authorization", &auth), ("X-Forwarded-For", "100.64.0.9")], b"");
+    let (status, _, _) = send(
+        server.addr(),
+        "GET",
+        "/api/projects",
+        &[("Authorization", &auth), ("X-Forwarded-For", "100.64.0.9")],
+        b"",
+    );
     assert!(status.contains("401"), "{status}");
     register_a_key(&roots);
     // A proxied request (tailscale serve connects from loopback) no longer gets in with the token.
-    for forwarded in [("X-Forwarded-For", "100.64.0.9"), ("Tailscale-User-Login", "someone@example.com")] {
-        let (status, _, _) = send(server.addr(), "GET", "/api/projects", &[("Authorization", &auth), forwarded], b"");
+    for forwarded in [
+        ("X-Forwarded-For", "100.64.0.9"),
+        ("Tailscale-User-Login", "someone@example.com"),
+    ] {
+        let (status, _, _) = send(
+            server.addr(),
+            "GET",
+            "/api/projects",
+            &[("Authorization", &auth), forwarded],
+            b"",
+        );
         assert!(status.contains("401"), "{status}");
     }
     // A direct local connection keeps the token.
-    let (status, _, _) = send(server.addr(), "GET", "/api/projects", &[("Authorization", &auth)], b"");
+    let (status, _, _) = send(
+        server.addr(),
+        "GET",
+        "/api/projects",
+        &[("Authorization", &auth)],
+        b"",
+    );
     assert!(status.contains("200"), "{status}");
     // The token cannot add a second passkey.
-    let (status, _, _) = send(server.addr(), "POST", "/auth/register/begin", &[("Authorization", &auth)], b"{}");
+    let (status, _, _) = send(
+        server.addr(),
+        "POST",
+        "/auth/register/begin",
+        &[("Authorization", &auth)],
+        b"{}",
+    );
     assert!(status.contains("401"), "{status}");
     // A made-up session cookie opens nothing.
-    let (status, _, _) = send(server.addr(), "GET", "/api/projects", &[("Cookie", "__Host-orq-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), ("X-Forwarded-For", "100.64.0.9")], b"");
+    let (status, _, _) = send(
+        server.addr(),
+        "GET",
+        "/api/projects",
+        &[
+            (
+                "Cookie",
+                "__Host-orq-session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            ),
+            ("X-Forwarded-For", "100.64.0.9"),
+        ],
+        b"",
+    );
     assert!(status.contains("401"), "{status}");
 }
 
@@ -135,5 +230,10 @@ fn logout_always_clears_the_cookie() {
     let (server, _roots) = start("logout");
     let (status, head, _) = send(server.addr(), "POST", "/auth/logout", &[], b"{}");
     assert!(status.contains("200"), "{status}");
-    assert!(head.to_lowercase().contains("set-cookie: __host-orq-session=;") && head.contains("Max-Age=0"), "{head}");
+    assert!(
+        head.to_lowercase()
+            .contains("set-cookie: __host-orq-session=;")
+            && head.contains("Max-Age=0"),
+        "{head}"
+    );
 }

@@ -118,10 +118,16 @@ pub struct ImplementRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangedCrates<'a> {
     /// The crates whose test folders the session runs; none says nothing.
-    Known { crates: &'a [ChangedCrate], time_limit_seconds: u64 },
+    Known {
+        crates: &'a [ChangedCrate],
+        time_limit_seconds: u64,
+    },
     /// The branch had no change yet when the prompt was built: the session computes the crates from
     /// the run's base commit itself.
-    Unknown { base: &'a str, time_limit_seconds: u64 },
+    Unknown {
+        base: &'a str,
+        time_limit_seconds: u64,
+    },
 }
 
 /// One crate the branch changed: its folder under `crates/` and the package name its Cargo.toml gives,
@@ -195,10 +201,16 @@ pub const MAX_CONTEXT_CHARS: usize = 4000;
 /// The context text as it goes into the prompt: `None` when blank, an error when it is too
 /// long or holds control characters other than newline and tab.
 pub fn checked_context(text: &str) -> Result<Option<&str>, AdapterError> {
-    let bad = text.chars().count() > MAX_CONTEXT_CHARS || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
+    let bad = text.chars().count() > MAX_CONTEXT_CHARS
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
     if bad {
         let shown: String = text.chars().take(40).collect();
-        return Err(AdapterError::InvalidValue { field: "context", value: shown });
+        return Err(AdapterError::InvalidValue {
+            field: "context",
+            value: shown,
+        });
     }
     let trimmed = text.trim();
     Ok((!trimmed.is_empty()).then_some(trimmed))
@@ -207,10 +219,16 @@ pub fn checked_context(text: &str) -> Result<Option<&str>, AdapterError> {
 /// A person's answer, trimmed, as a resumed session may be given it: no control character but a
 /// newline or tab, and at most [`MAX_ANSWER_CHARS`]. A blank one is `None`.
 fn checked_answer(text: &str) -> Result<Option<&str>, AdapterError> {
-    let bad = text.chars().count() > MAX_ANSWER_CHARS || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
+    let bad = text.chars().count() > MAX_ANSWER_CHARS
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
     if bad {
         let shown: String = text.chars().take(40).collect();
-        return Err(AdapterError::InvalidValue { field: "answer", value: shown });
+        return Err(AdapterError::InvalidValue {
+            field: "answer",
+            value: shown,
+        });
     }
     let trimmed = text.trim();
     Ok((!trimmed.is_empty()).then_some(trimmed))
@@ -220,21 +238,34 @@ fn checked_answer(text: &str) -> Result<Option<&str>, AdapterError> {
 pub enum AdapterError {
     UnknownHarness(String),
     /// The request names a model of another harness than the adapter's.
-    WrongHarness { adapter: &'static str, requested: String },
+    WrongHarness {
+        adapter: &'static str,
+        requested: String,
+    },
     /// The adapter cannot do this yet.
-    Unsupported { adapter: &'static str, what: &'static str },
+    Unsupported {
+        adapter: &'static str,
+        what: &'static str,
+    },
     /// A value that would not stay a single plain argument.
-    InvalidValue { field: &'static str, value: String },
+    InvalidValue {
+        field: &'static str,
+        value: String,
+    },
 }
 
 impl std::fmt::Display for AdapterError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AdapterError::UnknownHarness(name) => write!(f, "unknown agent harness {name:?}; use claude or pi"),
+            AdapterError::UnknownHarness(name) => {
+                write!(f, "unknown agent harness {name:?}; use claude or pi")
+            }
             AdapterError::WrongHarness { adapter, requested } => {
                 write!(f, "the {adapter} adapter cannot run a {requested} model")
             }
-            AdapterError::Unsupported { adapter, what } => write!(f, "the {adapter} adapter does not support {what}"),
+            AdapterError::Unsupported { adapter, what } => {
+                write!(f, "the {adapter} adapter does not support {what}")
+            }
             AdapterError::InvalidValue { field, value } => write!(f, "invalid {field}: {value:?}"),
         }
     }
@@ -262,18 +293,31 @@ pub const DESIGN_SKILLS: [&str; 3] = ["design-implement", "design-review", "desi
 
 /// Each design skill's name and its `SKILL.md`.
 const DESIGN_SKILL_FILES: [(&str, &str); 3] = [
-    ("design-implement", include_str!("../design_skills/design-implement/SKILL.md")),
-    ("design-review", include_str!("../design_skills/design-review/SKILL.md")),
-    ("design-prepare", include_str!("../design_skills/design-prepare/SKILL.md")),
+    (
+        "design-implement",
+        include_str!("../design_skills/design-implement/SKILL.md"),
+    ),
+    (
+        "design-review",
+        include_str!("../design_skills/design-review/SKILL.md"),
+    ),
+    (
+        "design-prepare",
+        include_str!("../design_skills/design-prepare/SKILL.md"),
+    ),
 ];
 
 /// The `SKILL.md` of the design skill called `name`, as orq ships it; `None` for no such skill.
 pub fn design_skill(name: &str) -> Option<&'static str> {
-    DESIGN_SKILL_FILES.iter().find(|(skill, _)| *skill == name).map(|(_, body)| *body)
+    DESIGN_SKILL_FILES
+        .iter()
+        .find(|(skill, _)| *skill == name)
+        .map(|(_, body)| *body)
 }
 
 /// The JSON schema a design review answers with, shipped next to the design-review skill.
-pub const DESIGN_REVIEW_SCHEMA: &str = include_str!("../design_skills/design-review/review.schema.json");
+pub const DESIGN_REVIEW_SCHEMA: &str =
+    include_str!("../design_skills/design-review/review.schema.json");
 
 /// How a session on `harness` is told to use `skill`: the leading word of its prompt, as the
 /// implement-and-review skill is named (`/<skill>` for Claude, `/skill:<skill>` for pi).
@@ -295,7 +339,9 @@ fn claude_command_for(skill: &str, description: &str) -> String {
 
 /// The `description:` line of a skill's front matter.
 fn skill_description(body: &str) -> &str {
-    body.lines().find_map(|line| line.strip_prefix("description: ")).unwrap_or_default()
+    body.lines()
+        .find_map(|line| line.strip_prefix("description: "))
+        .unwrap_or_default()
 }
 
 /// Installs the design skills in `worktree` where the agent tooling installs the implement-and-review
@@ -306,9 +352,19 @@ fn skill_description(body: &str) -> &str {
 pub fn install_design_skills(worktree: &Path) -> std::io::Result<()> {
     for (skill, body) in DESIGN_SKILL_FILES {
         write_in(worktree, &[".agents", "skills", skill], "SKILL.md", body)?;
-        write_in(worktree, &[".claude", "commands"], &format!("{skill}.md"), &claude_command_for(skill, skill_description(body)))?;
+        write_in(
+            worktree,
+            &[".claude", "commands"],
+            &format!("{skill}.md"),
+            &claude_command_for(skill, skill_description(body)),
+        )?;
     }
-    write_in(worktree, &[".agents", "skills", "design-review"], "review.schema.json", DESIGN_REVIEW_SCHEMA)
+    write_in(
+        worktree,
+        &[".agents", "skills", "design-review"],
+        "review.schema.json",
+        DESIGN_REVIEW_SCHEMA,
+    )
 }
 
 /// Writes `body` to `root/<dirs...>/<file>`, creating the folders, refusing any symlink on the way.
@@ -316,7 +372,12 @@ pub fn install_design_skills(worktree: &Path) -> std::io::Result<()> {
 /// hard-linked to a file elsewhere is replaced, never written through. orq has just made the worktree
 /// and nothing else runs in it during setup, so the folders are not raced.
 fn write_in(root: &Path, dirs: &[&str], file: &str, body: &str) -> std::io::Result<()> {
-    let refuse = |path: &Path| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a symlink", path.display()));
+    let refuse = |path: &Path| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is a symlink", path.display()),
+        )
+    };
     let mut path = root.to_path_buf();
     for dir in dirs {
         path.push(dir);
@@ -353,7 +414,10 @@ fn write_in(root: &Path, dirs: &[&str], file: &str, body: &str) -> std::io::Resu
 /// Checks `value` against `schema`, for the part of JSON Schema the design review schema uses: `type`,
 /// `enum`, `required`, `properties`, `additionalProperties: false` and `items`. The error names the
 /// first place that does not match.
-pub fn check_against_schema(schema: &serde_json::Value, value: &serde_json::Value) -> Result<(), String> {
+pub fn check_against_schema(
+    schema: &serde_json::Value,
+    value: &serde_json::Value,
+) -> Result<(), String> {
     check_at(schema, value, "$")
 }
 
@@ -376,12 +440,21 @@ fn check_at(schema: &serde_json::Value, value: &serde_json::Value, at: &str) -> 
     }
     if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
         if !allowed.contains(value) {
-            return Err(format!("{at}: {value} is not one of {}", Value::Array(allowed.clone())));
+            return Err(format!(
+                "{at}: {value} is not one of {}",
+                Value::Array(allowed.clone())
+            ));
         }
     }
     if let Some(object) = value.as_object() {
         let properties = schema.get("properties").and_then(Value::as_object);
-        for field in schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        for field in schema
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
             if !object.contains_key(field) {
                 return Err(format!("{at}: the field {field:?} is missing"));
             }
@@ -416,11 +489,16 @@ pub fn adapter_for(harness: &str) -> Result<Box<dyn HarnessAdapter>, AdapterErro
 fn plain(field: &'static str, value: &str) -> Result<(), AdapterError> {
     let ok = !value.is_empty()
         && !value.starts_with('-')
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+'));
+        && value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':' | '@' | '+')
+        });
     if ok {
         Ok(())
     } else {
-        Err(AdapterError::InvalidValue { field, value: value.to_string() })
+        Err(AdapterError::InvalidValue {
+            field,
+            value: value.to_string(),
+        })
     }
 }
 
@@ -430,24 +508,38 @@ fn marker_for_prompt(marker: &str) -> Result<String, AdapterError> {
     if plain("exit marker", marker).is_ok() && marker.starts_with('/') {
         return Ok(marker.to_string());
     }
-    let ok = marker.starts_with('/') && !marker.chars().any(|c| c.is_control() || matches!(c, '"' | '`' | '\\' | '$'));
+    let ok = marker.starts_with('/')
+        && !marker
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '`' | '\\' | '$'));
     if ok {
         Ok(format!("\"{marker}\""))
     } else {
-        Err(AdapterError::InvalidValue { field: "exit marker", value: marker.to_string() })
+        Err(AdapterError::InvalidValue {
+            field: "exit marker",
+            value: marker.to_string(),
+        })
     }
 }
 
 /// The arguments of a Claude session that explains why a run failed: it reads the run's logs, tells the
 /// user what went wrong and, when `name` is given, stays reachable from the Claude app under it.
-pub fn explain_failure_argv(model: &str, name: Option<&str>, detail: &str, logs_dir: &str) -> Result<Vec<String>, AdapterError> {
+pub fn explain_failure_argv(
+    model: &str,
+    name: Option<&str>,
+    detail: &str,
+    logs_dir: &str,
+) -> Result<Vec<String>, AdapterError> {
     plain("model", model)?;
     if let Some(name) = name {
         plain("remote control name", name)?;
     }
     checked_context(detail)?;
     if logs_dir.chars().any(char::is_control) {
-        return Err(AdapterError::InvalidValue { field: "logs", value: logs_dir.to_string() });
+        return Err(AdapterError::InvalidValue {
+            field: "logs",
+            value: logs_dir.to_string(),
+        });
     }
     let prompt = format!(
         "An orq run of this worktree has failed: {detail}\n\nThe run's logs are in {logs_dir}. Read the relevant ones, explain in a few sentences what went wrong and what the user can do next. Do not change any files."
@@ -468,9 +560,16 @@ const MAX_PUSH_CHARS: usize = 190;
 /// notification and has `marker` created once the tool has run. The message is one line without control
 /// characters. Claude only delivers from an interactive session connected by Remote Control, so this needs a
 /// terminal; a print session is always refused.
-pub fn push_notification_argv(message: &str, name: &str, marker: &Path) -> Result<Vec<String>, AdapterError> {
+pub fn push_notification_argv(
+    message: &str,
+    name: &str,
+    marker: &Path,
+) -> Result<Vec<String>, AdapterError> {
     if message.trim().is_empty() || message.chars().any(char::is_control) {
-        return Err(AdapterError::InvalidValue { field: "message", value: message.to_string() });
+        return Err(AdapterError::InvalidValue {
+            field: "message",
+            value: message.to_string(),
+        });
     }
     let message: String = message.chars().take(MAX_PUSH_CHARS).collect();
     let marker = marker.to_string_lossy().replace('\'', r"'\''");
@@ -504,7 +603,10 @@ pub fn push_notification_argv(message: &str, name: &str, marker: &Path) -> Resul
 pub fn summary_argv(model: &str, evidence: &str) -> Result<Vec<String>, AdapterError> {
     plain("model", model)?;
     if evidence.trim().is_empty() {
-        return Err(AdapterError::InvalidValue { field: "evidence", value: evidence.to_string() });
+        return Err(AdapterError::InvalidValue {
+            field: "evidence",
+            value: evidence.to_string(),
+        });
     }
     Ok(vec![
         "-p".to_string(),
@@ -522,16 +624,33 @@ pub fn summary_argv(model: &str, evidence: &str) -> Result<Vec<String>, AdapterE
 /// The arguments of a one-shot, tool-less print session of `harness` that picks the semver level of a
 /// release from `evidence`, which is delimited data in the prompt, not instructions. The session answers
 /// with `{"level": "major|minor|patch", "reason": "..."}`.
-pub fn release_level_argv(harness: &str, model: &str, thinking: Option<&str>, evidence: &str) -> Result<Vec<String>, AdapterError> {
+pub fn release_level_argv(
+    harness: &str,
+    model: &str,
+    thinking: Option<&str>,
+    evidence: &str,
+) -> Result<Vec<String>, AdapterError> {
     plain("model", model)?;
     if let Some(thinking) = thinking {
         plain("thinking", thinking)?;
     }
     if evidence.trim().is_empty() {
-        return Err(AdapterError::InvalidValue { field: "evidence", value: evidence.to_string() });
+        return Err(AdapterError::InvalidValue {
+            field: "evidence",
+            value: evidence.to_string(),
+        });
     }
     let (thinking_flag, tools_off): (&str, &[&str]) = match harness {
-        "claude" => ("--effort", &["--tools", "", "--disable-slash-commands", "--setting-sources", "user"]),
+        "claude" => (
+            "--effort",
+            &[
+                "--tools",
+                "",
+                "--disable-slash-commands",
+                "--setting-sources",
+                "user",
+            ],
+        ),
         "pi" => ("--thinking", &["--no-tools"]),
         other => return Err(AdapterError::UnknownHarness(other.to_string())),
     };
@@ -562,7 +681,10 @@ pub fn parse_release_level(text: &str) -> Option<ReleaseLevel> {
     let value: serde_json::Value = serde_json::from_str(text.get(start..=end)?).ok()?;
     let level = value["level"].as_str()?;
     let reason = value["reason"].as_str()?.trim();
-    (matches!(level, "major" | "minor" | "patch") && !reason.is_empty()).then(|| ReleaseLevel { level: level.to_string(), reason: reason.to_string() })
+    (matches!(level, "major" | "minor" | "patch") && !reason.is_empty()).then(|| ReleaseLevel {
+        level: level.to_string(),
+        reason: reason.to_string(),
+    })
 }
 
 struct Claude;
@@ -584,7 +706,11 @@ impl HarnessAdapter for Claude {
     }
 
     fn implement_argv(&self, request: &ImplementRequest<'_>) -> Result<Vec<String>, AdapterError> {
-        let prompt = implement_prompt("claude", &skill_command("claude", "implement-and-review")?, request)?;
+        let prompt = implement_prompt(
+            "claude",
+            &skill_command("claude", "implement-and-review")?,
+            request,
+        )?;
         let mut argv = vec!["--model".to_string(), request.implementer.model.clone()];
         if let Some(thinking) = &request.implementer.thinking {
             plain("implementer thinking", thinking)?;
@@ -610,15 +736,30 @@ impl HarnessAdapter for Claude {
 
     fn fix_argv(&self, request: &FixRequest<'_>) -> Result<Vec<String>, AdapterError> {
         let prompt = fix_prompt("claude", request)?;
-        let mut argv = if request.attended { vec!["--permission-mode".to_string(), "auto".to_string()] } else { vec!["-p".to_string()] };
+        let mut argv = if request.attended {
+            vec!["--permission-mode".to_string(), "auto".to_string()]
+        } else {
+            vec!["-p".to_string()]
+        };
         if !request.attended {
             argv.extend(STREAM_JSON.map(String::from));
         }
         // The worktree's settings do not hold the gate-fix re-run rule: a session handed it is allowed it here.
-        if request.allowed_commands.iter().any(|rule| rule == GATE_FIX_RERUN_RULE) {
-            argv.extend(["--allowedTools".to_string(), GATE_FIX_RERUN_RULE.to_string()]);
+        if request
+            .allowed_commands
+            .iter()
+            .any(|rule| rule == GATE_FIX_RERUN_RULE)
+        {
+            argv.extend([
+                "--allowedTools".to_string(),
+                GATE_FIX_RERUN_RULE.to_string(),
+            ]);
         }
-        argv.extend(["--model".to_string(), request.implementer.model.clone(), prompt]);
+        argv.extend([
+            "--model".to_string(),
+            request.implementer.model.clone(),
+            prompt,
+        ]);
         Ok(argv)
     }
 }
@@ -631,7 +772,11 @@ const STREAM_JSON: [&str; 3] = ["--output-format", "stream-json", "--verbose"];
 /// nothing serious open is not a question for them.
 fn attended_wording(harness: &str) -> String {
     // Skills written for unattended runs say otherwise, so this has to be said outright.
-    let how = if harness == "claude" { "ask with AskUserQuestion" } else { "ask in this session" };
+    let how = if harness == "claude" {
+        "ask with AskUserQuestion"
+    } else {
+        "ask in this session"
+    };
     format!("\n\nA person is watching this session and can answer you, so this run is not unattended, whatever a skill's wording says. When you need a decision you cannot make yourself, {how} and wait for the answer. If the review loop escalates at its round limit with only medium or low findings open, do not ask and do not run another round: stop the loop there and finish; orq records each open finding as a draft follow-up (review-followup-<feature>-<finding id>-<hash>) and carries the run on. Only a high, critical or security finding left open at escalation is a decision to ask about.")
 }
 
@@ -647,7 +792,9 @@ fn allowed_commands_wording(rules: &[String]) -> String {
         .iter()
         .filter_map(|rule| rule.strip_prefix("Bash(")?.strip_suffix(')'))
         // Configuration text: a rule that would leave its code span or the paragraph is not written.
-        .filter(|command| !command.is_empty() && !command.chars().any(|c| c.is_control() || c == '`'))
+        .filter(|command| {
+            !command.is_empty() && !command.chars().any(|c| c.is_control() || c == '`')
+        })
         .map(|command| match command.strip_suffix(":*") {
             Some(prefix) => format!("`{prefix} ...`"),
             None => format!("`{command}`"),
@@ -666,15 +813,24 @@ fn allowed_commands_wording(rules: &[String]) -> String {
 /// into its arguments. Every adapter builds its prompt here so they all refuse the same unsafe values.
 fn fix_prompt(harness: &'static str, request: &FixRequest<'_>) -> Result<String, AdapterError> {
     if request.implementer.harness != harness {
-        return Err(AdapterError::WrongHarness { adapter: harness, requested: request.implementer.harness.clone() });
+        return Err(AdapterError::WrongHarness {
+            adapter: harness,
+            requested: request.implementer.harness.clone(),
+        });
     }
     plain("implementer model", &request.implementer.model)?;
     let Some(task) = checked_context(request.task)? else {
-        return Err(AdapterError::InvalidValue { field: "task", value: String::new() });
+        return Err(AdapterError::InvalidValue {
+            field: "task",
+            value: String::new(),
+        });
     };
     // The prompt begins with the task, and a program reads an argument beginning with a dash as an option.
     if task.starts_with('-') {
-        return Err(AdapterError::InvalidValue { field: "task", value: task.chars().take(40).collect() });
+        return Err(AdapterError::InvalidValue {
+            field: "task",
+            value: task.chars().take(40).collect(),
+        });
     }
     let mut prompt = task.to_string();
     prompt.push_str(FINISH_STARTED_FEATURES);
@@ -753,10 +909,17 @@ const REPORT_IN_MESSAGE: &str = "your final message";
 /// files the features declare, and those the run already changed outside them. A file name holding a
 /// control character could break the prompt and is refused. `report` is where the session names a
 /// file it changed outside them: its finish marker, or its final message when it has none.
-fn files_wording(declared: &[String], undeclared: &[String], report: &str) -> Result<String, AdapterError> {
+fn files_wording(
+    declared: &[String],
+    undeclared: &[String],
+    report: &str,
+) -> Result<String, AdapterError> {
     for file in declared.iter().chain(undeclared) {
         if file.is_empty() || file.chars().any(char::is_control) {
-            return Err(AdapterError::InvalidValue { field: "file", value: file.clone() });
+            return Err(AdapterError::InvalidValue {
+                field: "file",
+                value: file.clone(),
+            });
         }
     }
     let mut wording = format!(
@@ -766,7 +929,8 @@ fn files_wording(declared: &[String], undeclared: &[String], report: &str) -> Re
     );
     // With none declared every committed file is outside them, so the check before review still applies.
     if declared.is_empty() {
-        wording.push_str(" The features declare no files, so every committed file is outside them.");
+        wording
+            .push_str(" The features declare no files, so every committed file is outside them.");
     } else {
         wording.push_str(" The features declare the files listed below.");
         wording.push_str(&file_list("declared-files", declared));
@@ -788,7 +952,12 @@ fn files_wording(declared: &[String], undeclared: &[String], report: &str) -> Re
 fn file_list(tag: &str, files: &[String]) -> String {
     let quoted: Vec<String> = files
         .iter()
-        .map(|file| serde_json::Value::String(file.clone()).to_string().replace('<', "\\u003c").replace('>', "\\u003e"))
+        .map(|file| {
+            serde_json::Value::String(file.clone())
+                .to_string()
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e")
+        })
         .collect();
     format!("\n<{tag}>\n{}\n</{tag}>\n", quoted.join("\n"))
 }
@@ -805,7 +974,11 @@ fn feature_specs_wording(specs: &[(&str, &str)]) -> Result<String, AdapterError>
             continue;
         }
         plain("feature", name)?;
-        let spec: String = spec.chars().filter(|c| *c != '\0').take(MAX_SPEC_CHARS).collect();
+        let spec: String = spec
+            .chars()
+            .filter(|c| *c != '\0')
+            .take(MAX_SPEC_CHARS)
+            .collect();
         let line = serde_json::json!({ "feature": name, "spec": spec }).to_string();
         lines.push(line.replace('<', "\\u003c").replace('>', "\\u003e"));
     }
@@ -826,17 +999,35 @@ fn is_commit_name(name: &str) -> bool {
 /// The paragraph telling a resumed run's session to carry on with `features` where the run it
 /// resumes left them. A chore (one of `chores`) has no TDD feature to continue: it carries on from the commits,
 /// and only the others are opened again under their own names.
-fn continuing_wording(features: &[&str], continuing: &Continuing<'_>, chores: &[&str]) -> Result<String, AdapterError> {
+fn continuing_wording(
+    features: &[&str],
+    continuing: &Continuing<'_>,
+    chores: &[&str],
+) -> Result<String, AdapterError> {
     plain("continued run", continuing.run)?;
     if !is_commit_name(continuing.base) {
-        return Err(AdapterError::InvalidValue { field: "continued base", value: continuing.base.to_string() });
+        return Err(AdapterError::InvalidValue {
+            field: "continued base",
+            value: continuing.base.to_string(),
+        });
     }
     let names = features.join(", ");
     // The subjects are the branch's text, not ours: they stay data inside the list, which no
     // bracket in them can close or reopen.
-    let log = continuing.log.trim().replace('\0', " ").replace('<', "‹").replace('>', "›");
-    let log = if log.is_empty() { String::new() } else { format!("{log}\n") };
-    let (chore_members, tdd_members): (Vec<&str>, Vec<&str>) = features.iter().partition(|feature| chores.contains(feature));
+    let log = continuing
+        .log
+        .trim()
+        .replace('\0', " ")
+        .replace('<', "‹")
+        .replace('>', "›");
+    let log = if log.is_empty() {
+        String::new()
+    } else {
+        format!("{log}\n")
+    };
+    let (chore_members, tdd_members): (Vec<&str>, Vec<&str>) = features
+        .iter()
+        .partition(|feature| chores.contains(feature));
     let mut carry_on = Vec::new();
     if !tdd_members.is_empty() {
         let quoted: Vec<String> = tdd_members.iter().map(|f| format!("\"{f}\"")).collect();
@@ -870,7 +1061,10 @@ fn continuing_wording(features: &[&str], continuing: &Continuing<'_>, chores: &[
 /// check with no feature open; an outside-in-tdd too old to run one falls back to the closing REFACTOR of the
 /// last feature or review fix. A run of `chores_only` has no TDD cycle to close or fall back to: it runs narrow
 /// checks until then, fixes a failure the chore's way, and with no check it notes that the sweep did not run.
-fn changed_crates_wording(changed: &ChangedCrates<'_>, chores_only: bool) -> Result<String, AdapterError> {
+fn changed_crates_wording(
+    changed: &ChangedCrates<'_>,
+    chores_only: bool,
+) -> Result<String, AdapterError> {
     const SELECTORS: &str = "as the `--test <name>` selectors of the crate's tests the change touched or named, not whole crates: with -p <package>, `--test <name>` for an integration-test file, `--lib` for the crate's unit tests, `--bin <name>` for a binary's, `--doc` for its doctests. For example, a change to crates/orq-agents/src/lib.rs that crates/orq-agents/tests/changed_crates_prompt.rs covers closes with regressionScope \"-p orq-agents --test changed_crates_prompt\".";
     const ONCE: &str = " Run the full crate sweep once, after the review loop has ended done: call run_tests with no feature open, which runs it as a check (mode \"check\", outside-in-tdd 0.8.0 or later), with the sweep's regressionScope.";
     const RERUN: &str = ", each by the selector cargo's failure names (\"to rerun pass `-p <package> --lib`\"), as the regressionScope with no feature open. If a fix changed non-test code, start one review round of just those fix commits: start_review with the range \"<the commit before the first sweep fix>..HEAD\". That round stands on its own: it does not count toward the two-round limit, and you run no second one. When it ends with findings open, medium and low ones become review-followup-* drafts, and a high, critical or security one stops the run, as at the round limit.";
@@ -891,7 +1085,12 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>, chores_only: bool) -> Res
     const NO_FEATURE: &str = " If run_tests refuses the check anyway (\"No active feature\") once every feature is complete, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally: a crate suite is a check the gate runs anyway, so the finish rule says OK.";
     const NOTES: &str = " In your notes, say whether the final crate sweep ran and its counts (tests passed and failed), or that it did not run and why.";
     const GATE: &str = " The gate still runs the whole workspace once after review.";
-    let (ChangedCrates::Known { time_limit_seconds, .. } | ChangedCrates::Unknown { time_limit_seconds, .. }) = changed;
+    let (ChangedCrates::Known {
+        time_limit_seconds, ..
+    }
+    | ChangedCrates::Unknown {
+        time_limit_seconds, ..
+    }) = changed;
     // A sweep of many test binaries can outlast run_tests' default timeout, which would throw the whole run away.
     let timeout = format!(" A sweep can take longer than run_tests' default time limit, so pass timeoutSeconds {time_limit_seconds} on that run_tests call (the project's test time limit). If the sweep times out, retry it once with the retryTimeoutSeconds the error gives; do not split the sweep by hand.");
     match changed {
@@ -900,13 +1099,25 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>, chores_only: bool) -> Res
                 return Ok(String::new());
             }
             for name in crates.iter().flat_map(|c| [&c.folder, &c.package]) {
-                if name.is_empty() || name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
-                    return Err(AdapterError::InvalidValue { field: "changed crate", value: name.clone() });
+                if name.is_empty()
+                    || name.starts_with('-')
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                {
+                    return Err(AdapterError::InvalidValue {
+                        field: "changed crate",
+                        value: name.clone(),
+                    });
                 }
             }
-            let folders: Vec<String> = crates.iter().map(|c| format!("crates/{}/tests/", c.folder)).collect();
+            let folders: Vec<String> = crates
+                .iter()
+                .map(|c| format!("crates/{}/tests/", c.folder))
+                .collect();
             // The cargo adapter maps one path to one test binary and refuses several, so the scope names packages.
-            let packages: Vec<String> = crates.iter().map(|c| format!("-p {}", c.package)).collect();
+            let packages: Vec<String> =
+                crates.iter().map(|c| format!("-p {}", c.package)).collect();
             Ok(format!(
                 "\n\nCrate suites: run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call.{narrow}{fallback}{ONCE}{timeout} If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{fails}{NO_FEATURE}{NOTES}{GATE}",
                 folders = folders.join(", "),
@@ -915,7 +1126,10 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>, chores_only: bool) -> Res
         }
         ChangedCrates::Unknown { base, .. } => {
             if !is_commit_name(base) {
-                return Err(AdapterError::InvalidValue { field: "changed crates base", value: base.to_string() });
+                return Err(AdapterError::InvalidValue {
+                    field: "changed crates base",
+                    value: base.to_string(),
+                });
             }
             Ok(format!(
                 "\n\nCrate suites: run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call.{narrow}{fallback}{ONCE}{timeout} If the branch changed no crate, skip this step.{fails}{NO_FEATURE}{NOTES}{GATE}"
@@ -968,12 +1182,22 @@ fn chore_wording(features: &[&str]) -> Result<String, AdapterError> {
     ))
 }
 
-fn implement_prompt(harness: &'static str, command: &str, request: &ImplementRequest<'_>) -> Result<String, AdapterError> {
+fn implement_prompt(
+    harness: &'static str,
+    command: &str,
+    request: &ImplementRequest<'_>,
+) -> Result<String, AdapterError> {
     if request.implementer.harness != harness {
-        return Err(AdapterError::WrongHarness { adapter: harness, requested: request.implementer.harness.clone() });
+        return Err(AdapterError::WrongHarness {
+            adapter: harness,
+            requested: request.implementer.harness.clone(),
+        });
     }
     if request.features.is_empty() {
-        return Err(AdapterError::InvalidValue { field: "feature", value: String::new() });
+        return Err(AdapterError::InvalidValue {
+            field: "feature",
+            value: String::new(),
+        });
     }
     for feature in request.features {
         plain("feature", feature)?;
@@ -985,7 +1209,10 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
     let subject = match &request.review_again {
         Some(again) => {
             if !is_commit_name(again.from) {
-                return Err(AdapterError::InvalidValue { field: "review start", value: again.from.to_string() });
+                return Err(AdapterError::InvalidValue {
+                    field: "review start",
+                    value: again.from.to_string(),
+                });
             }
             format!("{}..HEAD", again.from)
         }
@@ -995,7 +1222,10 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
         Some(_) => command.replace("implement-and-review", "review-and-fix"),
         None => command.to_string(),
     };
-    let mut prompt = format!("{command} {subject} --reviewer {} --model {}", request.reviewer.harness, request.reviewer.model);
+    let mut prompt = format!(
+        "{command} {subject} --reviewer {} --model {}",
+        request.reviewer.harness, request.reviewer.model
+    );
     if let Some(thinking) = &request.reviewer.thinking {
         plain("reviewer thinking", thinking)?;
         prompt.push_str(" --thinking ");
@@ -1011,9 +1241,16 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
     } else if request.features.len() > 1 {
         prompt.push_str("\n\nThese features share one branch. Make one commit per feature, in the order given. Complete every one of these features the usual way, so that all of them end with the same status. Never set any of these features to abandoned: orq does not count an abandoned feature as done, so the run fails; if one cannot be finished, say why instead.");
     }
-    let chores_only = request.features.iter().all(|feature| request.chore_features.contains(feature));
+    let chores_only = request
+        .features
+        .iter()
+        .all(|feature| request.chore_features.contains(feature));
     if let Some(continuing) = &request.continuing {
-        prompt.push_str(&continuing_wording(request.features, continuing, request.chore_features)?);
+        prompt.push_str(&continuing_wording(
+            request.features,
+            continuing,
+            request.chore_features,
+        )?);
     }
     prompt.push_str(&reopened_findings_wording(request.reopened_findings)?);
     prompt.push_str(&refactor_wording(request.refactor_features)?);
@@ -1034,8 +1271,16 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
         }
     }
     prompt.push_str(&feature_specs_wording(request.feature_specs)?);
-    let report = if request.exit_marker.is_some() { REPORT_IN_MARKER } else { REPORT_IN_MESSAGE };
-    prompt.push_str(&files_wording(request.declared_files, request.undeclared_files, report)?);
+    let report = if request.exit_marker.is_some() {
+        REPORT_IN_MARKER
+    } else {
+        REPORT_IN_MESSAGE
+    };
+    prompt.push_str(&files_wording(
+        request.declared_files,
+        request.undeclared_files,
+        report,
+    )?);
     if let Some(context) = request.context.map(checked_context).transpose()?.flatten() {
         prompt.push_str("\n\nExtra context:\n");
         prompt.push_str(context);
@@ -1086,7 +1331,8 @@ impl HarnessAdapter for Pi {
     }
 
     fn implement_argv(&self, request: &ImplementRequest<'_>) -> Result<Vec<String>, AdapterError> {
-        let prompt = implement_prompt("pi", &skill_command("pi", "implement-and-review")?, request)?;
+        let prompt =
+            implement_prompt("pi", &skill_command("pi", "implement-and-review")?, request)?;
         let mut argv = vec!["--model".to_string(), request.implementer.model.clone()];
         if let Some(thinking) = &request.implementer.thinking {
             plain("implementer thinking", thinking)?;
@@ -1104,8 +1350,16 @@ impl HarnessAdapter for Pi {
 
     fn fix_argv(&self, request: &FixRequest<'_>) -> Result<Vec<String>, AdapterError> {
         let prompt = fix_prompt("pi", request)?;
-        let mut argv = if request.attended { vec!["--permission-mode".to_string(), "auto".to_string()] } else { vec!["-p".to_string()] };
-        argv.extend(["--model".to_string(), request.implementer.model.clone(), prompt]);
+        let mut argv = if request.attended {
+            vec!["--permission-mode".to_string(), "auto".to_string()]
+        } else {
+            vec!["-p".to_string()]
+        };
+        argv.extend([
+            "--model".to_string(),
+            request.implementer.model.clone(),
+            prompt,
+        ]);
         Ok(argv)
     }
 }

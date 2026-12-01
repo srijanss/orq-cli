@@ -76,7 +76,9 @@ pub fn baseline_databases(
     if !main_checkout.join(".env").exists() {
         let configured = settings.test_db_vars.iter().flatten();
         databases.notes.extend(configured.map(|var| {
-            format!("the main checkout has no dotenv file to name {var}; its database is not isolated")
+            format!(
+                "the main checkout has no dotenv file to name {var}; its database is not isolated"
+            )
         }));
     }
     databases

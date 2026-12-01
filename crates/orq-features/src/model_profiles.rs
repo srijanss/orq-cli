@@ -35,10 +35,19 @@ pub enum FieldProblem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelProfilesError {
     /// The file exists but could not be read (a missing file is not an error).
-    Io { path: PathBuf, message: String },
-    Malformed { path: PathBuf, message: String },
+    Io {
+        path: PathBuf,
+        message: String,
+    },
+    Malformed {
+        path: PathBuf,
+        message: String,
+    },
     /// A `[models]` entry (or `models` itself) is not a table.
-    NotAProfile { path: PathBuf, profile: String },
+    NotAProfile {
+        path: PathBuf,
+        profile: String,
+    },
     InvalidField {
         path: PathBuf,
         profile: String,
@@ -47,16 +56,32 @@ pub enum ModelProfilesError {
     },
     /// A profile name that `[roles]` (which trims its values) could never
     /// reference: empty, padded with whitespace, or containing a control character.
-    InvalidProfileName { path: PathBuf, profile: String },
+    InvalidProfileName {
+        path: PathBuf,
+        profile: String,
+    },
     /// `roles` is not a table.
-    InvalidRolesSection { path: PathBuf },
+    InvalidRolesSection {
+        path: PathBuf,
+    },
     /// A `[roles]` value is not a non-empty single-line string.
-    InvalidRole { path: PathBuf, role: AgentRole },
+    InvalidRole {
+        path: PathBuf,
+        role: AgentRole,
+    },
     /// A role names a profile no file defines.
-    UnknownRoleProfile { role: AgentRole, profile: String },
+    UnknownRoleProfile {
+        role: AgentRole,
+        profile: String,
+    },
     /// A machine default (`[implementer]` / `[reviewer]`) is not a table or
     /// has a missing, blank or wrongly typed field.
-    InvalidMachineAgent { path: PathBuf, role: AgentRole, field: &'static str, problem: FieldProblem },
+    InvalidMachineAgent {
+        path: PathBuf,
+        role: AgentRole,
+        field: &'static str,
+        problem: FieldProblem,
+    },
 }
 
 impl std::fmt::Display for ModelProfilesError {
@@ -64,28 +89,70 @@ impl std::fmt::Display for ModelProfilesError {
         match self {
             ModelProfilesError::Io { path, message } => write!(f, "{}: {message}", path.display()),
             ModelProfilesError::Malformed { path, message } => {
-                write!(f, "{} is not valid TOML and was left untouched: {message}", path.display())
+                write!(
+                    f,
+                    "{} is not valid TOML and was left untouched: {message}",
+                    path.display()
+                )
             }
             ModelProfilesError::NotAProfile { path, profile } => {
-                write!(f, "{}: models entry {profile:?} is not a table", path.display())
+                write!(
+                    f,
+                    "{}: models entry {profile:?} is not a table",
+                    path.display()
+                )
             }
-            ModelProfilesError::InvalidField { path, profile, field, problem } => {
-                write!(f, "{}: models.{profile} {field} {}", path.display(), problem_text(*problem))
+            ModelProfilesError::InvalidField {
+                path,
+                profile,
+                field,
+                problem,
+            } => {
+                write!(
+                    f,
+                    "{}: models.{profile} {field} {}",
+                    path.display(),
+                    problem_text(*problem)
+                )
             }
             ModelProfilesError::InvalidProfileName { path, profile } => {
-                write!(f, "{}: models name {profile:?} is empty, padded or has control characters", path.display())
+                write!(
+                    f,
+                    "{}: models name {profile:?} is empty, padded or has control characters",
+                    path.display()
+                )
             }
             ModelProfilesError::InvalidRolesSection { path } => {
                 write!(f, "{}: roles is not a table", path.display())
             }
             ModelProfilesError::InvalidRole { path, role } => {
-                write!(f, "{}: roles.{} is not a profile name", path.display(), role_key(*role))
+                write!(
+                    f,
+                    "{}: roles.{} is not a profile name",
+                    path.display(),
+                    role_key(*role)
+                )
             }
             ModelProfilesError::UnknownRoleProfile { role, profile } => {
-                write!(f, "roles.{} names unknown profile {profile:?}", role_key(*role))
+                write!(
+                    f,
+                    "roles.{} names unknown profile {profile:?}",
+                    role_key(*role)
+                )
             }
-            ModelProfilesError::InvalidMachineAgent { path, role, field, problem } => {
-                write!(f, "{}: {} {field} {}", path.display(), role_key(*role), problem_text(*problem))
+            ModelProfilesError::InvalidMachineAgent {
+                path,
+                role,
+                field,
+                problem,
+            } => {
+                write!(
+                    f,
+                    "{}: {} {field} {}",
+                    path.display(),
+                    role_key(*role),
+                    problem_text(*problem)
+                )
             }
         }
     }
@@ -144,7 +211,10 @@ impl ModelProfiles {
     /// This machine's default agent for the role: the `[implementer]` /
     /// `[reviewer]` table of `config.toml`, its effort as the thinking level,
     /// or why that table cannot be used.
-    pub fn machine_default(&self, role: AgentRole) -> Option<Result<&ModelProfile, &ModelProfilesError>> {
+    pub fn machine_default(
+        &self,
+        role: AgentRole,
+    ) -> Option<Result<&ModelProfile, &ModelProfilesError>> {
         let entry = match role {
             AgentRole::Implementer => &self.machine_implementer,
             AgentRole::Reviewer => &self.machine_reviewer,
@@ -164,14 +234,21 @@ struct Layer {
 /// over it: a profile of the same name is replaced whole, new ones are
 /// appended, and each `[roles]` key overrides on its own. Absent files
 /// contribute nothing.
-pub fn load_model_profiles(user_config: &Path, repo_config: &Path) -> Result<ModelProfiles, ModelProfilesError> {
+pub fn load_model_profiles(
+    user_config: &Path,
+    repo_config: &Path,
+) -> Result<ModelProfiles, ModelProfilesError> {
     let mut merged = ModelProfiles::default();
     if let Some(doc) = read_document(user_config)? {
-        merged.machine_implementer = read_machine_agent(user_config, &doc, AgentRole::Implementer).transpose();
-        merged.machine_reviewer = read_machine_agent(user_config, &doc, AgentRole::Reviewer).transpose();
+        merged.machine_implementer =
+            read_machine_agent(user_config, &doc, AgentRole::Implementer).transpose();
+        merged.machine_reviewer =
+            read_machine_agent(user_config, &doc, AgentRole::Reviewer).transpose();
     }
     for path in [user_config, repo_config] {
-        let Some(layer) = read_layer(path)? else { continue };
+        let Some(layer) = read_layer(path)? else {
+            continue;
+        };
         for profile in layer.profiles {
             match merged.profiles.iter_mut().find(|p| p.name == profile.name) {
                 Some(existing) => *existing = profile,
@@ -188,7 +265,10 @@ pub fn load_model_profiles(user_config: &Path, repo_config: &Path) -> Result<Mod
     for role in [AgentRole::Implementer, AgentRole::Reviewer] {
         if let Some(name) = merged.role_profile_name(role) {
             if merged.get(name).is_none() {
-                return Err(ModelProfilesError::UnknownRoleProfile { role, profile: name.to_string() });
+                return Err(ModelProfilesError::UnknownRoleProfile {
+                    role,
+                    profile: name.to_string(),
+                });
             }
         }
     }
@@ -201,32 +281,58 @@ fn read_document(path: &Path) -> Result<Option<DocumentMut>, ModelProfilesError>
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(ModelProfilesError::Io { path: path.to_path_buf(), message: error.to_string() })
+            return Err(ModelProfilesError::Io {
+                path: path.to_path_buf(),
+                message: error.to_string(),
+            })
         }
     };
     text.parse::<DocumentMut>()
         .map(Some)
-        .map_err(|error| ModelProfilesError::Malformed { path: path.to_path_buf(), message: error.to_string() })
+        .map_err(|error| ModelProfilesError::Malformed {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        })
 }
 
 /// The `[implementer]` / `[reviewer]` table as a profile named after the role.
 /// The model may still be under `profile`, its name before the rename.
-fn read_machine_agent(path: &Path, doc: &DocumentMut, role: AgentRole) -> Result<Option<ModelProfile>, ModelProfilesError> {
-    let Some(item) = doc.get(role_key(role)) else { return Ok(None) };
-    let invalid = |field, problem| ModelProfilesError::InvalidMachineAgent { path: path.to_path_buf(), role, field, problem };
-    let table = item.as_table_like().ok_or_else(|| invalid("harness", FieldProblem::NotASingleLineString))?;
-    let field = |field: &'static str, required: bool| -> Result<Option<String>, ModelProfilesError> {
-        let found = table.get(field).or_else(|| if field == "model" { table.get("profile") } else { None });
-        match found {
-            None if required => Err(invalid(field, FieldProblem::Missing)),
-            None => Ok(None),
-            Some(item) => match clean(item) {
-                Ok(Some(text)) => Ok(Some(text)),
-                Ok(None) => Err(invalid(field, FieldProblem::Blank)),
-                Err(()) => Err(invalid(field, FieldProblem::NotASingleLineString)),
-            },
-        }
+fn read_machine_agent(
+    path: &Path,
+    doc: &DocumentMut,
+    role: AgentRole,
+) -> Result<Option<ModelProfile>, ModelProfilesError> {
+    let Some(item) = doc.get(role_key(role)) else {
+        return Ok(None);
     };
+    let invalid = |field, problem| ModelProfilesError::InvalidMachineAgent {
+        path: path.to_path_buf(),
+        role,
+        field,
+        problem,
+    };
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| invalid("harness", FieldProblem::NotASingleLineString))?;
+    let field =
+        |field: &'static str, required: bool| -> Result<Option<String>, ModelProfilesError> {
+            let found = table.get(field).or_else(|| {
+                if field == "model" {
+                    table.get("profile")
+                } else {
+                    None
+                }
+            });
+            match found {
+                None if required => Err(invalid(field, FieldProblem::Missing)),
+                None => Ok(None),
+                Some(item) => match clean(item) {
+                    Ok(Some(text)) => Ok(Some(text)),
+                    Ok(None) => Err(invalid(field, FieldProblem::Blank)),
+                    Err(()) => Err(invalid(field, FieldProblem::NotASingleLineString)),
+                },
+            }
+        };
     Ok(Some(ModelProfile {
         name: role_key(role).to_string(),
         harness: field("harness", true)?.unwrap_or_default(),
@@ -237,7 +343,9 @@ fn read_machine_agent(path: &Path, doc: &DocumentMut, role: AgentRole) -> Result
 }
 
 fn read_layer(path: &Path) -> Result<Option<Layer>, ModelProfilesError> {
-    let Some(doc) = read_document(path)? else { return Ok(None) };
+    let Some(doc) = read_document(path)? else {
+        return Ok(None);
+    };
     let not_a_profile = |profile: &str| ModelProfilesError::NotAProfile {
         path: path.to_path_buf(),
         profile: profile.to_string(),
@@ -245,7 +353,9 @@ fn read_layer(path: &Path) -> Result<Option<Layer>, ModelProfilesError> {
 
     let mut profiles = Vec::new();
     if let Some(models) = doc.get("models") {
-        let models = models.as_table_like().ok_or_else(|| not_a_profile("models"))?;
+        let models = models
+            .as_table_like()
+            .ok_or_else(|| not_a_profile("models"))?;
         for (name, item) in models.iter() {
             // Role values are trimmed on read, so only a trimmed name is referenceable.
             if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
@@ -261,42 +371,63 @@ fn read_layer(path: &Path) -> Result<Option<Layer>, ModelProfilesError> {
 
     let (mut implementer, mut reviewer) = (None, None);
     if let Some(roles) = doc.get("roles") {
-        let roles = roles
-            .as_table_like()
-            .ok_or_else(|| ModelProfilesError::InvalidRolesSection { path: path.to_path_buf() })?;
+        let roles =
+            roles
+                .as_table_like()
+                .ok_or_else(|| ModelProfilesError::InvalidRolesSection {
+                    path: path.to_path_buf(),
+                })?;
         implementer = read_role(path, roles, AgentRole::Implementer)?;
         reviewer = read_role(path, roles, AgentRole::Reviewer)?;
     }
-    Ok(Some(Layer { profiles, implementer, reviewer }))
+    Ok(Some(Layer {
+        profiles,
+        implementer,
+        reviewer,
+    }))
 }
 
-fn read_role(path: &Path, roles: &dyn TableLike, role: AgentRole) -> Result<Option<String>, ModelProfilesError> {
-    let Some(item) = roles.get(role_key(role)) else { return Ok(None) };
+fn read_role(
+    path: &Path,
+    roles: &dyn TableLike,
+    role: AgentRole,
+) -> Result<Option<String>, ModelProfilesError> {
+    let Some(item) = roles.get(role_key(role)) else {
+        return Ok(None);
+    };
     clean(item)
         .ok()
         .flatten()
         .map(Some)
-        .ok_or_else(|| ModelProfilesError::InvalidRole { path: path.to_path_buf(), role })
+        .ok_or_else(|| ModelProfilesError::InvalidRole {
+            path: path.to_path_buf(),
+            role,
+        })
 }
 
-fn read_profile(path: &Path, name: &str, table: &dyn TableLike) -> Result<ModelProfile, ModelProfilesError> {
-    let field = |field: &'static str, required: bool| -> Result<Option<String>, ModelProfilesError> {
-        let problem = |problem| ModelProfilesError::InvalidField {
-            path: path.to_path_buf(),
-            profile: name.to_string(),
-            field,
-            problem,
+fn read_profile(
+    path: &Path,
+    name: &str,
+    table: &dyn TableLike,
+) -> Result<ModelProfile, ModelProfilesError> {
+    let field =
+        |field: &'static str, required: bool| -> Result<Option<String>, ModelProfilesError> {
+            let problem = |problem| ModelProfilesError::InvalidField {
+                path: path.to_path_buf(),
+                profile: name.to_string(),
+                field,
+                problem,
+            };
+            match table.get(field) {
+                None if required => Err(problem(FieldProblem::Missing)),
+                None => Ok(None),
+                Some(item) => match clean(item) {
+                    Ok(Some(text)) => Ok(Some(text)),
+                    Ok(None) => Err(problem(FieldProblem::Blank)),
+                    Err(()) => Err(problem(FieldProblem::NotASingleLineString)),
+                },
+            }
         };
-        match table.get(field) {
-            None if required => Err(problem(FieldProblem::Missing)),
-            None => Ok(None),
-            Some(item) => match clean(item) {
-                Ok(Some(text)) => Ok(Some(text)),
-                Ok(None) => Err(problem(FieldProblem::Blank)),
-                Err(()) => Err(problem(FieldProblem::NotASingleLineString)),
-            },
-        }
-    };
     Ok(ModelProfile {
         name: name.to_string(),
         harness: field("harness", true)?.unwrap_or_default(),

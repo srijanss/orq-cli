@@ -24,16 +24,32 @@ fn given_fields_change_and_everything_else_is_kept_byte_for_byte() {
     let repo = GitFixture::new();
     write_ledger(
         repo.root(),
-        &[LedgerEntry::new("base", "completed"), LedgerEntry::new("alpha", "draft").description("old")],
+        &[
+            LedgerEntry::new("base", "completed"),
+            LedgerEntry::new("alpha", "draft").description("old"),
+        ],
     );
     let before = ledger_text(repo.root());
 
     let out = edit(
         repo.root(),
-        &["--name", "alpha", "--description", "new text", "--depends-on", "base", "--parallelizable", "yes"],
+        &[
+            "--name",
+            "alpha",
+            "--description",
+            "new text",
+            "--depends-on",
+            "base",
+            "--parallelizable",
+            "yes",
+        ],
     );
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(printed["name"], "alpha");
     assert_eq!(printed["description"], "new text");
@@ -42,7 +58,10 @@ fn given_fields_change_and_everything_else_is_kept_byte_for_byte() {
     assert_eq!(file[1]["dependsOn"], serde_json::json!(["base"]));
     assert_eq!(file[1]["parallelizable"], true);
     assert_eq!(file[1]["status"], "draft");
-    assert_eq!(file[0], serde_json::from_str::<serde_json::Value>(&before).unwrap()[0]);
+    assert_eq!(
+        file[0],
+        serde_json::from_str::<serde_json::Value>(&before).unwrap()[0]
+    );
 }
 
 #[test]
@@ -53,7 +72,11 @@ fn an_edit_without_field_flags_changes_nothing() {
 
     let out = edit(repo.root(), &["--name", "alpha"]);
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(ledger_text(repo.root()), before);
 }
 
@@ -67,7 +90,11 @@ fn there_is_no_rename_flag_and_unknown_features_are_rejected() {
     let unknown = edit(repo.root(), &["--name", "ghost", "--description", "x"]);
     let missing = edit(repo.root(), &["--description", "x"]);
 
-    for (out, needle) in [(&renamed, "--new-name"), (&unknown, "ghost"), (&missing, "--name")] {
+    for (out, needle) in [
+        (&renamed, "--new-name"),
+        (&unknown, "ghost"),
+        (&missing, "--name"),
+    ] {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&out.stderr);

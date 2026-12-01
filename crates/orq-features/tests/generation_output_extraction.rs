@@ -10,7 +10,10 @@ fn a_bare_json_array_is_extracted() {
 
     assert_eq!(candidates.len(), 2);
     assert_eq!(candidates[0].draft.feature_name, "a");
-    assert_eq!(candidates[0].draft.depends_on.as_deref(), Some(&["b".to_string()][..]));
+    assert_eq!(
+        candidates[0].draft.depends_on.as_deref(),
+        Some(&["b".to_string()][..])
+    );
     assert_eq!(candidates[0].draft.parallelizable, Some(true));
     assert_eq!(candidates[1].draft.parallelizable, None);
 }
@@ -45,12 +48,16 @@ fn invalid_json_and_wrong_shapes_are_rejected() {
     ] {
         assert!(extract_candidates(bad).is_err(), "accepted: {bad}");
     }
-    assert!(matches!(extract_candidates("nothing"), Err(ExtractError::NoJson)));
+    assert!(matches!(
+        extract_candidates("nothing"),
+        Err(ExtractError::NoJson)
+    ));
 }
 
 #[test]
 fn rejection_leaves_an_existing_ledger_untouched() {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-extract-{}", std::process::id()));
+    let dir =
+        orq_test_support::process_temp_dir().join(format!("orq-extract-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let ledger = dir.join(".tdd-features.json");
@@ -64,16 +71,22 @@ fn rejection_leaves_an_existing_ledger_untouched() {
 
 #[test]
 fn no_field_is_ever_executed_and_testfile_is_kept_verbatim() {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-extract-exec-{}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-extract-exec-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let marker = dir.join("ran");
     let test_file = format!("touch {}; $(touch {})", marker.display(), marker.display());
-    let out = serde_json::json!([{"featureName": "x", "testFile": test_file, "description": test_file}]).to_string();
+    let out =
+        serde_json::json!([{"featureName": "x", "testFile": test_file, "description": test_file}])
+            .to_string();
 
     let candidates = extract_candidates(&out).unwrap();
 
-    assert_eq!(candidates[0].draft.test_file.as_deref(), Some(test_file.as_str()));
+    assert_eq!(
+        candidates[0].draft.test_file.as_deref(),
+        Some(test_file.as_str())
+    );
     assert!(!marker.exists());
 }
 
@@ -83,6 +96,12 @@ fn ledger_owned_fields_are_dropped_and_reported() {
 
     let candidates = extract_candidates(out).unwrap();
 
-    assert_eq!(candidates[0].ignored_fields, ["status", "recordedAt", "cyclesCompleted"]);
-    assert_eq!(candidates[0].draft.to_json(), r#"{"featureName":"a","status":"draft"}"#);
+    assert_eq!(
+        candidates[0].ignored_fields,
+        ["status", "recordedAt", "cyclesCompleted"]
+    );
+    assert_eq!(
+        candidates[0].draft.to_json(),
+        r#"{"featureName":"a","status":"draft"}"#
+    );
 }

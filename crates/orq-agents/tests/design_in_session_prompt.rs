@@ -14,10 +14,18 @@ const WORDING: [&str; 6] = [
 ];
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
-    ModelSpec { harness: harness.to_string(), model: model.to_string(), thinking: None }
+    ModelSpec {
+        harness: harness.to_string(),
+        model: model.to_string(),
+        thinking: None,
+    }
 }
 
-fn request(implementer: &str, frontend: bool, design_in_session: bool) -> ImplementRequest<'static> {
+fn request(
+    implementer: &str,
+    frontend: bool,
+    design_in_session: bool,
+) -> ImplementRequest<'static> {
     ImplementRequest {
         features: &["home"],
         implementer: spec(implementer, "opus"),
@@ -53,16 +61,28 @@ fn has_any(text: &str) -> bool {
 fn a_frontend_session_reviewed_run_is_told_the_package_and_how_to_review_with_the_person() {
     for harness in ["claude", "pi"] {
         let adapter = adapter_for(harness).unwrap();
-        let argv = adapter.implement_argv(&request(harness, true, true)).unwrap();
+        let argv = adapter
+            .implement_argv(&request(harness, true, true))
+            .unwrap();
         let prompt = argv.last().unwrap();
         for part in WORDING {
-            assert!(prompt.contains(part), "{harness}: missing {part:?} in {prompt}");
+            assert!(
+                prompt.contains(part),
+                "{harness}: missing {part:?} in {prompt}"
+            );
         }
 
         // With the rounds, or for a standard feature, nothing of it is said.
-        let rounds = adapter.implement_argv(&request(harness, true, false)).unwrap();
+        let rounds = adapter
+            .implement_argv(&request(harness, true, false))
+            .unwrap();
         assert!(!rounds.iter().any(|a| has_any(a)), "{harness}: {rounds:?}");
-        let standard = adapter.implement_argv(&request(harness, false, true)).unwrap();
-        assert!(!standard.iter().any(|a| has_any(a)), "{harness}: {standard:?}");
+        let standard = adapter
+            .implement_argv(&request(harness, false, true))
+            .unwrap();
+        assert!(
+            !standard.iter().any(|a| has_any(a)),
+            "{harness}: {standard:?}"
+        );
     }
 }

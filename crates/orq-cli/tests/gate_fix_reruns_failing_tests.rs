@@ -111,7 +111,11 @@ fn fake_claude(w: &World, agent: &FakeAgent) -> PathBuf {
     let cargo = "#!/bin/sh\necho the gate said boom\nexit 1\n";
     for (name, text) in [("claude", script.as_str()), ("cargo", cargo)] {
         std::fs::write(bin.join(name), text).unwrap();
-        std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            bin.join(name),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
     }
     bin
 }
@@ -202,7 +206,10 @@ fn a_gate_fix_session_whose_gate_runs_no_nextest_is_neither_told_nor_allowed_the
     let stderr = String::from_utf8_lossy(&out.stderr);
     let argv = seen(&w, "fix-argv");
     // `cargo nextest list` is a read-only command every session may run, so only the re-run is checked.
-    assert!(!argv.contains("cargo nextest run"), "a gate without nextest gets no nextest re-run: {argv}\n{stderr}");
+    assert!(
+        !argv.contains("cargo nextest run"),
+        "a gate without nextest gets no nextest re-run: {argv}\n{stderr}"
+    );
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
 
@@ -216,7 +223,10 @@ fn a_gate_whose_text_names_cargo_nextest_offers_its_fix_session_the_nextest_reru
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "the gate's text names cargo nextest: {argv}\n{stderr}");
+    assert!(
+        argv.contains(RERUN_FORM),
+        "the gate's text names cargo nextest: {argv}\n{stderr}"
+    );
     let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
     assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
 }

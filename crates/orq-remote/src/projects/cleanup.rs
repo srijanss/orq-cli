@@ -130,9 +130,17 @@ pub(super) fn waiting_by_project(
 pub(super) fn unpushed(root: &Path) -> Option<Value> {
     let target = project_target(root);
     // The tip is read once and the line counts up to it, so the sha it names is the one it counts.
-    let tip = git(root, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{target}^{{commit}}")])
-        .ok()
-        .filter(|out| out.status.success())?;
+    let tip = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{target}^{{commit}}"),
+        ],
+    )
+    .ok()
+    .filter(|out| out.status.success())?;
     let sha = String::from_utf8_lossy(&tip.stdout).trim().to_string();
     let range = format!("refs/remotes/{PULL_REMOTE}/{target}..{sha}");
     let out = git(root, &["rev-list", "--count", &range])
@@ -228,18 +236,20 @@ impl StoreProjects {
         }
         let unrecorded = self.run_steps(id, root, store, record).err();
         let events = store.events(&record.run_id).unwrap_or_default();
-        let stopped = unrecorded.or_else(|| STEPS.iter().find_map(|step| {
-            let event = events
-                .iter()
-                .rev()
-                .find(|event| event.kind == event_kind(step))?;
-            (event.payload["state"] != "done").then(|| {
-                event.payload["reason"]
-                    .as_str()
-                    .unwrap_or("a step did not finish")
-                    .to_string()
+        let stopped = unrecorded.or_else(|| {
+            STEPS.iter().find_map(|step| {
+                let event = events
+                    .iter()
+                    .rev()
+                    .find(|event| event.kind == event_kind(step))?;
+                (event.payload["state"] != "done").then(|| {
+                    event.payload["reason"]
+                        .as_str()
+                        .unwrap_or("a step did not finish")
+                        .to_string()
+                })
             })
-        }));
+        });
         use orq_core::remote_audit::{record as audit, Attempt, Outcome};
         let (outcome, ending, detail) = match &stopped {
             None => (
@@ -296,7 +306,13 @@ impl StoreProjects {
     /// Runs the clean-up steps of `record` in project `id`, whose main checkout is `root`, in order,
     /// recording each; once one is not done, those after it are skipped. Why it stopped, when a step
     /// could not be recorded.
-    fn run_steps(&self, id: &str, root: &Path, store: &RunStore, record: &RunRecord) -> Result<(), String> {
+    fn run_steps(
+        &self,
+        id: &str,
+        root: &Path,
+        store: &RunStore,
+        record: &RunRecord,
+    ) -> Result<(), String> {
         let target = if record.target_branch.is_empty() {
             project_target(root)
         } else {
@@ -384,8 +400,16 @@ impl StoreProjects {
         let text = std::fs::read(ledger).map_err(|error| error.to_string())?;
         // Each snapshot gets a file of its own: an existing one is never written over.
         for n in 0.. {
-            let name = if n == 0 { format!("{}-{secs}.json", record.run_id) } else { format!("{}-{secs}-{n}.json", record.run_id) };
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&name)) {
+            let name = if n == 0 {
+                format!("{}-{secs}.json", record.run_id)
+            } else {
+                format!("{}-{secs}-{n}.json", record.run_id)
+            };
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(&name))
+            {
                 Ok(mut file) => {
                     use std::io::Write;
                     file.write_all(&text).map_err(|error| error.to_string())?;
@@ -455,7 +479,12 @@ fn step_name(step: &str) -> &'static str {
 }
 
 /// Appends `step`'s outcome to the run's events; why not, when it could not be.
-fn record_step(store: &RunStore, record: &RunRecord, step: &str, outcome: &Step) -> Result<(), String> {
+fn record_step(
+    store: &RunStore,
+    record: &RunRecord,
+    step: &str,
+    outcome: &Step,
+) -> Result<(), String> {
     let n = store
         .events(&record.run_id)
         .map_or(0, |events| events.len());
@@ -572,8 +601,14 @@ fn delete_branch(root: &Path, record: &RunRecord, remote: &str, target: &str) ->
     // update-ref does not refuse a branch some checkout has as its HEAD, so that is checked here.
     match git(root, &["worktree", "list", "--porcelain"]) {
         Ok(out) if out.status.success() => {
-            if String::from_utf8_lossy(&out.stdout).lines().any(|line| line.strip_prefix("branch ") == Some(branch.as_str())) {
-                return Step::skipped(format!("{} is checked out in another worktree", record.branch));
+            if String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.strip_prefix("branch ") == Some(branch.as_str()))
+            {
+                return Step::skipped(format!(
+                    "{} is checked out in another worktree",
+                    record.branch
+                ));
             }
         }
         Ok(out) => return Step::failed(stderr(&out)),

@@ -202,14 +202,25 @@ fn the_tdd_server_reads_the_config_whose_test_time_limit_the_session_is_told() {
 
     let first = carry_local_files(repo.root(), &worktree, None);
     let copy = worktree.join(".tdd-config.json").display().to_string();
-    assert_eq!(env_value(&first.env, "TDD_CONFIG_PATH"), Some(copy.as_str()), "the server is given the copy with the default");
+    assert_eq!(
+        env_value(&first.env, "TDD_CONFIG_PATH"),
+        Some(copy.as_str()),
+        "the server is given the copy with the default"
+    );
     assert_eq!(test_time_limit_seconds(&first.env, &worktree), 1800);
 
     fs::write(&main, "{\"adapter\":\"cargo-adapter\",\"defaultTestDir\":\"crates\",\"testCommand\":\"cargo test\",\"maxAdapterTimeoutSeconds\":2400}").unwrap();
     let later = carry_local_files(repo.root(), &worktree, None);
     let main = main.display().to_string();
-    assert_eq!(env_value(&later.env, "TDD_CONFIG_PATH"), Some(main.as_str()));
-    assert_eq!(test_time_limit_seconds(&later.env, &worktree), 2400, "the main checkout's own limit, not the stale copy's");
+    assert_eq!(
+        env_value(&later.env, "TDD_CONFIG_PATH"),
+        Some(main.as_str())
+    );
+    assert_eq!(
+        test_time_limit_seconds(&later.env, &worktree),
+        2400,
+        "the main checkout's own limit, not the stale copy's"
+    );
 }
 
 /// The copy orq carried in goes stale when the main checkout's config changes; as long as nobody edited it,
@@ -227,12 +238,23 @@ fn a_stale_copy_orq_carried_in_is_carried_in_again_so_the_server_keeps_the_defau
     let later = carry_local_files(repo.root(), &worktree, None);
 
     let copy = worktree.join(".tdd-config.json");
-    assert_eq!(env_value(&later.env, "TDD_CONFIG_PATH"), Some(copy.display().to_string().as_str()));
+    assert_eq!(
+        env_value(&later.env, "TDD_CONFIG_PATH"),
+        Some(copy.display().to_string().as_str())
+    );
     let mut expected: serde_json::Value = serde_json::from_str(&edited).unwrap();
     expected["maxAdapterTimeoutSeconds"] = 1800.into();
-    assert_eq!(config_at(&copy), expected, "the main checkout's change, with the default");
+    assert_eq!(
+        config_at(&copy),
+        expected,
+        "the main checkout's change, with the default"
+    );
     assert_eq!(test_time_limit_seconds(&later.env, &worktree), 1800);
-    assert!(later.notes.iter().all(|n| !n.contains(".tdd-config.json")), "{:?}", later.notes);
+    assert!(
+        later.notes.iter().all(|n| !n.contains(".tdd-config.json")),
+        "{:?}",
+        later.notes
+    );
 }
 
 /// A config the worktree had of its own is never rewritten, so a server pointed at a main checkout's config
@@ -247,10 +269,20 @@ fn a_worktree_s_own_config_leaves_the_server_its_default_limit_and_the_session_i
 
     let found = carry_local_files(repo.root(), &worktree, None);
 
-    assert_eq!(fs::read_to_string(worktree.join(".tdd-config.json")).unwrap(), PYTEST_CONFIG);
-    assert_eq!(test_time_limit_seconds(&found.env, &worktree), 600, "the server's own default");
+    assert_eq!(
+        fs::read_to_string(worktree.join(".tdd-config.json")).unwrap(),
+        PYTEST_CONFIG
+    );
+    assert_eq!(
+        test_time_limit_seconds(&found.env, &worktree),
+        600,
+        "the server's own default"
+    );
     assert!(
-        found.notes.iter().any(|n| n.contains("maxAdapterTimeoutSeconds") && n.contains("600")),
+        found
+            .notes
+            .iter()
+            .any(|n| n.contains("maxAdapterTimeoutSeconds") && n.contains("600")),
         "{:?}",
         found.notes
     );

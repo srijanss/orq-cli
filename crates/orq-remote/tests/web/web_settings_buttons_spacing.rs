@@ -7,7 +7,10 @@ use crate::web_deps;
 use serde_json::{json, Value};
 use std::process::Command;
 
-const SELECTORS: [&str; 2] = [".settings-row > button[data-sign-out-everywhere] > svg.icon:first-child", ".settings-row > button[data-sign-out] > svg.icon:first-child"];
+const SELECTORS: [&str; 2] = [
+    ".settings-row > button[data-sign-out-everywhere] > svg.icon:first-child",
+    ".settings-row > button[data-sign-out] > svg.icon:first-child",
+];
 
 #[test]
 fn sign_out_everywhere_carries_the_sign_out_icon_like_sign_out() {
@@ -21,18 +24,34 @@ fn sign_out_everywhere_carries_the_sign_out_icon_like_sign_out() {
         "auth_replies": {"/auth/passkeys": {"passkeys": []}}, "auth_failures": {},
         "responses": [settings], "steps": [], "selectors": SELECTORS
     });
-    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new("node")
+        .arg(format!("{dir}/tests/web_react_harness.mjs"))
+        .arg(format!("{dir}/web/app.react.js"))
+        .arg(scenario.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     let last = out["frames"].as_array().unwrap().last().unwrap();
     for selector in SELECTORS {
-        assert_eq!(last["settled"]["matches"][selector].as_u64().unwrap(), 1, "{selector}: {out}");
+        assert_eq!(
+            last["settled"]["matches"][selector].as_u64().unwrap(),
+            1,
+            "{selector}: {out}"
+        );
     }
 }
 
 #[test]
 fn an_agent_cards_header_leaves_room_above_and_below_its_edit_button() {
     let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let top = css.lines().find(|line| line.starts_with(".settings-card-top {")).expect("a .settings-card-top rule");
+    let top = css
+        .lines()
+        .find(|line| line.starts_with(".settings-card-top {"))
+        .expect("a .settings-card-top rule");
     assert!(top.contains("padding: 0.375rem 1rem 0.375rem 0;"), "{top}");
 }

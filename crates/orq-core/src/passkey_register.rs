@@ -34,18 +34,32 @@ impl PasskeyHost {
         }
         let labels: Vec<&str> = host.split('.').collect();
         if labels.len() < 2 {
-            return bad("must be a full host name with at least one dot, such as machine.tailnet.ts.net");
+            return bad(
+                "must be a full host name with at least one dot, such as machine.tailnet.ts.net",
+            );
         }
         for label in &labels {
-            let ok = !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            let ok = !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
             if !ok {
                 return bad("must be lower-case letters, digits and hyphens in dot-separated labels, with no scheme, port or path");
             }
         }
-        if labels.last().is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit())) {
+        if labels
+            .last()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
+        {
             return bad("must be a name, not an IP address");
         }
-        Ok(PasskeyHost { rp_id: host.to_string(), origin: format!("https://{host}") })
+        Ok(PasskeyHost {
+            rp_id: host.to_string(),
+            origin: format!("https://{host}"),
+        })
     }
 
     pub fn rp_id(&self) -> &str {
@@ -67,8 +81,17 @@ pub struct RegistrationResponse {
 /// The options for `navigator.credentials.create`, with a fresh challenge. Passkeys already stored
 /// are listed so the same device is not enrolled twice. Only ES256 is asked for, since that is what
 /// sign-in checks.
-pub fn begin(host: &PasskeyHost, challenges: &Challenges, store: &PasskeyStore, now: u64) -> Result<Value, String> {
-    let existing: Vec<Value> = store.list()?.iter().map(|stored| json!({"type": "public-key", "id": stored.credential_id})).collect();
+pub fn begin(
+    host: &PasskeyHost,
+    challenges: &Challenges,
+    store: &PasskeyStore,
+    now: u64,
+) -> Result<Value, String> {
+    let existing: Vec<Value> = store
+        .list()?
+        .iter()
+        .map(|stored| json!({"type": "public-key", "id": stored.credential_id}))
+        .collect();
     Ok(json!({
         "challenge": challenges.issue(Purpose::Register, now)?,
         "rp": {"id": host.rp_id(), "name": "Orq"},
@@ -85,16 +108,26 @@ pub fn begin(host: &PasskeyHost, challenges: &Challenges, store: &PasskeyStore, 
 /// Checks the browser's answer and stores the new passkey. `how` is the result of authorizing this
 /// very request; the challenge is spent whatever the outcome. The error text is for the log, not
 /// for the caller of the web API.
-pub fn finish(host: &PasskeyHost, challenges: &Challenges, authorizer: &EnrolAuthorizer, store: &PasskeyStore, how: Enrolment, response: &RegistrationResponse, now: u64) -> Result<Passkey, String> {
+pub fn finish(
+    host: &PasskeyHost,
+    challenges: &Challenges,
+    authorizer: &EnrolAuthorizer,
+    store: &PasskeyStore,
+    how: Enrolment,
+    response: &RegistrationResponse,
+    now: u64,
+) -> Result<Passkey, String> {
     // Encoded lengths are checked before decoding, so an oversized answer costs nothing to refuse.
     if response.client_data_json.len() > encoded_len(MAX_CLIENT_DATA) {
         return Err("the answer is too large".into());
     }
-    let client_data = decode_b64url(&response.client_data_json).map_err(|_| "client data is not base64url")?;
+    let client_data =
+        decode_b64url(&response.client_data_json).map_err(|_| "client data is not base64url")?;
     if client_data.len() > MAX_CLIENT_DATA {
         return Err("the answer is too large".into());
     }
-    let data: Value = serde_json::from_slice(&client_data).map_err(|_| "client data is not JSON")?;
+    let data: Value =
+        serde_json::from_slice(&client_data).map_err(|_| "client data is not JSON")?;
     let text = |name: &str| data.get(name).and_then(Value::as_str);
     // The challenge is spent before anything else is judged, so no answer can be retried.
     let challenge = text("challenge").ok_or("client data has no challenge")?;
@@ -104,7 +137,8 @@ pub fn finish(host: &PasskeyHost, challenges: &Challenges, authorizer: &EnrolAut
     if response.attestation_object.len() > encoded_len(MAX_ATTESTATION) {
         return Err("the answer is too large".into());
     }
-    let attestation = decode_b64url(&response.attestation_object).map_err(|_| "attestation is not base64url")?;
+    let attestation =
+        decode_b64url(&response.attestation_object).map_err(|_| "attestation is not base64url")?;
     if attestation.len() > MAX_ATTESTATION {
         return Err("the answer is too large".into());
     }
@@ -114,7 +148,10 @@ pub fn finish(host: &PasskeyHost, challenges: &Challenges, authorizer: &EnrolAut
     if text("origin") != Some(host.origin()) {
         return Err("the origin is not the passkey host".into());
     }
-    if data.get("crossOrigin").is_some_and(|v| v != &Value::Bool(false)) {
+    if data
+        .get("crossOrigin")
+        .is_some_and(|v| v != &Value::Bool(false))
+    {
         return Err("the answer came from a cross-origin frame".into());
     }
     let passkey = credential_from_attestation(host, &attestation, &response.label, now)?;
@@ -127,7 +164,12 @@ pub(crate) fn encoded_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
 
-fn credential_from_attestation(host: &PasskeyHost, attestation: &[u8], label: &str, now: u64) -> Result<Passkey, String> {
+fn credential_from_attestation(
+    host: &PasskeyHost,
+    attestation: &[u8],
+    label: &str,
+    now: u64,
+) -> Result<Passkey, String> {
     let mut at = 0;
     let object = cbor(attestation, &mut at, 0)?;
     if at != attestation.len() {
@@ -153,7 +195,8 @@ fn credential_from_attestation(host: &PasskeyHost, attestation: &[u8], label: &s
     if flags & 0x40 == 0 {
         return Err("no credential in the answer".into());
     }
-    let sign_count = u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
+    let sign_count =
+        u32::from_be_bytes([auth_data[33], auth_data[34], auth_data[35], auth_data[36]]);
     let id_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
     if id_len == 0 || id_len > MAX_CREDENTIAL_ID_BYTES || auth_data.len() < 55 + id_len {
         return Err("the credential id has a bad length".into());
@@ -195,14 +238,23 @@ pub(crate) fn es256_coordinates(cose: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Strin
 
 /// An EC2 P-256 key for ES256 with exactly the five expected entries and 32-byte coordinates.
 fn check_es256(cose: &Cbor) -> Result<(), String> {
-    let Cbor::Map(entries) = cose else { return Err("the public key is not a COSE map".into()) };
+    let Cbor::Map(entries) = cose else {
+        return Err("the public key is not a COSE map".into());
+    };
     if entries.len() != 5 {
         return Err("the public key has unexpected entries".into());
     }
     let entry = |n: i64| map_get(cose, &Cbor::Int(n));
     let coordinate = |n: i64| matches!(entry(n), Some(Cbor::Bytes(b)) if b.len() == 32);
-    let (Some(Cbor::Bytes(x)), Some(Cbor::Bytes(y))) = (entry(-2), entry(-3)) else { return Err("the public key has no coordinates".into()) };
-    if entry(1) != Some(&Cbor::Int(2)) || entry(3) != Some(&Cbor::Int(-7)) || entry(-1) != Some(&Cbor::Int(1)) || !coordinate(-2) || !coordinate(-3) {
+    let (Some(Cbor::Bytes(x)), Some(Cbor::Bytes(y))) = (entry(-2), entry(-3)) else {
+        return Err("the public key has no coordinates".into());
+    };
+    if entry(1) != Some(&Cbor::Int(2))
+        || entry(3) != Some(&Cbor::Int(-7))
+        || entry(-1) != Some(&Cbor::Int(1))
+        || !coordinate(-2)
+        || !coordinate(-3)
+    {
         return Err("the public key is not ES256 on P-256".into());
     }
     if !crate::es256::on_curve(x, y) {
@@ -239,7 +291,10 @@ fn cbor(data: &[u8], at: &mut usize, depth: u8) -> Result<Cbor, String> {
         return Err("CBOR nests too deeply".into());
     }
     let take = |at: &mut usize, n: usize| -> Result<&[u8], String> {
-        let end = at.checked_add(n).filter(|end| *end <= data.len()).ok_or_else(bad)?;
+        let end = at
+            .checked_add(n)
+            .filter(|end| *end <= data.len())
+            .ok_or_else(bad)?;
         let slice = &data[*at..end];
         *at = end;
         Ok(slice)
@@ -250,15 +305,21 @@ fn cbor(data: &[u8], at: &mut usize, depth: u8) -> Result<Cbor, String> {
         Ok(match info {
             0..=23 => u64::from(info),
             24 => u64::from(take(at, 1)?[0]),
-            25 => u64::from(u16::from_be_bytes(take(at, 2)?.try_into().map_err(|_| bad())?)),
-            26 => u64::from(u32::from_be_bytes(take(at, 4)?.try_into().map_err(|_| bad())?)),
+            25 => u64::from(u16::from_be_bytes(
+                take(at, 2)?.try_into().map_err(|_| bad())?,
+            )),
+            26 => u64::from(u32::from_be_bytes(
+                take(at, 4)?.try_into().map_err(|_| bad())?,
+            )),
             27 => u64::from_be_bytes(take(at, 8)?.try_into().map_err(|_| bad())?),
             _ => return Err("CBOR with an indefinite length is not accepted".into()),
         })
     };
     match major {
         0 => Ok(Cbor::Int(i64::try_from(argument(at)?).map_err(|_| bad())?)),
-        1 => Ok(Cbor::Int(-1 - i64::try_from(argument(at)?).map_err(|_| bad())?)),
+        1 => Ok(Cbor::Int(
+            -1 - i64::try_from(argument(at)?).map_err(|_| bad())?,
+        )),
         2 | 3 => {
             let len = usize::try_from(argument(at)?).map_err(|_| bad())?;
             let bytes = take(at, len)?.to_vec();
@@ -273,14 +334,20 @@ fn cbor(data: &[u8], at: &mut usize, depth: u8) -> Result<Cbor, String> {
             if count > MAX_ITEMS {
                 return Err("CBOR array is too long".into());
             }
-            (0..count).map(|_| cbor(data, at, depth + 1)).collect::<Result<_, _>>().map(Cbor::Array)
+            (0..count)
+                .map(|_| cbor(data, at, depth + 1))
+                .collect::<Result<_, _>>()
+                .map(Cbor::Array)
         }
         5 => {
             let count = argument(at)?;
             if count > MAX_ITEMS {
                 return Err("CBOR map is too long".into());
             }
-            (0..count).map(|_| Ok((cbor(data, at, depth + 1)?, cbor(data, at, depth + 1)?))).collect::<Result<_, String>>().map(Cbor::Map)
+            (0..count)
+                .map(|_| Ok((cbor(data, at, depth + 1)?, cbor(data, at, depth + 1)?)))
+                .collect::<Result<_, String>>()
+                .map(Cbor::Map)
         }
         7 if matches!(info, 20..=22) => Ok(Cbor::Other),
         7 if matches!(info, 25..=27) => {

@@ -27,14 +27,19 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// A repository with a pushed `main` and a pending COM-01, and a `claude` that writes whether its
 /// stdin and its stdout were each a terminal to `seen` before it runs `agent`.
 fn world(tag: &str, agent: &FakeAgent) -> World {
-    let root = orq_test_support::process_temp_dir().join(format!("orq-run-tty-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-run-tty-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config/orq")).unwrap();
     std::fs::create_dir_all(root.join("state")).unwrap();
@@ -43,9 +48,21 @@ fn world(tag: &str, agent: &FakeAgent) -> World {
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(repo.root(), &["remote", "set-url", "origin", &format!("forge.example:{}", remote.display())]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
     let ssh = root.join("ssh");
-    std::fs::write(&ssh, "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n").unwrap();
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     let seen = root.join("seen");
@@ -60,14 +77,25 @@ fn world(tag: &str, agent: &FakeAgent) -> World {
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    World { repo, _remote: remote, state: root.join("state"), config: root.join("config"), ssh, bin: root.join("bin"), seen }
+    World {
+        repo,
+        _remote: remote,
+        state: root.join("state"),
+        config: root.join("config"),
+        ssh,
+        bin: root.join("bin"),
+        seen,
+    }
 }
 
 fn github() -> FakeProvider {
     FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(&["pr", "view"], &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
         .build()
 }
 
@@ -87,10 +115,21 @@ fn command(w: &World, provider: &FakeProvider, program: &str) -> Command {
 
 fn run_args(w: &World) -> Vec<String> {
     let repo = w.repo.root().display().to_string();
-    ["run", "--repo", &repo, "--feature", "COM-01", "--remote", "origin", "--target", "main", "--no-ci-check"]
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect()
+    [
+        "run",
+        "--repo",
+        &repo,
+        "--feature",
+        "COM-01",
+        "--remote",
+        "origin",
+        "--target",
+        "main",
+        "--no-ci-check",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect()
 }
 
 /// Runs `orq <args>` on a fresh pseudo-terminal as its controlling terminal; the exit code and
@@ -111,7 +150,12 @@ enum Streams {
 
 /// As `run_in_pty`, with `streams` deciding which streams are the terminal. Output moved off the
 /// terminal is appended to what is returned.
-fn run_in_pty_with(w: &World, provider: &FakeProvider, streams: Streams, args: &[String]) -> (i32, String) {
+fn run_in_pty_with(
+    w: &World,
+    provider: &FakeProvider,
+    streams: Streams,
+    args: &[String],
+) -> (i32, String) {
     drive(w, provider, streams, 60, env!("CARGO_BIN_EXE_orq"), args)
 }
 
@@ -224,7 +268,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
 /// left out.
 fn seen(w: &World) -> String {
     let calls = std::fs::read_to_string(&w.seen).unwrap_or_default();
-    match calls.lines().find(|line| line.contains("/.claude/worktrees/")).and_then(|line| line.split(' ').next()) {
+    match calls
+        .lines()
+        .find(|line| line.contains("/.claude/worktrees/"))
+        .and_then(|line| line.split(' ').next())
+    {
         Some("tt") => "tty".to_string(),
         Some("--") => "none".to_string(),
         Some("t-") => "only its input was the terminal".to_string(),
@@ -235,7 +283,10 @@ fn seen(w: &World) -> String {
 
 #[test]
 fn a_run_started_in_a_terminal_gives_the_implement_session_that_terminal() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("pty", &agent);
 
     let (code, drawn) = run_in_pty(&w, &github(), &run_args(&w));
@@ -247,20 +298,36 @@ fn a_run_started_in_a_terminal_gives_the_implement_session_that_terminal() {
 
 #[test]
 fn a_run_without_a_terminal_keeps_the_implement_session_headless() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("pipe", &agent);
     let provider = github();
 
-    let output = command(&w, &provider, env!("CARGO_BIN_EXE_orq")).args(run_args(&w)).output().unwrap();
+    let output = command(&w, &provider, env!("CARGO_BIN_EXE_orq"))
+        .args(run_args(&w))
+        .output()
+        .unwrap();
 
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(seen(&w), "none");
 }
 
 #[test]
 fn only_a_session_with_a_terminal_is_told_someone_is_watching_and_can_answer() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
-    let prompt_of = |w: &World| std::fs::read_to_string(format!("{}.args", w.seen.display())).unwrap_or_default();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let prompt_of = |w: &World| {
+        std::fs::read_to_string(format!("{}.args", w.seen.display())).unwrap_or_default()
+    };
 
     let attended = world("attended-prompt", &agent);
     let (code, drawn) = run_in_pty(&attended, &github(), &run_args(&attended));
@@ -270,8 +337,16 @@ fn only_a_session_with_a_terminal_is_told_someone_is_watching_and_can_answer() {
     assert!(prompt.contains("watching this session"), "{prompt}");
 
     let headless = world("headless-prompt", &agent);
-    let output = command(&headless, &github(), env!("CARGO_BIN_EXE_orq")).args(run_args(&headless)).output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = command(&headless, &github(), env!("CARGO_BIN_EXE_orq"))
+        .args(run_args(&headless))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let prompt = prompt_of(&headless);
     assert!(prompt.contains("COM-01"), "{prompt}");
     assert!(!prompt.contains("AskUserQuestion"), "{prompt}");
@@ -280,29 +355,55 @@ fn only_a_session_with_a_terminal_is_told_someone_is_watching_and_can_answer() {
 
 #[test]
 fn only_a_session_with_a_terminal_gets_the_hook_that_says_it_needs_its_person() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
-    let settings_of = |w: &World| std::fs::read_to_string(format!("{}.settings", w.seen.display())).unwrap_or_default();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let settings_of = |w: &World| {
+        std::fs::read_to_string(format!("{}.settings", w.seen.display())).unwrap_or_default()
+    };
 
     let attended = world("attended-hook", &agent);
     let (code, drawn) = run_in_pty(&attended, &github(), &run_args(&attended));
     assert_eq!(code, 0, "{drawn}");
     let settings: serde_json::Value = serde_json::from_str(&settings_of(&attended)).unwrap();
-    let hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
-    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "AskUserQuestion");
-    assert_eq!(settings["hooks"]["Notification"][0]["matcher"], "permission_prompt");
+    let hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        settings["hooks"]["PreToolUse"][0]["matcher"],
+        "AskUserQuestion"
+    );
+    assert_eq!(
+        settings["hooks"]["Notification"][0]["matcher"],
+        "permission_prompt"
+    );
     assert!(hook.contains(" run needs-input "), "{hook}");
-    assert!(hook.contains(&format!("'{}'", attended.repo.root().display())), "{hook}");
+    assert!(
+        hook.contains(&format!("'{}'", attended.repo.root().display())),
+        "{hook}"
+    );
 
     let headless = world("headless-hook", &agent);
-    let output = command(&headless, &github(), env!("CARGO_BIN_EXE_orq")).args(run_args(&headless)).output().unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = command(&headless, &github(), env!("CARGO_BIN_EXE_orq"))
+        .args(run_args(&headless))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!settings_of(&headless).contains("needs-input"));
 }
 
 #[test]
 fn a_headless_run_resuming_on_an_attended_worktree_takes_the_hook_out() {
     let agent = FakeAgent::builder().exit_code(3).build();
-    let settings_of = |w: &World| std::fs::read_to_string(format!("{}.settings", w.seen.display())).unwrap_or_default();
+    let settings_of = |w: &World| {
+        std::fs::read_to_string(format!("{}.settings", w.seen.display())).unwrap_or_default()
+    };
     let w = world("reused-hook", &agent);
 
     let (_, drawn) = run_in_pty(&w, &github(), &run_args(&w));
@@ -310,18 +411,38 @@ fn a_headless_run_resuming_on_an_attended_worktree_takes_the_hook_out() {
 
     let mut args = run_args(&w);
     args.push("--resume".to_string());
-    let output = command(&w, &github(), env!("CARGO_BIN_EXE_orq")).args(args).output().unwrap();
+    let output = command(&w, &github(), env!("CARGO_BIN_EXE_orq"))
+        .args(args)
+        .output()
+        .unwrap();
 
     let sessions = std::fs::read_to_string(&w.seen).unwrap();
-    let places: Vec<&str> = sessions.lines().map(|line| line.split_once(' ').unwrap().1).collect();
-    assert!(places.len() >= 2, "{sessions}\n{}", String::from_utf8_lossy(&output.stderr));
-    assert!(places.iter().all(|place| *place == places[0]), "the resumed run works in the same worktree: {sessions}");
-    assert!(!settings_of(&w).contains("needs-input"), "{}", settings_of(&w));
+    let places: Vec<&str> = sessions
+        .lines()
+        .map(|line| line.split_once(' ').unwrap().1)
+        .collect();
+    assert!(
+        places.len() >= 2,
+        "{sessions}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        places.iter().all(|place| *place == places[0]),
+        "the resumed run works in the same worktree: {sessions}"
+    );
+    assert!(
+        !settings_of(&w).contains("needs-input"),
+        "{}",
+        settings_of(&w)
+    );
 }
 
 #[test]
 fn a_run_whose_input_is_not_the_terminal_keeps_the_implement_session_headless() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("no-input", &agent);
 
     let (code, drawn) = run_in_pty_with(&w, &github(), Streams::InputElsewhere, &run_args(&w));
@@ -332,7 +453,10 @@ fn a_run_whose_input_is_not_the_terminal_keeps_the_implement_session_headless() 
 
 #[test]
 fn a_run_whose_output_is_not_the_terminal_keeps_the_implement_session_headless() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("no-output", &agent);
 
     let (code, drawn) = run_in_pty_with(&w, &github(), Streams::OutputElsewhere, &run_args(&w));
@@ -344,7 +468,10 @@ fn a_run_whose_output_is_not_the_terminal_keeps_the_implement_session_headless()
 
 #[test]
 fn an_interactive_session_that_fails_fails_the_run_and_orq_still_reports_on_the_terminal() {
-    let agent = FakeAgent::builder().stderr("the agent gave up\n").exit_code(3).build();
+    let agent = FakeAgent::builder()
+        .stderr("the agent gave up\n")
+        .exit_code(3)
+        .build();
     let w = world("pty-fails", &agent);
 
     let (code, drawn) = run_in_pty(&w, &github(), &run_args(&w));
@@ -358,7 +485,10 @@ fn an_interactive_session_that_fails_fails_the_run_and_orq_still_reports_on_the_
 
 /// The process ids printed as `held <pid>` lines.
 fn held_pids(drawn: &str) -> Vec<u32> {
-    drawn.lines().filter_map(|line| line.trim().strip_prefix("held ")?.trim().parse().ok()).collect()
+    drawn
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("held ")?.trim().parse().ok())
+        .collect()
 }
 
 /// Whether `pid` has ended (gone, or a zombie waiting to be reaped) within two seconds.
@@ -367,7 +497,12 @@ fn ended(pid: u32) -> bool {
     loop {
         let state = std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
-            .and_then(|stat| stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()).map(str::to_string));
+            .and_then(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .map(str::to_string)
+            });
         if matches!(state.as_deref(), None | Some("Z")) {
             return true;
         }
@@ -388,7 +523,10 @@ fn the_terminal_driver_fails_when_something_still_holds_the_terminal_at_its_dead
 
     let (code, drawn) = drive(&w, &github(), Streams::Terminal, 2, "/bin/sh", &args);
 
-    assert!(drawn.contains("the terminal was still held open after orq exited"), "{drawn}");
+    assert!(
+        drawn.contains("the terminal was still held open after orq exited"),
+        "{drawn}"
+    );
     assert_eq!(code, 124, "{drawn}");
     let held = held_pids(&drawn);
     assert_eq!(held.len(), 2, "{drawn}");
@@ -409,18 +547,34 @@ fn the_terminal_driver_fails_and_ends_orq_when_orq_has_not_exited_by_its_deadlin
     assert_eq!(code, 124, "{drawn}");
     let held = held_pids(&drawn);
     assert_eq!(held.len(), 1, "{drawn}");
-    assert!(ended(held[0]), "orq {} survived the driver: {drawn}", held[0]);
+    assert!(
+        ended(held[0]),
+        "orq {} survived the driver: {drawn}",
+        held[0]
+    );
 }
 
 #[test]
-fn a_red_gate_opens_its_fix_session_on_the_terminal_and_closes_it_when_the_session_says_it_is_done() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+fn a_red_gate_opens_its_fix_session_on_the_terminal_and_closes_it_when_the_session_says_it_is_done()
+{
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("gate-fix", &agent);
     std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"sh\", \"-c\", \"test -f fixed\"]\n").unwrap();
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"sh\", \"-c\", \"test -f fixed\"]\n",
+    )
+    .unwrap();
     // The fix session records how it was started, works long enough for a line to be drawn over it if
     // anything were to draw one, commits, leaves the marker it was told about, and then just stays open.
-    let (fix_seen, fix_args, late) = (w.seen.with_file_name("fix-seen"), w.seen.with_file_name("fix-args"), w.seen.with_file_name("late"));
+    let (fix_seen, fix_args, late) = (
+        w.seen.with_file_name("fix-seen"),
+        w.seen.with_file_name("fix-args"),
+        w.seen.with_file_name("late"),
+    );
     std::fs::rename(w.bin.join("claude"), w.bin.join("claude-inner")).unwrap();
     std::fs::write(
         w.bin.join("claude"),
@@ -433,25 +587,51 @@ fn a_red_gate_opens_its_fix_session_on_the_terminal_and_closes_it_when_the_sessi
         ),
     )
     .unwrap();
-    std::fs::set_permissions(w.bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        w.bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
 
     let (code, drawn) = run_in_pty(&w, &github(), &run_args(&w));
 
     assert_eq!(code, 0, "{drawn}");
     assert!(drawn.contains("state: review_ready"), "{drawn}");
-    assert_eq!(std::fs::read_to_string(&fix_seen).unwrap_or_default().trim(), "tty", "{drawn}");
+    assert_eq!(
+        std::fs::read_to_string(&fix_seen)
+            .unwrap_or_default()
+            .trim(),
+        "tty",
+        "{drawn}"
+    );
     let args = std::fs::read_to_string(&fix_args).unwrap();
-    assert!(!format!(" {args} ").contains(" -p "), "an attended fix session is not headless: {args}");
-    assert!(!args.contains("--add-dir") && args.contains(".claude/orq-run/"), "the session reads the logs' copies in its worktree: {args}");
+    assert!(
+        !format!(" {args} ").contains(" -p "),
+        "an attended fix session is not headless: {args}"
+    );
+    assert!(
+        !args.contains("--add-dir") && args.contains(".claude/orq-run/"),
+        "the session reads the logs' copies in its worktree: {args}"
+    );
     assert!(!late.exists(), "the session was closed by its marker");
-    assert!(!drawn.contains("gate_fix"), "nothing is drawn over the session: {drawn}");
+    assert!(
+        !drawn.contains("gate_fix"),
+        "nothing is drawn over the session: {drawn}"
+    );
 }
 
 #[test]
 fn a_red_ci_opens_its_fix_session_on_the_terminal_then_pushes_the_fix_and_waits_again() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-fix", &agent);
-    let (fix_seen, fix_args, late) = (w.seen.with_file_name("fix-seen"), w.seen.with_file_name("fix-args"), w.seen.with_file_name("late"));
+    let (fix_seen, fix_args, late) = (
+        w.seen.with_file_name("fix-seen"),
+        w.seen.with_file_name("fix-args"),
+        w.seen.with_file_name("late"),
+    );
     std::fs::rename(w.bin.join("claude"), w.bin.join("claude-inner")).unwrap();
     std::fs::write(
         w.bin.join("claude"),
@@ -464,7 +644,11 @@ fn a_red_ci_opens_its_fix_session_on_the_terminal_then_pushes_the_fix_and_waits_
         ),
     )
     .unwrap();
-    std::fs::set_permissions(w.bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        w.bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     // Red on the first commit; green on the one the fix pushed. A red check run ends a poll before the
     // commit status is asked for, so only the second poll reaches the standing reply.
     let provider = FakeProvider::builder()
@@ -475,24 +659,47 @@ fn a_red_ci_opens_its_fix_session_on_the_terminal_then_pushes_the_fix_and_waits_
         .reply_once(&["api"], "{\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}\n")
         .reply(&["api"], "{\"state\":\"success\",\"total_count\":0,\"statuses\":[]}\n")
         .build();
-    let args: Vec<String> = run_args(&w).into_iter().filter(|arg| arg != "--no-ci-check").collect();
+    let args: Vec<String> = run_args(&w)
+        .into_iter()
+        .filter(|arg| arg != "--no-ci-check")
+        .collect();
 
     let (code, drawn) = run_in_pty(&w, &provider, &args);
 
     assert_eq!(code, 0, "{drawn}");
     assert!(drawn.contains("state: review_ready"), "{drawn}");
-    assert_eq!(std::fs::read_to_string(&fix_seen).unwrap_or_default().trim(), "tty", "{drawn}");
+    assert_eq!(
+        std::fs::read_to_string(&fix_seen)
+            .unwrap_or_default()
+            .trim(),
+        "tty",
+        "{drawn}"
+    );
     let fix = std::fs::read_to_string(&fix_args).unwrap();
-    assert!(!format!(" {fix} ").contains(" -p "), "an attended fix session is not headless: {fix}");
-    assert!(!fix.contains("--add-dir") && fix.contains(".claude/orq-run/"), "the session reads the logs' copies in its worktree: {fix}");
+    assert!(
+        !format!(" {fix} ").contains(" -p "),
+        "an attended fix session is not headless: {fix}"
+    );
+    assert!(
+        !fix.contains("--add-dir") && fix.contains(".claude/orq-run/"),
+        "the session reads the logs' copies in its worktree: {fix}"
+    );
     assert!(!late.exists(), "the session was closed by its marker");
-    assert!(!drawn.contains("ci_fix"), "nothing is drawn over the session: {drawn}");
+    assert!(
+        !drawn.contains("ci_fix"),
+        "nothing is drawn over the session: {drawn}"
+    );
     // The second wait is about another commit: the fix was pushed before CI was asked again.
     let asked: Vec<String> = provider
         .calls()
         .iter()
         .filter(|call| call.args.first().is_some_and(|arg| arg == "api"))
-        .filter_map(|call| call.args.iter().find(|arg| arg.contains("/commits/")).cloned())
+        .filter_map(|call| {
+            call.args
+                .iter()
+                .find(|arg| arg.contains("/commits/"))
+                .cloned()
+        })
         .collect();
     assert_eq!(asked.len(), 3, "{asked:?}");
     assert_ne!(asked[0], asked[1], "CI was asked about the fix: {asked:?}");
@@ -511,7 +718,11 @@ fn ci_fix_session_does(w: &World, work: &str) {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(w.bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        w.bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
 }
 
 /// CI answers red once, and green from then on.
@@ -527,16 +738,26 @@ fn ci_red_then_green() -> FakeProvider {
 }
 
 fn with_ci_check(w: &World) -> Vec<String> {
-    run_args(w).into_iter().filter(|arg| arg != "--no-ci-check").collect()
+    run_args(w)
+        .into_iter()
+        .filter(|arg| arg != "--no-ci-check")
+        .collect()
 }
 
 fn ci_polls(provider: &FakeProvider) -> usize {
-    provider.calls().iter().filter(|call| call.args.first().is_some_and(|arg| arg == "api")).count()
+    provider
+        .calls()
+        .iter()
+        .filter(|call| call.args.first().is_some_and(|arg| arg == "api"))
+        .count()
 }
 
 #[test]
 fn a_ci_fix_left_uncommitted_is_not_pushed_and_fails_the_run() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-fix-dirty", &agent);
     ci_fix_session_does(&w, "touch ci-fixed");
     let provider = ci_red_then_green();
@@ -546,8 +767,15 @@ fn a_ci_fix_left_uncommitted_is_not_pushed_and_fails_the_run() {
     assert_ne!(code, 0, "{drawn}");
     assert!(drawn.contains("uncommitted changes"), "{drawn}");
     assert!(!drawn.contains("review_ready"), "{drawn}");
-    assert_eq!(ci_polls(&provider), 1, "CI is not asked about a fix that was not pushed");
-    assert!(worktree_kept(&w), "the uncommitted fix is still there: {drawn}");
+    assert_eq!(
+        ci_polls(&provider),
+        1,
+        "CI is not asked about a fix that was not pushed"
+    );
+    assert!(
+        worktree_kept(&w),
+        "the uncommitted fix is still there: {drawn}"
+    );
 }
 
 /// What a fix session does to commit a fix of its own.
@@ -563,16 +791,23 @@ fn ci_always_red() -> FakeProvider {
 }
 
 fn fix_sessions(w: &World) -> usize {
-    std::fs::read_to_string(w.seen.with_file_name("fix-sessions")).unwrap_or_default().lines().count()
+    std::fs::read_to_string(w.seen.with_file_name("fix-sessions"))
+        .unwrap_or_default()
+        .lines()
+        .count()
 }
 
 fn worktree_kept(w: &World) -> bool {
-    std::fs::read_dir(w.repo.root().join(".claude/worktrees")).is_ok_and(|mut entries| entries.next().is_some())
+    std::fs::read_dir(w.repo.root().join(".claude/worktrees"))
+        .is_ok_and(|mut entries| entries.next().is_some())
 }
 
 #[test]
 fn a_ci_still_red_after_every_fix_attempt_fails_the_run_and_keeps_the_worktree() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-fix-exhausted", &agent);
     ci_fix_session_does(&w, COMMIT_A_FIX);
     let provider = ci_always_red();
@@ -581,7 +816,11 @@ fn a_ci_still_red_after_every_fix_attempt_fails_the_run_and_keeps_the_worktree()
 
     assert_ne!(code, 0, "{drawn}");
     assert_eq!(fix_sessions(&w), 2, "{drawn}");
-    assert_eq!(ci_polls(&provider), 3, "the commit and each of the two fixes: {drawn}");
+    assert_eq!(
+        ci_polls(&provider),
+        3,
+        "the commit and each of the two fixes: {drawn}"
+    );
     assert!(drawn.contains("CI did not pass: Failed"), "{drawn}");
     assert!(!drawn.contains("review_ready"), "{drawn}");
     assert!(worktree_kept(&w), "{drawn}");
@@ -589,10 +828,17 @@ fn a_ci_still_red_after_every_fix_attempt_fails_the_run_and_keeps_the_worktree()
 
 #[test]
 fn a_ci_fix_that_turns_the_gate_red_is_not_pushed_and_fails_the_run() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-fix-gate", &agent);
     std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"sh\", \"-c\", \"test ! -e broken\"]\n").unwrap();
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"sh\", \"-c\", \"test ! -e broken\"]\n",
+    )
+    .unwrap();
     ci_fix_session_does(&w, "touch broken");
     let provider = ci_red_then_green();
 
@@ -600,7 +846,10 @@ fn a_ci_fix_that_turns_the_gate_red_is_not_pushed_and_fails_the_run() {
 
     assert_ne!(code, 0, "{drawn}");
     assert_eq!(fix_sessions(&w), 1, "{drawn}");
-    assert!(drawn.contains("after CI fix attempt 1; nothing was pushed"), "{drawn}");
+    assert!(
+        drawn.contains("after CI fix attempt 1; nothing was pushed"),
+        "{drawn}"
+    );
     assert_eq!(ci_polls(&provider), 1, "{drawn}");
     assert!(!drawn.contains("review_ready"), "{drawn}");
     assert!(worktree_kept(&w), "{drawn}");
@@ -608,10 +857,17 @@ fn a_ci_fix_that_turns_the_gate_red_is_not_pushed_and_fails_the_run() {
 
 #[test]
 fn a_ci_fix_the_remote_refuses_fails_the_run_and_keeps_the_worktree() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-fix-push", &agent);
     let hook = w._remote.join("hooks/pre-receive");
-    let refuse = format!("mkdir -p '{hooks}'; printf '#!/bin/sh\\nexit 1\\n' > '{hook}'; chmod +x '{hook}'", hooks = w._remote.join("hooks").display(), hook = hook.display());
+    let refuse = format!(
+        "mkdir -p '{hooks}'; printf '#!/bin/sh\\nexit 1\\n' > '{hook}'; chmod +x '{hook}'",
+        hooks = w._remote.join("hooks").display(),
+        hook = hook.display()
+    );
     ci_fix_session_does(&w, &format!("{COMMIT_A_FIX}\n{refuse}"));
     let provider = ci_red_then_green();
 
@@ -627,7 +883,10 @@ fn a_ci_fix_the_remote_refuses_fails_the_run_and_keeps_the_worktree() {
 
 #[test]
 fn a_run_with_ci_checks_off_starts_no_ci_fix_session_and_asks_ci_nothing() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("ci-off", &agent);
     ci_fix_session_does(&w, COMMIT_A_FIX);
     let provider = ci_always_red();
@@ -646,7 +905,19 @@ fn a_published_branch_with_a_red_ci_fails_without_a_fix_session_or_another_push(
     git(w.repo.root(), &["checkout", "--quiet", "-b", "topic"]);
     std::fs::write(w.repo.root().join("topic.txt"), "work\n").unwrap();
     git(w.repo.root(), &["add", "topic.txt"]);
-    git(w.repo.root(), &["-c", "user.name=Topic", "-c", "user.email=topic@example.invalid", "commit", "--quiet", "-m", "feat: the topic"]);
+    git(
+        w.repo.root(),
+        &[
+            "-c",
+            "user.name=Topic",
+            "-c",
+            "user.email=topic@example.invalid",
+            "commit",
+            "--quiet",
+            "-m",
+            "feat: the topic",
+        ],
+    );
     ci_fix_session_does(&w, COMMIT_A_FIX);
     let provider = ci_always_red();
     let mut args = with_ci_check(&w);
@@ -659,7 +930,11 @@ fn a_published_branch_with_a_red_ci_fails_without_a_fix_session_or_another_push(
     assert_eq!(fix_sessions(&w), 0, "{drawn}");
     assert_eq!(ci_polls(&provider), 1, "{drawn}");
     let local = git(w.repo.root(), &["rev-parse", "topic"]);
-    assert_eq!(git(&w._remote, &["rev-parse", "refs/heads/topic"]), local, "{drawn}");
+    assert_eq!(
+        git(&w._remote, &["rev-parse", "refs/heads/topic"]),
+        local,
+        "{drawn}"
+    );
 }
 
 #[test]
@@ -673,32 +948,58 @@ fn a_run_whose_session_reports_a_problem_fails_and_says_what_the_problem_was() {
     .unwrap();
     let provider = github();
 
-    let output = command(&w, &provider, env!("CARGO_BIN_EXE_orq")).args(run_args(&w)).output().unwrap();
+    let output = command(&w, &provider, env!("CARGO_BIN_EXE_orq"))
+        .args(run_args(&w))
+        .output()
+        .unwrap();
 
     let store = orq_orchestrator::RunStore::new(&w.state.join("orq"));
     let run_id = store.run_ids().unwrap().pop().expect("the run is recorded");
     let events = store.events(&run_id).unwrap();
-    let ended = events.iter().find(|event| event.kind == "run.completed").expect("the ending is recorded");
+    let ended = events
+        .iter()
+        .find(|event| event.kind == "run.completed")
+        .expect("the ending is recorded");
     assert_eq!(ended.payload["ending"], "failed", "{:?}", ended.payload);
     let reason = ended.payload["reason"].as_str().unwrap_or_default();
     assert!(reason.contains("the review could not run"), "{reason:?}");
-    assert_ne!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stdout));
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 /// The command of the hook an event runs, from a copy of the session's settings.
 fn hook_command(settings: &Path, event: &str) -> String {
-    let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(settings).unwrap_or_default()).unwrap_or_default();
-    settings["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap_or_default().to_string()
+    let settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(settings).unwrap_or_default())
+            .unwrap_or_default();
+    settings["hooks"][event][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[test]
 fn each_attended_session_hears_itself_stop_against_its_own_marker() {
-    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
     let w = world("stop-marker", &agent);
     std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"sh\", \"-c\", \"test -f fixed\"]\n").unwrap();
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"sh\", \"-c\", \"test -f fixed\"]\n",
+    )
+    .unwrap();
     // Each session copies its settings as it starts; later ones would write over the implement session's.
-    let (implement, fix_settings) = (w.seen.with_file_name("implement-settings"), w.seen.with_file_name("fix-settings"));
+    let (implement, fix_settings) = (
+        w.seen.with_file_name("implement-settings"),
+        w.seen.with_file_name("fix-settings"),
+    );
     std::fs::rename(w.bin.join("claude"), w.bin.join("claude-inner")).unwrap();
     std::fs::write(
         w.bin.join("claude"),
@@ -710,15 +1011,26 @@ fn each_attended_session_hears_itself_stop_against_its_own_marker() {
         ),
     )
     .unwrap();
-    std::fs::set_permissions(w.bin.join("claude"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        w.bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
 
     let (code, drawn) = run_in_pty(&w, &github(), &run_args(&w));
 
     assert_eq!(code, 0, "{drawn}");
     let stop = hook_command(&implement, "Stop");
-    assert!(stop.contains(" run needs-input ") && stop.ends_with("/implement.done'"), "{stop}");
+    assert!(
+        stop.contains(" run needs-input ") && stop.ends_with("/implement.done'"),
+        "{stop}"
+    );
     assert_eq!(hook_command(&implement, "UserPromptSubmit"), stop);
     let fix_stop = hook_command(&fix_settings, "Stop");
     assert!(fix_stop.ends_with("/gate-fix.done'"), "{fix_stop}");
-    assert_eq!(hook_command(&fix_settings, "PreToolUse"), fix_stop, "one command for every event of a session");
+    assert_eq!(
+        hook_command(&fix_settings, "PreToolUse"),
+        fix_stop,
+        "one command for every event of a session"
+    );
 }

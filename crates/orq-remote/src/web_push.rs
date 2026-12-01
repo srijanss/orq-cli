@@ -15,7 +15,10 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 pub fn base64url_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
         for i in 0..=chunk.len() {
             out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
         }
@@ -74,8 +77,15 @@ fn vapid_key_with(roots: &StorageRoots, ops: &dyn ScratchOps) -> Result<SigningK
     for _ in 0..2 {
         match std::fs::read_to_string(&file) {
             Ok(text) => {
-                let bytes = base64url_decode(text.trim()).ok_or_else(|| Error::new(ErrorKind::InvalidData, "the VAPID key file is not readable"))?;
-                return SigningKey::from_slice(&bytes).map_err(|_| Error::new(ErrorKind::InvalidData, "the VAPID key file does not hold a key"));
+                let bytes = base64url_decode(text.trim()).ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidData, "the VAPID key file is not readable")
+                })?;
+                return SigningKey::from_slice(&bytes).map_err(|_| {
+                    Error::new(
+                        ErrorKind::InvalidData,
+                        "the VAPID key file does not hold a key",
+                    )
+                });
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -92,11 +102,20 @@ fn vapid_key_with(roots: &StorageRoots, ops: &dyn ScratchOps) -> Result<SigningK
 /// full to a private scratch file first, then linked into place. `false` when another first use got there first.
 fn publish_new(file: &std::path::Path, contents: &[u8], ops: &dyn ScratchOps) -> Result<bool> {
     use p256::elliptic_curve::rand_core::RngCore;
-    let scratch = file.with_extension(format!("{}-{:016x}.tmp", std::process::id(), OsRng.next_u64()));
-    let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch).and_then(|mut out| {
-        ops.write(&mut out, contents)?;
-        ops.sync(&out)
-    });
+    let scratch = file.with_extension(format!(
+        "{}-{:016x}.tmp",
+        std::process::id(),
+        OsRng.next_u64()
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)
+        .and_then(|mut out| {
+            ops.write(&mut out, contents)?;
+            ops.sync(&out)
+        });
     let linked = written.and_then(|()| ops.link(&scratch, file));
     let _ = std::fs::remove_file(&scratch);
     match linked {
@@ -143,14 +162,21 @@ impl std::fmt::Display for SendError {
 /// `scheme://host[:port]` of an endpoint that may be pushed to: https anywhere, http only on this machine.
 fn endpoint_origin(endpoint: &str) -> Option<String> {
     let (scheme, rest) = endpoint.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().filter(|a| !a.is_empty() && !a.contains('@') && !a.chars().any(|c| c.is_whitespace() || c.is_control()))?;
-    let host = authority.rsplit_once(':').map_or(authority, |(host, _)| host);
+    let authority = rest.split(['/', '?', '#']).next().filter(|a| {
+        !a.is_empty() && !a.contains('@') && !a.chars().any(|c| c.is_whitespace() || c.is_control())
+    })?;
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host);
     let local = host == "127.0.0.1" || host == "localhost";
     (scheme == "https" || (scheme == "http" && local)).then(|| format!("{scheme}://{authority}"))
 }
 
 /// The message as RFC 8291 (`aes128gcm`) sends it to `subscription`.
-pub(crate) fn encrypt(subscription: &Subscription, payload: &[u8]) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn encrypt(
+    subscription: &Subscription,
+    payload: &[u8],
+) -> std::result::Result<Vec<u8>, String> {
     use aes_gcm::aead::Aead;
     use aes_gcm::KeyInit;
     use p256::elliptic_curve::rand_core::RngCore;
@@ -158,8 +184,12 @@ pub(crate) fn encrypt(subscription: &Subscription, payload: &[u8]) -> std::resul
     if payload.len() > MAX_PAYLOAD {
         return Err("the push message is too long".to_string());
     }
-    let device = base64url_decode(&subscription.p256dh).and_then(|bytes| p256::PublicKey::from_sec1_bytes(&bytes).ok()).ok_or("the subscription's key is not valid")?;
-    let auth = base64url_decode(&subscription.auth).filter(|auth| auth.len() == 16).ok_or("the subscription's secret is not valid")?;
+    let device = base64url_decode(&subscription.p256dh)
+        .and_then(|bytes| p256::PublicKey::from_sec1_bytes(&bytes).ok())
+        .ok_or("the subscription's key is not valid")?;
+    let auth = base64url_decode(&subscription.auth)
+        .filter(|auth| auth.len() == 16)
+        .ok_or("the subscription's secret is not valid")?;
     let ephemeral = p256::ecdh::EphemeralSecret::random(&mut OsRng);
     let sender = p256::PublicKey::from(&ephemeral).to_encoded_point(false);
     let shared = ephemeral.diffie_hellman(&device);
@@ -167,16 +197,22 @@ pub(crate) fn encrypt(subscription: &Subscription, payload: &[u8]) -> std::resul
     info.extend_from_slice(device.to_encoded_point(false).as_bytes());
     info.extend_from_slice(sender.as_bytes());
     let mut ikm = [0u8; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(Some(&auth), shared.raw_secret_bytes()).expand(&info, &mut ikm).map_err(|_| "key derivation failed")?;
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(&auth), shared.raw_secret_bytes())
+        .expand(&info, &mut ikm)
+        .map_err(|_| "key derivation failed")?;
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
     let prk = hkdf::Hkdf::<sha2::Sha256>::new(Some(&salt), &ikm);
     let (mut key, mut nonce) = ([0u8; 16], [0u8; 12]);
-    prk.expand(b"Content-Encoding: aes128gcm\0", &mut key).map_err(|_| "key derivation failed")?;
-    prk.expand(b"Content-Encoding: nonce\0", &mut nonce).map_err(|_| "key derivation failed")?;
+    prk.expand(b"Content-Encoding: aes128gcm\0", &mut key)
+        .map_err(|_| "key derivation failed")?;
+    prk.expand(b"Content-Encoding: nonce\0", &mut nonce)
+        .map_err(|_| "key derivation failed")?;
     let mut record = payload.to_vec();
     record.push(2);
-    let sealed = aes_gcm::Aes128Gcm::new(&key.into()).encrypt(&nonce.into(), record.as_slice()).map_err(|_| "encryption failed")?;
+    let sealed = aes_gcm::Aes128Gcm::new(&key.into())
+        .encrypt(&nonce.into(), record.as_slice())
+        .map_err(|_| "encryption failed")?;
     let mut body = Vec::with_capacity(21 + sender.len() + sealed.len());
     body.extend_from_slice(&salt);
     body.extend_from_slice(&4096u32.to_be_bytes());
@@ -194,8 +230,13 @@ const FALLBACK_CONTACT: &str = "mailto:orq@localhost";
 /// Makes `origin` the VAPID contact (`sub`) of every push this process sends. Only an `https://`
 /// origin is taken, and only the first; some push services (Apple's) refuse a `localhost` contact.
 pub fn set_contact(origin: &str) {
-    let Some(host) = origin.strip_prefix("https://") else { return };
-    if host.is_empty() || host.contains(['/', '?', '#', '@']) || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let Some(host) = origin.strip_prefix("https://") else {
+        return;
+    };
+    if host.is_empty()
+        || host.contains(['/', '?', '#', '@'])
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
         return;
     }
     let _ = CONTACT.set(origin.to_string());
@@ -205,27 +246,73 @@ pub fn set_contact(origin: &str) {
 fn vapid_authorization(roots: &StorageRoots, origin: &str) -> Result<String> {
     use p256::ecdsa::signature::Signer;
     let key = vapid_key(roots)?;
-    let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) + 12 * 3600;
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        + 12 * 3600;
     let contact = CONTACT.get().map_or(FALLBACK_CONTACT, String::as_str);
     let claims = serde_json::json!({"aud": origin, "exp": expires, "sub": contact});
-    let signing_input = format!("{}.{}", base64url_encode(br#"{"typ":"JWT","alg":"ES256"}"#), base64url_encode(claims.to_string().as_bytes()));
+    let signing_input = format!(
+        "{}.{}",
+        base64url_encode(br#"{"typ":"JWT","alg":"ES256"}"#),
+        base64url_encode(claims.to_string().as_bytes())
+    );
     let signature: p256::ecdsa::Signature = key.sign(signing_input.as_bytes());
     let public = base64url_encode(key.verifying_key().to_encoded_point(false).as_bytes());
-    Ok(format!("vapid t={signing_input}.{}, k={public}", base64url_encode(&signature.to_bytes())))
+    Ok(format!(
+        "vapid t={signing_input}.{}, k={public}",
+        base64url_encode(&signature.to_bytes())
+    ))
 }
 
 /// Pushes `payload` to `subscription`, encrypted for it; waits at most `SEND_TIMEOUT_SECS`.
-pub fn send(roots: &StorageRoots, subscription: &Subscription, payload: &[u8]) -> std::result::Result<(), SendError> {
+pub fn send(
+    roots: &StorageRoots,
+    subscription: &Subscription,
+    payload: &[u8],
+) -> std::result::Result<(), SendError> {
     use std::process::{Command, Stdio};
-    let origin = endpoint_origin(&subscription.endpoint).ok_or_else(|| SendError::Failed("the subscription's endpoint is not one to push to".to_string()))?;
+    let origin = endpoint_origin(&subscription.endpoint).ok_or_else(|| {
+        SendError::Failed("the subscription's endpoint is not one to push to".to_string())
+    })?;
     let body = encrypt(subscription, payload).map_err(SendError::Failed)?;
-    let authorization = vapid_authorization(roots, &origin).map_err(|error| SendError::Failed(format!("the server's push key could not be read: {error}")))?;
+    let authorization = vapid_authorization(roots, &origin).map_err(|error| {
+        SendError::Failed(format!("the server's push key could not be read: {error}"))
+    })?;
     let mut curl = Command::new("curl")
         // --globoff: an endpoint is one literal URL, never a curl pattern that fans out into many requests.
         // The reply body comes first on stdout, then the status on a line of its own.
-        .args(["--silent", "--show-error", "--globoff", "--max-time", &SEND_TIMEOUT_SECS.to_string(), "--proto", "=http,https", "--request", "POST", "--write-out", "\\n%{http_code}"])
-        .args(["--header", "Content-Encoding: aes128gcm", "--header", "Content-Type: application/octet-stream", "--header", "TTL: 3600", "--header", "Urgency: high"])
-        .args(["--header", &format!("Authorization: {authorization}"), "--data-binary", "@-", "--url", &subscription.endpoint])
+        .args([
+            "--silent",
+            "--show-error",
+            "--globoff",
+            "--max-time",
+            &SEND_TIMEOUT_SECS.to_string(),
+            "--proto",
+            "=http,https",
+            "--request",
+            "POST",
+            "--write-out",
+            "\\n%{http_code}",
+        ])
+        .args([
+            "--header",
+            "Content-Encoding: aes128gcm",
+            "--header",
+            "Content-Type: application/octet-stream",
+            "--header",
+            "TTL: 3600",
+            "--header",
+            "Urgency: high",
+        ])
+        .args([
+            "--header",
+            &format!("Authorization: {authorization}"),
+            "--data-binary",
+            "@-",
+            "--url",
+            &subscription.endpoint,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -235,12 +322,15 @@ pub fn send(roots: &StorageRoots, subscription: &Subscription, payload: &[u8]) -
         let _ = stdin.write_all(&body);
     }
     let reply = curl.stdout.take().map(read_reply).unwrap_or_default();
-    curl.wait().map_err(|_| SendError::Failed("curl did not finish".to_string()))?;
+    curl.wait()
+        .map_err(|_| SendError::Failed("curl did not finish".to_string()))?;
     let (status, head) = split_reply(&reply);
     match status {
         200..=299 => Ok(()),
         404 | 410 => Err(SendError::Gone),
-        0 => Err(SendError::Failed("the push service could not be reached".to_string())),
+        0 => Err(SendError::Failed(
+            "the push service could not be reached".to_string(),
+        )),
         other => Err(SendError::Failed(match refusal_reason(head) {
             Some(reason) => format!("the push service answered {other}: {reason}"),
             None => format!("the push service answered {other}"),
@@ -284,10 +374,18 @@ fn read_reply(mut out: impl std::io::Read) -> Reply {
 
 /// The status from the last line (`0` when there is none), and the start of the body before it.
 fn split_reply(reply: &Reply) -> (u16, &[u8]) {
-    let Some(newline) = reply.tail.iter().rposition(|b| *b == b'\n') else { return (0, &[]) };
-    let status = std::str::from_utf8(&reply.tail[newline + 1..]).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let Some(newline) = reply.tail.iter().rposition(|b| *b == b'\n') else {
+        return (0, &[]);
+    };
+    let status = std::str::from_utf8(&reply.tail[newline + 1..])
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     let body_len = reply.total - (reply.tail.len() - newline);
-    (status, &reply.head[..body_len.min(REASON_BYTES).min(reply.head.len())])
+    (
+        status,
+        &reply.head[..body_len.min(REASON_BYTES).min(reply.head.len())],
+    )
 }
 
 /// Why a push service refused: the JSON `reason` or `message`, otherwise the text; redacted, on one line
@@ -295,15 +393,34 @@ fn split_reply(reply: &Reply) -> (u16, &[u8]) {
 fn refusal_reason(head: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(head);
     let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
-    let field = parsed.as_ref().and_then(|v| ["reason", "message"].iter().find_map(|k| v.get(k).and_then(|f| f.as_str()).map(str::to_string)));
+    let field = parsed.as_ref().and_then(|v| {
+        ["reason", "message"]
+            .iter()
+            .find_map(|k| v.get(k).and_then(|f| f.as_str()).map(str::to_string))
+    });
     let reason = orq_core::redact::redact(field.as_deref().unwrap_or(&text));
-    let reason: String = reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(REASON_CHARS).collect();
+    let reason: String = reason
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(REASON_CHARS)
+        .collect();
     (!reason.is_empty()).then_some(reason)
 }
 
 /// Pushes `payload` to one stored device; a device the push service no longer knows is deleted.
-pub fn deliver(roots: &StorageRoots, store: &orq_core::store::Store, device: &orq_core::store::push::PushSubscription, payload: &[u8]) -> std::result::Result<(), SendError> {
-    let subscription = Subscription { endpoint: device.endpoint.clone(), p256dh: device.p256dh.clone(), auth: device.auth.clone() };
+pub fn deliver(
+    roots: &StorageRoots,
+    store: &orq_core::store::Store,
+    device: &orq_core::store::push::PushSubscription,
+    payload: &[u8],
+) -> std::result::Result<(), SendError> {
+    let subscription = Subscription {
+        endpoint: device.endpoint.clone(),
+        p256dh: device.p256dh.clone(),
+        auth: device.auth.clone(),
+    };
     let result = send(roots, &subscription, payload);
     if result == Err(SendError::Gone) {
         let _ = store.remove_push_subscription(device.id);
@@ -312,7 +429,18 @@ pub fn deliver(roots: &StorageRoots, store: &orq_core::store::Store, device: &or
 }
 
 /// Every kind of notification Settings can switch on or off.
-pub const KINDS: [&str; 10] = ["needs_input", "failed", "stalled", "review", "merged", "finished", "started", "queue_paused", "queue_finished", "restarted"];
+pub const KINDS: [&str; 10] = [
+    "needs_input",
+    "failed",
+    "stalled",
+    "review",
+    "merged",
+    "finished",
+    "started",
+    "queue_paused",
+    "queue_finished",
+    "restarted",
+];
 /// The kinds that stay off until switched on.
 const OFF_BY_DEFAULT: [&str; 1] = ["started"];
 /// A (run, kind) is notified at most once in this long, in seconds.
@@ -340,24 +468,43 @@ pub fn notify_once(roots: &StorageRoots, event: &PushEvent, once: &str) -> usize
 }
 
 fn notify_claiming(roots: &StorageRoots, event: &PushEvent, once: Option<&str>) -> usize {
-    let Ok(store) = orq_core::store::Store::open(&roots.database()) else { return 0 };
-    let Ok(choices) = store.push_kind_choices() else { return 0 };
-    let enabled = choices.iter().find(|(kind, _)| kind == event.kind).map_or(!OFF_BY_DEFAULT.contains(&event.kind), |(_, on)| *on);
-    if !enabled || !KINDS.contains(&event.kind) || store.push_muted_projects().is_ok_and(|muted| muted.iter().any(|p| p == event.project_id)) {
+    let Ok(store) = orq_core::store::Store::open(&roots.database()) else {
+        return 0;
+    };
+    let Ok(choices) = store.push_kind_choices() else {
+        return 0;
+    };
+    let enabled = choices
+        .iter()
+        .find(|(kind, _)| kind == event.kind)
+        .map_or(!OFF_BY_DEFAULT.contains(&event.kind), |(_, on)| *on);
+    if !enabled
+        || !KINDS.contains(&event.kind)
+        || store
+            .push_muted_projects()
+            .is_ok_and(|muted| muted.iter().any(|p| p == event.project_id))
+    {
         return 0;
     }
     let devices = match store.push_subscriptions() {
         Ok(devices) if !devices.is_empty() => devices,
         _ => return 0,
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     // A queue has no run: it is the project's own.
-    let subject = event.run_id.map_or_else(|| format!("project:{}", event.project_id), str::to_string);
+    let subject = event
+        .run_id
+        .map_or_else(|| format!("project:{}", event.project_id), str::to_string);
     let (subject, window) = match once {
         Some(once) => (format!("{subject}#{once}"), i64::MAX),
         None => (subject, REPEAT_WINDOW_SECS),
     };
-    if !store.claim_push(&subject, event.kind, now, window).unwrap_or(false) {
+    if !store
+        .claim_push(&subject, event.kind, now, window)
+        .unwrap_or(false)
+    {
         return 0;
     }
     let payload = serde_json::json!({ "kind": event.kind, "project": event.project_id, "run": event.run_id, "event": event.event_id }).to_string();
@@ -386,10 +533,14 @@ struct Outbox {
 }
 
 /// The outboxes, per database.
-static OUTBOXES: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Outbox>>> = std::sync::Mutex::new(None);
+static OUTBOXES: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Outbox>>> =
+    std::sync::Mutex::new(None);
 
-fn outboxes() -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<std::path::PathBuf, Outbox>>> {
-    OUTBOXES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+fn outboxes(
+) -> std::sync::MutexGuard<'static, Option<std::collections::HashMap<std::path::PathBuf, Outbox>>> {
+    OUTBOXES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Claims and sends `database`'s waiting pushes one after another, until none is left.
@@ -397,7 +548,9 @@ fn send_waiting(roots: &StorageRoots, database: &std::path::Path) {
     loop {
         let next = {
             let mut boxes = outboxes();
-            let Some(outbox) = boxes.as_mut().and_then(|boxes| boxes.get_mut(database)) else { return };
+            let Some(outbox) = boxes.as_mut().and_then(|boxes| boxes.get_mut(database)) else {
+                return;
+            };
             match outbox.waiting.pop_front() {
                 Some(next) => next,
                 None => {
@@ -407,9 +560,17 @@ fn send_waiting(roots: &StorageRoots, database: &std::path::Path) {
             }
         };
         let (push, tell) = next;
-        let event = PushEvent { kind: push.kind, project_id: &push.project_id, run_id: push.run_id.as_deref(), event_id: push.event_id.as_deref() };
+        let event = PushEvent {
+            kind: push.kind,
+            project_id: &push.project_id,
+            run_id: push.run_id.as_deref(),
+            event_id: push.event_id.as_deref(),
+        };
         // A send that panics must not take its place among the senders with it.
-        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notify_claiming(roots, &event, push.once.as_deref()))).unwrap_or(0);
+        let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            notify_claiming(roots, &event, push.once.as_deref())
+        }))
+        .unwrap_or(0);
         let _ = tell.send(sent);
     }
 }
@@ -443,7 +604,10 @@ pub fn notify_later(roots: &StorageRoots, push: Push) -> Option<Sending> {
     let database = roots.database();
     let (tell, told) = std::sync::mpsc::channel();
     let mut boxes = outboxes();
-    let outbox = boxes.get_or_insert_with(Default::default).entry(database.clone()).or_default();
+    let outbox = boxes
+        .get_or_insert_with(Default::default)
+        .entry(database.clone())
+        .or_default();
     if outbox.waiting.len() >= SENDS_WAITING {
         eprintln!("orq-remote: {SENDS_WAITING} pushes are already waiting on the push service; the {} push is dropped", push.kind);
         return None;
@@ -470,7 +634,11 @@ pub fn kind_of(event: &orq_orchestrator::Event) -> Option<&'static str> {
         "run.needs_input" => Some("needs_input"),
         "run.failed" | "run.blocked" => Some("failed"),
         "run.launched" | "run.started" => Some("started"),
-        "run.completed" => match event.payload.get("ending").and_then(|ending| ending.as_str()) {
+        "run.completed" => match event
+            .payload
+            .get("ending")
+            .and_then(|ending| ending.as_str())
+        {
             Some("failed" | "blocked") => Some("failed"),
             // Merged locally, or pushed with no review at a forge.
             Some("merged" | "pushed") => Some("finished"),
@@ -492,11 +660,19 @@ pub struct PushText {
 /// Which page a notification opens.
 pub enum PushPage<'a> {
     /// A run's own page, in its project.
-    Run { project: &'a str, run: &'a str },
+    Run {
+        project: &'a str,
+        run: &'a str,
+    },
     /// A run's review, in its project.
-    Review { project: &'a str, run: &'a str },
+    Review {
+        project: &'a str,
+        run: &'a str,
+    },
     /// A project's Queue page.
-    Queue { project: &'a str },
+    Queue {
+        project: &'a str,
+    },
     Dashboard,
 }
 
@@ -517,26 +693,60 @@ const DETAIL_CHARS: usize = 200;
 /// The words for a notification of `kind` about `subject` (a feature, or a project for queue kinds), with
 /// `detail` (redacted and cut short) as its body when there is one. `stale` tells a review that went out of
 /// date from one that is ready.
-pub fn push_text(kind: &str, stale: bool, subject: &str, detail: Option<&str>, page: PushPage) -> PushText {
+pub fn push_text(
+    kind: &str,
+    stale: bool,
+    subject: &str,
+    detail: Option<&str>,
+    page: PushPage,
+) -> PushText {
     let (title, fallback) = match kind {
-        "needs_input" => (format!("{subject} needs your input"), "A run is waiting for an answer."),
-        "failed" => (format!("{subject} failed"), "The run stopped before it finished."),
-        "stalled" => (format!("{subject} has stalled"), "The run has not moved for a while."),
+        "needs_input" => (
+            format!("{subject} needs your input"),
+            "A run is waiting for an answer.",
+        ),
+        "failed" => (
+            format!("{subject} failed"),
+            "The run stopped before it finished.",
+        ),
+        "stalled" => (
+            format!("{subject} has stalled"),
+            "The run has not moved for a while.",
+        ),
         "finished" => (format!("{subject} finished"), "The run is done."),
         "started" => (format!("{subject} started"), "A run began."),
-        "review" if stale => (format!("{subject}'s review is out of date"), "The MR moved on since it was reviewed."),
-        "review" => (format!("{subject}'s review is ready"), "A review is waiting for you."),
+        "review" if stale => (
+            format!("{subject}'s review is out of date"),
+            "The MR moved on since it was reviewed.",
+        ),
+        "review" => (
+            format!("{subject}'s review is ready"),
+            "A review is waiting for you.",
+        ),
         "merged" => (format!("{subject}'s MR merged"), "The change is in."),
-        "queue_paused" => (format!("{subject}'s queue paused"), "Nothing more starts until it goes on."),
-        "queue_finished" => (format!("{subject}'s queue finished"), "Nothing is left to start."),
+        "queue_paused" => (
+            format!("{subject}'s queue paused"),
+            "Nothing more starts until it goes on.",
+        ),
+        "queue_finished" => (
+            format!("{subject}'s queue finished"),
+            "Nothing is left to start.",
+        ),
         "restarted" => ("Orq restarted".to_string(), "The server is back."),
         _ => (subject.to_string(), ""),
     };
     let body = match detail.map(str::trim).filter(|detail| !detail.is_empty()) {
-        Some(detail) => orq_core::redact::redact(detail).chars().take(DETAIL_CHARS).collect(),
+        Some(detail) => orq_core::redact::redact(detail)
+            .chars()
+            .take(DETAIL_CHARS)
+            .collect(),
         None => fallback.to_string(),
     };
-    PushText { title, body, path: page.path() }
+    PushText {
+        title,
+        body,
+        path: page.path(),
+    }
 }
 
 /// How many bytes of `file` are whole lines: up to and with its last newline, so a line still being written
@@ -544,13 +754,19 @@ pub fn push_text(kind: &str, stale: bool, subject: &str, detail: Option<&str>, p
 fn whole_lines_len(file: &std::path::Path) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: u64 = 64 * 1024;
-    let Ok(mut f) = std::fs::File::open(file) else { return 0 };
-    let Ok(mut end) = f.metadata().map(|meta| meta.len()) else { return 0 };
+    let Ok(mut f) = std::fs::File::open(file) else {
+        return 0;
+    };
+    let Ok(mut end) = f.metadata().map(|meta| meta.len()) else {
+        return 0;
+    };
     let mut block = Vec::new();
     while end > 0 {
         let start = end.saturating_sub(BLOCK);
         block.clear();
-        if f.seek(SeekFrom::Start(start)).is_err() || (&mut f).take(end - start).read_to_end(&mut block).is_err() {
+        if f.seek(SeekFrom::Start(start)).is_err()
+            || (&mut f).take(end - start).read_to_end(&mut block).is_err()
+        {
             return 0;
         }
         if let Some(at) = block.iter().rposition(|b| *b == b'\n') {
@@ -571,8 +787,14 @@ pub struct RunWatch {
 impl RunWatch {
     /// A watch that starts after what the runs have already recorded.
     pub fn new(roots: &StorageRoots) -> RunWatch {
-        let mut watch = RunWatch { runs: roots.state.join("runs"), read: Default::default() };
-        for run in orq_orchestrator::RunStore::new(&roots.state).run_ids().unwrap_or_default() {
+        let mut watch = RunWatch {
+            runs: roots.state.join("runs"),
+            read: Default::default(),
+        };
+        for run in orq_orchestrator::RunStore::new(&roots.state)
+            .run_ids()
+            .unwrap_or_default()
+        {
             let len = whole_lines_len(&watch.events_file(&run));
             watch.read.insert(run, len);
         }
@@ -587,9 +809,14 @@ impl RunWatch {
     pub fn new_events(&mut self, roots: &StorageRoots) -> Vec<orq_orchestrator::Event> {
         use std::io::{Read, Seek, SeekFrom};
         let mut found = Vec::new();
-        for run in orq_orchestrator::RunStore::new(&roots.state).run_ids().unwrap_or_default() {
+        for run in orq_orchestrator::RunStore::new(&roots.state)
+            .run_ids()
+            .unwrap_or_default()
+        {
             let file = self.events_file(&run);
-            let Ok(len) = std::fs::metadata(&file).map(|meta| meta.len()) else { continue };
+            let Ok(len) = std::fs::metadata(&file).map(|meta| meta.len()) else {
+                continue;
+            };
             let from = self.read.get(&run).copied().unwrap_or(0);
             if len <= from {
                 // A log that shrank was rewritten: what it holds now was seen in some form already.
@@ -604,8 +831,13 @@ impl RunWatch {
             if read.is_err() {
                 continue;
             }
-            let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else { continue };
-            for line in bytes[..end].split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+            let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else {
+                continue;
+            };
+            for line in bytes[..end]
+                .split(|b| *b == b'\n')
+                .filter(|line| !line.is_empty())
+            {
                 if let Ok(event) = serde_json::from_slice::<orq_orchestrator::Event>(line) {
                     found.push(event);
                 }
@@ -618,76 +850,161 @@ impl RunWatch {
 
 /// What `/api/push/*` answers: its status and JSON body. The caller has already judged the request's
 /// credentials; this only reads the request.
-pub fn route(roots: &StorageRoots, method: &str, path: &str, body: &[u8]) -> (u16, serde_json::Value) {
+pub fn route(
+    roots: &StorageRoots,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, serde_json::Value) {
     use serde_json::json;
     let refuse = |code: u16, why: &str| (code, json!({ "error": why }));
-    let open = || orq_core::store::Store::open(&roots.database()).map_err(|_| refuse(500, "the push settings could not be opened"));
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let open = || {
+        orq_core::store::Store::open(&roots.database())
+            .map_err(|_| refuse(500, "the push settings could not be opened"))
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let rest = path.strip_prefix("/api/push/").unwrap_or("");
     match (method, rest) {
         ("GET", "key") => match vapid_public_key(roots) {
             Ok(key) => (200, json!({ "public_key": key })),
             Err(_) => refuse(500, "the server's push key could not be read"),
         },
-        ("GET", "subscriptions") => match open().and_then(|store| store.push_subscriptions().map_err(|_| refuse(500, "the subscriptions could not be read"))) {
-            Ok(devices) => (200, json!({ "subscriptions": devices.iter().map(|d| json!({ "id": d.id, "label": d.label, "created_at": d.created_at })).collect::<Vec<_>>() })),
+        ("GET", "subscriptions") => match open().and_then(|store| {
+            store
+                .push_subscriptions()
+                .map_err(|_| refuse(500, "the subscriptions could not be read"))
+        }) {
+            Ok(devices) => (
+                200,
+                json!({ "subscriptions": devices.iter().map(|d| json!({ "id": d.id, "label": d.label, "created_at": d.created_at })).collect::<Vec<_>>() }),
+            ),
             Err(failure) => failure,
         },
         ("POST", "subscriptions") => {
-            let Ok(request) = serde_json::from_slice::<serde_json::Value>(body) else { return refuse(400, "the request body is not JSON") };
+            let Ok(request) = serde_json::from_slice::<serde_json::Value>(body) else {
+                return refuse(400, "the request body is not JSON");
+            };
             let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
-            let (Some(endpoint), Some(p256dh), Some(auth)) = (text(&request["endpoint"]), text(&request["keys"]["p256dh"]), text(&request["keys"]["auth"])) else {
+            let (Some(endpoint), Some(p256dh), Some(auth)) = (
+                text(&request["endpoint"]),
+                text(&request["keys"]["p256dh"]),
+                text(&request["keys"]["auth"]),
+            ) else {
                 return refuse(400, "a subscription needs an endpoint and keys");
             };
-            let candidate = Subscription { endpoint, p256dh, auth };
-            if endpoint_origin(&candidate.endpoint).is_none() || candidate.endpoint.len() > 2048 || encrypt(&candidate, b"").is_err() {
+            let candidate = Subscription {
+                endpoint,
+                p256dh,
+                auth,
+            };
+            if endpoint_origin(&candidate.endpoint).is_none()
+                || candidate.endpoint.len() > 2048
+                || encrypt(&candidate, b"").is_err()
+            {
                 return refuse(400, "that is not a push subscription this server can use");
             }
-            let label: String = request["label"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(80).collect();
-            let label = if label.trim().is_empty() { "A device".to_string() } else { label };
-            let new = orq_core::store::push::NewSubscription { endpoint: candidate.endpoint, p256dh: candidate.p256dh, auth: candidate.auth, label };
-            match open().and_then(|store| store.add_push_subscription(&new, now).map_err(|_| refuse(500, "the subscription could not be stored"))) {
+            let label: String = request["label"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect();
+            let label = if label.trim().is_empty() {
+                "A device".to_string()
+            } else {
+                label
+            };
+            let new = orq_core::store::push::NewSubscription {
+                endpoint: candidate.endpoint,
+                p256dh: candidate.p256dh,
+                auth: candidate.auth,
+                label,
+            };
+            match open().and_then(|store| {
+                store
+                    .add_push_subscription(&new, now)
+                    .map_err(|_| refuse(500, "the subscription could not be stored"))
+            }) {
                 Ok(id) => (201, json!({ "id": id })),
                 Err(failure) => failure,
             }
         }
         ("POST", test) if test.starts_with("subscriptions/") && test.ends_with("/test") => {
-            let Ok(id) = test["subscriptions/".len()..test.len() - "/test".len()].parse::<i64>() else { return refuse(404, "not found") };
-            let Ok(store) = orq_core::store::Store::open(&roots.database()) else { return refuse(500, "the push settings could not be opened") };
-            let Some(device) = store.push_subscriptions().ok().and_then(|all| all.into_iter().find(|d| d.id == id)) else { return refuse(404, "not found") };
+            let Ok(id) = test["subscriptions/".len()..test.len() - "/test".len()].parse::<i64>()
+            else {
+                return refuse(404, "not found");
+            };
+            let Ok(store) = orq_core::store::Store::open(&roots.database()) else {
+                return refuse(500, "the push settings could not be opened");
+            };
+            let Some(device) = store
+                .push_subscriptions()
+                .ok()
+                .and_then(|all| all.into_iter().find(|d| d.id == id))
+            else {
+                return refuse(404, "not found");
+            };
             match deliver(roots, &store, &device, br#"{"kind":"test"}"#) {
                 Ok(()) => (200, json!({ "sent": true })),
                 Err(error) => (200, json!({ "sent": false, "error": error.to_string() })),
             }
         }
         ("DELETE", id) if id.starts_with("subscriptions/") => {
-            let Some(id) = id["subscriptions/".len()..].parse::<i64>().ok() else { return refuse(404, "not found") };
-            match open().and_then(|store| store.remove_push_subscription(id).map_err(|_| refuse(500, "the subscription could not be removed"))) {
+            let Some(id) = id["subscriptions/".len()..].parse::<i64>().ok() else {
+                return refuse(404, "not found");
+            };
+            match open().and_then(|store| {
+                store
+                    .remove_push_subscription(id)
+                    .map_err(|_| refuse(500, "the subscription could not be removed"))
+            }) {
                 Ok(true) => (200, json!({ "removed": true })),
                 Ok(false) => refuse(404, "not found"),
                 Err(failure) => failure,
             }
         }
-        ("GET", "kinds") => match open().and_then(|store| kinds_reply(&store).map_err(|_| refuse(500, "the notification kinds could not be read"))) {
+        ("GET", "kinds") => match open().and_then(|store| {
+            kinds_reply(&store).map_err(|_| refuse(500, "the notification kinds could not be read"))
+        }) {
             Ok(reply) => (200, reply),
             Err(failure) => failure,
         },
         ("PUT", "kinds") => {
-            let Ok(serde_json::Value::Object(request)) = serde_json::from_slice::<serde_json::Value>(body) else { return refuse(400, "the request body is not a JSON object") };
+            let Ok(serde_json::Value::Object(request)) =
+                serde_json::from_slice::<serde_json::Value>(body)
+            else {
+                return refuse(400, "the request body is not a JSON object");
+            };
             let mut changes = Vec::with_capacity(request.len());
             for (kind, on) in &request {
-                let (Some(kind), Some(on)) = (KINDS.iter().find(|k| *k == kind), on.as_bool()) else { return refuse(400, "each entry must be a notification kind switched true or false") };
+                let (Some(kind), Some(on)) = (KINDS.iter().find(|k| *k == kind), on.as_bool())
+                else {
+                    return refuse(
+                        400,
+                        "each entry must be a notification kind switched true or false",
+                    );
+                };
                 changes.push((*kind, on));
             }
             let changed = open().and_then(|store| {
-                store.set_push_kinds(&changes).and_then(|()| kinds_reply(&store)).map_err(|_| refuse(500, "the notification kinds could not be saved"))
+                store
+                    .set_push_kinds(&changes)
+                    .and_then(|()| kinds_reply(&store))
+                    .map_err(|_| refuse(500, "the notification kinds could not be saved"))
             });
             match changed {
                 Ok(reply) => (200, reply),
                 Err(failure) => failure,
             }
         }
-        ("GET", "mutes") => match open().and_then(|store| store.push_muted_projects().map_err(|_| refuse(500, "the muted projects could not be read"))) {
+        ("GET", "mutes") => match open().and_then(|store| {
+            store
+                .push_muted_projects()
+                .map_err(|_| refuse(500, "the muted projects could not be read"))
+        }) {
             Ok(muted) => (200, json!({ "muted": muted })),
             Err(failure) => failure,
         },
@@ -697,7 +1014,11 @@ pub fn route(roots: &StorageRoots, method: &str, path: &str, body: &[u8]) -> (u1
                 return refuse(400, "that is not a project id");
             }
             let muted = method == "PUT";
-            match open().and_then(|store| store.set_push_project_muted(project, muted).map_err(|_| refuse(500, "the project could not be muted or unmuted"))) {
+            match open().and_then(|store| {
+                store
+                    .set_push_project_muted(project, muted)
+                    .map_err(|_| refuse(500, "the project could not be muted or unmuted"))
+            }) {
                 Ok(()) => (200, json!({ "project": project, "muted": muted })),
                 Err(failure) => failure,
             }
@@ -710,7 +1031,10 @@ pub fn route(roots: &StorageRoots, method: &str, path: &str, body: &[u8]) -> (u1
 fn kinds_reply(store: &orq_core::store::Store) -> Result<serde_json::Value> {
     let choices = store.push_kind_choices()?;
     let kinds = KINDS.iter().map(|kind| {
-        let enabled = choices.iter().find(|(chosen, _)| chosen == kind).map_or(!OFF_BY_DEFAULT.contains(kind), |(_, on)| *on);
+        let enabled = choices
+            .iter()
+            .find(|(chosen, _)| chosen == kind)
+            .map_or(!OFF_BY_DEFAULT.contains(kind), |(_, on)| *on);
         serde_json::json!({ "kind": kind, "enabled": enabled })
     });
     Ok(serde_json::json!({ "kinds": kinds.collect::<Vec<_>>() }))
@@ -718,13 +1042,21 @@ fn kinds_reply(store: &orq_core::store::Store) -> Result<serde_json::Value> {
 
 /// A project id as orq makes them: letters, digits, `-`, `_` and `.`, at most 128 characters.
 fn is_project_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// The public half, as a browser's `applicationServerKey` takes it: the uncompressed point, base64url.
 pub fn vapid_public_key(roots: &StorageRoots) -> Result<String> {
     let key = vapid_key(roots)?;
-    Ok(base64url_encode(key.verifying_key().to_encoded_point(false).as_bytes()))
+    Ok(base64url_encode(
+        key.verifying_key().to_encoded_point(false).as_bytes(),
+    ))
 }
 
 #[cfg(test)]
@@ -749,7 +1081,11 @@ mod tests {
     impl Faulty {
         fn injected(&self, step: Step) -> Result<()> {
             self.reached.borrow_mut().push(step);
-            if step == self.fail { Err(Error::other(format!("injected {step:?} failure"))) } else { Ok(()) }
+            if step == self.fail {
+                Err(Error::other(format!("injected {step:?} failure")))
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -773,31 +1109,61 @@ mod tests {
     }
 
     fn roots(label: &str) -> StorageRoots {
-        let base = orq_test_support::process_temp_dir().join(format!("orq-web-push-unit-{}-{label}", std::process::id()));
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-web-push-unit-{}-{label}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+        let roots = StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
         roots.create_all().unwrap();
         roots
     }
 
     fn left(roots: &StorageRoots) -> Vec<std::ffi::OsString> {
-        std::fs::read_dir(&roots.config).unwrap().map(|e| e.unwrap().file_name()).collect()
+        std::fs::read_dir(&roots.config)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect()
     }
 
     #[test]
-    fn a_failed_write_sync_or_link_reaches_the_caller_leaves_nothing_behind_and_a_later_use_makes_the_key() {
+    fn a_failed_write_sync_or_link_reaches_the_caller_leaves_nothing_behind_and_a_later_use_makes_the_key(
+    ) {
         for fail in [Step::Write, Step::Sync, Step::Link] {
             let roots = roots(&format!("{fail:?}"));
-            let faulty = Faulty { fail, reached: RefCell::new(Vec::new()) };
+            let faulty = Faulty {
+                fail,
+                reached: RefCell::new(Vec::new()),
+            };
 
-            let error = vapid_key_with(&roots, &faulty).expect_err("the failure reaches the caller");
+            let error =
+                vapid_key_with(&roots, &faulty).expect_err("the failure reaches the caller");
             assert_eq!(error.to_string(), format!("injected {fail:?} failure"));
-            assert_eq!(faulty.reached.borrow().last(), Some(&fail), "the failing step was reached and nothing ran after it");
-            assert_eq!(left(&roots), Vec::<std::ffi::OsString>::new(), "{fail:?}: no key and no scratch file");
+            assert_eq!(
+                faulty.reached.borrow().last(),
+                Some(&fail),
+                "the failing step was reached and nothing ran after it"
+            );
+            assert_eq!(
+                left(&roots),
+                Vec::<std::ffi::OsString>::new(),
+                "{fail:?}: no key and no scratch file"
+            );
 
             let key = vapid_key(&roots).expect("a later use makes the key");
-            assert_eq!(vapid_key(&roots).unwrap(), key, "{fail:?}: the key made later is the one kept");
-            assert_eq!(left(&roots), vec![std::ffi::OsString::from("vapid-key")], "{fail:?}: only the key is left");
+            assert_eq!(
+                vapid_key(&roots).unwrap(),
+                key,
+                "{fail:?}: the key made later is the one kept"
+            );
+            assert_eq!(
+                left(&roots),
+                vec![std::ffi::OsString::from("vapid-key")],
+                "{fail:?}: only the key is left"
+            );
             let _ = std::fs::remove_dir_all(roots.config.parent().unwrap());
         }
     }

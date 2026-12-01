@@ -91,7 +91,9 @@ struct RawEntry {
     kind: Option<serde_json::Value>,
 }
 
-fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
     serde_json::Value::deserialize(d).map(Some)
 }
 
@@ -109,7 +111,10 @@ impl<'de> Deserialize<'de> for ObjectEntry {
                 f.write_str("a feature entry object")
             }
 
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<ObjectEntry, A::Error> {
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<ObjectEntry, A::Error> {
                 RawEntry::deserialize(serde::de::value::MapAccessDeserializer::new(map))
                     .map(ObjectEntry)
             }
@@ -135,7 +140,12 @@ impl RawEntry {
             None => LedgerKind::Tdd,
             Some(value) => match value.as_str().and_then(LedgerKind::parse) {
                 Some(kind) => kind,
-                None => return Err(format!("feature \"{}\": kind must be {LEDGER_KINDS} when present", self.feature_name)),
+                None => {
+                    return Err(format!(
+                        "feature \"{}\": kind must be {LEDGER_KINDS} when present",
+                        self.feature_name
+                    ))
+                }
             },
         };
         let mut entry = FeatureEntry::from(self);
@@ -157,8 +167,12 @@ impl From<RawEntry> for FeatureEntry {
             target_files: raw.target_files,
             recorded_at: raw.recorded_at,
             cycles_completed: raw.cycles_completed,
-            held_on: raw.held_on.and_then(|value| value.as_str().map(str::to_string)),
-            held_by: raw.held_by.and_then(|value| value.as_str().map(str::to_string)),
+            held_on: raw
+                .held_on
+                .and_then(|value| value.as_str().map(str::to_string)),
+            held_by: raw
+                .held_by
+                .and_then(|value| value.as_str().map(str::to_string)),
             kind: LedgerKind::Tdd,
         }
     }
@@ -168,7 +182,11 @@ impl From<RawEntry> for FeatureEntry {
 pub fn parse_ledger(text: &str) -> Result<Vec<FeatureEntry>, serde_json::Error> {
     let raw: Vec<RawEntry> = serde_json::from_str(text)?;
     raw.into_iter()
-        .map(|entry| entry.into_entry().map_err(<serde_json::Error as serde::de::Error>::custom))
+        .map(|entry| {
+            entry
+                .into_entry()
+                .map_err(<serde_json::Error as serde::de::Error>::custom)
+        })
         .collect()
 }
 
@@ -178,7 +196,10 @@ pub enum LedgerError {
     /// The project has no ledger at the path that was looked for.
     Missing { path: std::path::PathBuf },
     /// The ledger exists but could not be read.
-    Unreadable { path: std::path::PathBuf, source: std::io::Error },
+    Unreadable {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     /// The ledger was read but is not a valid feature list.
     Malformed {
         path: std::path::PathBuf,
@@ -191,14 +212,22 @@ pub enum LedgerError {
 /// Loads and validates the ledger at `path`; never writes it.
 pub fn load_ledger(path: &std::path::Path) -> Result<Vec<FeatureEntry>, LedgerError> {
     let bytes = std::fs::read(path).map_err(|source| match source.kind() {
-        std::io::ErrorKind::NotFound => LedgerError::Missing { path: path.to_path_buf() },
-        _ => LedgerError::Unreadable { path: path.to_path_buf(), source },
+        std::io::ErrorKind::NotFound => LedgerError::Missing {
+            path: path.to_path_buf(),
+        },
+        _ => LedgerError::Unreadable {
+            path: path.to_path_buf(),
+            source,
+        },
     })?;
     parse_ledger_bytes(path, &bytes)
 }
 
 /// Validates ledger `bytes` that were read from `path`.
-fn parse_ledger_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<Vec<FeatureEntry>, LedgerError> {
+fn parse_ledger_bytes(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<Vec<FeatureEntry>, LedgerError> {
     let malformed = |reason: String, position| LedgerError::Malformed {
         path: path.to_path_buf(),
         reason,
@@ -211,7 +240,12 @@ fn parse_ledger_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<Vec<Featur
         Err(e) if e.classify() != serde_json::error::Category::Data => {
             return Err(malformed(e.to_string(), Some((e.line(), e.column()))));
         }
-        Err(e) => return Err(malformed(describe_shape_error(bytes).unwrap_or_else(|| e.to_string()), None)),
+        Err(e) => {
+            return Err(malformed(
+                describe_shape_error(bytes).unwrap_or_else(|| e.to_string()),
+                None,
+            ))
+        }
     };
     let mut seen = std::collections::HashSet::new();
     for ObjectEntry(entry) in &raw {
@@ -235,7 +269,9 @@ fn describe_shape_error(bytes: &[u8]) -> Option<String> {
         return Some("expected a JSON array of features".to_string());
     };
     let index = items.iter().position(|item| {
-        item.get("featureName").and_then(serde_json::Value::as_str).is_none()
+        item.get("featureName")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
     })?;
     Some(format!("entry {index} has no string featureName"))
 }
@@ -281,14 +317,26 @@ pub(crate) fn snapshot_before_write(path: &Path, bytes: &[u8]) {
         return;
     }
     let attempt = || -> Result<(), String> {
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let project = orq_git::resolve_project(dir).map_err(|e| format!("{e:?}"))?;
-        let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()).map_err(|e| e.to_string())?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
-        orq_core::storage::snapshot_ledger(&roots.data, &orq_git::project_id(&project), bytes, now).map(|_| ()).map_err(|e| e.to_string())
+        let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
+            .map_err(|e| e.to_string())?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        orq_core::storage::snapshot_ledger(&roots.data, &orq_git::project_id(&project), bytes, now)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     };
     if let Err(message) = attempt() {
-        eprintln!("orq: could not snapshot the ledger {}: {message}", path.display());
+        eprintln!(
+            "orq: could not snapshot the ledger {}: {message}",
+            path.display()
+        );
     }
 }
 
@@ -300,32 +348,46 @@ pub use profiles::{AgentProfile, AgentRole, ProfileError};
 
 mod reviewer_config;
 pub use reviewer_config::{
-    load_reviewer_config, resolve_reviewer, EffectiveReviewer, ReviewerConfigError, ReviewerResolution,
-    TddReviewerConfig,
+    load_reviewer_config, resolve_reviewer, EffectiveReviewer, ReviewerConfigError,
+    ReviewerResolution, TddReviewerConfig,
 };
 
 mod draft;
 pub use draft::{FeatureDraft, LedgerKind, LEDGER_KINDS};
 
 mod promote;
-pub use promote::{implementing_run, in_implement_step, promote_feature, RunEvents, promote_feature_waiting, reopen_completed_feature, reopen_open_findings, PromoteError, ReopenedFinding, FINDING_REOPENED};
+pub use promote::{
+    implementing_run, in_implement_step, promote_feature, promote_feature_waiting,
+    reopen_completed_feature, reopen_open_findings, PromoteError, ReopenedFinding, RunEvents,
+    FINDING_REOPENED,
+};
 
 mod reopen;
-pub use reopen::{await_delivery, close_features, complete_run_features, deliver_run_features, reopen_discarded_features, reopen_features, reopen_features_before_save, reopen_unfinished_features, restore_completed_features};
+pub use reopen::{
+    await_delivery, close_features, complete_run_features, deliver_run_features,
+    reopen_discarded_features, reopen_features, reopen_features_before_save,
+    reopen_unfinished_features, restore_completed_features,
+};
 
 mod validate;
-pub use validate::{archived_dependency_notes, drop_archived_dependencies, feature_name_problem, validate_changed_entries, validate_entries, validate_entries_with_archive, ExistingProblem, ValidationError};
+pub use validate::{
+    archived_dependency_notes, drop_archived_dependencies, feature_name_problem,
+    validate_changed_entries, validate_entries, validate_entries_with_archive, ExistingProblem,
+    ValidationError,
+};
 
 mod spec_file;
 pub use spec_file::{resolve_spec_file, spec_file_candidates, spec_file_choices, SpecFileError};
 
 mod diagnostics;
-pub use diagnostics::{generation_log_dir, redact_secrets, write_generation_report, GenerationReport};
+pub use diagnostics::{
+    generation_log_dir, redact_secrets, write_generation_report, GenerationReport,
+};
 
 mod generation;
 pub use generation::{
-    generation_artifact_dir, run_generation, run_generation_cancellable, run_generation_diagnosed, GenerationError,
-    GenerationRequest, RunDiagnostics, DIAGNOSTIC_BYTES,
+    generation_artifact_dir, run_generation, run_generation_cancellable, run_generation_diagnosed,
+    GenerationError, GenerationRequest, RunDiagnostics, DIAGNOSTIC_BYTES,
 };
 
 mod extract;
@@ -335,12 +397,21 @@ mod candidates;
 pub use candidates::{review_candidates, CandidateProblem, ReviewedCandidate, Verdict};
 
 mod model_profiles;
-pub use model_profiles::{load_model_profiles, FieldProblem, ModelProfile, ModelProfiles, ModelProfilesError};
+pub use model_profiles::{
+    load_model_profiles, FieldProblem, ModelProfile, ModelProfiles, ModelProfilesError,
+};
 
 mod eligibility;
-pub use eligibility::{check_resume_eligibility, check_resume_eligibility_with_archive, check_run_eligibility, check_run_eligibility_with_archive, order_resume_group, order_resume_group_with_archive, order_run_group, order_run_group_with_archive, GroupRefusal, Ineligible, UnmetDependency};
+pub use eligibility::{
+    check_resume_eligibility, check_resume_eligibility_with_archive, check_run_eligibility,
+    check_run_eligibility_with_archive, order_resume_group, order_resume_group_with_archive,
+    order_run_group, order_run_group_with_archive, GroupRefusal, Ineligible, UnmetDependency,
+};
 
 mod launch_request;
 pub use launch_request::LaunchRequest;
 mod run_models;
-pub use run_models::{default_role_profiles, resolve_project_run_models, resolve_run_models, role_fallback, FallbackSource, ProjectAgents, ResolvedModel, ResolvedModels, RunModelsError, RunSelection};
+pub use run_models::{
+    default_role_profiles, resolve_project_run_models, resolve_run_models, role_fallback,
+    FallbackSource, ProjectAgents, ResolvedModel, ResolvedModels, RunModelsError, RunSelection,
+};

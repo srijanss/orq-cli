@@ -53,7 +53,12 @@ impl RunLauncher for Launcher {
         Ok(run)
     }
 
-    fn resume_with(&self, repo: &Path, run: &str, _request: &ResumeRequest) -> Result<String, LaunchError> {
+    fn resume_with(
+        &self,
+        repo: &Path,
+        run: &str,
+        _request: &ResumeRequest,
+    ) -> Result<String, LaunchError> {
         if let Some(failure) = self.failure() {
             return Err(failure);
         }
@@ -77,26 +82,81 @@ struct Setup {
 /// A machine whose config adds `runs`, with no project yet.
 fn setup(label: &str, runs: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), format!("remote_actions = true\n{runs}")).unwrap();
-    let launcher = Arc::new(Launcher { state: roots.state.clone(), started: Mutex::default(), resumed: Mutex::default(), fail: Mutex::default(), meanwhile: Mutex::default() });
-    Setup { scan: base.join("code"), roots, launcher }
+    std::fs::write(
+        roots.config_file(),
+        format!("remote_actions = true\n{runs}"),
+    )
+    .unwrap();
+    let launcher = Arc::new(Launcher {
+        state: roots.state.clone(),
+        started: Mutex::default(),
+        resumed: Mutex::default(),
+        fail: Mutex::default(),
+        meanwhile: Mutex::default(),
+    });
+    Setup {
+        scan: base.join("code"),
+        roots,
+        launcher,
+    }
 }
 
 /// A repository `name` whose ledger holds the pending `features`, with at most `max_active_runs`.
 fn git_repo(s: &Setup, name: &str, features: &[&str], max_active_runs: Option<u8>) -> PathBuf {
     let path = s.scan.join(name);
     std::fs::create_dir_all(&path).unwrap();
-    for args in [&["init", "-q", "-b", "main"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "start"]] {
-        let out = Command::new("git").args(args).current_dir(&path).output().unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "start",
+        ],
+    ] {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let path = std::fs::canonicalize(path).unwrap();
-    let ledger: Vec<Value> = features.iter().map(|name| json!({"featureName": name, "dependsOn": [], "status": "pending"})).collect();
-    std::fs::write(path.join(".tdd-features.json"), Value::Array(ledger).to_string()).unwrap();
-    let settings = ProjectSettings { max_active_runs, ..ProjectSettings::default() };
-    Store::open(&s.roots.database()).unwrap().save_project_settings(&path, 0, &settings).unwrap();
+    let ledger: Vec<Value> = features
+        .iter()
+        .map(|name| json!({"featureName": name, "dependsOn": [], "status": "pending"}))
+        .collect();
+    std::fs::write(
+        path.join(".tdd-features.json"),
+        Value::Array(ledger).to_string(),
+    )
+    .unwrap();
+    let settings = ProjectSettings {
+        max_active_runs,
+        ..ProjectSettings::default()
+    };
+    Store::open(&s.roots.database())
+        .unwrap()
+        .save_project_settings(&path, 0, &settings)
+        .unwrap();
     path
 }
 
@@ -105,15 +165,35 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig { token: "tok".into() };
-    let request = Request { method, path, peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let r = handle_with_body(&s.roots, &config, "server-project", "server", &request, body, &provider(s));
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let r = handle_with_body(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        body,
+        &provider(s),
+    );
     (r.status, r.body)
 }
 
 /// Adds to project `project`'s queue as the page does.
 fn queue_add(s: &Setup, project: &str, body: Value) {
-    let (status, answer) = send(s, "POST", &format!("/api/projects/{project}/queue"), body.to_string().as_bytes());
+    let (status, answer) = send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/queue"),
+        body.to_string().as_bytes(),
+    );
     assert_eq!(status, 200, "{answer}");
 }
 
@@ -126,7 +206,10 @@ fn queue(s: &Setup, project: &str) -> Value {
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound { minute_of_day: 12 * 60, restart_pending: false });
+    provider(s).queue_round(&QueueRound {
+        minute_of_day: 12 * 60,
+        restart_pending: false,
+    });
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -137,7 +220,9 @@ fn started(s: &Setup) -> Vec<String> {
 fn race(s: &Setup, repo: &Path, why: LaunchError) {
     *s.launcher.fail.lock().unwrap() = Some(why);
     let (state, repo) = (s.roots.state.clone(), repo.to_path_buf());
-    *s.launcher.meanwhile.lock().unwrap() = Some(Box::new(move || seed_run(&state, &repo, "run-other", "OTHER")));
+    *s.launcher.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        seed_run(&state, &repo, "run-other", "OTHER")
+    }));
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
@@ -182,14 +267,27 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 
 /// Ends `run` with `ending` (`review_ready`, `failed`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(&RunStore::new(&s.roots.state), run, "run.completed", json!({"ending": ending}));
+    event(
+        &RunStore::new(&s.roots.state),
+        run,
+        "run.completed",
+        json!({"ending": ending}),
+    );
 }
 
 /// The queue is not paused and `first` is still its first entry, not started.
 fn waits(s: &Setup, project: &str, first: &str) {
     let q = queue(s, project);
-    assert_eq!(q["paused"], Value::Null, "a run limit reached by the launch itself is waited out: {q}");
-    assert_eq!((&q["entries"][0]["feature"], &q["entries"][0]["run"]), (&json!(first), &Value::Null), "{q}");
+    assert_eq!(
+        q["paused"],
+        Value::Null,
+        "a run limit reached by the launch itself is waited out: {q}"
+    );
+    assert_eq!(
+        (&q["entries"][0]["feature"], &q["entries"][0]["run"]),
+        (&json!(first), &Value::Null),
+        "{q}"
+    );
 }
 
 #[test]
@@ -234,12 +332,24 @@ fn a_queued_resume_failing_on_the_limit_reached_meanwhile_waits_for_a_slot() {
 
     round(&s);
     let q = queue(&s, "alpha");
-    assert_eq!(q["paused"], Value::Null, "a run limit reached by the resume itself is waited out: {q}");
-    assert_eq!((&q["entries"][0]["kind"], &q["entries"][0]["run"]), (&json!("resume"), &Value::Null), "{q}");
+    assert_eq!(
+        q["paused"],
+        Value::Null,
+        "a run limit reached by the resume itself is waited out: {q}"
+    );
+    assert_eq!(
+        (&q["entries"][0]["kind"], &q["entries"][0]["run"]),
+        (&json!("resume"), &Value::Null),
+        "{q}"
+    );
 
     end_run(&s, "run-other", "review_ready");
     round(&s);
-    assert_eq!(*s.launcher.resumed.lock().unwrap(), ["run-old"], "resumed once the slot freed");
+    assert_eq!(
+        *s.launcher.resumed.lock().unwrap(),
+        ["run-old"],
+        "resumed once the slot freed"
+    );
 }
 
 #[test]
@@ -255,8 +365,14 @@ fn a_queued_resume_of_a_paused_run_keeps_its_slot_so_a_launch_error_pauses_the_q
     *s.launcher.fail.lock().unwrap() = Some(LaunchError::Failed("git worktree add failed".into()));
 
     round(&s);
-    let reason = queue(&s, "alpha")["paused"].as_str().unwrap_or_default().to_string();
-    assert_eq!(reason, "Resume run-old could not start; see the server's log");
+    let reason = queue(&s, "alpha")["paused"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        reason,
+        "Resume run-old could not start; see the server's log"
+    );
 }
 
 #[test]
@@ -268,11 +384,19 @@ fn a_queued_resume_of_a_paused_run_keeps_its_slot_so_a_refusal_pauses_the_queue(
     event(&store, "run-old", "run.pause_requested", json!({}));
     event(&store, "run-old", "run.paused", json!({}));
     queue_add(&s, "alpha", json!({"action": "resume", "run": "run-old"}));
-    *s.launcher.fail.lock().unwrap() = Some(LaunchError::Refused("its worktree has uncommitted changes".into()));
+    *s.launcher.fail.lock().unwrap() = Some(LaunchError::Refused(
+        "its worktree has uncommitted changes".into(),
+    ));
 
     round(&s);
-    let reason = queue(&s, "alpha")["paused"].as_str().unwrap_or_default().to_string();
-    assert_eq!(reason, "Resume run-old could not start: its worktree has uncommitted changes");
+    let reason = queue(&s, "alpha")["paused"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        reason,
+        "Resume run-old could not start: its worktree has uncommitted changes"
+    );
 }
 
 #[test]
@@ -283,7 +407,10 @@ fn a_launch_error_that_is_not_a_run_limit_still_pauses_the_queue() {
     *s.launcher.fail.lock().unwrap() = Some(LaunchError::Failed("git worktree add failed".into()));
 
     round(&s);
-    let reason = queue(&s, "alpha")["paused"].as_str().unwrap_or_default().to_string();
+    let reason = queue(&s, "alpha")["paused"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     assert_eq!(reason, "A-01 could not start; see the server's log");
     assert!(started(&s).is_empty());
 }

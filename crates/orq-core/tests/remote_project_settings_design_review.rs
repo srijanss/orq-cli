@@ -20,7 +20,12 @@ struct Fake {
 }
 
 fn fake(before: Option<String>, answer: fn() -> Result<ProjectSettingsSave, String>) -> Fake {
-    Fake { before, answer, restored: RefCell::new(Vec::new()), restore_fails: false }
+    Fake {
+        before,
+        answer,
+        restored: RefCell::new(Vec::new()),
+        restore_fails: false,
+    }
 }
 
 impl ProjectsProvider for Fake {
@@ -28,7 +33,10 @@ impl ProjectsProvider for Fake {
         Ok(json!([]))
     }
 
-    fn design_agents(&self, _id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+    fn design_agents(
+        &self,
+        _id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
         Ok(Some([None, None, None]))
     }
 
@@ -38,18 +46,35 @@ impl ProjectsProvider for Fake {
 
     fn restore_design_review(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
         self.restored.borrow_mut().push(previous);
-        if self.restore_fails { Err("/home/someone/.git/orq/run.toml: denied".into()) } else { Ok(()) }
+        if self.restore_fails {
+            Err("/home/someone/.git/orq/run.toml: denied".into())
+        } else {
+            Ok(())
+        }
     }
 
-    fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
+    fn save_project_settings(
+        &self,
+        _id: &str,
+        _revision: u64,
+        _settings: &ProjectSettings,
+    ) -> Result<ProjectSettingsSave, String> {
         (self.answer)()
     }
 }
 
 fn roots(tag: &str) -> StorageRoots {
-    let base = orq_test_support::process_temp_dir().join(format!("orq-designreviewinbox-{}-{tag}", std::process::id()));
+    let base = orq_test_support::process_temp_dir().join(format!(
+        "orq-designreviewinbox-{}-{tag}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     roots.create_all().unwrap();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     roots
@@ -57,15 +82,34 @@ fn roots(tag: &str) -> StorageRoots {
 
 fn save(roots: &StorageRoots, fake: &Fake) -> (u16, Value) {
     let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "revision": 0});
-    let request = Request { method: "POST", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
-    let reply = handle_with_body(roots, &RemoteConfig { token: "tok".into() }, "p", "p", &request, body.to_string().as_bytes(), fake);
+    let request = Request {
+        method: "POST",
+        path: "/api/projects/alpha/settings",
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let reply = handle_with_body(
+        roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        "p",
+        "p",
+        &request,
+        body.to_string().as_bytes(),
+        fake,
+    );
     (reply.status, reply.body)
 }
 
 #[test]
-fn a_review_save_orq_db_refuses_puts_back_exactly_what_the_private_settings_were_and_a_taken_one_puts_back_nothing() {
+fn a_review_save_orq_db_refuses_puts_back_exactly_what_the_private_settings_were_and_a_taken_one_puts_back_nothing(
+) {
     let roots = roots("put-back");
-    for before in [None, Some("# mine\n[design]\nready_timeout_secs = 30\n".to_string())] {
+    for before in [
+        None,
+        Some("# mine\n[design]\nready_timeout_secs = 30\n".to_string()),
+    ] {
         let conflict = fake(before.clone(), || Ok(ProjectSettingsSave::Conflict));
         assert_eq!(save(&roots, &conflict).0, 409);
         assert_eq!(*conflict.restored.borrow(), vec![before.clone()]);
@@ -75,7 +119,9 @@ fn a_review_save_orq_db_refuses_puts_back_exactly_what_the_private_settings_were
         assert_eq!(*failed.restored.borrow(), vec![before.clone()]);
     }
 
-    let taken = fake(None, || Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
+    let taken = fake(None, || {
+        Ok(ProjectSettingsSave::Saved(json!({"revision": 1})))
+    });
     let (status, body) = save(&roots, &taken);
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["settings"]["design_review"], "session");
@@ -93,7 +139,10 @@ impl ProjectsProvider for Overlap {
         Ok(json!([]))
     }
 
-    fn design_agents(&self, _id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+    fn design_agents(
+        &self,
+        _id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
         Ok(Some([None, None, None]))
     }
 
@@ -106,11 +155,17 @@ impl ProjectsProvider for Overlap {
     }
 
     fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
-        self.inside.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.inside
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
-    fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
+    fn save_project_settings(
+        &self,
+        _id: &str,
+        _revision: u64,
+        _settings: &ProjectSettings,
+    ) -> Result<ProjectSettingsSave, String> {
         Ok(ProjectSettingsSave::Conflict)
     }
 }
@@ -118,7 +173,10 @@ impl ProjectsProvider for Overlap {
 #[test]
 fn review_saves_sent_at_once_are_made_one_after_another_so_a_put_back_never_overwrites_another() {
     let roots = roots("one-at-a-time");
-    let overlap = Overlap { inside: 0.into(), most: 0.into() };
+    let overlap = Overlap {
+        inside: 0.into(),
+        most: 0.into(),
+    };
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
@@ -129,22 +187,42 @@ fn review_saves_sent_at_once_are_made_one_after_another_so_a_put_back_never_over
             });
         }
     });
-    assert_eq!(overlap.most.load(std::sync::atomic::Ordering::SeqCst), 1, "a save began before another was put back");
+    assert_eq!(
+        overlap.most.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a save began before another was put back"
+    );
 }
 
 #[test]
-fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited() {
+fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited(
+) {
     let roots = roots("put-back-fails");
-    for answer in [(|| Ok(ProjectSettingsSave::Conflict)) as fn() -> _, || Err("disk".into())] {
-        let stuck = Fake { restore_fails: true, ..fake(None, answer) };
+    for answer in [(|| Ok(ProjectSettingsSave::Conflict)) as fn() -> _, || {
+        Err("disk".into())
+    }] {
+        let stuck = Fake {
+            restore_fails: true,
+            ..fake(None, answer)
+        };
         let (status, body) = save(&roots, &stuck);
         assert_eq!(status, 500, "{body}");
-        assert_eq!(body["error"], "the design review could not be put back", "{body}");
+        assert_eq!(
+            body["error"], "the design review could not be put back",
+            "{body}"
+        );
         assert!(!body.to_string().contains("/home/someone"), "{body}");
         assert_eq!(stuck.restored.borrow().len(), 1);
     }
     let audit = orq_core::remote_audit::read(&roots, 10).unwrap();
     assert_eq!(audit.len(), 2, "{audit:?}");
-    assert!(audit.iter().all(|line| line["outcome"] == "refused" && line["reason"].as_str().unwrap_or("").contains("the design review could not be put back")), "{audit:?}");
+    assert!(
+        audit.iter().all(|line| line["outcome"] == "refused"
+            && line["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("the design review could not be put back")),
+        "{audit:?}"
+    );
     assert!(!format!("{audit:?}").contains("/home/someone"), "{audit:?}");
 }

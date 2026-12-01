@@ -12,13 +12,24 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -27,8 +38,14 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn status_of(repo: &Path, name: &str) -> String {
-    let ledger: serde_json::Value = serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    let entry = ledger.as_array().unwrap().iter().find(|e| e["featureName"] == name).unwrap();
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
+    let entry = ledger
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["featureName"] == name)
+        .unwrap();
     entry["status"].as_str().unwrap().to_string()
 }
 
@@ -66,7 +83,10 @@ struct Merged {
 /// A failed run-1 of COM-01 with one commit, which was then merged into the target branch by hand
 /// together with the ledger marking COM-01 completed.
 fn merged_by_hand(tag: &str) -> Merged {
-    let home = orq_test_support::process_temp_dir().join(format!("orq-cli-merged-by-hand-{}-{tag}", std::process::id()));
+    let home = orq_test_support::process_temp_dir().join(format!(
+        "orq-cli-merged-by-hand-{}-{tag}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&home);
     let repo = GitFixture::new();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
@@ -79,7 +99,17 @@ fn merged_by_hand(tag: &str) -> Merged {
     write_ledger(&worktree, &[LedgerEntry::new("COM-01", "completed")]);
     git(&worktree, &["add", "."]);
     git(&worktree, &["commit", "--quiet", "-m", "feat: COM-01"]);
-    git(repo.root(), &["merge", "--quiet", "--no-ff", "-m", "merge by hand", "orq-run-1"]);
+    git(
+        repo.root(),
+        &[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "-m",
+            "merge by hand",
+            "orq-run-1",
+        ],
+    );
 
     let project_id = project_id(repo.root());
     let store = RunStore::new(&home.join("orq"));
@@ -99,8 +129,16 @@ fn merged_by_hand(tag: &str) -> Merged {
             profiles: BTreeMap::new(),
         })
         .unwrap();
-    store.append_event(&event(&project_id, "stage.started", serde_json::json!({}))).unwrap();
-    store.append_event(&event(&project_id, "run.completed", serde_json::json!({ "ending": "failed" }))).unwrap();
+    store
+        .append_event(&event(&project_id, "stage.started", serde_json::json!({})))
+        .unwrap();
+    store
+        .append_event(&event(
+            &project_id,
+            "run.completed",
+            serde_json::json!({ "ending": "failed" }),
+        ))
+        .unwrap();
     Merged { repo, home }
 }
 
@@ -122,15 +160,40 @@ fn a_failed_run_merged_by_hand_is_listed_as_merged_and_clearing_it_keeps_its_fea
     let listed = orq(&m, &["runs", "--repo", repo, "--json"]);
     assert!(listed.status.success(), "{}", text(&listed.stderr));
     let runs: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    let run = runs["runs"].as_array().unwrap().iter().find(|r| r["run_id"] == "run-1").expect("run-1 listed");
+    let run = runs["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run_id"] == "run-1")
+        .expect("run-1 listed");
     assert_eq!(run["phase"], "merged", "{runs}");
 
     let out = orq(&m, &["run", "discard", "run-1", "--yes", "--repo", repo]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(status_of(m.repo.root(), "COM-01"), "completed", "{}", text(&out.stdout));
-    assert!(text(&out.stdout).contains("on the target branch"), "{}", text(&out.stdout));
-    assert!(!text(&out.stdout).contains("pending"), "{}", text(&out.stdout));
+    assert_eq!(
+        status_of(m.repo.root(), "COM-01"),
+        "completed",
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        text(&out.stdout).contains("on the target branch"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        !text(&out.stdout).contains("pending"),
+        "{}",
+        text(&out.stdout)
+    );
     let listed = orq(&m, &["runs", "--repo", repo, "--json"]);
     let runs: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert!(runs["runs"].as_array().unwrap().iter().all(|r| r["run_id"] != "run-1"), "{runs}");
+    assert!(
+        runs["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["run_id"] != "run-1"),
+        "{runs}"
+    );
 }

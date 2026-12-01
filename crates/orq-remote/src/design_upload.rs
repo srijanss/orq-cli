@@ -74,12 +74,18 @@ pub fn install(
     // put_in_place checks again for a package that appears meanwhile.
     let designs = project_root.join("designs");
     // A designs/ that is a symlink (or a file) would take the package outside the checkout.
-    if designs.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_dir()) {
+    if designs
+        .symlink_metadata()
+        .is_ok_and(|meta| !meta.file_type().is_dir())
+    {
         return Err(refused("designs/ is not a folder in the project"));
     }
     let target = designs.join(name);
     // Only a real folder is ever replaced: a file or symlink there is left alone.
-    if target.symlink_metadata().is_ok_and(|meta| !meta.file_type().is_dir()) {
+    if target
+        .symlink_metadata()
+        .is_ok_and(|meta| !meta.file_type().is_dir())
+    {
         return Err(refused(&format!("designs/{name} is not a folder")));
     }
     if target.symlink_metadata().is_ok() && !replace {

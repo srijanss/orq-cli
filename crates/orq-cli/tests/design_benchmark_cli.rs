@@ -179,7 +179,12 @@ fn without_a_reviewer_or_with_a_bad_agent_or_repeat_it_is_refused_before_any_rev
         &["--agent", "pi/openai/gpt-6.1-sol", "--repeat", "x"],
     ] {
         let output = f.benchmark(args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", text(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
     }
     assert!(f.argv(1).is_empty());
     assert!(!f.roots().state.join("design-benchmarks").exists());
@@ -220,13 +225,19 @@ fn the_agent_option_overrides_the_project_reviewer_and_only_the_benchmark_folder
     assert!(report.parent().unwrap().join("results.json").is_file());
     for n in [1, 2] {
         let argv = f.argv(n);
-        assert!(argv.contains("openai/gpt-6.1-sol\n") && argv.contains("high\n"), "{argv}");
+        assert!(
+            argv.contains("openai/gpt-6.1-sol\n") && argv.contains("high\n"),
+            "{argv}"
+        );
         assert!(!argv.contains("terra"), "{argv}");
     }
     assert!(f.argv(3).is_empty());
     // Nothing else changed: the repo, orq's data, the cases, and the state outside the benchmark.
     assert_eq!(git(f.repo.root(), &["rev-parse", "HEAD"]), head);
-    assert_eq!(git(f.repo.root(), &["status", "--porcelain", "--ignored"]), "");
+    assert_eq!(
+        git(f.repo.root(), &["status", "--porcelain", "--ignored"]),
+        ""
+    );
     assert_eq!(tree(&f.roots().data), data);
     assert_eq!(tree(f.cases.path()), cases);
     let state_after: Vec<_> = tree(&f.roots().state)

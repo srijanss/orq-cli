@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use orq_features::{settings_path, Settings, SettingsError};
 
 fn dir(label: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir().join(format!("orq-settings-{}-{label}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir()
+        .join(format!("orq-settings-{}-{label}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -23,8 +24,17 @@ fn it_falls_back_to_home_dot_config_when_xdg_is_unset_empty_or_relative() {
     let expected = Some(PathBuf::from("/home/u/.config/orq/config.toml"));
 
     assert_eq!(settings_path(None, Some(OsStr::new("/home/u"))), expected);
-    assert_eq!(settings_path(Some(OsStr::new("")), Some(OsStr::new("/home/u"))), expected);
-    assert_eq!(settings_path(Some(OsStr::new("relative/dir")), Some(OsStr::new("/home/u"))), expected);
+    assert_eq!(
+        settings_path(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
+        expected
+    );
+    assert_eq!(
+        settings_path(
+            Some(OsStr::new("relative/dir")),
+            Some(OsStr::new("/home/u"))
+        ),
+        expected
+    );
 }
 
 #[test]
@@ -41,7 +51,10 @@ fn a_missing_file_loads_empty_and_is_not_created_by_loading() {
     let settings = Settings::load(&path).unwrap();
 
     assert_eq!(settings.get("agents", "implementer"), None);
-    assert!(!path.exists(), "load must not create the file or its directory");
+    assert!(
+        !path.exists(),
+        "load must not create the file or its directory"
+    );
     assert!(!root.join("orq").exists());
 }
 
@@ -55,11 +68,17 @@ fn the_first_save_creates_the_directory_and_a_private_file() {
     settings.save().unwrap();
 
     let reloaded = Settings::load(&path).unwrap();
-    assert_eq!(reloaded.get("agents", "implementer"), Some("opus".to_string()));
+    assert_eq!(
+        reloaded.get("agents", "implementer"),
+        Some("opus".to_string())
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }
 
@@ -76,7 +95,10 @@ fn unknown_keys_comments_and_tables_survive_a_save() {
 
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("# mine"), "{text}");
-    assert!(text.contains("[future]\nflag = true\nlist = [1, 2]"), "{text}");
+    assert!(
+        text.contains("[future]\nflag = true\nlist = [1, 2]"),
+        "{text}"
+    );
     assert!(text.contains("implementer = \"opus\" # keep"), "{text}");
     assert!(text.contains("extra = \"x\""), "{text}");
     assert!(text.contains("reviewer = \"gpt\""), "{text}");
@@ -90,8 +112,14 @@ fn a_malformed_file_is_reported_and_left_byte_for_byte_alone() {
 
     let error = Settings::load(&path).unwrap_err();
 
-    assert!(matches!(error, SettingsError::Malformed { .. }), "{error:?}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[agents\nimplementer = ");
+    assert!(
+        matches!(error, SettingsError::Malformed { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[agents\nimplementer = "
+    );
 }
 
 #[test]
@@ -106,7 +134,10 @@ fn a_file_changed_since_load_is_a_conflict_and_nothing_is_written() {
     let error = settings.save().unwrap_err();
 
     assert!(matches!(error, SettingsError::Conflict { .. }), "{error:?}");
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[agents]\nimplementer = \"edited elsewhere\"\n");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[agents]\nimplementer = \"edited elsewhere\"\n"
+    );
 }
 
 #[test]
@@ -118,8 +149,14 @@ fn a_file_created_since_a_missing_load_is_a_conflict() {
 
     settings.set("agents", "implementer", "mine");
 
-    assert!(matches!(settings.save().unwrap_err(), SettingsError::Conflict { .. }));
-    assert_eq!(fs::read_to_string(&path).unwrap(), "[agents]\nimplementer = \"other\"\n");
+    assert!(matches!(
+        settings.save().unwrap_err(),
+        SettingsError::Conflict { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "[agents]\nimplementer = \"other\"\n"
+    );
 }
 
 #[test]
@@ -133,5 +170,8 @@ fn a_second_save_after_the_first_succeeds() {
     settings.set("agents", "implementer", "two");
     settings.save().unwrap();
 
-    assert_eq!(Settings::load(path).unwrap().get("agents", "implementer"), Some("two".to_string()));
+    assert_eq!(
+        Settings::load(path).unwrap().get("agents", "implementer"),
+        Some("two".to_string())
+    );
 }

@@ -7,7 +7,8 @@ fn run(input: &str) -> Value {
 
 #[test]
 fn numbers_arrays_and_objects_under_secret_keys_are_replaced() {
-    let out = run(r#"{"password":123456,"api_key":["custom-value"],"token":{"v":"abc12345"},"ok":7}"#);
+    let out =
+        run(r#"{"password":123456,"api_key":["custom-value"],"token":{"v":"abc12345"},"ok":7}"#);
     assert_eq!(out["password"], "[REDACTED]");
     assert_eq!(out["api_key"], "[REDACTED]");
     assert_eq!(out["token"], "[REDACTED]");

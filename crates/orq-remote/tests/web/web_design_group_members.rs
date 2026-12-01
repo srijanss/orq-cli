@@ -246,8 +246,15 @@ fn a_folded_members_images_are_asked_for_only_once_it_is_opened() {
     let mut run = group_run();
     for member in run["design_group"]["members"].as_array_mut().unwrap() {
         let feature = member["feature"].as_str().unwrap().to_string();
-        for round in member["design"]["rounds"].as_array_mut().into_iter().flatten() {
-            let image = format!("members/{feature}/round-{}/desktop/index.png", round["round"]);
+        for round in member["design"]["rounds"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let image = format!(
+                "members/{feature}/round-{}/desktop/index.png",
+                round["round"]
+            );
             round["viewports"] = json!([{"name": "desktop", "width": 1440, "height": 900, "reference": null, "captures": [{"route": "/", "image": image, "failure": null}]}]);
         }
     }
@@ -258,12 +265,32 @@ fn a_folded_members_images_are_asked_for_only_once_it_is_opened() {
         return;
     };
     let asked = images_asked(&folded);
-    assert!(asked.iter().any(|path| path.starts_with("members/shop-cards/")), "the open member's: {asked:?}");
-    assert!(!asked.iter().any(|path| path.starts_with("members/shop-header/")), "nothing of the folded member: {asked:?}");
+    assert!(
+        asked
+            .iter()
+            .any(|path| path.starts_with("members/shop-cards/")),
+        "the open member's: {asked:?}"
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|path| path.starts_with("members/shop-header/")),
+        "nothing of the folded member: {asked:?}"
+    );
 
-    let opened = open_run(run, pngs, vec![json!({"click": "[data-member-design='shop-header'] summary"})]).unwrap();
+    let opened = open_run(
+        run,
+        pngs,
+        vec![json!({"click": "[data-member-design='shop-header'] summary"})],
+    )
+    .unwrap();
     let asked = images_asked(&opened);
-    assert!(asked.iter().any(|path| path.starts_with("members/shop-header/")), "once opened: {asked:?}");
+    assert!(
+        asked
+            .iter()
+            .any(|path| path.starts_with("members/shop-header/")),
+        "once opened: {asked:?}"
+    );
 }
 
 #[test]
@@ -522,7 +549,11 @@ fn the_run_page_reads_each_members_state_components_and_own_design_rounds() {
     assert_eq!(members[2]["components"], json!(["footer"]), "{group}");
     // The step the member it is at was in when it stopped; the others are at none.
     let steps: Vec<&Value> = members.iter().map(|m| &m["step"]).collect();
-    assert_eq!(steps, [&Value::Null, &json!("design"), &Value::Null], "{group}");
+    assert_eq!(
+        steps,
+        [&Value::Null, &json!("design"), &Value::Null],
+        "{group}"
+    );
     let rounds = |m: &Value| {
         m["design"]["rounds"].as_array().map(|rounds| {
             rounds

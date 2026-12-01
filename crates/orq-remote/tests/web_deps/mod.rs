@@ -40,14 +40,22 @@ pub fn classify_node_probe(result: Result<bool, std::io::ErrorKind>) -> NodeProb
         Ok(true) => NodeProbe::Present,
         Ok(false) => NodeProbe::Broken("node is installed but `node --version` failed".to_string()),
         Err(std::io::ErrorKind::NotFound) => NodeProbe::Absent,
-        Err(kind) => NodeProbe::Broken(format!("node could not be started ({kind}); fix the environment or set ORQ_SKIP_WEB_TESTS=1")),
+        Err(kind) => NodeProbe::Broken(format!(
+            "node could not be started ({kind}); fix the environment or set ORQ_SKIP_WEB_TESTS=1"
+        )),
     }
 }
 
 /// True when the test should run. Prints why when it skips; panics when the policy says fail.
 pub fn ready() -> bool {
-    let probe = Command::new("node").arg("--version").output().map(|output| output.status.success()).map_err(|error| error.kind());
-    let opted_out = std::env::var("ORQ_SKIP_WEB_TESTS").map(|value| value == "1").unwrap_or(false);
+    let probe = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .map_err(|error| error.kind());
+    let opted_out = std::env::var("ORQ_SKIP_WEB_TESTS")
+        .map(|value| value == "1")
+        .unwrap_or(false);
     let node = match classify_node_probe(probe) {
         NodeProbe::Present => true,
         NodeProbe::Absent => false,
@@ -57,7 +65,9 @@ pub fn ready() -> bool {
         }
         NodeProbe::Broken(message) => panic!("{message}"),
     };
-    let dependencies = Path::new(env!("CARGO_MANIFEST_DIR")).join("web-src/node_modules/jsdom").exists();
+    let dependencies = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("web-src/node_modules/jsdom")
+        .exists();
     match decide(node, dependencies, opted_out) {
         Decision::Run => true,
         Decision::Skip => {

@@ -25,12 +25,19 @@ fn a_name_alone_creates_a_minimal_draft_and_prints_it() {
 
     let out = add(repo.root(), &["--name", "alpha"]);
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let entry: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(entry["name"], "alpha");
     assert_eq!(entry["status"], "draft");
     let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
-    assert_eq!(file, serde_json::json!([{"featureName": "alpha", "status": "draft"}]));
+    assert_eq!(
+        file,
+        serde_json::json!([{"featureName": "alpha", "status": "draft"}])
+    );
 }
 
 #[test]
@@ -41,13 +48,28 @@ fn every_flag_is_written_and_unset_flags_stay_omitted() {
     let out = add(
         repo.root(),
         &[
-            "--name", "beta", "--description", "does things", "--depends-on", "base",
-            "--parallelizable", "yes", "--test-file", "tests/beta.rs", "--target-file", "src/a.rs",
-            "--target-file", "src/b.rs",
+            "--name",
+            "beta",
+            "--description",
+            "does things",
+            "--depends-on",
+            "base",
+            "--parallelizable",
+            "yes",
+            "--test-file",
+            "tests/beta.rs",
+            "--target-file",
+            "src/a.rs",
+            "--target-file",
+            "src/b.rs",
         ],
     );
 
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
     let beta = &file[1];
     assert_eq!(beta["featureName"], "beta");
@@ -55,13 +77,19 @@ fn every_flag_is_written_and_unset_flags_stay_omitted() {
     assert_eq!(beta["dependsOn"], serde_json::json!(["base"]));
     assert_eq!(beta["parallelizable"], true);
     assert_eq!(beta["testFile"], "tests/beta.rs");
-    assert_eq!(beta["targetFiles"], serde_json::json!(["src/a.rs", "src/b.rs"]));
+    assert_eq!(
+        beta["targetFiles"],
+        serde_json::json!(["src/a.rs", "src/b.rs"])
+    );
     assert_eq!(beta["status"], "draft");
 
     let out = add(repo.root(), &["--name", "gamma", "--parallelizable", "no"]);
     assert!(out.status.success());
     let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
-    assert_eq!(file[2], serde_json::json!({"featureName": "gamma", "status": "draft", "parallelizable": false}));
+    assert_eq!(
+        file[2],
+        serde_json::json!({"featureName": "gamma", "status": "draft", "parallelizable": false})
+    );
 }
 
 #[test]
@@ -75,7 +103,10 @@ fn validation_errors_exit_non_zero_and_leave_the_file_unchanged() {
         (vec!["--name", "b", "--depends-on", "ghost"], "ghost"),
         (vec!["--name", "b", "--depends-on", "b"], "itself"),
         (vec!["--name", "  "], "a space at position 1"),
-        (vec!["--name", "b", "--parallelizable", "maybe"], "parallelizable"),
+        (
+            vec!["--name", "b", "--parallelizable", "maybe"],
+            "parallelizable",
+        ),
         (vec!["--description", "no name"], "--name"),
     ] {
         let out = add(repo.root(), &args);
@@ -90,7 +121,11 @@ fn validation_errors_exit_non_zero_and_leave_the_file_unchanged() {
 #[test]
 fn a_malformed_ledger_is_never_written() {
     let repo = GitFixture::new();
-    fs::write(repo.root().join(".tdd-features.json"), "{\"not\":\"an array\"}").unwrap();
+    fs::write(
+        repo.root().join(".tdd-features.json"),
+        "{\"not\":\"an array\"}",
+    )
+    .unwrap();
 
     let out = add(repo.root(), &["--name", "x"]);
 

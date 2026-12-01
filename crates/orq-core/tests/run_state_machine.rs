@@ -60,7 +60,8 @@ fn completed_failed_and_cancelled_are_terminal() {
         assert_eq!(state.is_terminal(), terminal, "{state:?}");
         if terminal {
             assert!(
-                ALL.iter().all(|to| check_run_transition(state, *to).is_err()),
+                ALL.iter()
+                    .all(|to| check_run_transition(state, *to).is_err()),
                 "{state:?} must not leave its terminal state"
             );
         }

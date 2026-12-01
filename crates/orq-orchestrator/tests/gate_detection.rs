@@ -717,7 +717,8 @@ fn a_scope_changes_neither_a_configured_gate_nor_a_project_that_is_not_django() 
 }
 
 #[test]
-fn a_django_and_node_project_scoped_to_one_app_runs_that_apps_tests_and_keeps_migrations_and_the_node_steps() {
+fn a_django_and_node_project_scoped_to_one_app_runs_that_apps_tests_and_keeps_migrations_and_the_node_steps(
+) {
     let dir = django("django-node-scoped");
     touch(&dir, "src/blog/tests/test_posts.py", "");
     touch(&dir, "package.json", PACKAGE);
@@ -745,17 +746,40 @@ fn the_apps_a_scoped_django_gate_tests_are_named_and_a_gate_that_is_not_scoped_n
         scoped_test_apps(&dir, None, &changed)
     };
 
-    assert_eq!(scoped(&["src/shop/views.py", "src/billing/models.py", "src/shop/urls.py"]), names(&["billing", "shop"]));
-    assert_eq!(scoped(&["README.md"]), names(&[]), "only documentation: no app's tests run");
-    assert_eq!(scoped(&["src/blog/models.py"]), None, "an app without tests runs the whole suite");
+    assert_eq!(
+        scoped(&[
+            "src/shop/views.py",
+            "src/billing/models.py",
+            "src/shop/urls.py"
+        ]),
+        names(&["billing", "shop"])
+    );
+    assert_eq!(
+        scoped(&["README.md"]),
+        names(&[]),
+        "only documentation: no app's tests run"
+    );
+    assert_eq!(
+        scoped(&["src/blog/models.py"]),
+        None,
+        "an app without tests runs the whole suite"
+    );
     assert_eq!(scoped(&["uv.lock", "src/shop/views.py"]), None);
     let configured = ["make".to_string(), "check".to_string()];
-    assert_eq!(scoped_test_apps(&dir, Some(&configured), &["src/shop/views.py".to_string()]), None, "a configured gate is never scoped");
+    assert_eq!(
+        scoped_test_apps(&dir, Some(&configured), &["src/shop/views.py".to_string()]),
+        None,
+        "a configured gate is never scoped"
+    );
     let plain = worktree("plain-scoped-apps");
     touch(&plain, "uv.lock", "");
     touch(&plain, "pytest.ini", "");
     touch(&plain, "src/shop/tests/test_a.py", "");
-    assert_eq!(scoped_test_apps(&plain, None, &["src/shop/views.py".to_string()]), None, "nor is a project that is not Django");
+    assert_eq!(
+        scoped_test_apps(&plain, None, &["src/shop/views.py".to_string()]),
+        None,
+        "nor is a project that is not Django"
+    );
 }
 
 #[test]

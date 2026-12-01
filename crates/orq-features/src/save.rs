@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::{
-    parse_ledger, parse_ledger_bytes, validate_changed_entries, write_ledger_atomic, ExistingProblem, FeatureDraft,
-    FeatureEntry, LedgerError, ValidationError,
+    parse_ledger, parse_ledger_bytes, validate_changed_entries, write_ledger_atomic,
+    ExistingProblem, FeatureDraft, FeatureEntry, LedgerError, ValidationError,
 };
 
 /// What [`LoadedLedger::append_many_noting`] saved, and the problems of existing entries it went past.
@@ -22,7 +22,11 @@ impl Appended {
         if self.existing_problems.is_empty() {
             return None;
         }
-        let problems: Vec<String> = self.existing_problems.iter().map(ToString::to_string).collect();
+        let problems: Vec<String> = self
+            .existing_problems
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         Some(format!("existing ledger problems: {}", problems.join("; ")))
     }
 }
@@ -54,9 +58,14 @@ impl std::fmt::Display for AppendError {
         match self {
             AppendError::Invalid(e) => write!(f, "{e}"),
             AppendError::Save(SaveError::Conflict) => {
-                write!(f, "the ledger changed since it was loaded; reload and review before saving")
+                write!(
+                    f,
+                    "the ledger changed since it was loaded; reload and review before saving"
+                )
             }
-            AppendError::Save(SaveError::Locked) => write!(f, "the ledger is locked by another process"),
+            AppendError::Save(SaveError::Locked) => {
+                write!(f, "the ledger is locked by another process")
+            }
             AppendError::Save(SaveError::Io(e)) => write!(f, "could not write the ledger: {e}"),
         }
     }
@@ -99,9 +108,14 @@ impl std::fmt::Display for EditFieldsError {
             EditFieldsError::Malformed => write!(f, "the ledger could not be edited safely"),
             EditFieldsError::Invalid(e) => write!(f, "{e}"),
             EditFieldsError::Save(SaveError::Conflict) => {
-                write!(f, "the ledger changed since it was loaded; reload and review before saving")
+                write!(
+                    f,
+                    "the ledger changed since it was loaded; reload and review before saving"
+                )
             }
-            EditFieldsError::Save(SaveError::Locked) => write!(f, "the ledger is locked by another process"),
+            EditFieldsError::Save(SaveError::Locked) => {
+                write!(f, "the ledger is locked by another process")
+            }
             EditFieldsError::Save(SaveError::Io(e)) => write!(f, "could not write the ledger: {e}"),
             EditFieldsError::KindLocked { feature, status } => {
                 write!(f, "the kind of {feature} can be changed only while it is a draft or pending, not {status}")
@@ -132,8 +146,13 @@ impl LoadedLedger {
     /// Reads and validates the ledger at `path`, remembering its bytes.
     pub fn load(path: &Path) -> Result<Self, LedgerError> {
         let bytes = std::fs::read(path).map_err(|source| match source.kind() {
-            std::io::ErrorKind::NotFound => LedgerError::Missing { path: path.to_path_buf() },
-            _ => LedgerError::Unreadable { path: path.to_path_buf(), source },
+            std::io::ErrorKind::NotFound => LedgerError::Missing {
+                path: path.to_path_buf(),
+            },
+            _ => LedgerError::Unreadable {
+                path: path.to_path_buf(),
+                source,
+            },
         })?;
         Self::from_bytes(path, bytes)
     }
@@ -142,7 +161,13 @@ impl LoadedLedger {
     /// the file still holds exactly these bytes, so a caller that checked them saves against what it checked.
     pub fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self, LedgerError> {
         let entries = parse_ledger_bytes(path, &bytes)?;
-        Ok(Self { path: path.to_path_buf(), bytes, entries, is_new: false, archived: Default::default() })
+        Ok(Self {
+            path: path.to_path_buf(),
+            bytes,
+            entries,
+            is_new: false,
+            archived: Default::default(),
+        })
     }
 
     /// This ledger with the names of the project's archived completed features: a save accepts a `dependsOn`
@@ -172,7 +197,11 @@ impl LoadedLedger {
     }
 
     fn without_archived(&self, depends_on: &[String]) -> Vec<String> {
-        depends_on.iter().filter(|name| !self.is_archived_dependency(name)).cloned().collect()
+        depends_on
+            .iter()
+            .filter(|name| !self.is_archived_dependency(name))
+            .cloned()
+            .collect()
     }
 
     /// Like [`load`](Self::load), but a missing file is a valid empty ledger
@@ -188,7 +217,13 @@ impl LoadedLedger {
     /// The snapshot of a ledger observed as missing, without reading the path
     /// again: a file that exists by the time of a save is a conflict.
     pub fn absent(path: &Path) -> Self {
-        Self { path: path.to_path_buf(), bytes: Vec::new(), entries: Vec::new(), is_new: true, archived: Default::default() }
+        Self {
+            path: path.to_path_buf(),
+            bytes: Vec::new(),
+            entries: Vec::new(),
+            is_new: true,
+            archived: Default::default(),
+        }
     }
 
     /// Whether the file was absent when loaded.
@@ -211,7 +246,8 @@ impl LoadedLedger {
     /// since it was loaded. A problem only in an existing entry does not refuse
     /// it. Returns the entries as saved.
     pub fn append_many(&self, drafts: &[FeatureDraft]) -> Result<Vec<FeatureEntry>, AppendError> {
-        self.append_many_noting(drafts).map(|appended| appended.entries)
+        self.append_many_noting(drafts)
+            .map(|appended| appended.entries)
     }
 
     /// As [`append_many`](Self::append_many), also returning the problems of existing entries the save went
@@ -221,13 +257,20 @@ impl LoadedLedger {
         let mut new_entries = Vec::with_capacity(drafts.len());
         let mut entry_jsons = Vec::with_capacity(drafts.len());
         // A name the batch itself adds is live, so a draft depending on it keeps that dependency.
-        let batch: std::collections::HashSet<&str> = drafts.iter().map(|draft| draft.feature_name.as_str()).collect();
+        let batch: std::collections::HashSet<&str> = drafts
+            .iter()
+            .map(|draft| draft.feature_name.as_str())
+            .collect();
         for draft in drafts {
             let mut draft = draft.clone();
-            draft.depends_on = draft
-                .depends_on
-                .as_ref()
-                .map(|deps| deps.iter().filter(|name| batch.contains(name.as_str()) || !self.is_archived_dependency(name)).cloned().collect());
+            draft.depends_on = draft.depends_on.as_ref().map(|deps| {
+                deps.iter()
+                    .filter(|name| {
+                        batch.contains(name.as_str()) || !self.is_archived_dependency(name)
+                    })
+                    .cloned()
+                    .collect()
+            });
             let entry_json = draft.to_json();
             let entry = parse_ledger(&format!("[{entry_json}]"))
                 .ok()
@@ -238,37 +281,59 @@ impl LoadedLedger {
             entry_jsons.push(entry_json);
         }
         if new_entries.is_empty() {
-            return Ok(Appended { entries: new_entries, existing_problems: Vec::new() });
+            return Ok(Appended {
+                entries: new_entries,
+                existing_problems: Vec::new(),
+            });
         }
         let existing = self.entries.len();
         // A dependency on a live name is checked against the ledger first, so the whole archive can be passed.
         let existing_problems =
-            validate_changed_entries(&candidate, &self.archived, &|index| index >= existing).map_err(AppendError::Invalid)?;
+            validate_changed_entries(&candidate, &self.archived, &|index| index >= existing)
+                .map_err(AppendError::Invalid)?;
 
         let text = std::str::from_utf8(&self.bytes).expect("a parsed ledger is UTF-8");
         let contents = if self.is_new {
             format!("[\n  {}\n]\n", entry_jsons.join(",\n  "))
         } else {
             let close = text.rfind(']').expect("a parsed ledger ends with ]");
-            let last = text[..close].trim_end_matches(|c: char| c.is_whitespace()).len();
-            let separator = if text[..last].ends_with('[') { "\n  " } else { ",\n  " };
+            let last = text[..close]
+                .trim_end_matches(|c: char| c.is_whitespace())
+                .len();
+            let separator = if text[..last].ends_with('[') {
+                "\n  "
+            } else {
+                ",\n  "
+            };
             let tail = &text[last..];
             let added = entry_jsons.join(",\n  ");
             // A one-line array keeps `]` where it was; a multi-line one keeps its own layout.
-            let tail = if tail.starts_with('\n') || tail.starts_with('\r') { tail } else { "\n]\n" };
+            let tail = if tail.starts_with('\n') || tail.starts_with('\r') {
+                tail
+            } else {
+                "\n]\n"
+            };
             format!("{}{separator}{added}{tail}", &text[..last])
         };
         self.save(&contents).map_err(AppendError::Save)?;
-        Ok(Appended { entries: new_entries, existing_problems })
+        Ok(Appended {
+            entries: new_entries,
+            existing_problems,
+        })
     }
 
     /// Changes the given fields of the feature named `feature_name`, keeping
     /// every other byte of the ledger (unknown fields, status, other entries).
     /// The whole resulting array is validated before the atomic save; a file
     /// changed since load is a conflict. Returns the entry as saved.
-    pub fn edit_fields(&self, feature_name: &str, edits: &FieldEdits) -> Result<FeatureEntry, EditFieldsError> {
+    pub fn edit_fields(
+        &self,
+        feature_name: &str,
+        edits: &FieldEdits,
+    ) -> Result<FeatureEntry, EditFieldsError> {
         let edited = self.edited_fields(feature_name, edits)?;
-        let entries = parse_ledger_bytes(&self.path, edited.as_bytes()).map_err(|_| EditFieldsError::Malformed)?;
+        let entries = parse_ledger_bytes(&self.path, edited.as_bytes())
+            .map_err(|_| EditFieldsError::Malformed)?;
         let saved = entries
             .into_iter()
             .find(|e| e.feature_name == feature_name)
@@ -288,13 +353,23 @@ impl LoadedLedger {
     /// The ledger text [`edit_fields`](Self::edit_fields) would save, validated but not saved; the text it was
     /// loaded from when there is nothing to change. Saving it with [`save`](Self::save), and later saving the
     /// loaded text over a ledger loaded from it, undoes the edit only if nothing else changed the file between.
-    pub fn edited_fields(&self, feature_name: &str, edits: &FieldEdits) -> Result<String, EditFieldsError> {
+    pub fn edited_fields(
+        &self,
+        feature_name: &str,
+        edits: &FieldEdits,
+    ) -> Result<String, EditFieldsError> {
         let Some(current) = self.entries.iter().find(|e| e.feature_name == feature_name) else {
             return Err(EditFieldsError::UnknownFeature);
         };
-        let before_a_run = matches!(current.status.known(), Some(orq_core::FeatureStatus::Draft | orq_core::FeatureStatus::Pending));
+        let before_a_run = matches!(
+            current.status.known(),
+            Some(orq_core::FeatureStatus::Draft | orq_core::FeatureStatus::Pending)
+        );
         if edits.kind.is_some_and(|kind| kind != current.kind) && !before_a_run {
-            return Err(EditFieldsError::KindLocked { feature: feature_name.to_string(), status: current.status.as_str().to_string() });
+            return Err(EditFieldsError::KindLocked {
+                feature: feature_name.to_string(),
+                status: current.status.as_str().to_string(),
+            });
         }
         let json = |value: serde_json::Value| value.to_string();
         let mut members: Vec<(&str, String)> = Vec::new();
@@ -302,7 +377,10 @@ impl LoadedLedger {
             members.push(("description", json(v.as_str().into())));
         }
         if let Some(v) = &edits.depends_on {
-            members.push(("dependsOn", json(serde_json::json!(self.without_archived(v)))));
+            members.push((
+                "dependsOn",
+                json(serde_json::json!(self.without_archived(v))),
+            ));
         }
         if let Some(v) = &edits.test_file {
             members.push(("testFile", json(v.as_str().into())));
@@ -320,14 +398,18 @@ impl LoadedLedger {
         if members.is_empty() {
             return Ok(text.to_string());
         }
-        let edited = crate::edit::set_entry_fields(text, feature_name, &members).map_err(|e| match e {
-            crate::EditError::UnknownFeature => EditFieldsError::UnknownFeature,
-            crate::EditError::Malformed => EditFieldsError::Malformed,
-        })?;
-        let entries = parse_ledger_bytes(&self.path, edited.as_bytes()).map_err(|_| EditFieldsError::Malformed)?;
+        let edited =
+            crate::edit::set_entry_fields(text, feature_name, &members).map_err(|e| match e {
+                crate::EditError::UnknownFeature => EditFieldsError::UnknownFeature,
+                crate::EditError::Malformed => EditFieldsError::Malformed,
+            })?;
+        let entries = parse_ledger_bytes(&self.path, edited.as_bytes())
+            .map_err(|_| EditFieldsError::Malformed)?;
         // Only a problem in the edited entry refuses the edit; one only in another entry was already there.
-        validate_changed_entries(&entries, &self.archived,&|index| entries[index].feature_name == feature_name)
-            .map_err(EditFieldsError::Invalid)?;
+        validate_changed_entries(&entries, &self.archived, &|index| {
+            entries[index].feature_name == feature_name
+        })
+        .map_err(EditFieldsError::Invalid)?;
         Ok(edited)
     }
 
@@ -366,7 +448,11 @@ impl LoadedLedger {
 
     /// Like [`save`](Self::save), but `prelude` runs under the same lock, after the file is found unchanged
     /// and before the ledger is replaced; a failing prelude leaves the ledger as it was.
-    pub(crate) fn save_after(&self, contents: &str, prelude: &dyn Fn() -> std::io::Result<()>) -> Result<(), SaveError> {
+    pub(crate) fn save_after(
+        &self,
+        contents: &str,
+        prelude: &dyn Fn() -> std::io::Result<()>,
+    ) -> Result<(), SaveError> {
         self.save_with(contents, LOCK_WAIT, &|path, text| {
             prelude()?;
             write_ledger_atomic(path, text)
@@ -403,7 +489,12 @@ impl LoadedLedger {
         name.push(".lock");
         let lock_path = self.path.with_file_name(name);
         let file = open_lock_file(&lock_path).map_err(SaveError::Io)?;
-        poll_lock(&mut || file.try_lock(), &Instant::now, &std::thread::sleep, wait)?;
+        poll_lock(
+            &mut || file.try_lock(),
+            &Instant::now,
+            &std::thread::sleep,
+            wait,
+        )?;
         Ok(file)
     }
 }
@@ -432,7 +523,10 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 
 #[cfg(not(unix))]
 fn open_lock_file(_path: &Path) -> std::io::Result<std::fs::File> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "ledger locking is only supported on Unix"))
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "ledger locking is only supported on Unix",
+    ))
 }
 
 /// Retries `try_lock` until it succeeds or `wait` has elapsed. The clock and
@@ -473,7 +567,11 @@ mod tests {
         let elapsed = Cell::new(Duration::ZERO);
         // The lock frees 5ms in; the caller only waits 1ms.
         let mut try_lock = || {
-            if elapsed.get() >= Duration::from_millis(5) { Ok(()) } else { Err(TryLockError::WouldBlock) }
+            if elapsed.get() >= Duration::from_millis(5) {
+                Ok(())
+            } else {
+                Err(TryLockError::WouldBlock)
+            }
         };
 
         let result = poll_lock(
@@ -491,8 +589,10 @@ mod tests {
     /// prelude (the archive append) never runs.
     #[cfg(unix)]
     #[test]
-    fn save_after_a_concurrent_change_conflicts_keeps_the_other_writers_bytes_and_skips_the_prelude() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-save-after-conflict-{}", std::process::id()));
+    fn save_after_a_concurrent_change_conflicts_keeps_the_other_writers_bytes_and_skips_the_prelude(
+    ) {
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-save-after-conflict-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tdd-features.json");
@@ -512,14 +612,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_failing_write_is_an_io_error_not_a_conflict() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-save-io-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-save-io-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tdd-features.json");
         std::fs::write(&path, "[]").unwrap();
         let loaded = LoadedLedger::load(&path).unwrap();
 
-        let result = loaded.save_with("[1]", Duration::ZERO, &|_, _| Err(std::io::Error::other("injected")));
+        let result = loaded.save_with("[1]", Duration::ZERO, &|_, _| {
+            Err(std::io::Error::other("injected"))
+        });
 
         assert!(matches!(result, Err(SaveError::Io(_))), "{result:?}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
@@ -528,7 +631,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_lock_is_held_during_the_write_and_free_after_a_failed_one() {
-        let dir = orq_test_support::process_temp_dir().join(format!("orq-save-critical-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-save-critical-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(".tdd-features.json");
