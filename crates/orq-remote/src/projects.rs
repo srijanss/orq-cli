@@ -2457,6 +2457,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Ok(_) => Ok(FeatureSave::Saved),
             Err(EditFieldsError::UnknownFeature) => Ok(FeatureSave::Unknown),
             Err(EditFieldsError::Invalid(why)) => refused(why.to_string()),
+            Err(why @ EditFieldsError::KindLocked { .. }) => refused(why.to_string()),
             Err(EditFieldsError::Save(error)) => save_error(error),
             Err(EditFieldsError::Malformed) => Err("the ledger could not be edited safely".to_string()),
         }

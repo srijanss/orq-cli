@@ -87,6 +87,9 @@ pub enum EditFieldsError {
     Invalid(ValidationError),
     /// The write did not happen.
     Save(SaveError),
+    /// A new kind for a feature a run has already started (or delivered): the kind says how a run works the
+    /// feature, so it changes only while the feature is a draft or pending. Nothing was written.
+    KindLocked { feature: String, status: String },
 }
 
 impl std::fmt::Display for EditFieldsError {
@@ -100,6 +103,9 @@ impl std::fmt::Display for EditFieldsError {
             }
             EditFieldsError::Save(SaveError::Locked) => write!(f, "the ledger is locked by another process"),
             EditFieldsError::Save(SaveError::Io(e)) => write!(f, "could not write the ledger: {e}"),
+            EditFieldsError::KindLocked { feature, status } => {
+                write!(f, "the kind of {feature} can be changed only while it is a draft or pending, not {status}")
+            }
         }
     }
 }
@@ -283,8 +289,12 @@ impl LoadedLedger {
     /// loaded from when there is nothing to change. Saving it with [`save`](Self::save), and later saving the
     /// loaded text over a ledger loaded from it, undoes the edit only if nothing else changed the file between.
     pub fn edited_fields(&self, feature_name: &str, edits: &FieldEdits) -> Result<String, EditFieldsError> {
-        if !self.entries.iter().any(|e| e.feature_name == feature_name) {
+        let Some(current) = self.entries.iter().find(|e| e.feature_name == feature_name) else {
             return Err(EditFieldsError::UnknownFeature);
+        };
+        let before_a_run = matches!(current.status.known(), Some(orq_core::FeatureStatus::Draft | orq_core::FeatureStatus::Pending));
+        if edits.kind.is_some_and(|kind| kind != current.kind) && !before_a_run {
+            return Err(EditFieldsError::KindLocked { feature: feature_name.to_string(), status: current.status.as_str().to_string() });
         }
         let json = |value: serde_json::Value| value.to_string();
         let mut members: Vec<(&str, String)> = Vec::new();

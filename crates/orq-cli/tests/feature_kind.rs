@@ -247,6 +247,26 @@ fn an_unknown_ledger_kind_is_refused_by_add_and_edit_and_nothing_is_written() {
     assert_eq!(std::fs::read(repo.root().join(".tdd-features.json")).unwrap(), before);
 }
 
+/// The kind says how a run works the feature, so once a run has started it (or delivered it) the kind stays:
+/// a refactor turned tdd mid-run would lose its instructions on resume, a chore could not be resumed at all.
+#[test]
+fn edit_changes_the_ledger_kind_only_before_a_run_starts_the_feature() {
+    let repo = GitFixture::new();
+    write_ledger(repo.root(), &[LedgerEntry::new("busy", "in_progress"), LedgerEntry::new("done", "completed")]);
+    let before = std::fs::read(repo.root().join(".tdd-features.json")).unwrap();
+
+    for (name, status) in [("busy", "in_progress"), ("done", "completed")] {
+        let out = feature(&repo, "edit", &["--name", name, "--kind", "refactor"]);
+        assert!(!out.status.success(), "{name}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(&format!("the kind of {name} can be changed only while it is a draft or pending, not {status}")), "{stderr}");
+    }
+    assert_eq!(std::fs::read(repo.root().join(".tdd-features.json")).unwrap(), before, "a refused kind writes nothing");
+
+    let out = feature(&repo, "edit", &["--name", "busy", "--kind", "tdd"]);
+    assert_eq!(printed(&out)["kind"], "tdd", "the kind it already has is no change");
+}
+
 #[test]
 fn add_and_edit_store_each_ledger_kind_and_a_missing_kind_reads_as_tdd() {
     let repo = GitFixture::new();

@@ -1,7 +1,7 @@
 //! A ledger entry's `kind`: how its work is done. `tdd` when the entry has none, else `refactor`, `chore`
 //! or `investigate`; any other value is refused, naming the feature.
 
-use orq_features::{parse_ledger, FeatureDraft, FieldEdits, LedgerKind, LoadedLedger};
+use orq_features::{parse_ledger, EditFieldsError, FeatureDraft, FieldEdits, LedgerKind, LoadedLedger};
 
 #[test]
 fn an_entry_reads_its_kind_and_one_without_reads_as_tdd() {
@@ -46,5 +46,30 @@ fn a_draft_and_a_field_edit_write_the_kind_only_when_given() {
     let saved = loaded.edit_fields("tidy", &FieldEdits { kind: Some(LedgerKind::Chore), ..Default::default() }).unwrap();
     assert_eq!(saved.kind, LedgerKind::Chore);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[{\"featureName\": \"tidy\", \"status\": \"draft\",\"kind\":\"chore\"}]\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A kind changes only while the feature is a draft or pending, before a run starts it; sent unchanged it is
+/// no change, whatever the status.
+#[test]
+fn an_edit_changes_the_kind_only_of_a_draft_or_pending_feature() {
+    let dir = std::env::temp_dir().join(format!("ledger-kind-locked-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(".tdd-features.json");
+    let text = r#"[{"featureName": "d", "status": "draft"}, {"featureName": "p", "status": "pending"}, {"featureName": "busy", "status": "in_progress"}, {"featureName": "held", "status": "awaiting_delivery"}, {"featureName": "done", "status": "completed", "kind": "refactor"}]"#;
+    std::fs::write(&path, text).unwrap();
+    let kind = |kind| FieldEdits { kind: Some(kind), ..Default::default() };
+
+    for (name, status) in [("busy", "in_progress"), ("held", "awaiting_delivery"), ("done", "completed")] {
+        let err = LoadedLedger::load(&path).unwrap().edit_fields(name, &kind(LedgerKind::Chore)).unwrap_err();
+        assert!(matches!(err, EditFieldsError::KindLocked { .. }), "{err:?}");
+        assert_eq!(err.to_string(), format!("the kind of {name} can be changed only while it is a draft or pending, not {status}"));
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "a refused kind writes nothing");
+
+    assert_eq!(LoadedLedger::load(&path).unwrap().edit_fields("done", &kind(LedgerKind::Refactor)).unwrap().kind, LedgerKind::Refactor);
+    assert_eq!(LoadedLedger::load(&path).unwrap().edit_fields("busy", &kind(LedgerKind::Tdd)).unwrap().kind, LedgerKind::Tdd);
+    assert_eq!(LoadedLedger::load(&path).unwrap().edit_fields("d", &kind(LedgerKind::Refactor)).unwrap().kind, LedgerKind::Refactor);
+    assert_eq!(LoadedLedger::load(&path).unwrap().edit_fields("p", &kind(LedgerKind::Investigate)).unwrap().kind, LedgerKind::Investigate);
     let _ = std::fs::remove_dir_all(&dir);
 }
