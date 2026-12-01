@@ -482,6 +482,19 @@ fn interpreter_script(rule: &str) -> Option<Option<&str>> {
     Some((plain && segments_plain && !script.starts_with('-')).then_some(script))
 }
 
+/// [`interpreter_script`] for a `[session] allow` rule, which may give its script arguments: the
+/// script is the word after the interpreter, whatever follows it.
+fn session_script(rule: &str) -> Option<Option<&str>> {
+    let command = rule.trim().strip_prefix("Bash(")?.strip_suffix(')')?;
+    let command = command.strip_suffix(":*").unwrap_or(command);
+    let mut words = command.split(' ');
+    let (program, script) = (words.next()?, words.next());
+    match interpreter_script(&format!("Bash({program} {})", script.unwrap_or("")))? {
+        Some(_) => Some(script),
+        None => Some(None),
+    }
+}
+
 /// What the worktree holds of the files at the relative path `script` below any folder (`script`
 /// itself, `web/script`, ...), each of which a command running it from that folder runs, against
 /// the commit `base`.
@@ -722,14 +735,17 @@ fn apply_run_permissions(
     allowed.push(&marker_rule);
     // A rule left out now goes from the settings too: an earlier session may have been allowed it.
     let mut withdrawn: Vec<&str> = Vec::new();
+    // The project's `allowed_tools` rules and its `[session] allow` forms, each with what names it
+    // and the script it runs: a form runs its script with any arguments after it.
+    let added: Vec<(&str, &str, Option<Option<&str>>)> = extra
+        .iter()
+        .map(|rule| ("allowed_tools", rule.as_str(), interpreter_script(rule)))
+        .chain(session_rules.iter().map(|rule| ("session.allow", rule.as_str(), session_script(rule))))
+        .collect();
     let scripts: Vec<&str> = ALLOWED_SCRIPTS
         .iter()
         .map(|(_, name)| *name)
-        .chain(
-            extra
-                .iter()
-                .filter_map(|rule| interpreter_script(rule).flatten()),
-        )
+        .chain(added.iter().filter_map(|(_, _, script)| script.flatten()))
         .collect();
     let inventory = Inventory::read(worktree, base, &scripts);
     let named_scripts = |script: &str| {
@@ -776,44 +792,42 @@ fn apply_run_permissions(
             }
         }
     }
-    for rule in extra {
+    for &(source, rule, script) in &added {
         // orq's own rule, left out above, already has its note.
-        if withdrawn.contains(&rule.as_str()) {
+        if withdrawn.contains(&rule) {
             continue;
         }
         let not_script = || {
-            format!("allowed_tools rule {rule} runs an interpreter on something other than a checked-in script; it was left out")
+            format!("{source} rule {rule} runs an interpreter on something other than a checked-in script; it was left out")
         };
         let could_publish = || {
-            format!("allowed_tools rule {rule} could publish to a remote, which orq does itself; it was left out, name the subcommands the run needs instead")
+            format!("{source} rule {rule} could publish to a remote, which orq does itself; it was left out, name the subcommands the run needs instead")
         };
-        let left_out = match interpreter_script(rule) {
+        let left_out = match script {
             _ if names_publishing(rule) => Some(could_publish()),
             None => publishes(rule).then(could_publish),
             // A worktree that could not be read is one whose scripts nothing checked.
-            Some(Some(_)) if inventory.is_none() => Some(format!("orq could not read the worktree to check its scripts, so allowed_tools rule {rule} was left out")),
+            Some(Some(_)) if inventory.is_none() => Some(format!("orq could not read the worktree to check its scripts, so {source} rule {rule} was left out")),
             // Run from another folder, the path names another file: each must be the base's too.
             Some(Some(script)) if tracked_at(script) => match named_scripts(script) {
                 NamedScripts::Absent => Some(not_script()),
                 NamedScripts::Nested(repositories) => {
                     let what = if repositories.len() == 1 { "is a repository of its own" } else { "are repositories of their own" };
-                    Some(format!("{} {what}, whose {script} orq cannot check, so allowed_tools rule {rule} was left out", repositories.join(", ")))
+                    Some(format!("{} {what}, whose {script} orq cannot check, so {source} rule {rule} was left out", repositories.join(", ")))
                 }
-                NamedScripts::Linked(links) => Some(format!("{} {}, whose {script} orq cannot check, so allowed_tools rule {rule} was left out", links.join(", "), linked_what(&links))),
-                NamedScripts::Changed(changed) => (!changed.is_empty()).then(|| format!("{} was changed by this run, so allowed_tools rule {rule} was left out", changed.join(", "))),
+                NamedScripts::Linked(links) => Some(format!("{} {}, whose {script} orq cannot check, so {source} rule {rule} was left out", links.join(", "), linked_what(&links))),
+                NamedScripts::Changed(changed) => (!changed.is_empty()).then(|| format!("{} was changed by this run, so {source} rule {rule} was left out", changed.join(", "))),
             },
             Some(_) => Some(not_script()),
         };
         match left_out {
             Some(note) => {
                 notes.push(note);
-                withdrawn.push(rule.as_str());
+                withdrawn.push(rule);
             }
             None => allowed.push(rule),
         }
     }
-    // The project's `[session] allow` forms were checked when its settings were read.
-    allowed.extend(session_rules.iter().map(String::as_str));
     // A rule left out for one reason stays out, however else it was allowed.
     allowed.retain(|rule| !withdrawn.contains(rule));
     let mut commands: Vec<String> = Vec::new();

@@ -70,6 +70,42 @@ fn two_allowed_forms_are_both_in_the_written_session_settings() {
         .contains(&"Bash(npm run webpack)".to_string()));
 }
 
+fn commit_file(worktree: &Path, path: &str, contents: &str) {
+    let file = worktree.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, contents).unwrap();
+    for args in [&["add", path][..], &["-c", "user.name=Orq Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", path]] {
+        let status = std::process::Command::new("git").arg("-C").arg(worktree).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
+/// A form that runs an interpreter is held to what an `allowed_tools` rule is: its script must be
+/// one the run's base holds and the run has not changed, or the form is left out with a note.
+#[test]
+fn a_session_form_running_an_interpreter_is_kept_only_for_a_checked_in_unchanged_script() {
+    let repo = repo_with("");
+    let worktree = repo.add_linked_worktree("scripts");
+    commit_file(&worktree, "manage.py", "print('managed')\n");
+    commit_file(&worktree, "tools/gen.mjs", "console.log('built')\n");
+    let base = head(&worktree);
+    fs::write(worktree.join("tools/gen.mjs"), "require('child_process')\n").unwrap();
+    fs::create_dir_all(worktree.join("scripts")).unwrap();
+    fs::write(worktree.join("scripts/custom.py"), "import os\n").unwrap();
+    let forms: Vec<String> = ["python manage.py makemigrations --check", "python scripts/custom.py *", "node tools/gen.mjs --minify", "python -m pip *", "npm run webpack"].map(String::from).to_vec();
+
+    let permissions = refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("scripts"), &base).unwrap();
+
+    let allow = allowed(&worktree);
+    for kept in ["Bash(python manage.py makemigrations --check)", "Bash(npm run webpack)"] {
+        assert!(allow.contains(&kept.to_string()), "{kept}: {allow:?}");
+    }
+    for (left_out, why) in [("Bash(python scripts/custom.py:*)", "something other than a checked-in script"), ("Bash(node tools/gen.mjs --minify)", "tools/gen.mjs was changed by this run"), ("Bash(python -m pip:*)", "something other than a checked-in script")] {
+        assert!(!allow.contains(&left_out.to_string()), "{left_out}: {allow:?}");
+        assert!(permissions.notes.iter().any(|note| note.contains(&format!("session.allow rule {left_out}")) && note.contains(why)), "{left_out}: {:?}", permissions.notes);
+    }
+}
+
 fn settings_error(form: &str) -> String {
     let repo = repo_with(&format!(
         "[session]\nallow = [\"npm run webpack\", {}]\n",
