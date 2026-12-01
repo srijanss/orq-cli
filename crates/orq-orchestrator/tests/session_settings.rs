@@ -741,7 +741,7 @@ const READ_ONLY_RULES: [&str; 19] = [
     "Bash(git cat-file:*)",
     "Bash(cargo nextest list:*)",
     "Bash(npm ls:*)",
-    "Bash(uv tree:*)",
+    "Bash(uv tree --frozen --offline:*)",
 ];
 
 /// The run's permissions written into a fresh worktree: the settings' `permissions` object and the
@@ -803,7 +803,7 @@ fn a_session_may_run_read_only_commands_and_none_of_them_writes() {
         "git cat-file -p HEAD",
         "cargo nextest list -p orq-orchestrator",
         "npm ls --depth 0",
-        "uv tree",
+        "uv tree --frozen --offline",
     ] {
         assert!(
             orq_orchestrator::allows_command(&commands, command),
@@ -959,6 +959,30 @@ fn clustered_short_options_that_write_stay_denied() {
         "tree -L 2 -ao output.txt",
         "file -bC -m magic",
         "file -z -bC -m magic",
+    ] {
+        assert!(!runs(&permissions, writes), "{writes} may run");
+    }
+}
+
+/// `uv tree` resolves the project and may rewrite `uv.lock` and reach the network: a session runs it
+/// only frozen and offline, and cannot take either back.
+#[test]
+fn uv_tree_runs_only_frozen_and_offline() {
+    let (permissions, _) = run_permissions("read-only-uv-tree");
+
+    for reads in [
+        "uv tree --frozen --offline",
+        "uv tree --frozen --offline --depth 1",
+    ] {
+        assert!(runs(&permissions, reads), "{reads} is refused");
+    }
+    for writes in [
+        "uv tree",
+        "uv tree --depth 1",
+        "uv tree --frozen",
+        "uv tree --offline",
+        "uv tree --frozen --offline --no-frozen",
+        "uv tree --frozen --offline --no-offline",
     ] {
         assert!(!runs(&permissions, writes), "{writes} may run");
     }

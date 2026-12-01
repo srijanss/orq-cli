@@ -330,7 +330,8 @@ const ALLOWED: &[&str] = &[
     "Bash(git cat-file:*)",
     "Bash(cargo nextest list:*)",
     "Bash(npm ls:*)",
-    "Bash(uv tree:*)",
+    // Resolving the project may rewrite `uv.lock` and reach the network.
+    "Bash(uv tree --frozen --offline:*)",
     "mcp__outside-in-tdd",
     "mcp__project-mcp",
 ];
@@ -345,7 +346,7 @@ const ALLOWED_SCRIPTS: [(&str, &str); 1] = [("Bash(node build.mjs)", "build.mjs"
 /// Publishing to a remote is orq's own step, never the session's, whatever else is allowed. The
 /// read-only commands of `ALLOWED` stay read-only: their forms that delete, write a file or run
 /// another command are refused, a deny rule winning over the allow rule.
-const DENIED: [&str; 17] = [
+const DENIED: [&str; 19] = [
     "Bash(git push:*)",
     "Bash(cargo publish:*)",
     "Bash(npm publish:*)",
@@ -372,6 +373,9 @@ const DENIED: [&str; 17] = [
     "Bash(file -*C*)",
     "Bash(file * -*C*)",
     "Bash(file *--co*)",
+    // `uv tree` stays frozen and offline: a later flag must not take either back.
+    "Bash(uv tree *--no-frozen*)",
+    "Bash(uv tree *--no-offline*)",
 ];
 
 /// Shells, wrappers and interpreters run any command or code they are given, publishing included.
