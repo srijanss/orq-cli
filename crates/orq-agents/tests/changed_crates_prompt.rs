@@ -202,6 +202,24 @@ fn both_wordings_say_how_a_failing_sweep_is_fixed_rerun_and_its_non_test_fixes_r
     }
 }
 
+/// `--test` selects only a crate's integration-test binaries: a unit test or doctest the change covers, or one the
+/// sweep failed in, is selected by `--lib`, `--bin <name>` or `--doc`, and cargo's failure names the selector to rerun.
+#[test]
+fn both_wordings_select_unit_tests_and_doctests_too_not_only_integration_tests() {
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [known(&crates), unknown(base)] {
+                let prompt = prompt(&request(harness, attended, Some(changed.clone())));
+                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                at("`--test <name>` for an integration-test file, `--lib` for the crate's unit tests, `--bin <name>` for a binary's, `--doc` for its doctests");
+                at("rerun only the failing tests' binaries in check mode, each by the selector cargo's failure names (\"to rerun pass `-p <package> --lib`\")");
+            }
+        }
+    }
+}
+
 /// The sweep runs once, so no wording asks for one on each review round's last fix, and the notes say how it went.
 #[test]
 fn both_wordings_report_the_final_sweep_in_the_notes_and_no_longer_sweep_each_review_round() {
