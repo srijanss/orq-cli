@@ -720,3 +720,190 @@ fn a_hook_with_a_marker_also_hears_the_session_stop_go_idle_and_be_answered_and_
         "the user's own hook stays"
     );
 }
+
+/// The read-only command rules a run's session is given to explore and debug with.
+const READ_ONLY_RULES: [&str; 19] = [
+    "Bash(tail:*)",
+    "Bash(grep:*)",
+    "Bash(rg:*)",
+    "Bash(find:*)",
+    "Bash(sort:*)",
+    "Bash(uniq:*)",
+    "Bash(diff:*)",
+    "Bash(jq:*)",
+    "Bash(tree:*)",
+    "Bash(file:*)",
+    "Bash(stat:*)",
+    "Bash(du:*)",
+    "Bash(git blame:*)",
+    "Bash(git for-each-ref:*)",
+    "Bash(git rev-list:*)",
+    "Bash(git cat-file:*)",
+    "Bash(cargo nextest list:*)",
+    "Bash(npm ls:*)",
+    "Bash(uv tree:*)",
+];
+
+/// The run's permissions written into a fresh worktree: the settings' `permissions` object and the
+/// command rules the session is told it may run.
+fn run_permissions(tag: &str) -> (serde_json::Value, Vec<String>) {
+    let (_repo, worktree) = checkout(tag);
+    let base = git_out(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    let logs = Path::new("/logs/r");
+    assert_eq!(
+        orq_orchestrator::write_run_permissions(&worktree, &[], logs, &base),
+        Vec::<String>::new()
+    );
+    let commands = orq_orchestrator::refresh_run_permissions(&worktree, &[], logs, &base)
+        .unwrap()
+        .allowed_commands;
+    let settings = read_json(&worktree.join(".claude/settings.local.json"));
+    (settings["permissions"].clone(), commands)
+}
+
+fn strings(value: &serde_json::Value) -> Vec<String> {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+/// A session explores freely: grep, find, tail and the other read-only commands run without asking,
+/// and none of their rules lets a command that writes, deletes or reaches the network run.
+#[test]
+fn a_session_may_run_read_only_commands_and_none_of_them_writes() {
+    let (permissions, commands) = run_permissions("read-only-commands");
+
+    let allow = strings(&permissions["allow"]);
+    for rule in READ_ONLY_RULES {
+        assert!(
+            allow.iter().any(|held| held == rule),
+            "{rule} not in {allow:?}"
+        );
+        assert!(
+            commands.iter().any(|held| held == rule),
+            "{rule} not in {commands:?}"
+        );
+    }
+    for command in [
+        "tail -n 50 run.log",
+        "grep -rn needs_input src",
+        "rg --files-with-matches DENIED crates",
+        "find . -name '*.rs' -newer Cargo.toml",
+        "sort -u names.txt",
+        "uniq -c names.txt",
+        "diff a.txt b.txt",
+        "jq .permissions .claude/settings.local.json",
+        "tree -L 2 crates",
+        "file target/debug/orq",
+        "stat Cargo.lock",
+        "du -sh target",
+        "git blame -L 10,20 src/lib.rs",
+        "git for-each-ref refs/heads",
+        "git rev-list --count HEAD",
+        "git cat-file -p HEAD",
+        "cargo nextest list -p orq-orchestrator",
+        "npm ls --depth 0",
+        "uv tree",
+    ] {
+        assert!(
+            orq_orchestrator::allows_command(&commands, command),
+            "{command} is not allowed by {commands:?}"
+        );
+    }
+
+    let read_only: Vec<String> = READ_ONLY_RULES
+        .iter()
+        .map(|rule| rule.to_string())
+        .collect();
+    for rule in &read_only {
+        assert!(!rule.contains('>'), "{rule} names a redirection");
+    }
+    for write in [
+        "sed -i s/a/b/ src/lib.rs",
+        "tee out.txt",
+        "rm -rf target",
+        "mv a.txt b.txt",
+        "curl https://example.invalid",
+        "wget https://example.invalid",
+    ] {
+        assert!(
+            !orq_orchestrator::allows_command(&read_only, write),
+            "a read-only rule lets {write} run"
+        );
+    }
+}
+
+/// The forms of those commands that delete, write a file or run another command stay refused, and
+/// the deny list orq already wrote is still there and still wins.
+#[test]
+fn the_writing_forms_of_the_read_only_commands_stay_denied_beside_the_existing_deny_list() {
+    let (permissions, commands) = run_permissions("read-only-denied");
+    let deny = strings(&permissions["deny"]);
+
+    for rule in [
+        "Bash(git push:*)",
+        "Bash(cargo publish:*)",
+        "Bash(npm publish:*)",
+        "Bash(find *-delete*)",
+        "Bash(find *-exec*)",
+        "Bash(find *-ok*)",
+        "Bash(find *-fprint*)",
+    ] {
+        assert!(
+            deny.iter().any(|held| held == rule),
+            "{rule} not in {deny:?}"
+        );
+    }
+    for denied in [
+        "find . -name '*.tmp' -delete",
+        "find -delete",
+        "find . -type f -exec rm {} ;",
+        "find . -execdir rm {} +",
+        "find . -ok rm {} ;",
+        "find . -okdir rm {} ;",
+        "find . -fprint out.txt",
+        "find . -fprint0 out.txt",
+        "find . -fprintf out.txt %p",
+        "find . -fls out.txt",
+        "rg --pre ./script needle",
+        "rg --pre=./script needle",
+        "sort -o out.txt in.txt",
+        "sort -n in.txt -o out.txt",
+        "sort --output=out.txt in.txt",
+        "sort --compress-program=sh in.txt",
+        "tree -o out.txt",
+        "tree -a -o out.txt",
+        "file -C -m magic",
+        "file --compile -m magic",
+        "git push origin main",
+        "cargo publish",
+        "npm publish",
+    ] {
+        assert!(
+            orq_orchestrator::allows_command(&deny, denied),
+            "{denied} is not denied by {deny:?}"
+        );
+    }
+    for allowed in [
+        "find . -name '*.rs'",
+        "rg needle src",
+        "sort -n in.txt",
+        "tree -a crates",
+        "file Cargo.toml",
+    ] {
+        assert!(
+            !orq_orchestrator::allows_command(&deny, allowed),
+            "{allowed} is denied by {deny:?}"
+        );
+    }
+    for publishing in [
+        "Bash(git push:*)",
+        "Bash(cargo publish:*)",
+        "Bash(npm publish:*)",
+    ] {
+        assert!(
+            !commands.iter().any(|held| held == publishing),
+            "{publishing} in {commands:?}"
+        );
+    }
+}

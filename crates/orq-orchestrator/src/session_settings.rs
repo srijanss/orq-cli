@@ -273,8 +273,8 @@ pub fn remove_needs_input_hook(worktree: &Path) -> Vec<String> {
 }
 
 /// What a run's session may do without asking, beside editing the worktree: read, use its skills,
-/// the local git commands, building and testing, and the MCP tools the implement-and-review skill
-/// works through.
+/// the local git commands, building and testing, read-only commands to explore and debug with, and
+/// the MCP tools the implement-and-review skill works through.
 const ALLOWED: &[&str] = &[
     "Read",
     "Glob",
@@ -311,6 +311,26 @@ const ALLOWED: &[&str] = &[
     "Bash(cat:*)",
     "Bash(head:*)",
     "Bash(wc:*)",
+    // Read-only commands to explore and debug with; their writing forms are in `DENIED`.
+    "Bash(tail:*)",
+    "Bash(grep:*)",
+    "Bash(rg:*)",
+    "Bash(find:*)",
+    "Bash(sort:*)",
+    "Bash(uniq:*)",
+    "Bash(diff:*)",
+    "Bash(jq:*)",
+    "Bash(tree:*)",
+    "Bash(file:*)",
+    "Bash(stat:*)",
+    "Bash(du:*)",
+    "Bash(git blame:*)",
+    "Bash(git for-each-ref:*)",
+    "Bash(git rev-list:*)",
+    "Bash(git cat-file:*)",
+    "Bash(cargo nextest list:*)",
+    "Bash(npm ls:*)",
+    "Bash(uv tree:*)",
     "mcp__outside-in-tdd",
     "mcp__project-mcp",
 ];
@@ -322,11 +342,31 @@ const RETIRED: [&str; 2] = ["Edit(./**)", "Bash(cargo fmt:*)"];
 /// file name: each is allowed only while every file of that name in the worktree is one the run's
 /// base holds checked in and the run has not changed.
 const ALLOWED_SCRIPTS: [(&str, &str); 1] = [("Bash(node build.mjs)", "build.mjs")];
-/// Publishing to a remote is orq's own step, never the session's, whatever else is allowed.
-const DENIED: [&str; 3] = [
+/// Publishing to a remote is orq's own step, never the session's, whatever else is allowed. The
+/// read-only commands of `ALLOWED` stay read-only: their forms that delete, write a file or run
+/// another command are refused, a deny rule winning over the allow rule.
+const DENIED: [&str; 17] = [
     "Bash(git push:*)",
     "Bash(cargo publish:*)",
     "Bash(npm publish:*)",
+    // `-exec` and `-ok` cover `-execdir` and `-okdir`, `-fprint` covers `-fprint0` and `-fprintf`.
+    "Bash(find *-delete*)",
+    "Bash(find *-exec*)",
+    "Bash(find *-ok*)",
+    "Bash(find *-fprint*)",
+    "Bash(find *-fls*)",
+    // A preprocessor runs a command on each file searched.
+    "Bash(rg *--pre*)",
+    // Long options may be shortened: `--o` is `--output`, `--co` is `--compress-program`.
+    "Bash(sort -o*)",
+    "Bash(sort * -o*)",
+    "Bash(sort *--o*)",
+    "Bash(sort *--co*)",
+    "Bash(tree -o*)",
+    "Bash(tree * -o*)",
+    // Compiling a magic file writes it beside the source.
+    "Bash(file *-C*)",
+    "Bash(file *--co*)",
 ];
 
 /// Shells, wrappers and interpreters run any command or code they are given, publishing included.
