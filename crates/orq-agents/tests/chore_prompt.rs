@@ -88,6 +88,36 @@ fn a_chore_run_reviewed_again_is_still_told_it_is_a_chore() {
     assert!(said.contains("Review runs as usual, and this is a chore"), "{said}");
 }
 
+/// How a run of chores only runs its crate sweep: a failure is fixed the chore's way, and an outside-in-tdd too old
+/// for a check never has a feature opened to run it.
+const CHORE_SWEEP_FAILS: &str = "If the sweep fails, fix each failure the chore's way, without the TDD cycle and adding a test only where the fix changes behaviour, then rerun only the failing tests' binaries in check mode";
+const CHORE_SWEEP_FALLBACK: &str = "Before you start, read run_tests' own description: it says whether it runs a check with no active feature. If it does not (an outside-in-tdd older than 0.8.0), do not open a feature to run the sweep or the affected suites: say in your notes that they did not run, as the gate runs them anyway.";
+
+#[test]
+fn a_run_of_chores_only_runs_its_crate_sweep_without_the_tdd_cycle() {
+    let crates = [orq_agents::ChangedCrate { folder: "orq-x".to_string(), package: "orq-x".to_string() }];
+    for harness in ["claude", "pi"] {
+        for changed in [orq_agents::ChangedCrates::Known { crates: &crates, time_limit_seconds: 1800 }, orq_agents::ChangedCrates::Unknown { base: "0123456789abcdef", time_limit_seconds: 1800 }] {
+            let mut chores = request(harness, &["a"], &["a"]);
+            chores.changed_crates = Some(changed.clone());
+            let said = prompt(&chores).unwrap();
+            assert!(said.contains("Crate suites: run the full test suites of every crate this branch changed"), "{harness}: {said}");
+            assert!(said.contains("Run the full crate sweep once, after the review loop has ended done"), "{harness}: {said}");
+            assert!(said.contains(CHORE_SWEEP_FAILS), "{harness}: {said}");
+            assert!(said.contains(CHORE_SWEEP_FALLBACK), "{harness}: {said}");
+            for tdd in ["through the TDD cycle as usual", "REFACTOR"] {
+                assert!(!said.contains(tdd), "{tdd} in the {harness} prompt of a chore run:\n{said}");
+            }
+
+            let mut mixed = request(harness, &["a", "b"], &["a"]);
+            mixed.changed_crates = Some(changed);
+            let said = prompt(&mixed).unwrap();
+            assert!(said.contains("fix each failure through the TDD cycle as usual") && said.contains("closing base-level REFACTOR"), "a run with a tdd feature keeps the TDD sweep: {said}");
+            assert!(!said.contains(CHORE_SWEEP_FAILS) && !said.contains(CHORE_SWEEP_FALLBACK), "{said}");
+        }
+    }
+}
+
 /// The TDD tools no chore uses.
 const TDD_TOOLS: [&str; 4] = ["init_feature", "write_code", "drill_down", "complete_feature"];
 
