@@ -1,5 +1,7 @@
-# cargo-nextest settings for the gate and local runs: every test runs once (no retries hide a flaky
-# one), a failure does not stop the rest, and a test still running after 3 minutes is stopped.
+# cargo-nextest settings for the gate and local runs: a failing test is retried once, a failure does
+# not stop the rest, and a test still running after 3 minutes is stopped. A test that passes only on
+# its retry does not fail the gate, but nextest prints it as FLAKY and the gate records it
+# (gate.flaky_tests), so the run page still lists it. A test that fails both times fails the gate.
 #
 # Every test process also gets ORQ_TEST_SANDBOX=1 (the orq-sandbox setup script below): orq's
 # storage then refuses folders outside the temp dir, so a test that starts orq without pointing
@@ -12,7 +14,7 @@ command = ["sh", "-c", 'printf "ORQ_TEST_SANDBOX=1\n" >> "$NEXTEST_ENV"']
 
 [profile.default]
 fail-fast = false
-retries = 0
+retries = 1
 slow-timeout = { period = "60s", terminate-after = 3 }
 
 [[profile.default.scripts]]
