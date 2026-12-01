@@ -1,208 +1,346 @@
-//! The page offers exactly seventeen run and feature controls — start, start with chosen profiles, start marked, promote, promote marked, build a missing review report, pause, resume (also on a run waiting for design files), review again, add design issues, stop, discard, accept, merge an accepted merge-local run (through the accept route), queue a run's resume, review again or accept, set aside my changes and merge, clean up a merged run, and switch model — plus the feature editor, the storage cleanup, the kept worktrees' delete and the run queue's add, pause, resume, remove and reorder, each behind a confirmation,
-//! and a GitHub project's Push <target> of the sha it showed, never forced,
-//! and the Settings server card's restart when idle and its cancel, the Todo list's add, edit, delete and move,
-//! and a draft's queue wish, and the Archive completed action (a dry run, then the archive),
-//! and Ask orq's chat requests (make a chat, send a message, stop a reply, delete a chat, allow a refused call and
-//! remove an allowed rule), and no other merge, nor any approve, restart or edit control or request.
+//! Every request the page sends that changes something (POST, PUT, PATCH or DELETE) leaves from one module,
+//! `web-src/src/api.js`, and only to a route it declares in its one list, `ROUTES`. That list is the server's own
+//! mutating routes, no more and no fewer: a web action is added by adding its route there, and this guard fails only
+//! when a mutation bypasses the module or a route is missing on either side.
 
-fn code() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).unwrap()
+mod web_deps;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+const MUTATING: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
+
+fn crate_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
 }
 
-#[test]
-fn the_page_has_only_the_start_start_with_promote_pause_resume_stop_discard_accept_set_aside_merge_and_model_actions() {
-    let code = code();
-    let calls: Vec<&str> = code.split("<RunAction ").skip(1).map(|call| call.split(" />").next().unwrap()).collect();
-    // A literal kind, or {kind} for the one queueing helper that names its kind per use.
-    let kinds: Vec<&str> = calls.iter().map(|call| match call.split("kind=\"").nth(1) {
-        Some(kind) => kind.split('"').next().unwrap(),
-        None => call.split("kind={").nth(1).unwrap().split('}').next().unwrap(),
-    }).collect();
-    assert_eq!(kinds, ["start", "promote", "build-report", "resume", "pause", "resume", "stop", "discard", "accept", "merge-accepted", "review-again", "kind", "merge-set-aside", "run-cleanup"]);
-    let tail = |call: &str| call.split("controlPath(control, ").nth(1).unwrap().to_string();
-    assert!(tail(calls[0]).starts_with("\"features/\"") && tail(calls[0]).contains("+ \"/runs\")"), "{}", tail(calls[0]));
-    assert!(tail(calls[1]).starts_with("\"features/\"") && tail(calls[1]).contains("+ \"/promote\")"), "{}", tail(calls[1]));
-    assert!(!calls[1].contains("check="), "promote asks nothing of the server first");
-    assert!(tail(calls[2]).starts_with("\"runs/\"") && tail(calls[2]).contains("+ \"/build-report\")"), "{}", tail(calls[2]));
-    assert!(!calls[2].contains("check="), "building the report asks nothing of the server first");
-    // A run waiting for design files offers Resume, at the run's resume route after its resume check; nothing else.
-    let needed_body = code.split("function DesignFilesNeeded(").nth(1).expect("DesignFilesNeeded").split("\nfunction ").next().unwrap();
-    let needed: Vec<&str> = needed_body.split("controlPath(control, ").skip(1).map(|tail| tail.split(';').next().unwrap()).collect();
-    assert_eq!(needed, ["\"runs/\" + encodeURIComponent(run.run_id) + \"/\" + tail)"]);
-    assert!(calls[3].contains("path={path(\"resume\")} check={path(\"resume-check\")}"), "{}", calls[3]);
-    let calls = [&calls[..2], &calls[4..]].concat();
-    assert!(tail(calls[2]).starts_with("\"runs/\"") && tail(calls[2]).contains("+ \"/pause\")"), "{}", tail(calls[2]));
-    assert!(tail(calls[3]).starts_with("\"runs/\"") && tail(calls[3]).contains("+ \"/resume\")"), "{}", tail(calls[3]));
-    let check = calls[3].split("check={controlPath(control, ").nth(1).expect("resume asks the resume check first");
-    assert!(check.starts_with("\"runs/\"") && check.contains("+ \"/resume-check\")"), "{check}");
-    assert!(tail(calls[4]).starts_with("\"runs/\"") && tail(calls[4]).contains("+ \"/stop\")"), "{}", tail(calls[4]));
-    assert!(tail(calls[5]).starts_with("\"runs/\"") && tail(calls[5]).contains("+ \"/discard\")"), "{}", tail(calls[5]));
-    let warning = calls[5].split("check={controlPath(control, ").nth(1).expect("discard asks the discard warning first");
-    assert!(warning.starts_with("\"runs/\"") && warning.contains("+ \"/discard-warning\")"), "{warning}");
-    // Accept, merging an accepted merge-local run, and review again post through the row's run path:
-    // the first two to the run's accept route, the last to its review-again route; nothing else.
-    const RUN_PATH: &str = "const runPath = (tail) => controlPath(control, \"runs/\" + encodeURIComponent(run.run_id) + \"/\" + tail);";
-    assert_eq!(code.matches(RUN_PATH).count(), 1, "the row's run path is defined once");
-    assert_eq!(code.matches("runPath(").count(), 3, "only Accept, Merge into and Review again use the row's run path");
-    assert!(calls[6].contains("path={runPath(\"accept\")}"), "{}", calls[6]);
-    assert!(!calls[6].contains("check="), "accept asks nothing of the server first");
-    assert!(calls[7].contains("path={runPath(\"accept\")}"), "{}", calls[7]);
-    assert!(!calls[7].contains("check="), "merging an accepted run asks nothing of the server first");
-    assert!(calls[8].contains("path={runPath(\"review-again\")}"), "{}", calls[8]);
-    assert!(!calls[8].contains("check="), "review again asks nothing of the server first");
-    let calls = [&calls[..7], &calls[8..]].concat();
-    // Queueing a run's Resume, Review again or Accept posts to the project's queue add route; nothing else.
-    assert!(tail(calls[8]).starts_with("\"queue/add\")"), "{}", tail(calls[8]));
-    assert!(!calls[8].contains("check="), "queueing asks nothing of the server first");
-    let queued_kinds: Vec<&str> = code.split("queued(\"").skip(1).map(|tail| tail.split('"').next().unwrap()).collect();
-    assert_eq!(queued_kinds, ["queue-run-review-again", "queue-run-resume", "queue-run-accept"]);
-    // The one merge the page offers: a blocked run's set-aside merge, at exactly this route.
-    const SET_ASIDE: &str = "\"runs/\" + encodeURIComponent(run.run_id) + \"/merge-set-aside\")";
-    assert!(tail(calls[9]).starts_with(SET_ASIDE), "{}", tail(calls[9]));
-    assert!(!calls[9].contains("check="), "the set-aside merge asks nothing of the server first");
-    // A merged run's Clean up posts to the run's cleanup route, built once in its card; nothing else.
-    assert!(calls[10].contains("path={path}") && !calls[10].contains("check="), "{}", calls[10]);
-    let cleanup_body = code.split("function CleanupCard(").nth(1).expect("CleanupCard").split("\nfunction ").next().unwrap();
-    let cleanup: Vec<&str> = cleanup_body.split("controlPath(control, ").skip(1).map(|tail| tail.split(';').next().unwrap()).collect();
-    assert_eq!(cleanup, ["\"runs/\" + encodeURIComponent(run.run_id) + \"/cleanup\")"]);
-    // The model switch and the launch picker read the launch profiles through one reader; nothing else.
-    let paths = |name: &str| -> Vec<String> {
-        let body = code.split(&format!("function {name}(")).nth(1).unwrap_or_else(|| panic!("{name}")).split("\nfunction ").next().unwrap();
-        // A function ends at the next top-level one, async or not.
-        let body = body.split("\nasync function ").next().unwrap();
-        body.split("controlPath(control, ").skip(1).map(|tail| tail.split(';').next().unwrap().to_string()).collect()
-    };
-    let read = paths("readLaunchProfiles");
-    assert_eq!(read.len(), 1, "{read:?}");
-    assert!(read[0].starts_with("\"launch-profiles\")"), "{}", read[0]);
-    // Switch model posts to the run's model route; nothing else.
-    let model = paths("ModelAction");
-    assert_eq!(model.len(), 1, "{model:?}");
-    assert!(model[0].starts_with("\"runs/\"") && model[0].ends_with("+ \"/model\")"), "{}", model[0]);
-    // Add design issues posts the person's issues to the run's design-issues route; nothing else.
-    let design_issues = paths("DesignIssuesAction");
-    assert_eq!(design_issues, ["\"runs/\" + encodeURIComponent(run.run_id) + \"/design-issues\")"], "{design_issues:?}");
-    // Start with… posts the chosen profiles to the feature's start route; nothing else.
-    let launch = paths("LaunchAction");
-    assert_eq!(launch.len(), 1, "{launch:?}");
-    assert!(launch[0].starts_with("\"features/\"") && launch[0].ends_with("+ \"/runs\")"), "{}", launch[0]);
-    // Promote marked posts to each marked feature's promote route; nothing else.
-    let promoted = paths("PromoteMarked");
-    assert_eq!(promoted.len(), 1, "{promoted:?}");
-    assert!(promoted[0].starts_with("\"features/\"") && promoted[0].contains("+ \"/promote\")"), "{}", promoted[0]);
-    // Archive completed posts a dry run, then the real archive, to the project's one archive route; nothing else.
-    let archive = paths("ArchiveCompleted");
-    assert_eq!(archive, ["\"features/archive\")"], "{archive:?}");
-    let archive_body = code.split("function ArchiveCompleted(").nth(1).unwrap().split("\nfunction ").next().unwrap();
-    let archive_sent: Vec<&str> = archive_body.split("actionRequest(").skip(1).map(|tail| tail.split(';').next().unwrap()).collect();
-    assert_eq!(archive_sent, ["path, control.token, { dry_run: dry })"], "the archive request is built once and sends only dry_run");
-    // Start marked posts the chosen profiles to each marked feature's start route; nothing else.
-    let started = paths("StartMarked");
-    assert_eq!(started.len(), 1, "{started:?}");
-    assert!(started[0].starts_with("\"features/\"") && started[0].contains("+ \"/runs\")"), "{}", started[0]);
-    // The feature editor reads the feature's fields and posts to the ledger (add) or the feature (edit); nothing else.
-    let editor = paths("FeatureEditor");
-    assert_eq!(editor.len(), 2, "{editor:?}");
-    assert!(editor[0].starts_with("\"features/\"") && editor[0].ends_with("+ \"/fields\"), control.token)"), "{}", editor[0]);
-    assert!(editor[1].starts_with("adding ? \"features\" : \"features/\" + encodeURIComponent(name))"), "{}", editor[1]);
-    // The Storage card reads the cleanup preview and posts the prune with its hash; nothing else.
-    let storage: Vec<&str> = code.split("function StorageCleanup(").nth(1).expect("StorageCleanup").split("\nfunction ").next().unwrap().split("API_SETTINGS + ").skip(1).map(|tail| tail.split(',').next().unwrap()).collect();
-    assert_eq!(storage, ["\"/storage/preview\"", "\"/storage/prune\""]);
-    // The Kept worktrees card reads the kept worktrees and posts a delete of one, or of the merged ones; nothing else.
-    let kept_body = code.split("function KeptWorktrees(").nth(1).expect("KeptWorktrees").split("\nfunction ").next().unwrap();
-    let kept: Vec<&str> = kept_body.split("API_WORKTREES").skip(1).map(|tail| tail.split(',').next().unwrap()).collect();
-    assert_eq!(kept, [""," + \"/\" + encodeURIComponent(project) + \"/\" + branchPath(worktree.branch) + \"/delete\"", " + \"/delete-merged\""]);
-    // The Server card posts the restart when idle and its cancel, to the one restart route; nothing else.
-    const RESTART_ROUTE: &str = "const API_SERVER_RESTART = \"/api/server/restart\";";
-    assert_eq!(code.matches(RESTART_ROUTE).count(), 1, "the restart route is defined once");
-    let server_body = code.split("function ServerCard(").nth(1).expect("ServerCard").split("\nfunction ").next().unwrap();
-    let sent: Vec<&str> = server_body.split("send(").skip(1).filter(|tail| !tail.starts_with("path)")).map(|tail| tail.split(')').next().unwrap()).collect();
-    assert_eq!(sent, ["API_SERVER_RESTART + \"/cancel\"", "API_SERVER_RESTART"]);
-    assert_eq!(code.matches("API_SERVER_RESTART").count(), 3, "only the Server card uses the restart route");
-    // A Todo item posts its delete, and its Edit popup its edit, to the item's own path under the Todo list; nothing else.
-    let body_of = |name: &str| code.split(&format!("function {name}(")).nth(1).unwrap_or_else(|| panic!("{name}")).split("\nfunction ").next().unwrap();
-    let todo_body = body_of("TodoItem");
-    let edit_body = body_of("TodoEditDialog");
-    let todo_paths = |body: &str| -> Vec<String> { body.split("todoSend(").skip(1).map(|tail| tail.split(',').next().unwrap().to_string()).collect() };
-    assert_eq!(todo_paths(todo_body), ["API_TODO + \"/\" + item.id + \"/delete\""]);
-    assert_eq!(todo_paths(edit_body), ["API_TODO + \"/\" + item.id"]);
-    // Adding to the Todo list, and a move out of it, post under the Todo list; a draft's queue wish posts to its own route.
-    assert_eq!(code.matches("todoSend(").count(), 8, "the helper, a Todo item's delete, its Edit popup's save, Todo's add, the wish's cancel, the Frontend switch, and the design package's kind and description steps");
-    // After a save, the design package's kind step posts only the frontend kind, and its description step only the
-    // description with the `Design package:` line, to the feature's own routes.
-    let kind_step = body_of("kindStep");
-    assert_eq!(todo_paths(kind_step), ["controlPath(control"]);
-    assert!(kind_step.contains("todoSend(controlPath(control, \"features/\" + encodeURIComponent(feature) + \"/kind\"), control.token, control.onSignedOut, { kind: \"frontend\" }"), "{kind_step}");
-    let package_steps = body_of("packageSteps");
-    assert_eq!(todo_paths(package_steps), ["controlPath(control"]);
-    assert!(package_steps.contains("todoSend(controlPath(control, \"features/\" + encodeURIComponent(feature)), control.token, control.onSignedOut, { fields: { description: "), "{package_steps}");
-    assert!(package_steps.contains("controlPath(control, \"design-packages?name=\" + encodeURIComponent(name)"), "the upload goes to the project's design-packages route");
-    // The Frontend switch posts only the chosen kind to the feature's own kind route.
-    assert_eq!(todo_paths(body_of("FrontendSwitch")), ["path"]);
-    assert!(code.contains("encodeURIComponent(feature.name) + \"/kind\";"), "the kind route");
-    assert!(code.contains("todoSend(path, control.token, control.onSignedOut, { kind: next }"), "the switch sends only the kind");
-    assert!(code.contains("todoSend(API_TODO, token, onSignedOut, { name, description }"), "Todo's add");
-    assert!(code.contains("path: API_TODO + \"/\" + item.id + \"/move\""), "a Todo item's move");
-    assert!(code.contains("encodeURIComponent(feature.name) + \"/queue-wish\";"), "the queue wish");
-    // A GitHub project's Push <target> reads the push's checks and posts the confirmed sha to the project's
-    // push-target route, from its one component; no other push, and never a force.
-    let push_body = body_of("PushTarget");
-    const PUSH_ROUTE: &str = "const path = \"/api/projects/\" + encodeURIComponent(push.projectId) + \"/push-target\";";
-    assert_eq!(code.matches("/push-target").count(), 1, "only Push <target> builds the push-target route");
-    assert!(push_body.contains(PUSH_ROUTE), "{push_body}");
-    let pushed: Vec<&str> = push_body.split("actionRequest(").skip(1).map(|tail| tail.split(';').next().unwrap()).collect();
-    assert_eq!(pushed, ["path, push.token, { sha: state.sha })"], "Push N commits posts the sha it showed, nothing else");
-    assert!(!push_body.to_lowercase().contains("force"), "Push <target> asks for no forced push");
-    let rest = code.replacen(kept_body, "", 1).replacen(SET_ASIDE, "", 1).replacen(server_body, "", 1).replacen(RESTART_ROUTE, "", 1).replacen(todo_body, "", 1).replacen(edit_body, "", 1).replacen(push_body, "", 1);
-    // Queueing posts the chosen features to the project's queue; the queue view posts to its pause,
-    // resume, remove and reorder routes; nothing else.
-    let queued = paths("queueFeatures");
-    assert_eq!(queued.len(), 1, "{queued:?}");
-    assert!(queued[0].starts_with("\"queue\")"), "{}", queued[0]);
-    let queue_view = paths("QueueView");
-    // The queue view also retries the pull of a target a merge left behind, at the project's own pull route.
-    assert_eq!(queue_view.len(), 2, "{queue_view:?}");
-    assert!(queue_view[0].starts_with("\"queue/\" + tail)"), "{}", queue_view[0]);
-    assert_eq!(queue_view[1], "\"pull\"), control.token, {})", "{queue_view:?}");
-    let queue_body = code.split("function QueueView(").nth(1).unwrap().split("\nfunction ").next().unwrap();
-    let tails: Vec<&str> = queue_body.split("change(\"").skip(1).map(|tail| tail.split('"').next().unwrap()).collect();
-    assert_eq!(tails, ["reorder", "resume", "pause", "remove"]);
-    assert_eq!(code.matches("controlPath(control, ").count(), 31, "the definition, archive completed, the design files' Resume, the seven run actions with their own path, a merged run's clean up, the row's run path, queueing a run's action, the two checks, the profiles read, the model switch, add design issues, the launch picker, start marked, promote marked, the feature editor's read and save, queueing, the queue view's changes and its target pull retry, and the design package's kind, upload, description read and description save are the only users");
-    for banned in ["merge", "approve", "restart", "edit", "delete", "cancel"] {
-        assert!(!rest.contains(&format!("\"/{banned}")) && !rest.contains(&format!("/{banned}\"")) && !rest.contains(&format!("/{banned}/")), "the page builds a {banned} request");
+fn read(path: PathBuf) -> String {
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn core_source(name: &str) -> String {
+    read(crate_dir().join("../orq-core/src").join(name))
+}
+
+/// The text of `fn name(` in `code` up to the next top-level item.
+fn function<'a>(code: &'a str, name: &str) -> &'a str {
+    let start = code.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} is not in the source"));
+    let body = &code[start..];
+    let end = body.find("\n}\n").map_or(body.len(), |end| end + 3);
+    &body[..end]
+}
+
+/// The quoted strings in `text`, in order.
+fn quoted(text: &str) -> Vec<&str> {
+    text.split('"').skip(1).step_by(2).collect()
+}
+
+/// The string a `const NAME: &str = "...";` in `code` holds.
+fn constant<'a>(code: &'a str, name: &str) -> &'a str {
+    let line = code.lines().find(|line| line.trim_start().starts_with(&format!("const {name}: &str = "))).unwrap_or_else(|| panic!("const {name} is not in the source"));
+    quoted(line)[0]
+}
+
+/// The leaf a `helper(path, LEAF)` call names, a literal or a constant of `code`.
+fn leaf<'a>(code: &'a str, condition: &'a str, helper: &str) -> &'a str {
+    let argument = condition.split(&format!("{helper}(path, ")).nth(1).unwrap().split(')').next().unwrap();
+    match argument.strip_prefix('"') {
+        Some(literal) => literal.strip_suffix('"').unwrap(),
+        None => constant(code, argument),
     }
 }
 
-/// The calls `name`'s body makes to `actionRequest` (a POST) and `deleteRequest`, each up to its end, a delete
-/// written `DELETE <arguments>`.
-fn requests(code: &str, name: &str) -> Vec<String> {
-    let body = code.split(&format!("function {name}(")).nth(1).unwrap_or_else(|| panic!("{name}")).split("\nfunction ").next().unwrap();
-    let body = body.replace("deleteRequest(", "actionRequest(DELETE ");
-    body.split("actionRequest(").skip(1).map(|tail| tail.split(';').next().unwrap().to_string()).collect()
+/// The mutating routes of the core router (`remote_inbox::route`), each `METHOD path` with `{name}` for one path
+/// segment and `{name...}` for one or more. Every POST branch of the router is read; one this guard does not know
+/// how to read fails it, so a new kind of route is noticed rather than missed.
+fn inbox_routes() -> BTreeSet<String> {
+    let code = core_source("remote_inbox.rs");
+    let route = function(&code, "route");
+    let writes = route.split("if !matches!(request.method, \"GET\" | \"HEAD\")").next().unwrap();
+    let mut routes = BTreeSet::new();
+    let mut add = |path: String| routes.insert(format!("POST {path}"));
+    for condition in writes.split("\n    if ").skip(1).map(|branch| branch.lines().next().unwrap()) {
+        let helper = |name: &str| function(&code, name);
+        if condition.starts_with("!peer_allowed(") {
+            continue; // The token check every request passes first.
+        } else if condition.contains("crate::ask_orq::target(path)") {
+            continue; // Ask orq's chats, read from its own router below.
+        } else if condition.contains("run_start_target(path)") {
+            assert!(condition.contains("(id, feature)"), "{condition}");
+            add(format!("/api/projects/{{project}}/features/{{feature}}/{}", leaf(&code, helper("run_start_target"), "feature_target")));
+        } else if condition.contains("run_control_target(path)") {
+            for line in helper("run_control_target").lines().filter(|line| line.contains("=> Some((id, run, RunControl::")) {
+                add(format!("/api/projects/{{project}}/runs/{{run}}/{}", quoted(line)[0]));
+            }
+        } else if condition.contains("review_action_target(path)") {
+            let review = core_source("review_inbox.rs");
+            let as_str = function(&review, "as_str").split("\n    }\n").next().unwrap(); // a method: up to its own end
+            for line in as_str.lines().filter(|line| line.contains("ReviewAction::") && line.contains("=>")) {
+                let action = quoted(line)[0];
+                add(format!("/api/reviews/{{run}}/{action}"));
+                add(format!("/api/projects/{{project}}/reviews/{{run}}/{action}"));
+            }
+        } else if condition.contains("run_target(path, ") {
+            add(format!("/api/projects/{{project}}/runs/{{run}}/{}", leaf(&code, condition, "run_target")));
+        } else if condition.contains("feature_target(path, ") {
+            add(format!("/api/projects/{{project}}/features/{{feature}}/{}", leaf(&code, condition, "feature_target")));
+        } else if condition.contains("project_target(path, ") {
+            add(format!("/api/projects/{{project}}/{}", leaf(&code, condition, "project_target")));
+        } else if condition.contains("feature_path(path)") {
+            add("/api/projects/{project}/features/{feature}".to_string());
+        } else if condition.starts_with("path == \"") {
+            add(quoted(condition)[0].to_string());
+        } else if condition.starts_with("path.starts_with(\"/api/storage/worktrees/\")") {
+            assert!(helper("worktree_target").contains("strip_suffix(\"/delete\")"), "a kept worktree's delete");
+            add("/api/storage/worktrees/{project}/{branch...}/delete".to_string());
+        } else if condition.contains("queue_target(path)") {
+            let queue = helper("queue_target");
+            add(format!("/api/projects/{{project}}/{}", leaf(&code, queue, "project_target")));
+            let leaves = queue.split("[\"").nth(1).unwrap().split(']').next().unwrap();
+            for leaf in quoted(&format!("\"{leaves}")) {
+                add(format!("/api/projects/{{project}}/queue/{leaf}"));
+            }
+        } else if condition.contains("todo_plan_target(path)") {
+            assert!(helper("todo_plan_target").contains("strip_suffix(PLAN_LEAF)"), "a Todo item's plan");
+            add(format!("/api/todo/{{item}}/{}", constant(&code, "PLAN_LEAF")));
+        } else if condition.contains("todo_target(path)") {
+            let todo = helper("todo_target");
+            assert!(todo.contains("if path == \"/api/todo\"") && todo.contains("\"\" if !rest.ends_with('/') => TodoTarget::Edit"), "{todo}");
+            add("/api/todo".to_string());
+            add("/api/todo/{item}".to_string());
+            for line in todo.lines().filter(|line| line.trim_start().starts_with('"') && !line.trim_start().starts_with("\"\"") && line.contains("=> TodoTarget::")) {
+                add(format!("/api/todo/{{item}}/{}", quoted(line)[0]));
+            }
+        } else {
+            panic!("the guard does not know how to read the server's route `{condition}`: teach inbox_routes it");
+        }
+    }
+    routes
+}
+
+/// Ask orq's mutating routes, under a project's chats.
+fn chat_routes() -> BTreeSet<String> {
+    let code = core_source("ask_orq.rs");
+    let mut routes = BTreeSet::new();
+    for line in function(&code, "answer").lines().map(str::trim_start).filter(|line| line.starts_with("([") && line.contains("], false, \"")) {
+        let tail = line[2..].split(']').next().unwrap();
+        let method = quoted(line.split("], false, ").nth(1).unwrap())[0];
+        let segments: String = tail.split(", ").filter(|part| !part.is_empty()).map(|part| match part.strip_prefix('"') {
+            Some(literal) => format!("/{}", literal.trim_end_matches('"')),
+            None => format!("/{{{part}}}"),
+        }).collect();
+        routes.insert(format!("{method} /api/projects/{{project}}/chats{segments}"));
+    }
+    assert!(!routes.is_empty(), "Ask orq's routes were read");
+    routes
+}
+
+/// The passkey routes under `/auth/` that change something.
+fn auth_routes() -> BTreeSet<String> {
+    let code = core_source("passkey_routes.rs");
+    let handle = function(&code, "handle");
+    let mut routes = BTreeSet::new();
+    for line in handle.lines().map(str::trim_start) {
+        if line.starts_with("(true, \"") {
+            routes.insert(format!("POST /auth/passkeys/{{id}}/{}", quoted(line)[0]));
+        } else if line.starts_with("(\"POST\", \"") {
+            routes.insert(format!("POST /auth/{}", quoted(line)[1]));
+        }
+    }
+    assert!(handle.contains("route.strip_prefix(\"sessions/\").and_then(|rest| rest.strip_suffix(\"/revoke\"))"), "a session's revoke");
+    routes.insert("POST /auth/sessions/{id}/revoke".to_string());
+    routes
+}
+
+/// The web push settings' routes under `/api/push/` that change something.
+fn push_routes() -> BTreeSet<String> {
+    let code = read(crate_dir().join("src/web_push.rs"));
+    let mut routes = BTreeSet::new();
+    for line in function(&code, "route").lines().map(str::trim_start).filter(|line| line.starts_with('(') && line.contains(") => ") || line.starts_with('(') && line.ends_with("=> {")) {
+        let head = line.split("=>").next().unwrap();
+        let methods: Vec<&str> = MUTATING.into_iter().filter(|method| head.contains(&format!("\"{method}\""))).collect();
+        if methods.is_empty() {
+            continue;
+        }
+        let after = |call: &str| head.split(call).nth(1).map(|rest| quoted(rest)[0]);
+        let path = match after(".starts_with(") {
+            Some(prefix) => format!("{prefix}{{id}}{}", after(".ends_with(").unwrap_or("")),
+            None => quoted(head).into_iter().find(|text| !MUTATING.contains(text)).unwrap_or_else(|| panic!("{head}")).to_string(),
+        };
+        for method in methods {
+            routes.insert(format!("{method} /api/push/{path}"));
+        }
+    }
+    routes
+}
+
+fn server_routes() -> BTreeSet<String> {
+    let mut routes = inbox_routes();
+    routes.extend(chat_routes());
+    routes.extend(auth_routes());
+    routes.extend(push_routes());
+    routes
+}
+
+fn api_source() -> String {
+    read(crate_dir().join("web-src/src/api.js"))
+}
+
+/// The routes `api.js` declares in `ROUTES`: a list of paths under each method, written in lower case.
+fn declared_routes() -> BTreeSet<String> {
+    let code = api_source();
+    let list = code.split("export const ROUTES = {").nth(1).expect("api.js declares ROUTES").split("\n};").next().unwrap();
+    let mut routes = BTreeSet::new();
+    let mut method = None;
+    for line in list.lines().map(str::trim) {
+        if let Some(name) = line.strip_suffix(": [") {
+            method = Some(name.trim_matches('"').to_uppercase());
+        } else if line.starts_with('"') {
+            let method = method.as_deref().expect("a route under a method");
+            assert!(MUTATING.contains(&method), "{method} is not a method that changes something");
+            assert!(routes.insert(format!("{method} {}", quoted(line)[0])), "{method} {line} is declared twice");
+        }
+    }
+    routes
 }
 
 #[test]
-fn ask_orq_sends_only_the_chat_requests() {
-    let code = code();
-    // New chat makes the chat about the page, then sends its first message; nothing else.
-    assert_eq!(requests(&code, "AskDraft"), [
-        "chatsPath(projectId), token, { title: text, context })",
-        "chatsPath(projectId, \"/\" + encodeURIComponent(made.current) + \"/messages\"), token, { text })",
-    ]);
-    // An open chat stops its reply, deletes itself, removes or allows a rule and sends a message, all under its own path.
-    assert!(code.contains("const path = chatsPath(projectId, \"/\" + encodeURIComponent(chatId));"), "the chat's own path");
-    assert_eq!(requests(&code, "AskChat"), [
-        "path + \"/stop\", token, {})",
-        "DELETE path, token, {})",
-        "DELETE path + \"/allow\", token, { rule })",
-        "path + \"/allow\", token, { rule, scope, assertion: confirmed.assertion })",
-        "path + \"/messages\", token, { text })",
-    ]);
-    // Only an open chat deletes: itself, or a rule allowed in it.
-    assert_eq!(code.matches("deleteRequest(").count(), 3, "the helper and AskChat's two deletes");
-    // The chats' routes are built in one place, under the project's chats.
-    assert_eq!(code.matches("\"/chats\"").count(), 1, "chatsPath alone builds the chats route");
-    for name in ["AskPanel", "AskChatList", "AskComposer", "AskItem", "AskRefused", "useAskProject"] {
-        assert!(requests(&code, name).is_empty(), "{name} sends nothing");
+fn the_declared_routes_are_the_servers_mutating_routes() {
+    let (declared, server) = (declared_routes(), server_routes());
+    let missing: Vec<&String> = server.difference(&declared).collect();
+    let extra: Vec<&String> = declared.difference(&server).collect();
+    assert!(missing.is_empty() && extra.is_empty(), "api.js ROUTES differs from the server's mutating routes; not declared: {missing:?}; not a server route: {extra:?}");
+    assert!(declared.contains("POST /api/projects/{project}/runs/{run}/pause") && declared.contains("DELETE /api/projects/{project}/chats/{chat}"), "{declared:#?}");
+}
+
+/// The code of a web module without its comment lines.
+fn code_lines(text: &str) -> String {
+    text.lines().filter(|line| !line.trim_start().starts_with("//") && !line.trim_start().starts_with('*')).collect::<Vec<_>>().join("\n")
+}
+
+/// The arguments of each `fetch(` call in `code`, up to its closing parenthesis.
+fn fetch_arguments(code: &str) -> Vec<&str> {
+    code.match_indices("fetch(").map(|(at, call)| {
+        let rest = &code[at + call.len()..];
+        let mut depth = 1;
+        let end = rest.char_indices().find(|&(_, c)| {
+            depth += match c { '(' => 1, ')' => -1, _ => 0 };
+            depth == 0
+        });
+        &rest[..end.map_or(rest.len(), |(end, _)| end)]
+    }).collect()
+}
+
+/// The options a fetch call's `arguments` pass after the URL (after its first top-level comma), if any.
+fn fetch_options(arguments: &str) -> Option<&str> {
+    let mut depth = 0;
+    for (at, c) in arguments.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => return Some(arguments[at + 1..].trim()),
+            _ => {}
+        }
     }
+    None
+}
+
+/// Why `arguments` (a fetch call's) may change something, or None when they are plainly a read: no options, or an
+/// object literal whose only method is "GET". Options the guard cannot read (a variable, a spread) count as a change.
+fn mutation(arguments: &str) -> Option<String> {
+    let options = fetch_options(arguments)?;
+    if !options.starts_with('{') || options.contains("...") {
+        return Some(format!("passes options the guard cannot read: {options}"));
+    }
+    let methods = options.match_indices("method").map(|(at, word)| options[at + word.len()..].trim_start());
+    if let Some(method) = methods.into_iter().find(|after| !after.starts_with(": \"GET\"")) {
+        return Some(format!("sends method{}", method.split([',', '}']).next().unwrap()));
+    }
+    MUTATING.into_iter().find(|name| options.contains(&format!("\"{name}\""))).map(|name| format!("names {name}"))
+}
+
+#[test]
+fn no_web_module_but_api_js_sends_a_mutation() {
+    let dir = crate_dir().join("web-src/src");
+    let mut offences = Vec::new();
+    let mut fetches = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "api.js" || !(name.ends_with(".js") || name.ends_with(".jsx")) {
+            continue;
+        }
+        let code = code_lines(&read(path));
+        for arguments in fetch_arguments(&code) {
+            fetches += 1;
+            if let Some(why) = mutation(arguments) {
+                offences.push(format!("{name}: fetch({arguments}) {why}"));
+            }
+        }
+        for sender in ["XMLHttpRequest", "sendBeacon"] {
+            if code.contains(sender) {
+                offences.push(format!("{name}: uses {sender}"));
+            }
+        }
+    }
+    assert!(fetches > 0, "the web modules' reads were found");
+    assert!(offences.is_empty(), "a change sent outside api.js, which declares the routes the page may change: {offences:?}");
+    // The check itself sees a mutation in the forms it is written in.
+    for sent in ["path, { method: \"POST\", headers }", "path, { method, headers }", "path, options", "path, { ...options }", "path, { method: \"GET\", body: \"DELETE\" }", "f(a, b), { method: m }"] {
+        assert!(mutation(sent).is_some(), "{sent} reads as a mutation");
+    }
+    for read in ["path, { method: \"GET\", headers, signal }", "request", "\"/auth/status\", { cache: \"no-store\" }", "f(a, b)"] {
+        assert!(mutation(read).is_none(), "{read} reads as a read");
+    }
+}
+
+/// api.js run in node with `fetch` stubbed to record what is sent: each check's name and whether it held.
+const HEADLESS: &str = r#"
+import { pathToFileURL } from "node:url";
+const sent = [];
+globalThis.fetch = async (path, options) => {
+  sent.push([options && options.method, path]);
+  return { status: 200, ok: true, json: async () => ({}) };
+};
+const api = await import(pathToFileURL(process.argv[1]).href);
+const refused = async (send) => {
+  const before = sent.length;
+  try {
+    await send();
+    return false;
+  } catch (error) {
+    return String(error && error.message).startsWith("refused:") && sent.length === before;
+  }
+};
+const checks = {
+  "an undeclared route": await refused(() => api.actionRequest("/api/projects/p/runs/r/explode", "t")),
+  "a declared route under another method": await refused(() => api.deleteRequest("/api/projects/p/runs/r/pause", "t")),
+  "a method with no routes": await refused(() => api.sendJson("PATCH", "/api/todo", {}, {})),
+  "an undeclared push route": await refused(() => api.pushRequest("t", "PUT", "nope")),
+  "an undeclared upload": await refused(() => api.uploadRequest("/api/projects/p/explode", "t", null, () => {})),
+  "a dot segment for a name": await refused(() => api.actionRequest("/api/todo/../delete", "t")),
+  "a dot segment in a branch": await refused(() => api.actionRequest("/api/storage/worktrees/p/a/./delete", "t")),
+  "another origin": await refused(() => api.actionRequest("//elsewhere.test/api/todo", "t")),
+  "a passkey change elsewhere": await refused(() => api.sendJson("post", "/auth/passkeys/k/explode", {}, {})),
+};
+await api.actionRequest("/api/projects/p/runs/r/pause?from=page", "t");
+checks["a declared route is sent once"] = sent.length === 1 && sent[0][0] === "POST" && sent[0][1] === "/api/projects/p/runs/r/pause?from=page";
+await api.pushRequest("t", "GET", "kinds");
+checks["a push read is not checked"] = sent.length === 2;
+const filled = (route) => route.replace(/\{[a-z]+\.\.\.\}/g, "a/b").replace(/\{[a-z]+\}/g, "x1");
+checks["every declared route is accepted"] = Object.entries(api.ROUTES).every(([method, routes]) => routes.every((route) => api.declared(method.toUpperCase(), filled(route))));
+console.log(JSON.stringify(checks));
+"#;
+
+#[test]
+fn api_js_refuses_a_route_it_does_not_declare() {
+    if !web_deps::ready() {
+        return;
+    }
+    let api = crate_dir().join("web-src/src/api.js");
+    let output = std::process::Command::new("node").args(["--input-type=module", "-e", HEADLESS]).arg(&api).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let checks: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let failed: Vec<&String> = checks.iter().filter(|(_, held)| held != &&serde_json::Value::Bool(true)).map(|(name, _)| name).collect();
+    assert!(checks.len() == 12 && failed.is_empty(), "api.js did not hold: {failed:?}");
 }

@@ -157,8 +157,8 @@ fn every_action_posts_a_json_object_body_from_the_one_helper_that_takes_it() {
     let post = out["requests"].as_array().unwrap().iter().find(|r| r["method"] == "POST").unwrap_or_else(|| panic!("{out}"));
     assert_eq!(post["body"], "{}", "{post}");
     // Later actions hand their own fields to the same helper, which sends them as JSON and nothing else.
-    let code = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).unwrap();
-    assert!(code.contains("async function actionRequest(path, token, body)"), "the helper takes an optional body");
+    let code = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js")).unwrap();
+    assert!(code.contains("export async function actionRequest(path, token, body)"), "the helper takes an optional body");
     assert!(code.contains("JSON.stringify(body === undefined ? {} : body)"), "the body is always JSON");
 }
 

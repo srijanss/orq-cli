@@ -1,5 +1,7 @@
 // Passkey calls to the server's /auth routes and the browser's WebAuthn API. Binary values travel
-// as base64url text. Nothing here keeps a secret: the session lives in an HttpOnly cookie.
+// as base64url text. Nothing here keeps a secret: the session lives in an HttpOnly cookie. A change is sent
+// through api.js, which holds the routes the page may change.
+import { sendJson } from "./api.js";
 
 function toBytes(text) {
   const padded = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (text.length % 4)) % 4);
@@ -30,7 +32,7 @@ export function passkeysAvailable() {
 function post(path, body, token) {
   const headers = { "Content-Type": "application/json" };
   if (typeof token === "string") headers.Authorization = "Bearer " + token;
-  return fetch(path, { method: "POST", headers, body: JSON.stringify(body ?? {}), cache: "no-store", referrerPolicy: "no-referrer" });
+  return sendJson("POST", path, headers, body ?? {});
 }
 
 // Returned by authStatus when the server could not be reached at all: the request failed, took
@@ -82,7 +84,7 @@ async function changePasskeys(path, body, fallback) {
     const status = await authStatus();
     const headers = { "Content-Type": "application/json" };
     if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
-    const response = await fetch(path, { method: "POST", headers, body: JSON.stringify(body ?? {}), cache: "no-store", referrerPolicy: "no-referrer" });
+    const response = await sendJson("POST", path, headers, body ?? {});
     const data = await response.json().catch(() => null);
     if (response.ok) return { refused: null, data };
     const reason = data !== null && typeof data === "object" && typeof data.error === "string" && data.error !== "" ? data.error : fallback;

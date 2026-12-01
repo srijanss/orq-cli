@@ -197,7 +197,8 @@ fn a_401_on_the_detail_asks_for_the_token_again() {
 
 #[test]
 fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
-    let code = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).unwrap();
+    // The page and api.js, the module its requests that change something leave from.
+    let code = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).unwrap() + "\n" + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js")).unwrap();
     let code: String = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
     // The web-push helper's callers alone name another method, each to its own fixed /api/push/ route.
     let code = code
@@ -207,8 +208,8 @@ fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
         .replace("pushRequest(token, \"POST\"", "pushRequest(token, pushPost")
         .replace("pushRequest(token, \"GET\"", "pushRequest(token, pushGet");
     assert!(!code.contains("pushRequest(token, \""), "every push request names its method in one of the known forms");
-    // Ask orq's delete helper alone names DELETE, for a chat and a rule allowed in it (web_no_mutation_guard
-    // pins its two callers).
+    // Ask orq's delete helper alone names DELETE, for a chat and a rule allowed in it (api.js declares the two
+    // routes, which web_no_mutation_guard holds to the server's).
     assert_eq!(code.matches("return sendAction(\"DELETE\", path, token, body);").count(), 1, "Ask orq's one delete site");
     let code = code.replace("return sendAction(\"DELETE\", path, token, body);", "return sendAction(askDelete, path, token, body);");
     // The audit filters alone are a form, and its submit only applies the typed filter: it never leaves the page.

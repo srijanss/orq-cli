@@ -12,6 +12,7 @@ import { Markdown } from "./markdown.jsx";
 import { ThemeChoice, ThemeToggle } from "./theme.jsx";
 import { readPins, writePins } from "./pins.js";
 import { UNREACHABLE, authStatus, confirmWithPasskey, endAllSessions, listPasskeys, passkeyBlocker, passkeysAvailable, registerPasskey, removePasskey, renamePasskey, listSessions, revokeSession, rotateToken, signInWithPasskey, signOutOfSession, stepUpWithPasskey } from "./passkey.js";
+import { API_SERVER_RESTART, SESSION, actionRequest, controlPath, deleteRequest, jsonOrNull, pushRequest, pushTargetPath, runPath, todoSend, uploadRequest } from "./api.js";
 import { applyUpdate, startWorker } from "./worker.js";
 import { currentPath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
 
@@ -24,7 +25,6 @@ const DETAIL_PREFIX = "/reviews/";
 // Places the sidebar offers that have no page yet; they say so instead of showing the inbox.
 const UNBUILT_DESTINATIONS = ["/projects"];
 const API_SETTINGS = "/api/settings";
-const API_SERVER_RESTART = "/api/server/restart";
 const API_AUDIT = "/api/audit";
 const API_PROJECTS = "/api/projects";
 // The same plain identifiers the server accepts, checked before one is put in a
@@ -707,8 +707,7 @@ function ReviewsPage({ token, onSignedOut, reloads, onRefresh, api, listPath, op
 // 404 and 403 give the same generic Not found screen. A slow answer for a page that is no
 // longer showing is dropped.
 // The one request the page makes: a GET of a fixed same-origin path with the token in a header.
-// A passkey session is the cookie alone, so it sends no header; the token path sends the token.
-const SESSION = Symbol("passkey session");
+// A passkey session is the cookie alone, so it sends no header; the token path sends the token (SESSION, from api.js).
 
 function get(path, token, signal) {
   const headers = token === SESSION ? {} : { Authorization: "Bearer " + token };
@@ -999,7 +998,7 @@ function PushTarget({ target, push, onPushed }) {
   const [phase, setPhase] = useState("idle");
   const [state, setState] = useState(null);
   const [note, setNote] = useState("");
-  const path = "/api/projects/" + encodeURIComponent(push.projectId) + "/push-target";
+  const path = pushTargetPath(push.projectId);
   const session = push.token === SESSION;
   const ask = async () => {
     setNote("");
@@ -1226,23 +1225,6 @@ function parseTodos(data) {
 // Seconds since the epoch as the UTC time a Moment shows.
 function epochTime(seconds) {
   return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-}
-
-// Posts body to path; null when it went through, otherwise what to say. A refused sign-in signs out (undefined).
-async function todoSend(path, token, onSignedOut, body, fallback) {
-  try {
-    const response = await actionRequest(path, token, body);
-    if (response.status === 401) {
-      onSignedOut();
-      return undefined;
-    }
-    const reply = await jsonOrNull(response);
-    if (response.ok) return null;
-    if (response.status === 403) return "Not allowed.";
-    return reply !== null && typeof reply.error === "string" ? reply.error : fallback;
-  } catch (unreachable) {
-    return "The server could not be reached.";
-  }
 }
 
 // A name and a description as the Todo list keeps them.
@@ -2313,23 +2295,6 @@ function PasskeysCard({ onSignOut = null }) {
       {passkeysAvailable() && <EnrolPasskey token={null} another onDone={load} />}
     </section>
   );
-}
-
-// Web push. Every /api/push route needs a passkey session (or the token where it stands in for one); a
-// change carries the session's CSRF token. Resolves { status, ok, data } with the reply's JSON (or null).
-async function pushRequest(token, method, tail, body) {
-  const headers = token === SESSION ? {} : { Authorization: "Bearer " + token };
-  if (method !== "GET" && token === SESSION) {
-    const status = await authStatus();
-    if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
-  }
-  const options = { method, headers, cache: "no-store", referrerPolicy: "no-referrer" };
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    options.body = JSON.stringify(body);
-  }
-  const response = await fetch("/api/push/" + tail, options);
-  return { status: response.status, ok: response.ok, data: await jsonOrNull(response) };
 }
 
 // The server's reason for a refusal when it gave one, otherwise `fallback`.
@@ -3524,102 +3489,9 @@ function Dependencies({ names, known, hrefFor }) {
   );
 }
 
-// The only three things the page can ask the server to do. Each is a button that asks first, naming
-// what it will touch; nothing is sent until it is confirmed. The answer is the server's reason when it
-// refuses, and a refused sign-in goes back to the token screen.
-function controlPath(control, tail) {
-  return "/api/projects/" + encodeURIComponent(control.projectId) + "/" + tail;
-}
-
-async function actionRequest(path, token, body) {
-  return sendAction("POST", path, token, body);
-}
-
-// Ask orq's two deletes (a chat, a rule allowed in it), sent like an action.
-async function deleteRequest(path, token, body) {
-  return sendAction("DELETE", path, token, body);
-}
-
-// A risky action from a passkey session needs a recent step-up: when the server answers step_up_required,
-// the page asks for the passkey and sends the action once more. A step-up that did not happen answers 403
-// with its reason, so the caller shows it and does not take it for a signed-out session.
-async function sendAction(method, path, token, body) {
-  const response = await sendActionOnce(method, path, token, body);
-  if (token !== SESSION || response.status !== 401) return response;
-  const data = await jsonOrNull(response);
-  // The body is read here, so the caller gets a reply that answers json() with it (or fails as it did).
-  const answered = (status, json) => ({ status, ok: false, json: () => (json === null ? Promise.reject(new SyntaxError("no JSON body")) : Promise.resolve(json)) });
-  if (data === null || typeof data !== "object" || data.error !== "step_up_required") return answered(401, data);
-  const refused = await stepUpWithPasskey();
-  if (refused !== null) return answered(403, { error: refused });
-  return sendActionOnce(method, path, token, body);
-}
-
-async function sendActionOnce(method, path, token, body) {
-  const headers = { "Content-Type": "application/json" };
-  if (token === SESSION) {
-    // Only a passkey session carries a CSRF token; a bearer token goes straight out.
-    const status = await authStatus();
-    if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
-  } else {
-    headers.Authorization = "Bearer " + token;
-  }
-  return fetch(path, { method: method, headers, body: JSON.stringify(body === undefined ? {} : body), cache: "no-store", referrerPolicy: "no-referrer" });
-}
-
-// Posts a Blob (a design package zip) as the body, signed in as an action is, and tells onProgress the part sent
-// (0 to 1) as it goes; XMLHttpRequest, because fetch cannot report an upload's progress. The answer is
-// {status, ok, body} with the reply's JSON (null when it has none); no answer at all rejects. A passkey session's
-// step-up is asked for and the upload sent once more, as sendAction does.
-async function uploadRequest(path, token, blob, onProgress) {
-  const once = async () => {
-    const headers = { "Content-Type": "application/zip" };
-    if (token === SESSION) {
-      const status = await authStatus();
-      if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
-    } else {
-      headers.Authorization = "Bearer " + token;
-    }
-    return new Promise((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      request.open("POST", path);
-      for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
-      request.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
-      });
-      request.addEventListener("load", () => {
-        let body = null;
-        try {
-          body = JSON.parse(request.responseText);
-        } catch (unreadable) {
-          body = null;
-        }
-        resolve({ status: request.status, ok: request.status >= 200 && request.status < 300, body });
-      });
-      request.addEventListener("error", () => reject(new Error("offline")));
-      request.addEventListener("abort", () => reject(new Error("aborted")));
-      request.send(blob);
-    });
-  };
-  const first = await once();
-  if (token !== SESSION || first.status !== 401) return first;
-  if (first.body === null || typeof first.body !== "object" || first.body.error !== "step_up_required") return first;
-  const refused = await stepUpWithPasskey();
-  if (refused !== null) return { status: 403, ok: false, body: { error: refused } };
-  return once();
-}
-
 // With a check, the button first reads that path and asks question(reply), which says the question or null
 // when the reply does not answer it; a refused check shows its reason and asks nothing. done(run, reply)
 // says what happened.
-// The reply's JSON, or null when it has none.
-async function jsonOrNull(response) {
-  try {
-    return await response.json();
-  } catch (unreadable) {
-    return null;
-  }
-}
 
 // A button in the design system's tone: "primary" moves work forward, "danger" ends or throws it away.
 function toneClass(tone) {
@@ -7276,7 +7148,6 @@ function RowActions({ run, control, menu = false }) {
   // Its tests are running in the worktree: nothing may change the run under them, so nothing is offered.
   if (run.state === "accepting") return <span className="run-actions muted" data-accept-busy>{"Accept, Review again, Resume and Discard wait: an accept is running"}</span>;
   const pause = run.state === "running" ? <RunAction kind="pause" label="Pause" icon="pause" question={"Pause " + run.run_id + "?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/pause")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Pause requested."} /> : null;
-  const runPath = (tail) => controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/" + tail);
   // A run that needs review with no escalated review cannot be reviewed again: it takes design issues, or an accept or discard.
   const noReviewAgain = cannotReviewAgain(run);
   const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
@@ -7289,12 +7160,12 @@ function RowActions({ run, control, menu = false }) {
   const merges = run.delivery === "merge_local";
   const acceptQuestion = merges ? "Accept " + run.run_id + "? Its tests run in its worktree; if they pass it is merged into " + target + "." : "Accept " + run.run_id + "? The tests run in its worktree; if they pass it is marked review ready.";
   const acceptDone = (accepted) => "Accepting " + (accepted || run.run_id) + ": its tests are running. " + (merges ? "It is merged into " + target + " when they pass." : "It shows as review ready when they pass.");
-  const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath("accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={acceptDone} /> : null;
+  const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath(control, run.run_id, "accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={acceptDone} /> : null;
   // A merge-local run accepted before an accept merged such a run: the accept route merges it now.
-  const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath("accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
+  const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath(control, run.run_id, "accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
   // A failed run whose commits after its last review no review saw may be reviewed again from there.
-  const reviewAgain = run.state === "failed" && run.reviewable_again === true ? <RunAction kind="review-again" label="Review again" icon="rotate" question={"Review " + run.run_id + " again? A session reviews the commits after its last review and fixes what that review finds."} path={runPath("review-again")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next) => (next === "" ? "Reviewing again." : "Reviewing again as run " + next + ".")} /> : null;
-  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue/add")} body={{ action, run: run.run_id }} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
+  const reviewAgain = run.state === "failed" && run.reviewable_again === true ? <RunAction kind="review-again" label="Review again" icon="rotate" question={"Review " + run.run_id + " again? A session reviews the commits after its last review and fixes what that review finds."} path={runPath(control, run.run_id, "review-again")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next) => (next === "" ? "Reviewing again." : "Reviewing again as run " + next + ".")} /> : null;
+  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
   const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : run.state === "needs_review" ? queued("queue-run-review-again", "review_again", "Queue review again", "Review again") : queued("queue-run-resume", "resume", "Queue resume", "Resume", true);
   const queueAccept = acceptable(run) ? queued("queue-run-accept", "accept", "Queue accept", "Accept") : null;
   const model = run.state === "paused" ? <ModelAction run={run} control={control} /> : null;

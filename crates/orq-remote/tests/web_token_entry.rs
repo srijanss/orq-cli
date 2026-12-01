@@ -1,7 +1,10 @@
 //! Tests on the page source: what the script is able to do with the token.
 
+/// The page and api.js, the module its requests that change something leave from.
 fn script() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).expect("the page source exists")
+    let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).expect("the page source exists");
+    let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js")).expect("the request module exists");
+    page + "\n" + &api
 }
 
 /// The source without comments, so a remark about a forbidden thing is not

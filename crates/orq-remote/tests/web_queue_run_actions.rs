@@ -113,15 +113,15 @@ fn a_queued_resume_carries_the_answer_typed_for_it_and_a_queued_accept_names_the
     ) else { return };
     let asked = texts(&out["frames"][2]);
     assert!(asked.iter().any(|t| t == "Queue Resume r-fail? It starts when the project's limits and queue hours allow."), "{asked:?}");
-    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue/add".to_string(), json!({"action": "resume", "run": "r-fail", "answer": "use the v2 endpoint"}))]);
+    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue".to_string(), json!({"action": "resume", "run": "r-fail", "answer": "use the v2 endpoint"}))]);
     assert!(shows(last(&out), "Queued Resume r-fail."), "{:?}", texts(last(&out)));
 
     let Some(out) = detail(one("r-review", "needs_review"), vec![queued()], vec![json!({"click": "[data-queue-run-accept]"}), json!({"click": "[data-confirm]"})]) else { return };
-    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue/add".to_string(), json!({"action": "accept", "run": "r-review"}))]);
+    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue".to_string(), json!({"action": "accept", "run": "r-review"}))]);
     assert!(shows(last(&out), "Queued Accept r-review."), "{:?}", texts(last(&out)));
 
     let Some(out) = detail(one("r-review", "needs_review"), vec![queued()], vec![json!({"click": "[data-queue-run-review-again]"}), json!({"click": "[data-confirm]"})]) else { return };
-    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue/add".to_string(), json!({"action": "review_again", "run": "r-review"}))]);
+    assert_eq!(posts(&out), vec![("/api/projects/alpha/queue".to_string(), json!({"action": "review_again", "run": "r-review"}))]);
 }
 
 #[test]
