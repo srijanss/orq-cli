@@ -10148,7 +10148,10 @@ const RETRY_MS = 15000;
 function App() {
   const [token, setTokenState] = useState(keptToken);
   const [status, setStatus] = useState(null);
+  // The sign-in state a 401 already signed out of: later 401s for it (several reads refused at once) change nothing.
+  const ended = useRef(undefined);
   const setToken = (next) => {
+    if (next !== null) ended.current = undefined;
     keepToken(next);
     setTokenState(next);
   };
@@ -10188,7 +10191,8 @@ function App() {
   const active = session && token === null ? SESSION : token;
   // A 401 to any request signs out here, through the api.js helpers; one for a sign-in already left is ignored.
   whenSignedOut((refused) => {
-    if (active === null || refused !== active) return;
+    if (active === null || refused !== active || ended.current === status) return;
+    ended.current = status;
     reportConnection(null);
     setToken(null);
     setMessage(SIGN_IN_FAILED);

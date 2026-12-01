@@ -257,6 +257,29 @@ fn a_401_on_a_page_read_or_an_action_shows_the_token_entry() {
 }
 
 #[test]
+fn several_401s_at_once_sign_out_once_and_read_the_sign_in_state_once() {
+    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 4, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24, "queue": null});
+    let projects = json!({"status": 200, "json": {"projects": [project("alpha"), project("beta"), project("gamma")]}});
+    let refused = json!({"status": 401, "json": {"error": "unauthorized"}});
+    let signed_in = json!({"passkeys": true, "signed_in": true, "csrf": "c-1"});
+    let signed_out = json!({"passkeys": true, "signed_in": false});
+    let scenario = json!({"url": "/queue", "responses": [projects, refused, refused, refused], "auth_sequence": [signed_in, signed_out], "auth": signed_out, "steps": []});
+    let Some(out) = harness(scenario) else { return };
+    let gets = out["requests"].as_array().unwrap().iter().filter(|r| r["url"].as_str().is_some_and(|u| u.ends_with("/queue"))).count();
+    assert_eq!(gets, 3, "each project's queue was read: {out}");
+    let status_reads = out["authRequests"].as_array().unwrap().iter().filter(|r| r["url"] == "/auth/status").count();
+    assert_eq!(status_reads, 2, "the first read and one more after signing out: {out}");
+}
+
+#[test]
+fn signing_in_again_after_a_401_is_signed_out_by_the_next_401() {
+    let refused = json!({"status": 401, "json": {"error": "unauthorized"}});
+    let Some(out) = harness(json!({"responses": [refused, refused], "steps": [{"submit": TOKEN}, {"submit": TOKEN}]})) else { return };
+    assert_eq!(out["requests"].as_array().unwrap().len(), 2, "each sign-in read the page once: {out}");
+    assert!(shows_the_token_entry(&out), "the second sign-in was refused too: {out}");
+}
+
+#[test]
 fn there_is_no_remember_me_and_the_field_is_a_password_input_that_is_not_stored_by_the_browser() {
     let code = code();
     assert!(!code.to_lowercase().contains("remember"));
