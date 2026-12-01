@@ -98,6 +98,25 @@ fn a_save_replaces_the_config_whole_so_a_reader_of_the_old_one_never_sees_it_cut
 }
 
 #[test]
+fn putting_the_config_back_never_writes_through_a_link_put_in_its_place() {
+    use orq_core::remote_inbox::ProjectsProvider;
+    let s = setup("test-time-limit-restore-link");
+    let alpha = git_repo(&s.scan, "alpha");
+    let config = alpha.join(".tdd-config.json");
+    let elsewhere = s.scan.join("elsewhere.json");
+    std::fs::write(&elsewhere, "outside\n").unwrap();
+    // Between the save and its undoing, the config became a link to a file outside the project.
+    std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+
+    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    provider.restore_test_time_limit("alpha", Some(CONFIG.to_string())).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "outside\n", "the link's target is untouched");
+    assert!(std::fs::symlink_metadata(&config).unwrap().is_file(), "the link itself is replaced");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), CONFIG);
+}
+
+#[test]
 fn a_project_without_a_tdd_config_shows_no_limit_and_cannot_save_one() {
     let s = setup("test-time-limit-none");
     let alpha = git_repo(&s.scan, "alpha");

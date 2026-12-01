@@ -2305,12 +2305,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(text))
     }
 
-    /// Puts the project's .tdd-config.json back to `previous`, the text a test time limit save replaced.
+    /// Puts the project's .tdd-config.json back to `previous`, the text a test time limit save replaced, whole
+    /// and in place of whatever is there now, a link included, never through it.
     fn restore_test_time_limit(&self, id: &str, previous: Option<String>) -> Result<(), String> {
         let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
-        let path = root.join(TDD_CONFIG);
         match previous {
-            Some(text) => std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display())),
+            Some(text) => orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), text.as_bytes()).map_err(|error| format!("{}: {error}", root.join(TDD_CONFIG).display())),
             None => Ok(()),
         }
     }
