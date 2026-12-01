@@ -70,6 +70,37 @@ fn two_allowed_forms_are_both_in_the_written_session_settings() {
         .contains(&"Bash(npm run webpack)".to_string()));
 }
 
+/// The forms are the project's to take back: a refresh after one was removed from `[session] allow`
+/// takes its rule out of the worktree's settings, while a rule the settings held before orq added
+/// the same form stays, being the worktree's own.
+#[test]
+fn a_form_removed_from_the_list_is_taken_out_of_the_settings_on_the_next_refresh() {
+    let repo = repo_with("");
+    let worktree = repo.add_linked_worktree("removed");
+    let base = head(&worktree);
+    fs::create_dir_all(worktree.join(".claude")).unwrap();
+    fs::write(worktree.join(".claude/settings.local.json"), r#"{"permissions":{"allow":["Bash(make dist)"]}}"#).unwrap();
+    let refresh = |forms: &[&str]| {
+        let forms: Vec<String> = forms.iter().map(|form| form.to_string()).collect();
+        refresh_run_permissions_with_session(&worktree, &[], &forms, &logs("removed"), &base).unwrap()
+    };
+
+    refresh(&["npm run webpack", "uv lock *", "make dist"]);
+    let first = allowed(&worktree);
+    assert!(first.contains(&"Bash(npm run webpack)".to_string()) && first.contains(&"Bash(uv lock:*)".to_string()), "{first:?}");
+
+    let second = refresh(&["uv lock *"]);
+    let allow = allowed(&worktree);
+    assert!(!allow.contains(&"Bash(npm run webpack)".to_string()), "{allow:?}");
+    assert!(allow.contains(&"Bash(uv lock:*)".to_string()), "{allow:?}");
+    assert!(!second.allowed_commands.contains(&"Bash(npm run webpack)".to_string()), "{:?}", second.allowed_commands);
+
+    refresh(&[]);
+    let allow = allowed(&worktree);
+    assert!(!allow.contains(&"Bash(uv lock:*)".to_string()), "{allow:?}");
+    assert!(allow.contains(&"Bash(make dist)".to_string()), "the worktree's own rule stays: {allow:?}");
+}
+
 fn commit_file(worktree: &Path, path: &str, contents: &str) {
     let file = worktree.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
