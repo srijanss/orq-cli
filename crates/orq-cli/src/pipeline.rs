@@ -3566,7 +3566,7 @@ fn runs_nextest(gate: &orq_orchestrator::Gate) -> bool {
 /// The words of each command in a shell `script`, split at newlines, `;`, `&`, `|` and parentheses. Quotes
 /// keep their text in one word (a separator or `#` in them splits nothing), a backslash escapes the next
 /// character, a `#` that starts a word comments out the rest of its line, and a here-document's lines (after
-/// `<<` or `<<-` and its delimiter) are text, not commands.
+/// `<<` or `<<-` and its delimiter) are text, not commands, apart from an unquoted one's command substitutions.
 fn shell_commands(script: &str) -> Vec<Vec<String>> {
     let mut commands = vec![Vec::new()];
     let mut word: Option<String> = None;
@@ -3602,8 +3602,10 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
             }
             '#' if word.is_none() => {
                 chars.by_ref().find(|&c| c == '\n');
+                for script in skip_heredoc_bodies(&mut chars, &mut heredocs) {
+                    commands.extend(shell_commands(&script));
+                }
                 commands.push(Vec::new());
-                skip_heredoc_bodies(&mut chars, &mut heredocs);
             }
             '<' if chars.peek() == Some(&'<') => {
                 end_word(&mut word, &mut commands);
@@ -3616,8 +3618,10 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
             }
             '\n' => {
                 end_word(&mut word, &mut commands);
+                for script in skip_heredoc_bodies(&mut chars, &mut heredocs) {
+                    commands.extend(shell_commands(&script));
+                }
                 commands.push(Vec::new());
-                skip_heredoc_bodies(&mut chars, &mut heredocs);
             }
             ';' | '&' | '|' | '(' | ')' => {
                 end_word(&mut word, &mut commands);
@@ -3661,19 +3665,60 @@ fn heredoc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, strip_tabs: boo
 
 /// Skips the bodies of the here-documents opened on the line just ended, each up to its delimiter line
 /// (leading tabs stripped for `<<-`), and forgets them. In an unquoted one a line ending in an unescaped
-/// backslash goes on to the next, so the next cannot end it.
-fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<Heredoc>) {
+/// backslash goes on to the next, so the next cannot end it, and its command substitutions (`$(...)` and
+/// backquotes) run: their scripts are returned.
+fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<Heredoc>) -> Vec<String> {
+    let mut substitutions = Vec::new();
     for heredoc in heredocs.drain(..) {
         let mut continued = false;
         loop {
             let line: String = chars.by_ref().take_while(|&c| c != '\n').collect();
             let line = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { &line };
-            if (!continued && line == heredoc.delimiter) || chars.peek().is_none() {
+            if !continued && line == heredoc.delimiter {
+                break;
+            }
+            if !heredoc.quoted {
+                substitutions.extend(command_substitutions(line));
+            }
+            if chars.peek().is_none() {
                 break;
             }
             continued = !heredoc.quoted && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1;
         }
     }
+    substitutions
+}
+
+/// The scripts of the command substitutions in `text`: `$(<script>)` and `` `<script>` ``, a backslash
+/// escaping the character after it.
+fn command_substitutions(text: &str) -> Vec<String> {
+    let mut scripts = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '$' if chars.next_if_eq(&'(').is_some() => {
+                let (mut depth, mut script) = (1, String::new());
+                for c in chars.by_ref() {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    if depth == 0 {
+                        break;
+                    }
+                    script.push(c);
+                }
+                scripts.push(script);
+            }
+            '`' => scripts.push(chars.by_ref().take_while(|&c| c != '`').collect()),
+            _ => {}
+        }
+    }
+    scripts
 }
 
 /// The script of a step that hands one to a shell: `sh -c <script> ...` (or bash, zsh, dash, by name or path),

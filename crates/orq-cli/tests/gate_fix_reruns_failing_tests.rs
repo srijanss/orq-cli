@@ -328,3 +328,20 @@ fn a_here_document_line_continued_onto_a_delimiter_looking_line_does_not_end_it(
     assert!(!argv.contains("cargo nextest run -p"), "the nextest line is still the here-document's text: {argv}\n{stderr}");
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
+
+/// A failing gate script that runs cargo-nextest in a command substitution of an unquoted here-document.
+const NEXTEST_SUBSTITUTED_IN_HEREDOC_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\nran: $(cargo nextest run --workspace)\\nEOF\\nfalse\"]\n";
+
+#[test]
+fn a_command_substitution_in_an_unquoted_here_document_that_runs_nextest_offers_its_fix_session_the_nextest_rerun() {
+    let w = world("heredoc-substitution", NEXTEST_SUBSTITUTED_IN_HEREDOC_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(argv.contains(RERUN_FORM), "the substitution runs nextest: {argv}\n{stderr}");
+    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
+    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
+}
