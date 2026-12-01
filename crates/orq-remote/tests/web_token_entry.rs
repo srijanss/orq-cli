@@ -1,5 +1,10 @@
 //! Tests on the page source: what the script is able to do with the token.
 
+mod web_deps;
+
+use serde_json::{json, Value};
+use std::process::Command;
+
 /// The page and api.js, the module its requests that change something leave from.
 fn script() -> String {
     let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).expect("the page source exists");
@@ -201,7 +206,54 @@ fn a_401_clears_the_token_and_asks_again_with_one_message_that_blames_neither_si
     for blamed in ["wrong", "invalid", "incorrect", "expired", "network", "offline", "unreachable", "timeout"] {
         assert!(!lower.contains(blamed), "the message says {blamed}: {message}");
     }
-    assert_eq!(code.matches("onSignedOut()").count(), 58, "used for a 401 on a page, on the project list, on the sidebar dropdown's list, on the combined features read, on the live stream, on an action, on a resume check, on the model switch's profiles read and its switch, on the launch picker's profiles read and its start, on a start of the marked features and its profiles read, on a promote of the marked features, on a settings change, on a passkey challenge, on the options read, on an agent save, on the feature editor's read and save, on the storage cleanup's preview and prune, and on the project settings' machine read, options read and save, and on the kept worktrees card's read, its delete of one and its delete of the merged ones, on a review action, and on queueing features, on the queue view's changes, its target pull retry and its read, and on the server restart and its cancel, on the Todo list's read and its changes, and on the Add feature popup's read of a project's features, on Draft with orq's options read, its start, its watch of a Todo idea's planning run and on its Replace or Discard, and on the push of a target's commits' check and its push, and on the archive read, and on the design review's live read and its image reads, and on the design run page's post of a person's issues, and on Ask orq's reads, its live stream and its chat start, message, stop, allow, delete and rule removal, and on the design package's upload and its description read, never for a failed request");
+}
+
+/// The page source alone, without comments.
+fn page_code() -> String {
+    let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx")).expect("the page source exists");
+    page.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
+#[test]
+fn no_page_signs_out_or_fetches_by_hand_the_api_helpers_do() {
+    let page = page_code();
+    let shell = page.split("\nfunction App() {").nth(1).expect("the app shell").split("\nfunction ").next().unwrap();
+    let pages = page.replace(shell, "");
+    assert!(!pages.contains("onSignedOut()"), "only the app shell signs out; a page's 401 is the api.js helpers' to handle");
+    assert!(!page.contains("fetch("), "every request leaves through the api.js helpers");
+    assert!(shell.contains("whenSignedOut("), "the app shell tells api.js what a refused sign-in does");
+}
+
+/// The harness output for `scenario`, or None when node or the web-src dependencies are not installed.
+fn harness(scenario: Value) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("node").arg(format!("{dir}/tests/web_react_harness.mjs")).arg(format!("{dir}/web/app.react.js")).arg(scenario.to_string()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+/// Whether the last frame shows the token entry, with the one sign-in message.
+fn shows_the_token_entry(out: &Value) -> bool {
+    let settled = &out["frames"].as_array().unwrap().last().unwrap()["settled"];
+    let texts: Vec<&str> = settled["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).collect();
+    settled["inputs"].as_array().unwrap().len() == 1 && texts.iter().any(|t| t.contains("Could not sign in. Check the token and try again."))
+}
+
+const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
+
+#[test]
+fn a_401_on_a_page_read_or_an_action_shows_the_token_entry() {
+    let Some(read) = harness(json!({"responses": [{"status": 401}], "steps": [{"submit": TOKEN}]})) else { return };
+    assert!(shows_the_token_entry(&read), "a page read: {read}");
+    let settings = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let refused = json!({"status": 401, "json": {"error": "unauthorized"}});
+    let steps = json!([{"submit": TOKEN}, {"click": "[data-actions-off]"}, {"click": "[data-confirm]"}]);
+    let Some(action) = harness(json!({"url": "/settings", "responses": [settings, refused], "steps": steps, "selectors": ["[data-actions-off]", "[data-confirm]"]})) else { return };
+    assert!(action["requests"].as_array().unwrap().iter().any(|r| r["method"] == "POST"), "the action was sent: {action}");
+    assert!(shows_the_token_entry(&action), "an action: {action}");
 }
 
 #[test]

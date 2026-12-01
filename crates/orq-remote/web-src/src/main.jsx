@@ -12,7 +12,7 @@ import { Markdown } from "./markdown.jsx";
 import { ThemeChoice, ThemeToggle } from "./theme.jsx";
 import { readPins, writePins } from "./pins.js";
 import { UNREACHABLE, authStatus, confirmWithPasskey, endAllSessions, listPasskeys, passkeyBlocker, passkeysAvailable, registerPasskey, removePasskey, renamePasskey, listSessions, revokeSession, rotateToken, signInWithPasskey, signOutOfSession, stepUpWithPasskey } from "./passkey.js";
-import { API_SERVER_RESTART, SESSION, actionRequest, controlPath, deleteRequest, jsonOrNull, pushRequest, pushTargetPath, runPath, todoSend, uploadRequest } from "./api.js";
+import { API_SERVER_RESTART, SESSION, actionRequest, blobPart, controlPath, deleteRequest, get, jsonOrNull, passkeyAnswer, pushRequest, pushTargetPath, runPath, todoSend, uploadRequest, whenSignedOut } from "./api.js";
 import { applyUpdate, startWorker } from "./worker.js";
 import { currentPath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
 
@@ -601,7 +601,7 @@ const REVIEW_ACTIONS = {
   reopen: ["Reopen", "Reopen this review? It waits for a person again.", "primary"],
 };
 
-function ReviewActions({ status, head, path, token, onSignedOut, onDone }) {
+function ReviewActions({ status, head, path, token, onDone }) {
   const [asking, setAsking] = useState(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -612,10 +612,7 @@ function ReviewActions({ status, head, path, token, onSignedOut, onDone }) {
     let text = "The action could not be completed.";
     try {
       const response = await actionRequest(path + "/" + action, token, { head: typeof head === "string" ? head : null });
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok) {
         setAsking(null);
@@ -675,7 +672,7 @@ function useLateProjects(token, wanted) {
   return projects;
 }
 
-function ReviewsPage({ token, onSignedOut, reloads, onRefresh, api, listPath, open, showProject = false, projectId = null, projects = undefined }) {
+function ReviewsPage({ token, reloads, onRefresh, api, listPath, open, showProject = false, projectId = null, projects = undefined }) {
   const [rows, setRows] = useState(null);
   const [wanted, setWanted] = useState(false);
   const late = useLateProjects(token, projects === undefined && wanted);
@@ -689,11 +686,11 @@ function ReviewsPage({ token, onSignedOut, reloads, onRefresh, api, listPath, op
         : <ProjectSelect projects={projects} projectId={projectId} section="reviews" />}
       <div className={open === undefined ? "master-detail" : "master-detail has-report"}>
         <div className="master-pane">
-          <Loaded key={api} reloads={reloads} token={token} path={api} loading="Loading the review inbox…" parse={parseRuns} draw={(runs) => <ReviewList runs={runs} detailPrefix={listPath + "/"} selected={open === undefined ? null : open} onRows={setRows} showProject={showProject} />} onSignedOut={onSignedOut} />
+          <Loaded key={api} reloads={reloads} token={token} path={api} loading="Loading the review inbox…" parse={parseRuns} draw={(runs) => <ReviewList runs={runs} detailPrefix={listPath + "/"} selected={open === undefined ? null : open} onRows={setRows} showProject={showProject} />} />
         </div>
         {path !== null && (
           <div className="detail-pane">
-            <Loaded key={path} reloads={reloads} back={listPath} token={token} path={path} loading="Loading the report…" parse={parseDetail} draw={(report) => <Detail report={report} row={row} listPath={listPath} actions={{ path, token, onSignedOut, onDone: onRefresh }} />} onSignedOut={onSignedOut} />
+            <Loaded key={path} reloads={reloads} back={listPath} token={token} path={path} loading="Loading the report…" parse={parseDetail} draw={(report) => <Detail report={report} row={row} listPath={listPath} actions={{ path, token, onDone: onRefresh }} />} />
           </div>
         )}
       </div>
@@ -706,13 +703,6 @@ function ReviewsPage({ token, onSignedOut, reloads, onRefresh, api, listPath, op
 // error banner, both with a retry and both keeping what was already loaded, marked Outdated.
 // 404 and 403 give the same generic Not found screen. A slow answer for a page that is no
 // longer showing is dropped.
-// The one request the page makes: a GET of a fixed same-origin path with the token in a header.
-// A passkey session is the cookie alone, so it sends no header; the token path sends the token (SESSION, from api.js).
-
-function get(path, token, signal) {
-  const headers = token === SESSION ? {} : { Authorization: "Bearer " + token };
-  return fetch(path, { method: "GET", headers, cache: "no-store", referrerPolicy: "no-referrer", signal });
-}
 
 function NotFound({ back = "/dashboard" }) {
   return (
@@ -747,7 +737,7 @@ function subscribeToConnection(listener) {
   return () => connectionListeners.delete(listener);
 }
 
-function Loaded({ token, path, loading, parse, draw, onSignedOut, reloads = 0, header = null, back = "/dashboard" }) {
+function Loaded({ token, path, loading, parse, draw, reloads = 0, header = null, back = "/dashboard" }) {
   const [state, setState] = useState({ kind: "loading", data: null });
   const [attempt, setAttempt] = useState(0);
   // True while a request of this page is waiting, so a refresh never starts on top of it.
@@ -780,10 +770,7 @@ function Loaded({ token, path, loading, parse, draw, onSignedOut, reloads = 0, h
       try {
         const response = await get(path, token, controller.signal);
         if (!current) return;
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         if (response.status === 404 || response.status === 403) {
           setState({ kind: "notfound", data: null });
           return;
@@ -926,7 +913,7 @@ function waitingCleanups(list) {
 }
 
 // The commits on a project's target its remote does not have: how many, and the newest subjects. Given
-// `push` ({token, projectId, onSignedOut}), a GitHub project's line offers Push <target>; any other
+// `push` ({token, projectId}), a GitHub project's line offers Push <target>; any other
 // project's says to deliver by MR review instead, and one with neither forge to push from the machine. Once the push is done the line gives way to what it did,
 // until a refresh brings other commits not pushed (another target tip): then those, with their own Push,
 // come back. A refresh with nothing waiting ends the note.
@@ -1005,10 +992,7 @@ function PushTarget({ target, push, onPushed }) {
     setPhase("checking");
     try {
       const response = await get(path, push.token);
-      if (response.status === 401) {
-        push.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && body !== null && typeof body === "object") {
         setState(body);
@@ -1026,10 +1010,7 @@ function PushTarget({ target, push, onPushed }) {
     let text = "The push could not be completed.";
     try {
       const response = await actionRequest(path, push.token, { sha: state.sha });
-      if (response.status === 401) {
-        push.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && body !== null && isCount(body.count)) {
         onPushed("Pushed " + body.count + (body.count === 1 ? " commit" : " commits") + " to " + state.remote + "/" + target + ".");
@@ -1239,14 +1220,14 @@ function TodoFields({ name, description, onName, onDescription }) {
 
 // One Todo item: its name, two lines of its description and when it was added, with Move to project, Edit and
 // Delete while remote actions are on. Edit opens its popup (onEdit); Delete asks first, in the card.
-function TodoItem({ item, actions, token, onSignedOut, onChanged, onMove, onDraft, onEdit }) {
+function TodoItem({ item, actions, token, onChanged, onMove, onDraft, onEdit }) {
   const [mode, setMode] = useState("view");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const remove = async () => {
     setBusy(true);
     setNote("");
-    const why = await todoSend(API_TODO + "/" + item.id + "/delete", token, onSignedOut, {}, "The item could not be deleted.");
+    const why = await todoSend(API_TODO + "/" + item.id + "/delete", token, {}, "The item could not be deleted.");
     if (why === undefined) return;
     setBusy(false);
     if (why === null) {
@@ -1282,7 +1263,7 @@ function TodoItem({ item, actions, token, onSignedOut, onChanged, onMove, onDraf
 // A Todo item's Edit, as a popup like Add feature: its name and description, Save (sending the version it read)
 // and Cancel. A failed save keeps the popup and what was typed; Escape, Close, Cancel and the backdrop close it
 // unsaved unless a save is out.
-function TodoEditDialog({ item, token, onSignedOut, onClose, onSaved }) {
+function TodoEditDialog({ item, token, onClose, onSaved }) {
   const [name, setName] = useState(item.name);
   const [description, setDescription] = useState(item.description);
   const [busy, setBusy] = useState(false);
@@ -1303,7 +1284,7 @@ function TodoEditDialog({ item, token, onSignedOut, onClose, onSaved }) {
   const save = async () => {
     setBusy(true);
     setNote("");
-    const why = await todoSend(API_TODO + "/" + item.id, token, onSignedOut, { name, description, version: item.version }, "The item could not be saved.");
+    const why = await todoSend(API_TODO + "/" + item.id, token, { name, description, version: item.version }, "The item could not be saved.");
     if (why === undefined) return;
     setBusy(false);
     if (why === null) onSaved();
@@ -1332,7 +1313,7 @@ function TodoEditDialog({ item, token, onSignedOut, onClose, onSaved }) {
 }
 
 // The Todo list above the projects: always shown, newest first, TODO_SHOWN items until "Show all".
-function TodoList({ todo, token, onSignedOut, onChanged, onMove, onDraft }) {
+function TodoList({ todo, token, onChanged, onMove, onDraft }) {
   const [all, setAll] = useState(false);
   // The item whose Edit popup is open, or null.
   const [editing, setEditing] = useState(null);
@@ -1357,7 +1338,7 @@ function TodoList({ todo, token, onSignedOut, onChanged, onMove, onDraft }) {
     body = (
       <>
         <ul className="todo-list">
-          {shown.map((item) => <TodoItem key={item.id} item={item} actions={todo.actions} token={token} onSignedOut={onSignedOut} onChanged={onChanged} onMove={onMove} onDraft={onDraft} onEdit={setEditing} />)}
+          {shown.map((item) => <TodoItem key={item.id} item={item} actions={todo.actions} token={token} onChanged={onChanged} onMove={onMove} onDraft={onDraft} onEdit={setEditing} />)}
         </ul>
         {todo.items.length > TODO_SHOWN ? <button type="button" className="todo-show-all" data-todo-show-all aria-expanded={all ? "true" : "false"} onClick={() => setAll(!all)}>{all ? "Show fewer" : "Show all (" + todo.items.length + ")"}</button> : null}
       </>
@@ -1367,7 +1348,7 @@ function TodoList({ todo, token, onSignedOut, onChanged, onMove, onDraft }) {
     <section className="todo" data-todo>
       <h2 className="section-title">Todos</h2>
       {body}
-      {editing !== null ? <TodoEditDialog key={editing.id} item={editing} token={token} onSignedOut={onSignedOut} onClose={closeEdit} onSaved={() => { closeEdit(); onChanged(); }} /> : null}
+      {editing !== null ? <TodoEditDialog key={editing.id} item={editing} token={token} onClose={closeEdit} onSaved={() => { closeEdit(); onChanged(); }} /> : null}
     </section>
   );
 }
@@ -1375,7 +1356,7 @@ function TodoList({ todo, token, onSignedOut, onChanged, onMove, onDraft }) {
 // Add feature (item null) or a Todo item's Move to project, as a popup. Add's Project choice starts at Todo, which
 // keeps a name and a description; a project opens the full feature editor and saves a draft there. A move offers
 // only projects, prefills the editor from the item and can ask for the draft to be queued once it is approved.
-function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedOut, onClose, onFinished }) {
+function AddFeatureDialog({ projects, item = null, todoActions, token, onClose, onFinished }) {
   const moving = item !== null;
   const [target, setTarget] = useState("");
   const [ledger, setLedger] = useState(null);
@@ -1402,10 +1383,7 @@ function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedO
       let next = "The project's features could not be read.";
       try {
         const response = await get(API_PROJECTS + "/" + encodeURIComponent(target) + "/features", token, controller.signal);
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const parsed = response.ok ? parseFeatures(await jsonOrNull(response)) : null;
         if (parsed !== null) next = parsed;
       } catch (unreachable) {
@@ -1418,7 +1396,7 @@ function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedO
   const saveTodo = async () => {
     setBusy(true);
     setNote("");
-    const why = await todoSend(API_TODO, token, onSignedOut, { name, description }, "The item could not be added.");
+    const why = await todoSend(API_TODO, token, { name, description }, "The item could not be added.");
     if (why === undefined) return;
     if (why === null) {
       onFinished("Added to Todo");
@@ -1447,7 +1425,7 @@ function AddFeatureDialog({ projects, item = null, todoActions, token, onSignedO
   } else if (project !== null && typeof ledger === "string") {
     form = <p role="status" className="error-text">{ledger}</p>;
   } else if (project !== null) {
-    const control = { token, projectId: project.id, onSignedOut, onDone: () => {} };
+    const control = { token, projectId: project.id, onDone: () => {} };
     const queueBox = moving ? (
       <label className="settings-row settings-check" data-queue-option><input type="checkbox" data-queue-when-approved checked={queue} disabled={busy} onChange={(event) => setQueue(event.target.checked)} /><span>Queue once approved</span></label>
     ) : null;
@@ -1505,7 +1483,7 @@ const planWatches = new Map();
 // `onEnded` once when it has: its draft is saved by then, so its Todo item has left the list. A run the server no
 // longer knows (or will not show) ends the watch quietly, a refused sign-in signs out, and a read that fails is
 // tried again next time. A run already watched is not watched twice.
-function watchPlanRun(project, run, token, onSignedOut, onEnded) {
+function watchPlanRun(project, run, token, onEnded) {
   const path = API_PROJECTS + "/" + encodeURIComponent(project) + "/runs/" + encodeURIComponent(run);
   if (planWatches.has(path)) return;
   let asking = false;
@@ -1522,7 +1500,6 @@ function watchPlanRun(project, run, token, onSignedOut, onEnded) {
       if (!planWatches.has(path)) return;
       if (response.status === 401) {
         stop();
-        onSignedOut();
         return;
       }
       if (response.status === 404 || response.status === 403) {
@@ -1555,7 +1532,7 @@ function stopPlanWatches() {
 // Draft with orq, as a popup: a Todo item's idea (with a project to choose) or a draft feature to improve (its
 // project fixed), the harness and model that draft it, plus optional notes. Start begins a planning run and
 // opens its page. A Todo idea's run is watched until it ends, then `onTodoChanged` reads the list again.
-function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, onSignedOut, onClose, onTodoChanged = null }) {
+function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, onClose, onTodoChanged = null }) {
   const improving = draft !== null;
   const [target, setTarget] = useState(improving ? draft.project : "");
   const [notes, setNotes] = useState("");
@@ -1571,10 +1548,7 @@ function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, o
       let listed = null;
       try {
         const response = await get(API_SETTINGS + "/options", token, controller.signal);
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         listed = response.ok ? parseOptions(await jsonOrNull(response)) : null;
       } catch (unreachable) {
         listed = null;
@@ -1611,13 +1585,10 @@ function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, o
     let why = "The planning run could not be started.";
     try {
       const response = await actionRequest(path, token, body);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const reply = await jsonOrNull(response);
       if (response.ok && reply !== null && typeof reply.run === "string") {
-        if (!improving && onTodoChanged !== null) watchPlanRun(target, reply.run, token, onSignedOut, onTodoChanged);
+        if (!improving && onTodoChanged !== null) watchPlanRun(target, reply.run, token, onTodoChanged);
         onClose();
         navigate(runHref(target, reply.run));
         return;
@@ -1681,7 +1652,7 @@ function DraftWithOrqDialog({ projects = [], item = null, draft = null, token, o
 }
 
 // The Todo list as the app reads it once for every page: null while loading, what went wrong, or { items, actions }.
-function useTodo(token, onSignedOut, reads) {
+function useTodo(token, reads) {
   const [todo, setTodo] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -1689,10 +1660,7 @@ function useTodo(token, onSignedOut, reads) {
       let next = "The Todo list could not be read.";
       try {
         const response = await get(API_TODO, token, controller.signal);
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const parsed = response.ok ? parseTodos(await jsonOrNull(response)) : null;
         if (parsed !== null) next = parsed;
       } catch (unreachable) {
@@ -1725,7 +1693,7 @@ function TodoStat({ todo, onAdd }) {
 
 // The totals above the project cards; a project that could not be read adds nothing to the sums.
 // `todo` is the Todo list the app read (see useTodo); `onTodoChanged` reads it again.
-function Dashboard({ projects, machine = null, token, onSignedOut, todo = null, onTodoChanged = () => {} }) {
+function Dashboard({ projects, machine = null, token, todo = null, onTodoChanged = () => {} }) {
   const [pins, setPins] = useState(readPins);
   // The open Add feature popup ({ item: null }), or null when none is.
   const [adding, setAdding] = useState(null);
@@ -1743,7 +1711,7 @@ function Dashboard({ projects, machine = null, token, onSignedOut, todo = null, 
   };
   const pinned = projects.filter((project) => pins.includes(project.id));
   const rest = projects.filter((project) => !pins.includes(project.id));
-  const card = (project) => <ProjectCard key={project.id} project={project} selected={project.id === lastProject} pinned={pins.includes(project.id)} onPin={() => toggle(project.id)} push={{ token, projectId: project.id, onSignedOut }} />;
+  const card = (project) => <ProjectCard key={project.id} project={project} selected={project.id === lastProject} pinned={pins.includes(project.id)} onPin={() => toggle(project.id)} push={{ token, projectId: project.id }} />;
   return (
     <>
       <div className="stats">
@@ -1755,7 +1723,7 @@ function Dashboard({ projects, machine = null, token, onSignedOut, todo = null, 
       {notice !== "" ? <p role="status" className="run-action-note" data-dashboard-notice>{notice}</p> : null}
       {machine === null ? null : <MachineRuns machine={machine} />}
       {projects.length === 0 ? <p>No projects found.</p> : null}
-      {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onSignedOut={onSignedOut} onClose={() => setAdding(null)} onFinished={finished} /> : null}
+      {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onClose={() => setAdding(null)} onFinished={finished} /> : null}
       {pinned.length > 0 ? (
         <>
           <h2 className="section-title">Pinned</h2>
@@ -1775,7 +1743,7 @@ function Dashboard({ projects, machine = null, token, onSignedOut, todo = null, 
 // The Todo list's own page: newest first, with each item's Move to project, Draft with orq, Edit and Delete.
 // The projects are read because the move and draft popups offer them. Refresh reads the list again too.
 // `todo` and `onTodoChanged` as for the Dashboard.
-function TodosPage({ projects, token, onSignedOut, todo = null, onTodoChanged = () => {} }) {
+function TodosPage({ projects, token, todo = null, onTodoChanged = () => {} }) {
   // The open Add feature ({ item: null }) or Move to project ({ item }) popup, or null when none is.
   const [adding, setAdding] = useState(null);
   // The Todo item whose Draft with orq popup is open, or null.
@@ -1791,9 +1759,9 @@ function TodosPage({ projects, token, onSignedOut, todo = null, onTodoChanged = 
     <>
       {notice !== "" ? <p role="status" className="run-action-note" data-dashboard-notice>{notice}</p> : null}
       <button type="button" className="primary-button" data-todos-add onClick={() => { setNotice(""); setAdding({ item: null }); }}><Icon name="plus" size={16} />Add feature</button>
-      <TodoList todo={todo} token={token} onSignedOut={onSignedOut} onChanged={reread} onMove={(item) => { setNotice(""); setAdding({ item }); }} onDraft={(item) => { setNotice(""); setDrafting(item); }} />
-      {drafting !== null ? <DraftWithOrqDialog projects={projects} item={drafting} token={token} onSignedOut={onSignedOut} onClose={() => setDrafting(null)} onTodoChanged={reread} /> : null}
-      {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onSignedOut={onSignedOut} onClose={() => setAdding(null)} onFinished={finished} /> : null}
+      <TodoList todo={todo} token={token} onChanged={reread} onMove={(item) => { setNotice(""); setAdding({ item }); }} onDraft={(item) => { setNotice(""); setDrafting(item); }} />
+      {drafting !== null ? <DraftWithOrqDialog projects={projects} item={drafting} token={token} onClose={() => setDrafting(null)} onTodoChanged={reread} /> : null}
+      {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onClose={() => setAdding(null)} onFinished={finished} /> : null}
     </>
   );
 }
@@ -1886,7 +1854,7 @@ function parseServer(server) {
 // session, and asks first; without them its button stays, disabled, with the reason. The server restarts into
 // the installed orq once no run is active. While a restart waits, it says for how many runs, and Cancel restart
 // drops it.
-function ServerCard({ server, on, token, onSignedOut, onChanged }) {
+function ServerCard({ server, on, token, onChanged }) {
   const [asking, setAsking] = useState(false);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState("");
@@ -1896,10 +1864,7 @@ function ServerCard({ server, on, token, onSignedOut, onChanged }) {
     let text = "The server could not be asked.";
     try {
       const response = await actionRequest(path, token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         setSending(false);
         setAsking(false);
@@ -2676,7 +2641,7 @@ function auditPath(filter) {
 const NO_AUDIT_FILTER = { source: "", identity: "", action: "", day: "" };
 
 // The audit with its filters: what is typed applies on Filter; "Today from the web" applies at once.
-function AuditPage({ reloads, token, onSignedOut }) {
+function AuditPage({ reloads, token }) {
   const [draft, setDraft] = useState(NO_AUDIT_FILTER);
   const [applied, setApplied] = useState(NO_AUDIT_FILTER);
   const apply = (filter) => {
@@ -2719,7 +2684,7 @@ function AuditPage({ reloads, token, onSignedOut }) {
           Clear
         </button>
       </form>
-      <Loaded key={path} reloads={reloads} token={token} path={path} loading="Loading the audit…" parse={parseAudit} draw={(lines) => <AuditView lines={lines} />} onSignedOut={onSignedOut} />
+      <Loaded key={path} reloads={reloads} token={token} path={path} loading="Loading the audit…" parse={parseAudit} draw={(lines) => <AuditView lines={lines} />} />
     </>
   );
 }
@@ -2783,7 +2748,7 @@ const ACTIONS_ON_QUESTION = "Turn remote actions on? Your passkey confirms it.";
 // The switch under the Remote actions row. Off asks first and sends; on asks first, then asks the
 // passkey for a fresh check and sends its answer. Only a passkey session can turn them on; signed in
 // with the token the row says so instead. Every change carries the version the settings were read at.
-function RemoteActionsSwitch({ on, version, token, onSignedOut, onChanged }) {
+function RemoteActionsSwitch({ on, version, token, onChanged }) {
   const [phase, setPhase] = useState("idle");
   const [note, setNote] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -2799,17 +2764,14 @@ function RemoteActionsSwitch({ on, version, token, onSignedOut, onChanged }) {
     try {
       const body = { on: !on, version };
       if (!on) {
-        const assertion = await confirmWithPasskey("remote_actions.on");
+        const assertion = await passkeyAnswer("remote_actions.on", token);
         if (assertion === null) {
           setNote("The passkey check was cancelled.");
           setPhase("idle");
           return;
         }
         if (typeof assertion.status === "number") {
-          if (assertion.status === 401) {
-            onSignedOut();
-            return;
-          }
+          if (assertion.status === 401) return;
           setNote("The passkey check could not start.");
           setPhase("idle");
           return;
@@ -2817,10 +2779,7 @@ function RemoteActionsSwitch({ on, version, token, onSignedOut, onChanged }) {
         body.assertion = assertion;
       }
       const response = await actionRequest(API_SETTINGS + "/remote-actions", token, body);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         // The settings are read again; the switch stays closed until they arrive.
         onChanged();
@@ -2915,7 +2874,7 @@ function sentChoice(options, choice) {
 
 // Edit under an Implementer or Reviewer card: reads the options, offers a harness and a model from
 // them, and Save asks before it sends the choice with the version the settings were read at.
-function AgentEditor({ title, role, agent, version, token, onSignedOut, onChanged, harnesses = null, name = role, icon = roleIcon(role) }) {
+function AgentEditor({ title, role, agent, version, token, onChanged, harnesses = null, name = role, icon = roleIcon(role) }) {
   const [phase, setPhase] = useState("idle");
   const [options, setOptions] = useState([]);
   const [choice, setChoice] = useState(null);
@@ -2935,10 +2894,7 @@ function AgentEditor({ title, role, agent, version, token, onSignedOut, onChange
     setConflict(false);
     try {
       const response = await get(API_SETTINGS + "/options", token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const parsed = response.ok ? parseOptions(await response.json()) : null;
       const listed = parsed === null || harnesses === null ? parsed : parsed.filter((option) => harnesses.includes(option.harness));
       if (listed === null || listed.length === 0) {
@@ -2963,10 +2919,7 @@ function AgentEditor({ title, role, agent, version, token, onSignedOut, onChange
     let text = "The change could not be made.";
     try {
       const response = await actionRequest(API_SETTINGS + "/agents", token, { [role]: sentChoice(options, choice), version });
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         onChanged();
         return;
@@ -3033,7 +2986,7 @@ async function reasonOf(response, fallback) {
   }
 }
 
-function StorageCleanup({ token, onSignedOut }) {
+function StorageCleanup({ token }) {
   const [phase, setPhase] = useState("idle");
   const [preview, setPreview] = useState(null);
   const [lines, setLines] = useState([]);
@@ -3045,10 +2998,7 @@ function StorageCleanup({ token, onSignedOut }) {
     setPreview(null);
     try {
       const response = await get(API_SETTINGS + "/storage/preview", token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (!response.ok) {
         setNote(await reasonOf(response, "The cleanup could not be previewed."));
         setPhase("idle");
@@ -3071,10 +3021,7 @@ function StorageCleanup({ token, onSignedOut }) {
     setPhase("sending");
     try {
       const response = await actionRequest(API_SETTINGS + "/storage/prune", token, { hash: preview.hash });
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         let reply = null;
         try {
@@ -3230,7 +3177,7 @@ function mergedBatches(all) {
   return batches;
 }
 
-function KeptWorktrees({ token, onSignedOut }) {
+function KeptWorktrees({ token }) {
   const [kept, setKept] = useState(null);
   const [absent, setAbsent] = useState(false);
   const [asking, setAsking] = useState(null);
@@ -3241,10 +3188,7 @@ function KeptWorktrees({ token, onSignedOut }) {
   const load = async () => {
     try {
       const response = await get(API_WORKTREES, token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.status === 404) {
         setAbsent(true);
         return;
@@ -3269,10 +3213,7 @@ function KeptWorktrees({ token, onSignedOut }) {
     setLines([]);
     try {
       const response = await actionRequest(path, token, body);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         let reply = null;
         try {
@@ -3314,10 +3255,7 @@ function KeptWorktrees({ token, onSignedOut }) {
     try {
       for (const batch of mergedBatches(all)) {
         const response = await actionRequest(API_WORKTREES + "/delete-merged", token, { worktrees: batch });
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         if (!response.ok) {
           setNote(await reasonOf(response, "The worktrees could not be deleted."));
           break;
@@ -3392,20 +3330,20 @@ function KeptWorktrees({ token, onSignedOut }) {
 // Under an agent card that cannot be edited while remote actions are off: why, and how to edit it.
 const ACTIONS_OFF_AGENT_HINT = <p className="settings-hint muted" data-actions-off-hint>Turn remote actions on in Settings to change this agent.</p>;
 
-function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
+function SettingsView({ settings, reloads, token, onChanged }) {
   const on = settings.remote_actions === true;
   return (
     <>
       <section className="card settings-card">
         <SettingsHead icon="sliders">Run settings</SettingsHead>
-        <RemoteActionsSwitch key={String(on) + " " + settings.version} on={on} version={settings.version} token={token} onSignedOut={onSignedOut} onChanged={onChanged} />
+        <RemoteActionsSwitch key={String(on) + " " + settings.version} on={on} version={settings.version} token={token} onChanged={onChanged} />
       </section>
       <PushCard key={"push " + reloads} token={token} />
-      {settings.server !== null ? <ServerCard server={settings.server} on={on} token={token} onSignedOut={onSignedOut} onChanged={onChanged} /> : null}
+      {settings.server !== null ? <ServerCard server={settings.server} on={on} token={token} onChanged={onChanged} /> : null}
       {/* The agent Ask orq's chats run on, for every project: a Claude model only. */}
       <section className="card settings-card" data-ask-orq-agent>
         {on ? (
-          <AgentEditor key={settings.version} title="Ask orq agent" role="ask_orq_agent" name="the Ask orq agent" harnesses={["claude"]} agent={settings.ask_orq_agent ?? null} version={settings.version} token={token} onSignedOut={onSignedOut} onChanged={onChanged} />
+          <AgentEditor key={settings.version} title="Ask orq agent" role="ask_orq_agent" name="the Ask orq agent" harnesses={["claude"]} agent={settings.ask_orq_agent ?? null} version={settings.version} token={token} onChanged={onChanged} />
         ) : (
           <>
             <SettingsHead icon="cpu">Ask orq agent</SettingsHead>
@@ -3421,7 +3359,7 @@ function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
       {[["Implementer", "implementer"], ["Reviewer", "reviewer"]].map(([title, role]) => (
         <section key={role} className="card settings-card">
           {on ? (
-            <AgentEditor key={settings.version} title={title} role={role} agent={settings[role]} version={settings.version} token={token} onSignedOut={onSignedOut} onChanged={onChanged} />
+            <AgentEditor key={settings.version} title={title} role={role} agent={settings[role]} version={settings.version} token={token} onChanged={onChanged} />
           ) : (
             <>
               <SettingsHead icon={roleIcon(role)}>{title}</SettingsHead>
@@ -3434,8 +3372,8 @@ function SettingsView({ settings, reloads, token, onSignedOut, onChanged }) {
       {on ? (
         <section className="card settings-card">
           <SettingsHead icon="folder">Storage</SettingsHead>
-          <StorageCleanup token={token} onSignedOut={onSignedOut} />
-          <KeptWorktrees token={token} onSignedOut={onSignedOut} />
+          <StorageCleanup token={token} />
+          <KeptWorktrees token={token} />
         </section>
       ) : null}
     </>
@@ -3558,7 +3496,7 @@ function blockedOf(control) {
 // before the action is sent.
 const REASK_DECISION = "Resume without answering? The session will stop at the same decision.";
 
-function RunAction({ kind, label, question, path, check, token, onSignedOut, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
+function RunAction({ kind, label, question, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
   const inMenu = useContext(MenuContext);
   // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
@@ -3605,10 +3543,7 @@ function RunAction({ kind, label, question, path, check, token, onSignedOut, onD
     let text = "The run could not be checked.";
     try {
       const response = await get(check, token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       const posed = response.ok && body !== null ? question(body) : null;
       if (typeof posed === "string") {
@@ -3630,10 +3565,7 @@ function RunAction({ kind, label, question, path, check, token, onSignedOut, onD
     const answered = answer.trim() !== "";
     try {
       const response = await actionRequest(path, token, answered ? { ...sent, answer: answer.trim() } : sent);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok) {
         // Done for good: the control stays closed while the list is read again, so the same action cannot be sent twice.
@@ -3726,10 +3658,7 @@ function ModelAction({ run, control }) {
     setNote("");
     setPhase("checking");
     const { signedOut, reply, text } = await readLaunchProfiles(control);
-    if (signedOut) {
-      control.onSignedOut();
-      return;
-    }
+    if (signedOut) return;
     if (reply !== null) {
       setOffer(reply);
       setRole("implementer");
@@ -3749,10 +3678,7 @@ function ModelAction({ run, control }) {
     let text = "The model could not be switched.";
     try {
       const response = await actionRequest(runPath, control.token, { role, profile });
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok) {
         setNote("The " + role + " of " + run.run_id + " continues on " + profile + " when it resumes.");
@@ -3859,10 +3785,7 @@ function DesignIssuesAction({ run, control, primary = false }) {
     const sent = issues.map((issue) => ({ section: issue.section.trim(), viewport: issue.viewport, expected: issue.expected.trim(), actual: issue.actual.trim(), ...(issue.fix.trim() === "" ? {} : { fix_direction: issue.fix.trim() }), severity: issue.severity }));
     try {
       const response = await actionRequest(path, control.token, { issues: sent });
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok) {
         const next = body !== null && typeof body.run === "string" && body.run !== "" ? body.run : run.run_id;
@@ -4011,10 +3934,7 @@ function LaunchAction({ feature, control }) {
     setNote("");
     setPhase("checking");
     const { signedOut, reply, text } = await readLaunchProfiles(control, true);
-    if (signedOut) {
-      control.onSignedOut();
-      return;
-    }
+    if (signedOut) return;
     if (reply !== null) {
       choice.begin(reply);
       setPhase("asking");
@@ -4028,10 +3948,7 @@ function LaunchAction({ feature, control }) {
     let text = "The run could not be started.";
     try {
       const response = await actionRequest(startPath, control.token, choice.body);
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok) {
         const run = body !== null && typeof body.run === "string" ? body.run : "";
@@ -4292,10 +4209,7 @@ function PromoteMarked({ names, control, onFinished, place = null }) {
       let ok = false;
       try {
         const response = await actionRequest(controlPath(control, "features/" + encodeURIComponent(name) + "/promote"), control.token);
-        if (response.status === 401) {
-          control.onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const body = await jsonOrNull(response);
         ok = response.ok;
         if (ok) text = "Promoted " + name + "; it is pending.";
@@ -4351,10 +4265,7 @@ function StartMarked({ names, control, onFinished, place = null }) {
     setNote("");
     setPhase("checking");
     const { signedOut, reply, text } = await readLaunchProfiles(control, true);
-    if (signedOut) {
-      control.onSignedOut();
-      return;
-    }
+    if (signedOut) return;
     if (reply !== null) {
       choice.begin(reply);
       setPhase("asking");
@@ -4372,10 +4283,7 @@ function StartMarked({ names, control, onFinished, place = null }) {
     try {
       const body = grouped ? { group: names, ...choice.body } : choice.body;
       const response = await actionRequest(controlPath(control, "features/" + encodeURIComponent(names[0]) + "/runs"), control.token, body);
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const reply = await jsonOrNull(response);
       ok = response.ok;
       const run = reply !== null && typeof reply.run === "string" ? reply.run : "";
@@ -4430,10 +4338,7 @@ function QueueAction({ feature, control }) {
   const send = async () => {
     setPhase("sending");
     const result = await queueFeatures(control, [feature.name]);
-    if (result.signedOut) {
-      control.onSignedOut();
-      return;
-    }
+    if (result.signedOut) return;
     setNote(result);
     setPhase("idle");
   };
@@ -4455,10 +4360,7 @@ function QueueMarked({ names, control, onFinished, place = null }) {
   const send = async () => {
     setPhase("sending");
     const result = await queueFeatures(control, names);
-    if (result.signedOut) {
-      control.onSignedOut();
-      return;
-    }
+    if (result.signedOut) return;
     setPhase("idle");
     onFinished([{ name: names.join(", "), ok: result.ok, text: result.text }]);
   };
@@ -4613,10 +4515,7 @@ function QueueView({ data, control, projectId, push = null }) {
     let text = "The queue could not be changed.";
     try {
       const response = await actionRequest(controlPath(control, "queue/" + tail), control.token, body);
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const reply = await jsonOrNull(response);
       if (response.ok) {
         if (reply !== null && isQueue(reply.queue)) setQueue(reply.queue);
@@ -4638,10 +4537,7 @@ function QueueView({ data, control, projectId, push = null }) {
     let text = "The target could not be pulled.";
     try {
       const response = await actionRequest(controlPath(control, "pull"), control.token, {});
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const reply = await jsonOrNull(response);
       if (response.ok && reply !== null) {
         const warning = typeof reply.target_pull_warning === "string" ? reply.target_pull_warning : null;
@@ -4897,17 +4793,6 @@ function packageNameFor(featureName) {
 
 // The `name` of the zip's manifest.json (at the top, or in the one folder wrapping everything), when the browser
 // can read it and it is a plain package name; otherwise null. Only the zip's end and that one entry are read.
-// A part of a Blob, read as a Response through an object URL: a load the page waits on like any other (a headless
-// browser's virtual time runs ahead of a bare Blob read).
-async function blobPart(blob, from, to) {
-  const url = URL.createObjectURL(blob.slice(from, to));
-  try {
-    const response = await fetch(url);
-    return new Response(await response.arrayBuffer());
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
 
 // A stream's bytes as text, or null as soon as they pass `limit` (the rest is never unpacked): a zip's sizes
 // are its own say-so, so an entry that claims to be small is still counted as it inflates.
@@ -5135,7 +5020,7 @@ function kindStep(control, feature) {
     working: "Setting the kind…",
     failed,
     run: async () => {
-      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature) + "/kind"), control.token, control.onSignedOut, { kind: "frontend" }, "the kind could not be set.");
+      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature) + "/kind"), control.token,{ kind: "frontend" }, "the kind could not be set.");
       if (why === undefined) return undefined;
       return why === null ? { status: "done", text: "Kind set to frontend." } : { status: "failed", text: failed + why };
     },
@@ -5166,10 +5051,7 @@ function packageSteps(control, feature, file, name) {
     run: async (progress) => {
       const path = controlPath(control, "design-packages?name=" + encodeURIComponent(name) + (replace ? "&replace=1" : ""));
       const reply = await uploadRequest(path, control.token, file, (part) => progress("Uploading… " + Math.round(part * 100) + "%"));
-      if (reply.status === 401) {
-        control.onSignedOut();
-        return undefined;
-      }
+      if (reply.status === 401) return undefined;
       const body = reply.body !== null && typeof reply.body === "object" ? reply.body : {};
       if (reply.ok) {
         const files = Number.isInteger(body.files) ? body.files : null;
@@ -5186,10 +5068,7 @@ function packageSteps(control, feature, file, name) {
     failed: lineFailed,
     run: async () => {
       const response = await get(controlPath(control, "features/" + encodeURIComponent(feature) + "/fields"), control.token);
-      if (response.status === 401) {
-        control.onSignedOut();
-        return undefined;
-      }
+      if (response.status === 401) return undefined;
       const body = await jsonOrNull(response);
       if (!response.ok || body === null || body.fields === null || typeof body.fields !== "object" || typeof body.version !== "string") {
         const why = response.status === 403 ? "Not allowed." : body !== null && typeof body.error === "string" ? body.error : "the feature could not be read.";
@@ -5199,7 +5078,7 @@ function packageSteps(control, feature, file, name) {
       if (PACKAGE_LINE.test(text)) return { status: "done", text: "The description already names a design package." };
       if (text.includes(REDACTED_MARK)) return { status: "failed", text: lineFailed + "it holds hidden text, so add “" + line + "” to it by hand." };
       const kept = text.replace(/\s+$/, "");
-      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature)), control.token, control.onSignedOut, { fields: { description: kept === "" ? line : kept + "\n\n" + line }, version: body.version }, "the description could not be saved.");
+      const why = await todoSend(controlPath(control, "features/" + encodeURIComponent(feature)), control.token,{ fields: { description: kept === "" ? line : kept + "\n\n" + line }, version: body.version }, "the description could not be saved.");
       if (why === undefined) return undefined;
       return why === null ? { status: "done", text: "Added “" + line + "” to the description." } : { status: "failed", text: lineFailed + why };
     },
@@ -5376,10 +5255,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     let text = "The feature could not be read.";
     try {
       const response = await get(controlPath(control, "features/" + encodeURIComponent(name) + "/fields"), control.token);
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && body !== null && body.fields !== null && typeof body.fields === "object" && typeof body.version === "string") {
         setDraft(featureDraft(body.fields));
@@ -5408,10 +5284,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     try {
       const path = target !== null ? target.path : controlPath(control, adding ? "features" : "features/" + encodeURIComponent(name));
       const response = await actionRequest(path, control.token, target !== null ? target.body(fields) : adding ? { fields } : { fields: changedFields(draft, opened, features), version });
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && offersFrontend && frontend) {
         // Saved; the kind and the package follow, each step shown, the feature kept whatever they do.
@@ -5553,7 +5426,7 @@ const RESTART_START_QUESTION = "orq will restart after this run; start anyway?";
 // blockedNote: whether Start shows why it is held back beside it; a feature's page shows that once under its actions instead.
 function FeatureAction({ feature, control, asking = false, onCancel = null, blockedNote = true }) {
   const name = encodeURIComponent(feature.name);
-  const shared = { token: control.token, onSignedOut: control.onSignedOut, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
+  const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
   return feature.status === "pending"
     ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} blocked={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => withWarning(run === "" ? "Started." : "Started run " + run + ".", body)} />
     : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => "Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending."} />;
@@ -5871,7 +5744,7 @@ function QueueWish({ feature, control }) {
   const drop = async () => {
     setBusy(true);
     setNote("");
-    const why = await todoSend(path, control.token, control.onSignedOut, { queue_when_approved: false }, "The wish could not be dropped.");
+    const why = await todoSend(path, control.token,{ queue_when_approved: false }, "The wish could not be dropped.");
     if (why === undefined) return;
     setBusy(false);
     if (why === null) setDropped(true);
@@ -5896,7 +5769,7 @@ function FrontendSwitch({ feature, control }) {
     const next = kind === "frontend" ? "standard" : "frontend";
     setBusy(true);
     setNote("");
-    const why = await todoSend(path, control.token, control.onSignedOut, { kind: next }, "The kind could not be set.");
+    const why = await todoSend(path, control.token,{ kind: next }, "The kind could not be set.");
     if (why === undefined) return;
     setBusy(false);
     if (why !== null) {
@@ -5971,7 +5844,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
           <p className="muted" data-design-package>No design package found</p>
         ) : null}
         {control !== null && kindOf(feature.kind) === "frontend" ? <PackageUpload key={feature.name} feature={feature} control={control} /> : null}
-        {control !== null && improving ? <DraftWithOrqDialog draft={{ project: projectId, name: feature.name }} token={control.token} onSignedOut={control.onSignedOut} onClose={() => setImproving(false)} /> : null}
+        {control !== null && improving ? <DraftWithOrqDialog draft={{ project: projectId, name: feature.name }} token={control.token} onClose={() => setImproving(false)} /> : null}
         {control !== null && feature.status === "draft" ? <QueueWish key={feature.name} feature={feature} control={control} /> : null}
         <div className="feature-tabs" role="tablist" aria-label="Feature details">
           {FEATURE_TABS.map(([id, label]) => (
@@ -6009,7 +5882,7 @@ function tagged(rows, projectId, projectName) {
 
 // Reads one list from every readable project side by side; toRows turns a project's parsed reply
 // into rows, and a project that cannot be read is counted (and named in `failed`) rather than shown.
-function useEveryProject({ token, projects, reloads, onSignedOut, part, parse, toRows }) {
+function useEveryProject({ token, projects, reloads, part, parse, toRows }) {
   const [state, setState] = useState({ loading: true, rows: [], read: 0, unread: 0, failed: [] });
   const readable = projects.filter((project) => project.available !== false);
   const key = readable.map((project) => project.id).join("\n");
@@ -6029,10 +5902,7 @@ function useEveryProject({ token, projects, reloads, onSignedOut, part, parse, t
         }
       }));
       if (!current) return;
-      if (results.includes("signed-out")) {
-        onSignedOut();
-        return;
-      }
+      if (results.includes("signed-out")) return;
       const read = results.filter((rows) => rows !== null);
       const failed = readable.filter((project, at) => results[at] === null).map((project) => project.id);
       setState({ loading: false, rows: read.flat(), read: read.length, unread: results.length - read.length, failed });
@@ -6046,12 +5916,12 @@ function useEveryProject({ token, projects, reloads, onSignedOut, part, parse, t
 }
 
 // Each row carries its own project's control, so a project that allows actions offers them here too.
-function AllFeatures({ token, projects, reloads, onSignedOut, onRefresh, onRows }) {
+function AllFeatures({ token, projects, reloads, onRefresh, onRows }) {
   const toRows = (parsed, project) => {
-    const control = parsed.actions ? { token, projectId: project.id, onSignedOut, onDone: onRefresh, startBlocked: startBlockedOf(project) } : null;
+    const control = parsed.actions ? { token, projectId: project.id, onDone: onRefresh, startBlocked: startBlockedOf(project) } : null;
     return tagged(parsed.rows, project.id, projectLabel(project)).map((feature) => ({ ...feature, control }));
   };
-  const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "features", parse: parseFeatures, toRows });
+  const state = useEveryProject({ token, projects, reloads, part: "features", parse: parseFeatures, toRows });
   // No count when every project's ledger failed: "0 in progress" would claim what nobody knows.
   useEffect(() => {
     if (!state.loading) onRows(state.read === 0 && state.unread > 0 ? null : state.rows);
@@ -6075,15 +5945,15 @@ function AllFeatures({ token, projects, reloads, onSignedOut, onRefresh, onRows 
 
 // The Features page across every project: the header with the in-progress pill, the project picker,
 // and the merged ledgers.
-function AllFeaturesPage({ token, reloads, onRefresh, onSignedOut }) {
+function AllFeaturesPage({ token, reloads, onRefresh }) {
   const [rows, setRows] = useState(null);
   return (
     <Loaded key={API_PROJECTS} reloads={reloads} header={() => <PageHeader title="Features" subtitle="Every project's feature ledger" badge={inProgressBadge(rows)} onRefresh={onRefresh} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => (
       <>
         <ProjectSelect projects={projects} projectId={null} />
-        <AllFeatures token={token} projects={projects} reloads={reloads} onSignedOut={onSignedOut} onRefresh={onRefresh} onRows={setRows} />
+        <AllFeatures token={token} projects={projects} reloads={reloads} onRefresh={onRefresh} onRows={setRows} />
       </>
-    )} onSignedOut={onSignedOut} />
+    )} />
   );
 }
 
@@ -6093,7 +5963,7 @@ function archivedPath(projectId) {
 }
 
 // { list, failed, retry }: list is null while loading or after a failure; failed says which; a refused token signs out.
-function useArchived(token, projectId, reloads, onSignedOut) {
+function useArchived(token, projectId, reloads) {
   const [state, setState] = useState({ list: null, failed: false });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -6103,10 +5973,7 @@ function useArchived(token, projectId, reloads, onSignedOut) {
       try {
         const response = await get(archivedPath(projectId), token, controller.signal);
         if (controller.signal.aborted) return;
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const body = response.ok ? await jsonOrNull(response) : null;
         if (controller.signal.aborted) return;
         if (body !== null && Array.isArray(body.archived)) setState({ list: body.archived.filter((entry) => entry !== null && typeof entry.name === "string"), failed: false });
@@ -6136,8 +6003,8 @@ function ArchivedList({ archived, projectId }) {
 
 // The archive's own page: every archived feature, ten to a page with the shared pager, searched by name and
 // description. Each row opens the archived feature's read-only page; nothing here changes the ledger.
-function ArchivedPage({ token, projectId, reloads, onRefresh, onSignedOut }) {
-  const { list: archived, failed, retry } = useArchived(token, projectId, reloads, onSignedOut);
+function ArchivedPage({ token, projectId, reloads, onRefresh }) {
+  const { list: archived, failed, retry } = useArchived(token, projectId, reloads);
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
   const header = <PageHeader title="Archived" subtitle="The features moved out of the project's ledger, read-only" back={{ path: "/projects/" + encodeURIComponent(projectId) + "/features", label: "Back to the features" }} onRefresh={onRefresh} />;
@@ -6183,10 +6050,7 @@ function ArchiveCompleted({ completed, control }) {
   const path = controlPath(control, "features/archive");
   const send = async (dry) => {
     const response = await actionRequest(path, control.token, { dry_run: dry });
-    if (response.status === 401) {
-      control.onSignedOut();
-      return undefined;
-    }
+    if (response.status === 401) return undefined;
     return { ok: response.ok, body: await jsonOrNull(response) };
   };
   const check = async () => {
@@ -6229,8 +6093,8 @@ function ArchiveCompleted({ completed, control }) {
 }
 
 // An archived feature's page: what it was, read-only. Not found when the archive has no such feature either.
-function ArchivedDetail({ token, projectId, name, reloads, onSignedOut }) {
-  const { list: archived, failed, retry } = useArchived(token, projectId, reloads, onSignedOut);
+function ArchivedDetail({ token, projectId, name, reloads }) {
+  const { list: archived, failed, retry } = useArchived(token, projectId, reloads);
   if (failed) return <p role="alert">The archived features could not be read. <button type="button" data-archived-retry onClick={retry}>Retry</button></p>;
   if (archived === null) return <p>Loading the feature…</p>;
   const feature = archived.find((entry) => entry.name === name);
@@ -6248,8 +6112,8 @@ function ArchivedDetail({ token, projectId, name, reloads, onSignedOut }) {
 }
 
 // The list with the archive beside it: the Archived filter, and the archive action when it applies.
-function ArchiveSection({ data, control, token, projectId, reloads, onSignedOut, children }) {
-  const { list: archived } = useArchived(token, projectId, reloads, onSignedOut);
+function ArchiveSection({ data, control, token, projectId, reloads, children }) {
+  const { list: archived } = useArchived(token, projectId, reloads);
   const completed = data.rows.filter((feature) => feature.status === "completed").length;
   return (
     <>
@@ -6261,10 +6125,10 @@ function ArchiveSection({ data, control, token, projectId, reloads, onSignedOut,
 }
 
 // The Features pages of one project: the list, or one feature's details when its name is given.
-function FeaturesPage({ token, onSignedOut, projectId, projects, name, reloads, onRefresh }) {
+function FeaturesPage({ token, projectId, projects, name, reloads, onRefresh }) {
   const runs = useFeatureRuns(token, projectId, reloads, name !== null);
   const featuresPath = "/api/projects/" + encodeURIComponent(projectId) + "/features";
-  const control = (data) => (data.actions ? { token, projectId, onSignedOut, onDone: onRefresh, startBlocked: data.startBlocked, restartPending: data.restartPending } : null);
+  const control = (data) => (data.actions ? { token, projectId, onDone: onRefresh, startBlocked: data.startBlocked, restartPending: data.restartPending } : null);
   return (
     <>
       <Loaded key={featuresPath} reloads={reloads} header={(state) => (
@@ -6272,10 +6136,10 @@ function FeaturesPage({ token, onSignedOut, projectId, projects, name, reloads, 
           <PageHeader title={name === null ? "Features" : "Feature"} subtitle={name === null ? "The project's feature ledger" : name} badge={name === null ? inProgressBadge(state.data?.rows) : null} onRefresh={onRefresh} />
           <ProjectSelect projects={projects} projectId={projectId} />
         </>
-      )} token={token} path={featuresPath} loading="Loading the features…" parse={parseFeatures} onSignedOut={onSignedOut} draw={(data) => {
-        if (name === null) return <ArchiveSection data={data} control={control(data)} token={token} projectId={projectId} reloads={reloads} onSignedOut={onSignedOut}><FeatureList features={tagged(data.rows, projectId, projectId)} control={control(data)} scope={projectId} /></ArchiveSection>;
+      )} token={token} path={featuresPath} loading="Loading the features…" parse={parseFeatures} draw={(data) => {
+        if (name === null) return <ArchiveSection data={data} control={control(data)} token={token} projectId={projectId} reloads={reloads}><FeatureList features={tagged(data.rows, projectId, projectId)} control={control(data)} scope={projectId} /></ArchiveSection>;
         const feature = data.rows.find((entry) => entry.name === name);
-        return feature === undefined ? <ArchivedDetail token={token} projectId={projectId} name={name} reloads={reloads} onSignedOut={onSignedOut} /> :<FeatureDetail feature={feature} features={data.rows} runs={runs} projectId={projectId} control={control(data)} />;
+        return feature === undefined ? <ArchivedDetail token={token} projectId={projectId} name={name} reloads={reloads} /> :<FeatureDetail feature={feature} features={data.rows} runs={runs} projectId={projectId} control={control(data)} />;
       }} />
     </>
   );
@@ -6683,7 +6547,7 @@ function EndingReason({ run, events }) {
 function MissingReport({ run, control }) {
   const missing = run.missing_report;
   if (missing === null || typeof missing !== "object" || typeof missing.reason !== "string") return null;
-  const build = control === null || !RUN_ID.test(run.run_id) ? null : <RunAction kind="build-report" label="Build it now" icon="rotate" question={"Build the review report of " + run.run_id + " now?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/build-report")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Report built."} />;
+  const build = control === null || !RUN_ID.test(run.run_id) ? null : <RunAction kind="build-report" label="Build it now" icon="rotate" question={"Build the review report of " + run.run_id + " now?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/build-report")} token={control.token} onDone={control.onDone} done={() => "Report built."} />;
   return (
     <div className="banner error-banner missing-report" role="note" data-missing-report>
       <Icon name="alert" size={18} />
@@ -6832,10 +6696,7 @@ function useLiveDesign(run, follow) {
       try {
         const response = await get(follow.base, follow.token, controller.signal);
         if (controller.signal.aborted) return;
-        if (response.status === 401) {
-          follow.onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const body = response.ok ? await response.json() : null;
         if (controller.signal.aborted) return;
         if (body === null || typeof body !== "object" || body.run === null || typeof body.run !== "object") {
@@ -6890,10 +6751,7 @@ function designImageUrl(images, source, path) {
     const asking = (async () => {
       try {
         const response = await get(source.base + "/design/image?path=" + encodeURIComponent(path), source.token, images.controller.signal);
-        if (response.status === 401) {
-          source.onSignedOut();
-          return null;
-        }
+        if (response.status === 401) return null;
         const data = response.ok ? await response.json() : null;
         if (data === null || typeof data !== "object" || !DESIGN_IMAGE_TYPES.includes(data.content_type) || typeof data.data !== "string") return null;
         const raw = atob(data.data);
@@ -7094,7 +6952,7 @@ function DesignFilesNeeded({ run, control }) {
   // The package folder the run reads (a shared one for a feature in it), else its feature's own.
   const pkg = textOr(needed.package, textOr(needed.feature, run.feature));
   const path = (tail) => controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/" + tail);
-  const resume = control === null || !RUN_ID.test(run.run_id) ? null : <RunAction kind="resume" tone="primary" icon="rotate" label="Resume" question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={path("resume")} check={path("resume-check")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, answered)} />;
+  const resume = control === null || !RUN_ID.test(run.run_id) ? null : <RunAction kind="resume" tone="primary" icon="rotate" label="Resume" question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={path("resume")} check={path("resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, answered)} />;
   return (
     <section className="design-files-needed" aria-label="Design files needed" data-design-files-needed>
       <h3>Design files needed</h3>
@@ -7147,31 +7005,31 @@ function RowActions({ run, control, menu = false }) {
   if (control === null || !RUN_ID.test(run.run_id)) return null;
   // Its tests are running in the worktree: nothing may change the run under them, so nothing is offered.
   if (run.state === "accepting") return <span className="run-actions muted" data-accept-busy>{"Accept, Review again, Resume and Discard wait: an accept is running"}</span>;
-  const pause = run.state === "running" ? <RunAction kind="pause" label="Pause" icon="pause" question={"Pause " + run.run_id + "?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/pause")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Pause requested."} /> : null;
+  const pause = run.state === "running" ? <RunAction kind="pause" label="Pause" icon="pause" question={"Pause " + run.run_id + "?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/pause")} token={control.token} onDone={control.onDone} done={() => "Pause requested."} /> : null;
   // A run that needs review with no escalated review cannot be reviewed again: it takes design issues, or an accept or discard.
   const noReviewAgain = cannotReviewAgain(run);
-  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
-  const stop = run.state === "running" || run.state === "pause_requested" ? <RunAction kind="stop" label="Stop" tone="danger" icon="stop" question={"Stop " + run.run_id + "?" + (run.kind === "plan" ? " Claude stops drafting." : " Its process ends and it can be resumed later.")} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/stop")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Stopped."} /> : null;
+  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
+  const stop = run.state === "running" || run.state === "pause_requested" ? <RunAction kind="stop" label="Stop" tone="danger" icon="stop" question={"Stop " + run.run_id + "?" + (run.kind === "plan" ? " Claude stops drafting." : " Its process ends and it can be resumed later.")} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/stop")} token={control.token} onDone={control.onDone} done={() => "Stopped."} /> : null;
   // A Draft with orq run has no worktree or branch to pause, resume, accept or discard: it can only be stopped.
   if (run.kind === "plan") return stop === null ? null : <span className="run-actions">{stop}</span>;
-  const discard = DISCARDABLE.includes(run.state) ? <RunAction kind="discard" tone="danger" icon="trash" label={run.state === "merged" ? "Clear" : "Discard"} question={(reply) => discardQuestion(run, reply)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/discard")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/discard-warning")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(gone, reply) => discardDone(gone || run.run_id, reply)} /> : null;
+  const discard = DISCARDABLE.includes(run.state) ? <RunAction kind="discard" tone="danger" icon="trash" label={run.state === "merged" ? "Clear" : "Discard"} question={(reply) => discardQuestion(run, reply)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/discard")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/discard-warning")} token={control.token} onDone={control.onDone} done={(gone, reply) => discardDone(gone || run.run_id, reply)} /> : null;
   // A merge-local run that passes its accept is merged into its target; any other is marked review ready.
   const target = typeof run.target_branch === "string" && run.target_branch !== "" ? run.target_branch : "main";
   const merges = run.delivery === "merge_local";
   const acceptQuestion = merges ? "Accept " + run.run_id + "? Its tests run in its worktree; if they pass it is merged into " + target + "." : "Accept " + run.run_id + "? The tests run in its worktree; if they pass it is marked review ready.";
   const acceptDone = (accepted) => "Accepting " + (accepted || run.run_id) + ": its tests are running. " + (merges ? "It is merged into " + target + " when they pass." : "It shows as review ready when they pass.");
-  const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath(control, run.run_id, "accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={acceptDone} /> : null;
+  const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={acceptDone} /> : null;
   // A merge-local run accepted before an accept merged such a run: the accept route merges it now.
-  const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath(control, run.run_id, "accept")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
+  const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
   // A failed run whose commits after its last review no review saw may be reviewed again from there.
-  const reviewAgain = run.state === "failed" && run.reviewable_again === true ? <RunAction kind="review-again" label="Review again" icon="rotate" question={"Review " + run.run_id + " again? A session reviews the commits after its last review and fixes what that review finds."} path={runPath(control, run.run_id, "review-again")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next) => (next === "" ? "Reviewing again." : "Reviewing again as run " + next + ".")} /> : null;
-  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
+  const reviewAgain = run.state === "failed" && run.reviewable_again === true ? <RunAction kind="review-again" label="Review again" icon="rotate" question={"Review " + run.run_id + " again? A session reviews the commits after its last review and fixes what that review finds."} path={runPath(control, run.run_id, "review-again")} token={control.token} onDone={control.onDone} done={(next) => (next === "" ? "Reviewing again." : "Reviewing again as run " + next + ".")} /> : null;
+  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
   const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : run.state === "needs_review" ? queued("queue-run-review-again", "review_again", "Queue review again", "Review again") : queued("queue-run-resume", "resume", "Queue resume", "Resume", true);
   const queueAccept = acceptable(run) ? queued("queue-run-accept", "accept", "Queue accept", "Accept") : null;
   const model = run.state === "paused" ? <ModelAction run={run} control={control} /> : null;
   // Only the run page carries the design review, so only there does a design run take a person's issues.
   const designIssues = takesDesignIssues(run) ? <DesignIssuesAction run={run} control={control} primary={noReviewAgain} /> : null;
-  const setAside = dirtyFiles(run) === null ? null : <RunAction kind="merge-set-aside" label="Set aside my changes and merge" icon="check" question={SET_ASIDE_QUESTION} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/merge-set-aside")} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={(next) => (next === "" ? "Merging." : "Merging as run " + next + ".")} />;
+  const setAside = dirtyFiles(run) === null ? null : <RunAction kind="merge-set-aside" label="Set aside my changes and merge" icon="check" question={SET_ASIDE_QUESTION} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/merge-set-aside")} token={control.token} onDone={control.onDone} done={(next) => (next === "" ? "Merging." : "Merging as run " + next + ".")} />;
   if (pause === null && resume === null && stop === null && discard === null && accept === null && mergeAccepted === null && model === null && setAside === null && designIssues === null) return null;
   // The design issues are the way on for a run its design review stopped, so they come first there.
   const lead = noReviewAgain ? [designIssues, pause, resume, reviewAgain] : [pause, resume, reviewAgain, designIssues];
@@ -7363,12 +7221,12 @@ function discardDone(run, reply) {
 
 // Every readable project's runs, read side by side and merged into one list, newest first. The
 // rows are handed up so the header can count the running ones.
-function AllOrchestrations({ token, projects, reloads, onSignedOut, onRefresh, onRows }) {
+function AllOrchestrations({ token, projects, reloads, onRefresh, onRows }) {
   const toRows = (parsed, project) => {
-    const control = parsed.actions ? { token, projectId: project.id, onSignedOut, onDone: onRefresh } : null;
+    const control = parsed.actions ? { token, projectId: project.id, onDone: onRefresh } : null;
     return parsed.rows.map((run) => ({ ...run, projectId: project.id, projectName: projectLabel(project), control }));
   };
-  const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "runs" + runsFilter(), parse: parseOrchestrations, toRows });
+  const state = useEveryProject({ token, projects, reloads, part: "runs" + runsFilter(), parse: parseOrchestrations, toRows });
   const when = (run) => whenOf(run.updated_at ?? null);
   const rows = useMemo(() => [...state.rows].sort((a, b) => when(b) - when(a)), [state.rows]);
   // With no project read there is nothing to count or list: "0 running" and "No runs" would claim what nobody knows.
@@ -7394,16 +7252,16 @@ function AllOrchestrations({ token, projects, reloads, onSignedOut, onRefresh, o
 }
 
 // The Orchestrations page across every project: the header, the project picker, and the merged runs.
-function AllOrchestrationsPage({ token, reloads, onRefresh, onSignedOut }) {
+function AllOrchestrationsPage({ token, reloads, onRefresh }) {
   const [rows, setRows] = useState(null);
   return (
     <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <PageHeader title="Orchestrations" subtitle="Runs and pipeline executions across every project" badge={runningBadge(rows)} onRefresh={onRefresh} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => (
       <>
         <ProjectSelect projects={projects} projectId={null} section="orchestrations" />
         <RunsFilterNote />
-        <AllOrchestrations token={token} projects={projects} reloads={reloads} onSignedOut={onSignedOut} onRefresh={onRefresh} onRows={setRows} />
+        <AllOrchestrations token={token} projects={projects} reloads={reloads} onRefresh={onRefresh} onRows={setRows} />
       </>
-    )} onSignedOut={onSignedOut} />
+    )} />
   );
 }
 
@@ -7589,7 +7447,7 @@ function StatsWindows({ base, days }) {
   );
 }
 
-function StatsPage({ token, projectId, projects, reloads, onRefresh, onSignedOut }) {
+function StatsPage({ token, projectId, projects, reloads, onRefresh }) {
   const days = statsDays();
   const base = projectId === null ? "/stats" : "/projects/" + encodeURIComponent(projectId) + "/stats";
   const api = "/api/stats?days=" + days + (projectId === null ? "" : "&project=" + encodeURIComponent(projectId));
@@ -7602,14 +7460,14 @@ function StatsPage({ token, projectId, projects, reloads, onRefresh, onSignedOut
           <StatsWindows base={base} days={days} />
         </div>
       </>
-    )} token={token} path={api} loading="Loading the stats…" parse={parseStats} draw={(stats) => <StatsView stats={stats} />} onSignedOut={onSignedOut} />
+    )} token={token} path={api} loading="Loading the stats…" parse={parseStats} draw={(stats) => <StatsView stats={stats} />} />
   );
 }
 
 // The Stats page across every project, once the projects for the picker are read.
-function AllStatsPage({ token, reloads, onRefresh, onSignedOut }) {
+function AllStatsPage({ token, reloads, onRefresh }) {
   return (
-    <Loaded key={API_PROJECTS} reloads={reloads} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => <StatsPage token={token} projectId={null} projects={projects} reloads={reloads} onRefresh={onRefresh} onSignedOut={onSignedOut} />} onSignedOut={onSignedOut} />
+    <Loaded key={API_PROJECTS} reloads={reloads} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => <StatsPage token={token} projectId={null} projects={projects} reloads={reloads} onRefresh={onRefresh} />} />
   );
 }
 
@@ -7636,8 +7494,8 @@ function RunsFilterNote() {
 // Every readable project's run queue, one group per project in project order: the projects with something
 // queued or paused, and those whose queue could not be read. Only shown here; each group links to its
 // project's queue page, where it is reordered, removed from and paused, so no order across projects is implied.
-function AllQueues({ token, projects, reloads, onSignedOut }) {
-  const state = useEveryProject({ token, projects, reloads, onSignedOut, part: "queue", parse: parseQueue, toRows: (parsed, project) => [{ projectId: project.id, queue: parsed.queue }] });
+function AllQueues({ token, projects, reloads }) {
+  const state = useEveryProject({ token, projects, reloads, part: "queue", parse: parseQueue, toRows: (parsed, project) => [{ projectId: project.id, queue: parsed.queue }] });
   if (state.loading) {
     return (
       <div className="skeleton" role="status" aria-busy="true">
@@ -7696,14 +7554,14 @@ function QueueGroup({ project, queue }) {
 }
 
 // The Queue page across every project: the header, the project picker, and each project's queue.
-function AllQueuesPage({ token, reloads, onRefresh, onSignedOut }) {
+function AllQueuesPage({ token, reloads, onRefresh }) {
   return (
     <Loaded key={API_PROJECTS} reloads={reloads} header={() => <PageHeader title="Queue" subtitle="The features each project's server starts in turn" onRefresh={onRefresh} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => (
       <>
         <ProjectSelect projects={projects} projectId={null} section="queue" />
-        <AllQueues token={token} projects={projects.filter((project) => project.available !== false)} reloads={reloads} onSignedOut={onSignedOut} />
+        <AllQueues token={token} projects={projects.filter((project) => project.available !== false)} reloads={reloads} />
       </>
-    )} onSignedOut={onSignedOut} />
+    )} />
   );
 }
 
@@ -7832,7 +7690,7 @@ function CleanupCard({ run, control }) {
       </ul>
       {left && control !== null ? (
         control.token === SESSION
-          ? <RunAction kind="run-cleanup" label="Clean up" tone="primary" icon="check" question={question} path={path} body={{ confirm: true }} token={control.token} onSignedOut={control.onSignedOut} onDone={control.onDone} done={() => "Clean up ran."} />
+          ? <RunAction kind="run-cleanup" label="Clean up" tone="primary" icon="check" question={question} path={path} body={{ confirm: true }} token={control.token} onDone={control.onDone} done={() => "Clean up ran."} />
           : <p className="muted" data-cleanup-needs-passkey>Clean up needs a passkey sign-in.</p>
       ) : null}
     </div>
@@ -8249,10 +8107,7 @@ function PlanProposal({ plan, projectId, apiRun, control }) {
     let why = "The draft could not be changed.";
     try {
       const response = await actionRequest(apiRun + "/" + leaf, control.token, {});
-      if (response.status === 401) {
-        control.onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const reply = await jsonOrNull(response);
       if (response.ok) {
         setBusy(false);
@@ -8299,7 +8154,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
   const { run, events, next_cursor: next } = timeline;
   const delivery = deliveryOf(run);
   const { design, group, onFresh } = useLiveDesign(run, follow);
-  const designSource = follow === null ? null : { base: follow.base, token: follow.token, onSignedOut: follow.onSignedOut };
+  const designSource = follow === null ? null : { base: follow.base, token: follow.token };
   const [tab, setTab] = useState(startTab);
   const [logsOpened, setLogsOpened] = useState(startTab === "logs");
   const rounds = timeline.review_rounds;
@@ -8346,7 +8201,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
           <DesignStoppedNote run={run} control={control} />
           <RowActions run={run} control={control} />
           <CleanupCard run={run} control={control} />
-          {run.delivery === "merge_local" && follow !== null && projectId !== null ?<Unpushed unpushed={run.unpushed ?? null} push={{ token: follow.token, projectId, onSignedOut: follow.onSignedOut }} /> : null}
+          {run.delivery === "merge_local" && follow !== null && projectId !== null ?<Unpushed unpushed={run.unpushed ?? null} push={{ token: follow.token, projectId }} /> : null}
           <ResumeLinks run={run} listPath={listPath} />
           <ResumeAnswer run={run} />
           {run.kind === "plan" ? <PlanProposal plan={run.plan === undefined ? null : run.plan} projectId={projectId} apiRun={follow === null ? null : follow.base} control={control} /> : null}
@@ -8365,7 +8220,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
           <button key={id} type="button" role="tab" id={"run-tab-" + id} aria-selected={tab === id ? "true" : "false"} aria-controls={"run-panel-" + id} data-run-tab={id} onClick={() => choose(id)}>{label}</button>
         ))}
       </div>
-      {live ? <FollowLive key={follow.base} rounds={rounds} token={follow.token} base={follow.base} from={events.length > 0 ? events[events.length - 1].event_id : follow.cursor} shown={events} onSignedOut={follow.onSignedOut} draw={panelsOf} quiet={tab === "logs"} onFresh={onFresh} /> : panelsOf(events)}
+      {live ? <FollowLive key={follow.base} rounds={rounds} token={follow.token} base={follow.base} from={events.length > 0 ? events[events.length - 1].event_id : follow.cursor} shown={events} draw={panelsOf} quiet={tab === "logs"} onFresh={onFresh} /> : panelsOf(events)}
       {next !== null && tab !== "logs" && <button type="button" data-more="events" onClick={() => navigate(runPath + "/after/" + encodeURIComponent(next))}>Load more events</button>}
       {logsOpened && (
         <div className="feature-panel" id="run-panel-logs" role="tabpanel" aria-labelledby="run-tab-logs" hidden={tab !== "logs"}>
@@ -8392,7 +8247,7 @@ function streamedEvent(block) {
 // The events that came after the page was drawn, read from the run's event stream with the token in
 // the header (the browser's own stream object cannot send one). A stream that ends or breaks is
 // opened again from the last event seen, and an event already shown is never shown twice.
-function FollowLive({ token, base, from, shown, rounds, onSignedOut, draw, quiet = false, onFresh = null }) {
+function FollowLive({ token, base, from, shown, rounds, draw, quiet = false, onFresh = null }) {
   const [more, setMore] = useState([]);
   const [status, setStatus] = useState("live");
   const [retry, setRetry] = useState(0);
@@ -8419,10 +8274,7 @@ function FollowLive({ token, base, from, shown, rounds, onSignedOut, draw, quiet
       try {
         const response = await get(path, token, controller.signal);
         if (!current) return;
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         if (response.status === 404 && last.current !== null) {
           // The event to resume after is no longer in the run: read it from the start, and say so.
           last.current = null;
@@ -8514,8 +8366,8 @@ function parseLogPage(data) {
 }
 
 // The run's logs inside its Logs tab: the file list is read once, then one file's page at a time.
-function RunLogs({ token, onSignedOut, reloads, base, file, cursor, mark = null, runId, preferred = null }) {
-  return <Loaded key={base} token={token} path={base} loading="Loading the logs…" parse={parseLogFiles} draw={(files) => <LogsPanel files={files} token={token} onSignedOut={onSignedOut} reloads={reloads} base={base} wanted={file} cursor={cursor} mark={mark} runId={runId} preferred={preferred} />} onSignedOut={onSignedOut} />;
+function RunLogs({ token, reloads, base, file, cursor, mark = null, runId, preferred = null }) {
+  return <Loaded key={base} token={token} path={base} loading="Loading the logs…" parse={parseLogFiles} draw={(files) => <LogsPanel files={files} token={token} reloads={reloads} base={base} wanted={file} cursor={cursor} mark={mark} runId={runId} preferred={preferred} />} />;
 }
 
 // One file's lines with its filters, follow switch and pager. The filters stay while another page of
@@ -8524,7 +8376,7 @@ function RunLogs({ token, onSignedOut, reloads, base, file, cursor, mark = null,
 // An address that names a line marks it: the page opens with it in view and Follow off, and it stays
 // marked while its own page is shown unfiltered. Opened plainly, the tab starts at `preferred` (the
 // latest failure's log) when the run has it, else at the first file.
-function LogsPanel({ files, token, onSignedOut, reloads, base, wanted, cursor, mark = null, runId, preferred = null }) {
+function LogsPanel({ files, token, reloads, base, wanted, cursor, mark = null, runId, preferred = null }) {
   const openable = files.filter((file) => LOG_FILE.test(file.name));
   const first = wanted !== null ? wanted : openable.some((file) => file.name === preferred) ? preferred : openable.length > 0 ? openable[0].name : null;
   const [name, setName] = useState(first);
@@ -8554,7 +8406,7 @@ function LogsPanel({ files, token, onSignedOut, reloads, base, wanted, cursor, m
           ))}
         </select>
       ) : name !== null ? <p className="log-file-name">{name}</p> : null}
-      {name === null ? <p>No logs for this run.</p> : <Loaded key={pagePath} reloads={reloads} token={token} path={pagePath} loading="Loading the log…" parse={parseLogPage} draw={(page) => <LogPage page={page} filters={filters} follow={follow} onFollow={setFollow} pager={pager} marked={marked} />} onSignedOut={onSignedOut} />}
+      {name === null ? <p>No logs for this run.</p> : <Loaded key={pagePath} reloads={reloads} token={token} path={pagePath} loading="Loading the log…" parse={parseLogPage} draw={(page) => <LogPage page={page} filters={filters} follow={follow} onFollow={setFollow} pager={pager} marked={marked} />} />}
     </div>
   );
 }
@@ -9001,7 +8853,7 @@ function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoos
 // A project's settings: each role and the delivery, read only until Edit. Edit checks that remote actions
 // are on and reads the machine's options; Save asks, then sends the whole record with the revision Edit
 // read, and a refusal shows the server's reason, with Reload when the settings changed meanwhile.
-function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, onChanged }) {
+function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
   const [phase, setPhase] = useState("idle");
   const [options, setOptions] = useState([]);
   const [draft, setDraft] = useState(null);
@@ -9015,10 +8867,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
     setConflict(false);
     try {
       const machine = await get(API_SETTINGS, token);
-      if (machine.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (machine.status === 401) return;
       const read = machine.ok ? await jsonOrNull(machine) : null;
       if (!(read && read.settings && read.settings.remote_actions === true)) {
         setNote(read && read.settings ? "Turn remote actions on in Settings to change this project's settings." : "The settings could not be read.");
@@ -9026,10 +8875,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
         return;
       }
       const response = await get(API_SETTINGS + "/options", token);
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       const listed = response.ok ? parseOptions(await jsonOrNull(response)) : null;
       if (listed === null || listed.length === 0) {
         setNote("There are no harnesses to choose from.");
@@ -9055,10 +8901,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
       // A server that does not say who reviews the design is not sent it, so it keeps what it has.
       if (draft.designReview !== undefined) design.design_review = draft.designReview;
       const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, revision: draft.revision });
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         setPhase("idle");
         onChanged();
@@ -9154,9 +8997,9 @@ function ProjectSettingsView({ settings, path, token, projectId, onSignedOut, on
 
 // What a project's address shows. Only the Reviews tab is built: its list and reports come from
 // the project's own endpoints and stay under the project's address.
-function ProjectPage({ token, onSignedOut, projectId, projects, path: address, reloads, onRefresh }) {
+function ProjectPage({ token, projectId, projects, path: address, reloads, onRefresh }) {
   // Matched before the features: a feature named "archived" is at /features/archived, never here.
-  if (/^\/projects\/[^/]+\/archived$/.test(address)) return <ArchivedPage token={token} projectId={projectId} reloads={reloads} onRefresh={onRefresh} onSignedOut={onSignedOut} />;
+  if (/^\/projects\/[^/]+\/archived$/.test(address)) return <ArchivedPage token={token} projectId={projectId} reloads={reloads} onRefresh={onRefresh} />;
   const features = /^\/projects\/[^/]+(?:\/features(?:\/([^/]+))?)?$/.exec(address);
   if (features !== null) {
     let name = null;
@@ -9165,7 +9008,7 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
     } catch (malformed) {
       return <NotFound />;
     }
-    return <FeaturesPage token={token} onSignedOut={onSignedOut} projectId={projectId} projects={projects} name={name} reloads={reloads} onRefresh={onRefresh} />;
+    return <FeaturesPage token={token} projectId={projectId} projects={projects} name={name} reloads={reloads} onRefresh={onRefresh} />;
   }
   if (/^\/projects\/[^/]+\/settings$/.test(address)) {
     const settingsPath = "/api/projects/" + encodeURIComponent(projectId) + "/settings";
@@ -9175,7 +9018,7 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
           <PageHeader title="Project settings" subtitle="How this project's runs work, over the machine defaults" onRefresh={onRefresh} actions />
           <ProjectSelect projects={projects} projectId={projectId} section="settings" />
         </>
-      )} token={token} path={settingsPath} loading="Loading the project's settings…" parse={parseProjectSettings} draw={(settings) => <ProjectSettingsView settings={settings} path={settingsPath} token={token} projectId={projectId} onSignedOut={onSignedOut} onChanged={onRefresh} />} onSignedOut={onSignedOut} />
+      )} token={token} path={settingsPath} loading="Loading the project's settings…" parse={parseProjectSettings} draw={(settings) => <ProjectSettingsView settings={settings} path={settingsPath} token={token} projectId={projectId} onChanged={onRefresh} />} />
     );
   }
   if (/^\/projects\/[^/]+\/queue$/.test(address)) {
@@ -9186,11 +9029,11 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
           <PageHeader title="Queue" subtitle="The features the server starts in turn, when the project's limits allow" onRefresh={onRefresh} />
           <ProjectSelect projects={projects} projectId={projectId} section="queue" />
         </>
-      )} token={token} path={queuePath} loading="Loading the queue…" parse={parseQueue} draw={(data) => <QueueView key={JSON.stringify(data.queue)} data={data} projectId={projectId} control={data.actions ? { token, projectId, onSignedOut, onDone: onRefresh } : null} push={{ token, projectId, onSignedOut }} />} onSignedOut={onSignedOut} />
+      )} token={token} path={queuePath} loading="Loading the queue…" parse={parseQueue} draw={(data) => <QueueView key={JSON.stringify(data.queue)} data={data} projectId={projectId} control={data.actions ? { token, projectId, onDone: onRefresh } : null} push={{ token, projectId }} />} />
     );
   }
   if (/^\/projects\/[^/]+\/stats$/.test(address)) {
-    return <StatsPage token={token} projectId={projectId} projects={projects} reloads={reloads} onRefresh={onRefresh} onSignedOut={onSignedOut} />;
+    return <StatsPage token={token} projectId={projectId} projects={projects} reloads={reloads} onRefresh={onRefresh} />;
   }
   if (/^\/projects\/[^/]+\/orchestrations$/.test(address)) {
     const runsPath = "/api/projects/" + encodeURIComponent(projectId) + "/runs" + runsFilter();
@@ -9202,7 +9045,7 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
             <ProjectSelect projects={projects} projectId={projectId} section="orchestrations" />
             <RunsFilterNote />
           </>
-        )} token={token} path={runsPath} loading="Loading the runs…" parse={parseOrchestrations} draw={(data) => <OrchestrationList runs={data.rows} projectId={projectId} control={data.actions ? { token, projectId, onSignedOut, onDone: onRefresh } : null} />} onSignedOut={onSignedOut} />
+        )} token={token} path={runsPath} loading="Loading the runs…" parse={parseOrchestrations} draw={(data) => <OrchestrationList runs={data.rows} projectId={projectId} control={data.actions ? { token, projectId, onDone: onRefresh } : null} />} />
       </>
     );
   }
@@ -9234,7 +9077,7 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
     const runPath = listPath + "/" + encodeURIComponent(run);
     const apiRun = "/api/projects/" + encodeURIComponent(projectId) + "/runs/" + encodeURIComponent(run);
     const timelinePath = apiRun + (cursor === null ? "" : "/after/" + encodeURIComponent(cursor));
-    const logsAt = { token, onSignedOut, reloads, base: apiRun + "/logs", file, cursor: line, mark: mark === null ? null : Number(mark) };
+    const logsAt = { token, reloads, base: apiRun + "/logs", file, cursor: line, mark: mark === null ? null : Number(mark) };
     return (
       <>
         <Loaded key={timelinePath} reloads={reloads} header={(state) => (
@@ -9242,24 +9085,24 @@ function ProjectPage({ token, onSignedOut, projectId, projects, path: address, r
             <PageHeader title="Run" subtitle={run} onRefresh={onRefresh} />
             <ProjectSelect projects={projects} projectId={projectId} section="orchestrations" />
           </>
-        )} token={token} path={timelinePath} loading="Loading the run…" parse={parseTimeline} draw={(data) => <RunTimeline key={address} timeline={data} listPath={listPath} runPath={runPath} startTab={logs !== null ? "logs" : "timeline"} projectId={projectId} logs={logsAt} follow={{ token, onSignedOut, cursor, base: apiRun }} control={data.remote_actions === true ? { token, projectId, onSignedOut, onDone: onRefresh } : null} />} onSignedOut={onSignedOut} />
+        )} token={token} path={timelinePath} loading="Loading the run…" parse={parseTimeline} draw={(data) => <RunTimeline key={address} timeline={data} listPath={listPath} runPath={runPath} startTab={logs !== null ? "logs" : "timeline"} projectId={projectId} logs={logsAt} follow={{ token, cursor, base: apiRun }} control={data.remote_actions === true ? { token, projectId, onDone: onRefresh } : null} />} />
       </>
     );
   }
   const match = /^\/projects\/[^/]+\/reviews(?:\/([^/]*))?$/.exec(address);
   if (match === null) return <p>This page is not available yet.</p>;
   if (match[1] !== undefined && !RUN_ID.test(match[1])) return <NotFound />;
-  return <ReviewsPage token={token} onSignedOut={onSignedOut} reloads={reloads} onRefresh={onRefresh} api={"/api/projects/" + encodeURIComponent(projectId) + "/reviews"} listPath={"/projects/" + encodeURIComponent(projectId) + "/reviews"} open={match[1]} projectId={projectId} projects={projects} />;
+  return <ReviewsPage token={token} reloads={reloads} onRefresh={onRefresh} api={"/api/projects/" + encodeURIComponent(projectId) + "/reviews"} listPath={"/projects/" + encodeURIComponent(projectId) + "/reviews"} open={match[1]} projectId={projectId} projects={projects} />;
 }
 
-function SignedIn({ token, onSignedOut, onSignOut = null, projectId = null, projects = null, todo = null, onTodoChanged = () => {} }) {
+function SignedIn({ token, onSignOut = null, projectId = null, projects = null, todo = null, onTodoChanged = () => {} }) {
   const [reloads, setReloads] = useState(0);
   const hash = useSyncExternalStore(subscribeToLocation, currentPath);
   if (projectId !== null && projects !== null && !projects.some((project) => project.id === projectId)) {
     return <NotFound />;
   }
   if (projectId !== null) {
-    return <ProjectPage token={token} onSignedOut={onSignedOut} projectId={projectId} projects={projects} path={hash} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
+    return <ProjectPage token={token} projectId={projectId} projects={projects} path={hash} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   if (UNBUILT_DESTINATIONS.some((prefix) => hash === prefix || hash.startsWith(prefix + "/"))) {
     return <p>This page is not available yet.</p>;
@@ -9268,7 +9111,7 @@ function SignedIn({ token, onSignedOut, onSignOut = null, projectId = null, proj
     return (
       <>
         <PageHeader title="Audit" subtitle="Recent remote actions, read only" back={{ path: "/settings", label: "Back to settings" }} onRefresh={() => setReloads(reloads + 1)} />
-        <AuditPage reloads={reloads} token={token} onSignedOut={onSignedOut} />
+        <AuditPage reloads={reloads} token={token} />
       </>
     );
   }
@@ -9282,7 +9125,7 @@ function SignedIn({ token, onSignedOut, onSignOut = null, projectId = null, proj
         <div className="settings-page">
           {/* The passkeys are read before the settings; their card is placed lower by the stylesheet. */}
           <PasskeysCard onSignOut={onSignOut} />
-          <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onSignedOut={onSignedOut} onChanged={() => { setReloads(reloads + 1); window.dispatchEvent(new Event(SETTINGS_CHANGED)); }} />} onSignedOut={onSignedOut} />
+          <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onChanged={() => { setReloads(reloads + 1); window.dispatchEvent(new Event(SETTINGS_CHANGED)); }} />} />
           <section className="card settings-card settings-audit">
             <SettingsHead icon="doc">Activity</SettingsHead>
             <a className="settings-link" href="/settings/audit" onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate("/settings/audit"); } }}>
@@ -9321,37 +9164,37 @@ function SignedIn({ token, onSignedOut, onSignOut = null, projectId = null, proj
   if (hash === "/dashboard" || hash === "/") {
     return (
       <>
-        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine }) => <Dashboard projects={projects} machine={machine} token={token} onSignedOut={onSignedOut} todo={todo} onTodoChanged={onTodoChanged} />} onSignedOut={onSignedOut} />
+        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine }) => <Dashboard projects={projects} machine={machine} token={token} todo={todo} onTodoChanged={onTodoChanged} />} />
       </>
     );
   }
   if (hash === "/todos") {
     return (
-      <Loaded key={API_PROJECTS} reloads={reloads} header={() => <PageHeader title="Todos" subtitle="Ideas waiting for a project" onRefresh={() => { setReloads(reloads + 1); onTodoChanged(); }} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects }) => <TodosPage projects={projects} token={token} onSignedOut={onSignedOut} todo={todo} onTodoChanged={onTodoChanged} />} onSignedOut={onSignedOut} />
+      <Loaded key={API_PROJECTS} reloads={reloads} header={() => <PageHeader title="Todos" subtitle="Ideas waiting for a project" onRefresh={() => { setReloads(reloads + 1); onTodoChanged(); }} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects }) => <TodosPage projects={projects} token={token} todo={todo} onTodoChanged={onTodoChanged} />} />
     );
   }
   if (hash === "/features") {
-    return <AllFeaturesPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} onSignedOut={onSignedOut} />;
+    return <AllFeaturesPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   if (hash === "/queue") {
-    return <AllQueuesPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} onSignedOut={onSignedOut} />;
+    return <AllQueuesPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   if (hash === "/stats") {
-    return <AllStatsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} onSignedOut={onSignedOut} />;
+    return <AllStatsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   if (hash === "/orchestrations") {
-    return <AllOrchestrationsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} onSignedOut={onSignedOut} />;
+    return <AllOrchestrationsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   const review = /^\/reviews(?:\/([^/]*))?$/.exec(hash);
   if (review !== null && (review[1] === undefined || RUN_ID.test(review[1]))) {
-    return <ReviewsPage token={token} onSignedOut={onSignedOut} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} api={API_REVIEWS} listPath="/reviews" open={review[1]} showProject />;
+    return <ReviewsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} api={API_REVIEWS} listPath="/reviews" open={review[1]} showProject />;
   }
   return <NotFound />;
 }
 
 // Which project the address names, and the list of projects the sidebar switches between. The list
 // is read only inside a project, and a list that cannot be read just hides the switcher.
-function Scoped({ token, onSignedOut, onSignOut }) {
+function Scoped({ token, onSignOut }) {
   const path = useSyncExternalStore(subscribeToLocation, currentPath);
   const [projects, setProjects] = useState(null);
   const match = /^\/projects\/([^/]+)/.exec(path);
@@ -9374,10 +9217,7 @@ function Scoped({ token, onSignedOut, onSignOut }) {
       try {
         const response = await get(API_PROJECTS, token, controller.signal);
         if (!current) return;
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         const list = response.ok ? parseProjects(await response.json()) : null;
         if (current) setProjects(list);
       } catch (failure) {
@@ -9399,10 +9239,7 @@ function Scoped({ token, onSignedOut, onSignOut }) {
     (async () => {
       try {
         const response = await get(API_PROJECTS, token, undefined);
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         setMenuProjects(response.ok ? parseProjects(await response.json()) : null);
       } catch (failure) {
         menuAsked.current = false;
@@ -9423,15 +9260,15 @@ function Scoped({ token, onSignedOut, onSignOut }) {
     setSeenPath(path);
     if (path === "/" || path === "/dashboard" || path === "/todos") setTodoReads((n) => n + 1);
   }
-  const todo = useTodo(token, onSignedOut, todoReads);
+  const todo = useTodo(token, todoReads);
   const todoChanged = () => setTodoReads((n) => n + 1);
   const todoCount = todo !== null && typeof todo === "object" ? todo.items.length : null;
   const [ask, setAsk] = useAskAddress(path);
   const toggle = { open: ask !== null, onToggle: () => setAsk(ask === null ? "" : null) };
-  const panel = <AskPanel token={token} onSignedOut={onSignedOut} path={path} projectId={named} chat={ask} onChat={setAsk} onClose={() => setAsk(null)} />;
+  const panel = <AskPanel token={token} path={path} projectId={named} chat={ask} onChat={setAsk} onClose={() => setAsk(null)} />;
   return (
     <Shell projectId={projects === null || known ? named : null} projects={inProject ? projects : menuProjects} onOpenSwitcher={openSwitcher} onSignOut={onSignOut} ask={toggle} panel={panel} todoCount={todoCount}>
-      <SignedIn token={token} onSignedOut={onSignedOut} onSignOut={onSignOut} projectId={named} projects={projects} todo={todo} onTodoChanged={todoChanged} />
+      <SignedIn token={token} onSignOut={onSignOut} projectId={named} projects={projects} todo={todo} onTodoChanged={todoChanged} />
     </Shell>
   );
 }
@@ -9464,7 +9301,7 @@ function useAskAddress(path) {
 
 // The Ask orq panel: beside the page on desktop, a full-screen sheet on a phone. `chat` is "" for the
 // project's chat list or the open chat's id.
-function AskPanel({ token, onSignedOut, path, projectId, chat, onChat, onClose }) {
+function AskPanel({ token, path, projectId, chat, onChat, onClose }) {
   const [about, setAbout] = useState(null);
   // The context of the chat being begun, taken from the page when New chat was pressed, or null.
   const [drafting, setDrafting] = useState(null);
@@ -9477,7 +9314,7 @@ function AskPanel({ token, onSignedOut, path, projectId, chat, onChat, onClose }
     window.addEventListener(SETTINGS_CHANGED, changed);
     return () => window.removeEventListener(SETTINGS_CHANGED, changed);
   }, []);
-  const gate = askGate(useAskRead(API_SETTINGS, token, onSignedOut, settingsReads).data);
+  const gate = askGate(useAskRead(API_SETTINGS, token, settingsReads).data);
   // A chat and a draft belong to the project they were opened in: moving to another project's page goes
   // to that project's chat list, and nothing of the last one is drawn or asked of the new one meanwhile.
   const [shown, setShown] = useState(project);
@@ -9514,11 +9351,11 @@ function AskPanel({ token, onSignedOut, path, projectId, chat, onChat, onClose }
       ) : null}
       {token === SESSION && projectId === null && !open ? <AskProjectPicker picked={picked} onPick={pick} /> : null}
       {project === null || token !== SESSION ? null : drafting !== null && !moved ? (
-        <AskDraft token={token} onSignedOut={onSignedOut} projectId={project} context={drafting} onAbout={setAbout} onOpened={openChat} gate={gate} />
+        <AskDraft token={token} projectId={project} context={drafting} onAbout={setAbout} onOpened={openChat} gate={gate} />
       ) : open ? (
-        <AskChat key={project + "\n" + chat} token={token} onSignedOut={onSignedOut} projectId={project} chatId={chat} onAbout={setAbout} onGone={() => openChat("")} gate={gate} />
+        <AskChat key={project + "\n" + chat} token={token} projectId={project} chatId={chat} onAbout={setAbout} onGone={() => openChat("")} gate={gate} />
       ) : (
-        <AskChatList key={project} token={token} onSignedOut={onSignedOut} projectId={project} onOpen={openChat} onNew={() => setDrafting(projectId === null ? { kind: "project" } : pageContext(path))} gate={gate} />
+        <AskChatList key={project} token={token} projectId={project} onOpen={openChat} onNew={() => setDrafting(projectId === null ? { kind: "project" } : pageContext(path))} gate={gate} />
       )}
     </aside>
   );
@@ -9648,9 +9485,9 @@ function suggestedMessage(context, state) {
 }
 
 // A chat not made yet: its context, a suggested first message, and Send, which makes the chat and opens it.
-function AskDraft({ token, onSignedOut, projectId, context, onAbout, onOpened, gate = null }) {
+function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null }) {
   const runPath = context.kind === "run" ? "/api/projects/" + encodeURIComponent(projectId) + "/runs/" + encodeURIComponent(context.target) : null;
-  const { data } = useAskRead(runPath, token, onSignedOut, 0);
+  const { data } = useAskRead(runPath, token, 0);
   const run = data !== null && data.run !== null && typeof data.run === "object" ? data.run : null;
   const feature = run !== null && typeof run.feature === "string" ? run.feature : null;
   const suggestion = suggestedMessage(context, run !== null ? run.state : null);
@@ -9674,10 +9511,7 @@ function AskDraft({ token, onSignedOut, projectId, context, onAbout, onOpened, g
     try {
       if (made.current === null) {
         const response = await actionRequest(chatsPath(projectId), token, { title: text, context });
-        if (response.status === 401) {
-          onSignedOut();
-          return false;
-        }
+        if (response.status === 401) return false;
         if (!response.ok) {
           setNote(await reasonOf(response, "The chat could not be made."));
           return false;
@@ -9690,10 +9524,7 @@ function AskDraft({ token, onSignedOut, projectId, context, onAbout, onOpened, g
         made.current = body.chat.id;
       }
       const response = await actionRequest(chatsPath(projectId, "/" + encodeURIComponent(made.current) + "/messages"), token, { text });
-      if (response.status === 401) {
-        onSignedOut();
-        return false;
-      }
+      if (response.status === 401) return false;
       if (!response.ok) {
         setNote(await reasonOf(response, "The message could not be sent."));
         return false;
@@ -9731,7 +9562,7 @@ function contextText(context) {
 }
 
 // Reads `path` as JSON while `key` is unchanged: { data, failure } with a reason in failure.
-function useAskRead(path, token, onSignedOut, key) {
+function useAskRead(path, token, key) {
   const [state, setState] = useState({ data: null, failure: null });
   // What was read from one path is never shown for another; a re-read of the same path keeps it meanwhile.
   const read = useRef(path);
@@ -9747,10 +9578,7 @@ function useAskRead(path, token, onSignedOut, key) {
       try {
         const response = await get(path, token, controller.signal);
         if (!current) return;
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         if (!response.ok) {
           const reason = await reasonOf(response, "The chats could not be read.");
           if (current) setState({ data: null, failure: reason });
@@ -9770,8 +9598,8 @@ function useAskRead(path, token, onSignedOut, key) {
   return state;
 }
 
-function AskChatList({ token, onSignedOut, projectId, onOpen, onNew, gate = null }) {
-  const { data, failure } = useAskRead(chatsPath(projectId), token, onSignedOut, 0);
+function AskChatList({ token, projectId, onOpen, onNew, gate = null }) {
+  const { data, failure } = useAskRead(chatsPath(projectId), token, 0);
   const chats = data !== null && Array.isArray(data.chats) ? data.chats.filter(isChat) : null;
   return (
     <div className="ask-body">
@@ -9858,17 +9686,14 @@ const STREAM_RETRY_MS = 3000;
 // Follows chat `path`'s stream while the chat is open: each item as it comes or changes (by its index), and
 // whether a reply runs. A stream that ends is opened again; one the server refuses is not: a 401 signs out,
 // any other refusal is told to `onStopped` with the server's reason.
-function useChatStream(path, token, onItem, onRunning, onSignedOut, onStopped) {
+function useChatStream(path, token, onItem, onRunning, onStopped) {
   useEffect(() => {
     const controller = new AbortController();
     let timer = null;
     const follow = async () => {
       try {
         const response = await get(path + "/stream", token, controller.signal);
-        if (response.status === 401) {
-          onSignedOut();
-          return;
-        }
+        if (response.status === 401) return;
         if (!response.ok || response.body === null) {
           const reason = await reasonOf(response, "the server refused them.");
           if (!controller.signal.aborted) onStopped(reason);
@@ -9963,10 +9788,10 @@ function placed(items, index, item) {
   return next;
 }
 
-function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate = null }) {
+function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
   const path = chatsPath(projectId, "/" + encodeURIComponent(chatId));
   const [reads, setReads] = useState(0);
-  const { data, failure } = useAskRead(path, token, onSignedOut, reads);
+  const { data, failure } = useAskRead(path, token, reads);
   const [allowed, setAllowed] = useState([]);
   const [notes, setNotes] = useState({});
   const [sending, setSending] = useState(false);
@@ -10019,7 +9844,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
     stream.running = running;
     stream.runningAt = stream.count;
     working(running);
-  }, onSignedOut, setStreamNote);
+  }, setStreamNote);
   useEffect(() => {
     onAbout(chat === null ? null : aboutText(chat.context, projectId));
   }, [chat === null ? null : chat.id]);
@@ -10028,10 +9853,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
     setStopNote("");
     try {
       const response = await actionRequest(path + "/stop", token, {});
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (!response.ok) setStopNote(await reasonOf(response, "The reply could not be stopped."));
       else setReads((n) => n + 1);
     } catch (unreachable) {
@@ -10044,10 +9866,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
     setDeleteNote("");
     try {
       const response = await deleteRequest(path, token, {});
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (response.ok) {
         onGone();
         return;
@@ -10063,10 +9882,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
     setRuleNote("");
     try {
       const response = await deleteRequest(path + "/allow", token, { rule });
-      if (response.status === 401) {
-        onSignedOut();
-        return;
-      }
+      if (response.status === 401) return;
       if (!response.ok) setRuleNote(await reasonOf(response, "The rule could not be removed."));
       else setReads((n) => n + 1);
     } catch (unreachable) {
@@ -10083,7 +9899,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
         return;
       }
       // A 401 here is a passkey check the server did not accept, said in its words, not a sign-out.
-      const response = await actionRequest(path + "/allow", token, { rule, scope, assertion: confirmed.assertion });
+      const response = await actionRequest(path + "/allow", token, { rule, scope, assertion: confirmed.assertion }, true);
       if (!response.ok) {
         const reason = await reasonOf(response, "The rule could not be allowed.");
         setNotes((all) => ({ ...all, [rule]: reason }));
@@ -10100,10 +9916,7 @@ function AskChat({ token, onSignedOut, projectId, chatId, onAbout, onGone, gate 
     setSendNote("");
     try {
       const response = await actionRequest(path + "/messages", token, { text });
-      if (response.status === 401) {
-        onSignedOut();
-        return false;
-      }
+      if (response.status === 401) return false;
       if (!response.ok) {
         setSendNote(await reasonOf(response, "The message could not be sent."));
         return false;
@@ -10373,15 +10186,17 @@ function App() {
   const reply = status !== null && typeof status === "object" ? status : null;
   const session = reply !== null && reply.signed_in === true;
   const active = session && token === null ? SESSION : token;
-  if (active === null) {
-    return <main><TokenPrompt message={message} onToken={setToken} passkeys={reply !== null && reply.passkeys} known={reply !== null} onPasskey={refresh} blocker={reply !== null ? passkeyBlocker() : null} unreachable={status === UNREACHABLE} onRetry={refresh} /></main>;
-  }
-  const signedOut = () => {
+  // A 401 to any request signs out here, through the api.js helpers; one for a sign-in already left is ignored.
+  whenSignedOut((refused) => {
+    if (active === null || refused !== active) return;
     reportConnection(null);
     setToken(null);
     setMessage(SIGN_IN_FAILED);
     refresh();
-  };
+  });
+  if (active === null) {
+    return <main><TokenPrompt message={message} onToken={setToken} passkeys={reply !== null && reply.passkeys} known={reply !== null} onPasskey={refresh} blocker={reply !== null ? passkeyBlocker() : null} unreachable={status === UNREACHABLE} onRetry={refresh} /></main>;
+  }
   const signOut = () => {
     reportConnection(null);
     setMessage("");
@@ -10394,7 +10209,7 @@ function App() {
     <>
       {first && <EnrolPasskey token={active} onDone={refresh} />}
       {blocker !== null && <p className="passkey-blocker" role="status">{blocker}</p>}
-      <Scoped token={active} onSignedOut={signedOut} onSignOut={signOut} />
+      <Scoped token={active} onSignOut={signOut} />
     </>
   );
 }

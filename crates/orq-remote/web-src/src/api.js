@@ -2,7 +2,7 @@
 // only to a route declared in ROUTES: a request to any other route is refused here (it throws) before anything is
 // sent. ROUTES is the server's own list of routes that change something, no more and no fewer
 // (tests/web_no_mutation_guard.rs holds the two together), so a new web action adds its route here.
-import { authStatus, stepUpWithPasskey } from "./passkey.js";
+import { authStatus, confirmWithPasskey, stepUpWithPasskey } from "./passkey.js";
 
 // The routes that change something, under their method. {name} stands for one path segment, {name...} for one or
 // more; a query is not part of the route.
@@ -149,6 +149,33 @@ export function checkRoute(method, path) {
 // A passkey session is the cookie alone, so it sends no header; the token path sends the token.
 export const SESSION = Symbol("passkey session");
 
+// A refused sign-in (401) is handled here, once, whatever page sent the request: the app shell says what it does
+// (back to the token entry), and is told which sign-in was refused, so a late answer for an older one is ignored.
+let signedOut = () => {};
+
+export function whenSignedOut(handler) {
+  signedOut = handler;
+}
+
+// `response`, after a 401 has signed `token` out.
+function checked(response, token) {
+  if (response.status === 401) signedOut(token);
+  return response;
+}
+
+// The one read: a GET of a same-origin path, the token in a header (a passkey session is the cookie alone).
+export async function get(path, token, signal) {
+  const headers = token === SESSION ? {} : { Authorization: "Bearer " + token };
+  return checked(await fetch(path, { method: "GET", headers, cache: "no-store", referrerPolicy: "no-referrer", signal }), token);
+}
+
+// The passkey's answer for a change that carries one (confirmWithPasskey's): a 401 to its challenge signs out.
+export async function passkeyAnswer(purpose, token) {
+  const assertion = await confirmWithPasskey(purpose);
+  if (assertion !== null && assertion.status === 401) signedOut(token);
+  return assertion;
+}
+
 // The reply's JSON, or null when it has none.
 export async function jsonOrNull(response) {
   try {
@@ -183,8 +210,10 @@ export function runPath(control, runId, tail) {
   return controlPath(control, "runs/" + encodeURIComponent(runId) + "/" + tail);
 }
 
-export async function actionRequest(path, token, body) {
-  return sendAction("POST", path, token, body);
+// A confirmed action. `answered` marks one that carries its own passkey answer: a 401 then refuses that answer,
+// not the sign-in, so it does not sign out.
+export async function actionRequest(path, token, body, answered = false) {
+  return sendAction("POST", path, token, body, answered);
 }
 
 // Ask orq's two deletes (a chat, a rule allowed in it), sent like an action.
@@ -194,17 +223,18 @@ export async function deleteRequest(path, token, body) {
 
 // A risky action from a passkey session needs a recent step-up: when the server answers step_up_required,
 // the page asks for the passkey and sends the action once more. A step-up that did not happen answers 403
-// with its reason, so the caller shows it and does not take it for a signed-out session.
-async function sendAction(method, path, token, body) {
+// with its reason, so the caller shows it and does not take it for a signed-out session. Any other 401 signs out.
+async function sendAction(method, path, token, body, answered = false) {
+  const settle = (response) => (answered ? response : checked(response, token));
   const response = await sendActionOnce(method, path, token, body);
-  if (token !== SESSION || response.status !== 401) return response;
+  if (token !== SESSION || response.status !== 401) return settle(response);
   const data = await jsonOrNull(response);
   // The body is read here, so the caller gets a reply that answers json() with it (or fails as it did).
-  const answered = (status, json) => ({ status, ok: false, json: () => (json === null ? Promise.reject(new SyntaxError("no JSON body")) : Promise.resolve(json)) });
-  if (data === null || typeof data !== "object" || data.error !== "step_up_required") return answered(401, data);
+  const replied = (status, json) => ({ status, ok: false, json: () => (json === null ? Promise.reject(new SyntaxError("no JSON body")) : Promise.resolve(json)) });
+  if (data === null || typeof data !== "object" || data.error !== "step_up_required") return settle(replied(401, data));
   const refused = await stepUpWithPasskey();
-  if (refused !== null) return answered(403, { error: refused });
-  return sendActionOnce(method, path, token, body);
+  if (refused !== null) return replied(403, { error: refused });
+  return settle(await sendActionOnce(method, path, token, body));
 }
 
 async function sendActionOnce(method, path, token, body) {
@@ -220,13 +250,10 @@ async function sendActionOnce(method, path, token, body) {
 }
 
 // Posts body to path; null when it went through, otherwise what to say. A refused sign-in signs out (undefined).
-export async function todoSend(path, token, onSignedOut, body, fallback) {
+export async function todoSend(path, token, body, fallback) {
   try {
     const response = await actionRequest(path, token, body);
-    if (response.status === 401) {
-      onSignedOut();
-      return undefined;
-    }
+    if (response.status === 401) return undefined;
     const reply = await jsonOrNull(response);
     if (response.ok) return null;
     if (response.status === 403) return "Not allowed.";
@@ -272,16 +299,16 @@ export async function uploadRequest(path, token, blob, onProgress) {
     });
   };
   const first = await once();
-  if (token !== SESSION || first.status !== 401) return first;
-  if (first.body === null || typeof first.body !== "object" || first.body.error !== "step_up_required") return first;
+  if (token !== SESSION || first.status !== 401) return checked(first, token);
+  if (first.body === null || typeof first.body !== "object" || first.body.error !== "step_up_required") return checked(first, token);
   const refused = await stepUpWithPasskey();
   if (refused !== null) return { status: 403, ok: false, body: { error: refused } };
-  return once();
+  return checked(await once(), token);
 }
 
 // Web push. Every /api/push route needs a passkey session (or the token where it stands in for one); a
 // change carries the session's CSRF token and goes only to a declared route. Resolves { status, ok, data } with
-// the reply's JSON (or null).
+// the reply's JSON (or null). Its 401 does not sign out: it says this sign-in cannot use notifications here.
 export async function pushRequest(token, method, tail, body) {
   if (method !== "GET") checkRoute(method, "/api/push/" + tail);
   const headers = token === SESSION ? {} : { Authorization: "Bearer " + token };
@@ -296,4 +323,16 @@ export async function pushRequest(token, method, tail, body) {
   }
   const response = await fetch("/api/push/" + tail, options);
   return { status: response.status, ok: response.ok, data: await jsonOrNull(response) };
+}
+
+// A part of a Blob, read as a Response through an object URL: a load the page waits on like any other (a headless
+// browser's virtual time runs ahead of a bare Blob read). It never leaves the browser.
+export async function blobPart(blob, from, to) {
+  const url = URL.createObjectURL(blob.slice(from, to));
+  try {
+    const response = await fetch(url);
+    return new Response(await response.arrayBuffer());
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
