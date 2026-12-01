@@ -1,0 +1,187 @@
+//! A gate-fix session can re-run the tests the gate log names as failing, one crate at a time, before it
+//! commits its fix: it is marked with `ORQ_GATE_FIX=1`, told the command form, and allowed it. Implement
+//! sessions are not.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+
+const PR_URL: &str = "https://github.example/o/r/pull/7";
+const RERUN_FORM: &str = "cargo nextest run -p <crate> <test name>";
+
+struct World {
+    repo: GitFixture,
+    state: PathBuf,
+    config: PathBuf,
+    ssh: PathBuf,
+    base: PathBuf,
+    /// Where the fake sessions leave what they saw.
+    seen: PathBuf,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn world(tag: &str) -> World {
+    let repo = GitFixture::new();
+    let remote = repo.add_bare_remote();
+    git(repo.root(), &["branch", "-M", "main"]);
+    git(repo.root(), &["push", "--quiet", "origin", "main"]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let base = orq_test_support::process_temp_dir()
+        .join(format!("orq-gate-fix-reruns-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("config/orq")).unwrap();
+    std::fs::create_dir_all(base.join("state")).unwrap();
+    std::fs::create_dir_all(base.join("seen")).unwrap();
+    let ssh = base.join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
+    std::fs::write(
+        repo.root().join(".orq/run.toml"),
+        "gate = [\"sh\", \"-c\", \"echo the gate said boom; false\"]\n",
+    )
+    .unwrap();
+    World {
+        repo,
+        state: base.join("state"),
+        config: base.join("config"),
+        ssh,
+        seen: base.join("seen"),
+        base,
+    }
+}
+
+/// A `claude` that records, for the implement session and for a fix session (told by
+/// `ORQ_UNRELATED_FAILURE_FILE`), the `ORQ_GATE_FIX` it was given and its arguments. The fix session
+/// then says the failure is not the run's, so the run ends there.
+fn fake_claude(w: &World, agent: &FakeAgent) -> PathBuf {
+    let bin = w.base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let seen = w.seen.display();
+    let script = format!(
+        "#!/bin/sh\n\
+         case \"$*\" in *'orq run of this worktree has failed'*) exit 0;; esac\n\
+         if [ -z \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then\n\
+           printf '%s' \"${{ORQ_GATE_FIX-unset}}\" > '{seen}'/implement-env\n\
+           exec '{agent}' \"$@\"\n\
+         fi\n\
+         printf '%s' \"${{ORQ_GATE_FIX-unset}}\" > '{seen}'/fix-env\n\
+         printf '%s\\n' \"$@\" > '{seen}'/fix-argv\n\
+         echo 'billing clock test is flaky' > \"$ORQ_UNRELATED_FAILURE_FILE\"\n",
+        agent = agent.path().display(),
+    );
+    std::fs::write(bin.join("claude"), &script).unwrap();
+    std::fs::set_permissions(
+        bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    bin
+}
+
+fn run(w: &World) -> Output {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let provider = FakeProvider::builder()
+        .reply(&["pr", "list"], "[]\n")
+        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
+        .build();
+    let mut dirs = vec![fake_claude(w, &agent), provider.bin_dir()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+        .args(["run", "--repo"])
+        .arg(w.repo.root())
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
+        .env("XDG_CONFIG_HOME", &w.config)
+        .env("XDG_STATE_HOME", &w.state)
+        .env("ORQ_FORGE", "gh")
+        .env("GIT_SSH_COMMAND", &w.ssh)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env_remove("HERDR_ACTIVE_PANE_CWD")
+        .env_remove("ORQ_GATE_FIX")
+        .output()
+        .unwrap()
+}
+
+fn seen(w: &World, name: &str) -> String {
+    std::fs::read_to_string(w.seen.join(name)).unwrap_or_else(|_| panic!("no session left {name}"))
+}
+
+#[test]
+fn a_gate_fix_session_is_marked_told_how_to_rerun_a_failing_test_and_allowed_it_and_the_implement_session_is_not(
+) {
+    let w = world("env");
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        seen(&w, "fix-env"),
+        "1",
+        "the gate-fix session holds ORQ_GATE_FIX=1: {stderr}"
+    );
+    assert_eq!(
+        seen(&w, "implement-env"),
+        "unset",
+        "the implement session does not"
+    );
+    let argv = seen(&w, "fix-argv");
+    assert!(
+        argv.contains(RERUN_FORM),
+        "the task names the re-run command: {argv}"
+    );
+    assert!(
+        argv.contains("re-run the failing tests before you commit"),
+        "{argv}"
+    );
+    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
+    assert_eq!(
+        allowed,
+        Some("Bash(cargo nextest run -p:*)"),
+        "the session is allowed the form: {argv}"
+    );
+}

@@ -2652,6 +2652,8 @@ fn stages(
         let unrelated_report = session_files.join(orq_orchestrator::UNRELATED_FAILURE_FILE);
         let mut fix_env = database_env.to_vec();
         fix_env.push(("ORQ_UNRELATED_FAILURE_FILE".to_string(), unrelated_report.to_string_lossy().into_owned()));
+        // Marks the session as a gate fix, so the project's hook lets it re-run one crate's failing tests.
+        fix_env.push(("ORQ_GATE_FIX".to_string(), "1".to_string()));
         // A red gate gets a fix session with the run's environment, then runs again. A published branch is
         // the user's own checkout: it is only checked, never edited by an agent.
         let fix_attempts = if options.publish { 0 } else { GATE_FIX_ATTEMPTS };
@@ -2660,7 +2662,11 @@ fn stages(
         let task = format!(
             "The local gate failed after your changes. Its log is at {}. Read it, fix the cause in this worktree and commit the fix. \
              If the failure has nothing to do with your changes (a flaky test, a test already broken on the target branch, a broken environment), do not fix it: \
-             write a line saying what fails and why it is not caused by your changes to {} and stop.",
+             write a line saying what fails and why it is not caused by your changes to {} and stop.\n\n\
+             When you fix it, re-run the failing tests before you commit the fix: for each test the gate log names as failing, run \
+             `cargo nextest run -p <crate> <test name>` (add `--test <name>` for an integration test file), or \
+             `cargo nextest run -p <crate>` for the whole crate it is in. That is the one test command this session may run directly; \
+             a whole-workspace run (`--workspace`) is refused, as the gate runs it.",
             session_files.join(format!("gate{suffix}.log")).display(),
             unrelated_report.display()
         );
@@ -2670,7 +2676,9 @@ fn stages(
                 fix_features.before("gate_fix");
                 orq_orchestrator::copy_session_files(worktree, &[gate_log.as_path()]).map_err(StoreError::Corrupt)?;
                 // A script the run has changed since is no longer allowed to the fix session, nor listed to it.
-                let allowed_commands = recheck_permissions(store, record, settings, logs)?;
+                let mut allowed_commands = recheck_permissions(store, record, settings, logs)?;
+                // Only a gate fix may re-run the failing tests itself.
+                allowed_commands.push(orq_agents::GATE_FIX_RERUN_RULE.to_string());
                 if options.interactive {
                     hook_needs_input(worktree, run_id, &options.project.root, fix_marker.as_deref()).iter().for_each(|note| eprintln!("orq: {note}"));
                 }

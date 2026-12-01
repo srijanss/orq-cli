@@ -156,6 +156,10 @@ pub struct FixRequest<'a> {
     pub frontend: bool,
 }
 
+/// The permission rule a gate-fix session is given, and no other session: it re-runs the tests the gate
+/// log names as failing, one crate at a time. The project's hook refuses the forms the gate runs itself.
+pub const GATE_FIX_RERUN_RULE: &str = "Bash(cargo nextest run -p:*)";
+
 /// The longest extra context a run accepts, in characters.
 pub const MAX_CONTEXT_CHARS: usize = 4000;
 
@@ -580,6 +584,10 @@ impl HarnessAdapter for Claude {
         let mut argv = if request.attended { vec!["--permission-mode".to_string(), "auto".to_string()] } else { vec!["-p".to_string()] };
         if !request.attended {
             argv.extend(STREAM_JSON.map(String::from));
+        }
+        // The worktree's settings do not hold the gate-fix re-run rule: a session handed it is allowed it here.
+        if request.allowed_commands.iter().any(|rule| rule == GATE_FIX_RERUN_RULE) {
+            argv.extend(["--allowedTools".to_string(), GATE_FIX_RERUN_RULE.to_string()]);
         }
         argv.extend(["--model".to_string(), request.implementer.model.clone(), prompt]);
         Ok(argv)
