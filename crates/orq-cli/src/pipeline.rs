@@ -2659,17 +2659,24 @@ fn stages(
         let fix_attempts = if options.publish { 0 } else { GATE_FIX_ATTEMPTS };
         // Someone watching the run gets the session on the terminal, closed once it says it is finished.
         let fix_marker = (options.interactive && settings.auto_exit != Some(false)).then(|| logs.join(format!("gate-fix{suffix}.done")));
-        let task = format!(
+        // A gate that runs cargo-nextest names its failing tests the way the session re-runs them; another
+        // gate's project may have neither crates nor nextest, so its session is not told to.
+        let nextest_rerun = runs_nextest(&gate);
+        let mut task = format!(
             "The local gate failed after your changes. Its log is at {}. Read it, fix the cause in this worktree and commit the fix. \
              If the failure has nothing to do with your changes (a flaky test, a test already broken on the target branch, a broken environment), do not fix it: \
-             write a line saying what fails and why it is not caused by your changes to {} and stop.\n\n\
-             When you fix it, re-run the failing tests before you commit the fix: for each test the gate log names as failing, run \
-             `cargo nextest run -p <crate> <test name>` (add `--test <name>` for an integration test file), or \
-             `cargo nextest run -p <crate>` for the whole crate it is in. That is the one test command this session may run directly; \
-             a whole-workspace run (`--workspace`) is refused, as the gate runs it.",
+             write a line saying what fails and why it is not caused by your changes to {} and stop.",
             session_files.join(format!("gate{suffix}.log")).display(),
             unrelated_report.display()
         );
+        if nextest_rerun {
+            task.push_str(
+                "\n\nWhen you fix it, re-run the failing tests before you commit the fix: for each test the gate log names as failing, run \
+                 `cargo nextest run -p <crate> <test name>` (add `--test <name>` for an integration test file), or \
+                 `cargo nextest run -p <crate>` for the whole crate it is in. That is the one test command this session may run directly; \
+                 a whole-workspace run (`--workspace`) is refused, as the gate runs it.",
+            );
+        }
         let gate_env = gate_env(store, record, database_env)?;
         let gate_outcome =
             orq_orchestrator::run_gate_with_fixes_scoped(store, run_id, &gate, options.gate, &gate_log, fix_attempts, &gate_env, &scope, |_, _| {
@@ -2678,7 +2685,9 @@ fn stages(
                 // A script the run has changed since is no longer allowed to the fix session, nor listed to it.
                 let mut allowed_commands = recheck_permissions(store, record, settings, logs)?;
                 // Only a gate fix may re-run the failing tests itself.
-                allowed_commands.push(orq_agents::GATE_FIX_RERUN_RULE.to_string());
+                if nextest_rerun {
+                    allowed_commands.push(orq_agents::GATE_FIX_RERUN_RULE.to_string());
+                }
                 if options.interactive {
                     hook_needs_input(worktree, run_id, &options.project.root, fix_marker.as_deref()).iter().for_each(|note| eprintln!("orq: {note}"));
                 }
@@ -3542,6 +3551,11 @@ const REVIEW_REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The wait for the report; `ORQ_REVIEW_BUILD_TIMEOUT_MS` shortens it for tests.
 fn review_report_timeout() -> Duration {
     std::env::var("ORQ_REVIEW_BUILD_TIMEOUT_MS").ok().and_then(|ms| ms.parse().ok()).map(Duration::from_millis).unwrap_or(REVIEW_REPORT_TIMEOUT)
+}
+
+/// Whether `gate` runs cargo-nextest: a step running `cargo nextest`, or a script step whose text does.
+fn runs_nextest(gate: &orq_orchestrator::Gate) -> bool {
+    steps_of(gate).iter().any(|step| step.windows(2).any(|w| w[0] == "cargo" && w[1] == "nextest") || step.iter().any(|word| word.contains("cargo nextest")))
 }
 
 /// The commands `gate` runs; none for a gate with nothing to check.

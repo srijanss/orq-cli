@@ -37,7 +37,14 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn world(tag: &str) -> World {
+/// A failing gate that runs cargo-nextest, as the gate orq detects for a Rust project with it installed does.
+const NEXTEST_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"echo cargo nextest run --workspace; echo the gate said boom; false\"]\n";
+
+/// A failing gate that runs no cargo-nextest, as a JavaScript or Python project's does.
+const OTHER_GATE: &str = "gate = [\"sh\", \"-c\", \"echo npm test said boom; false\"]\n";
+
+fn world(tag: &str, gate: &str) -> World {
     let repo = GitFixture::new();
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
@@ -66,11 +73,7 @@ fn world(tag: &str) -> World {
     std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        "gate = [\"sh\", \"-c\", \"echo the gate said boom; false\"]\n",
-    )
-    .unwrap();
+    std::fs::write(repo.root().join(".orq/run.toml"), gate).unwrap();
     World {
         repo,
         state: base.join("state"),
@@ -154,7 +157,7 @@ fn seen(w: &World, name: &str) -> String {
 #[test]
 fn a_gate_fix_session_is_marked_told_how_to_rerun_a_failing_test_and_allowed_it_and_the_implement_session_is_not(
 ) {
-    let w = world("env");
+    let w = world("env", NEXTEST_GATE);
 
     let out = run(&w);
 
@@ -184,4 +187,16 @@ fn a_gate_fix_session_is_marked_told_how_to_rerun_a_failing_test_and_allowed_it_
         Some("Bash(cargo nextest run -p:*)"),
         "the session is allowed the form: {argv}"
     );
+}
+
+#[test]
+fn a_gate_fix_session_whose_gate_runs_no_nextest_is_neither_told_nor_allowed_the_nextest_rerun() {
+    let w = world("other-gate", OTHER_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest"), "a gate without nextest gets no nextest re-run: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
