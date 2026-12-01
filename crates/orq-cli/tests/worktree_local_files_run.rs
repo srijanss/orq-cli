@@ -91,7 +91,8 @@ fn settings(w: &World, text: &str) {
 fn the_gate_sees_the_dotenv_file_and_the_agent_is_pointed_at_the_main_checkouts_tdd_config() {
     let w = world("default");
     std::fs::write(w.repo.root().join(".env"), "DB_NAME=shop\n").unwrap();
-    std::fs::write(w.repo.root().join(".tdd-config.json"), "{}").unwrap();
+    // A config that sets its own test time limit, so orq's copy adds nothing the server would miss.
+    std::fs::write(w.repo.root().join(".tdd-config.json"), "{\"maxAdapterTimeoutSeconds\":2400}").unwrap();
     let (gate_seen, agent_seen) = (w.base.join("gate-seen"), w.base.join("agent-seen"));
     settings(&w, &format!("gate = [\"sh\", \"-c\", \"cat .env > {}\"]\n", gate_seen.display()));
     let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
@@ -125,7 +126,7 @@ fn the_list_of_carried_files_comes_from_the_repositorys_run_settings() {
 #[test]
 fn the_worktrees_session_settings_carry_the_run_environment_and_approve_the_configured_mcp_servers() {
     let w = world("session-settings");
-    std::fs::write(w.repo.root().join(".tdd-config.json"), "{}").unwrap();
+    std::fs::write(w.repo.root().join(".tdd-config.json"), "{\"maxAdapterTimeoutSeconds\":2400}").unwrap();
     std::fs::write(w.repo.root().join(".mcp.json"), r#"{"mcpServers":{"tdd":{"command":"c"},"docs":{"command":"d"}}}"#).unwrap();
     let gate_seen = w.base.join("settings-seen");
     settings(&w, &format!("mcp_servers = [\"tdd\"]\ngate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n", gate_seen.display()));

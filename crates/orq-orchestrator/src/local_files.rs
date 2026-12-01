@@ -34,7 +34,8 @@ pub struct LocalFiles {
 
 /// Brings `files` (default: the dotenv file, `.mcp.json` and `.mcpctl.toml`) from `main_checkout` into
 /// `worktree` where the worktree has none, and points the TDD server at the main checkout's own
-/// files through the returned environment.
+/// files through the returned environment; when the main checkout's config sets no test time limit,
+/// the server is pointed at orq's copy, which adds the default.
 pub fn carry_local_files(
     main_checkout: &Path,
     worktree: &Path,
@@ -65,14 +66,40 @@ pub fn carry_local_files(
             ));
             continue;
         }
-        found
-            .env
-            .push((variable.to_string(), main.display().to_string()));
+        let mut served = main.clone();
         if name == TDD_CONFIG {
             carry_tdd_config(main_checkout, worktree, tracked.is_none(), &mut found.notes);
+            // The limit the session is told must be the one the server enforces, which the copy alone holds.
+            if copy_adds_test_time_limit(&main, &worktree.join(TDD_CONFIG)) {
+                served = worktree.join(TDD_CONFIG);
+            }
         }
+        found
+            .env
+            .push((variable.to_string(), served.display().to_string()));
     }
     found
+}
+
+/// Reads `path` as a JSON object, refusing anything but a regular file.
+fn config_object(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()?
+        .as_object()
+        .cloned()
+}
+
+/// Whether the main checkout's config sets no test time limit and the worktree's copy is exactly it with
+/// the default added, as orq carries it.
+fn copy_adds_test_time_limit(main: &Path, copy: &Path) -> bool {
+    let Some(mut main) = config_object(main) else {
+        return false;
+    };
+    with_test_time_limit(&mut main) && config_object(copy) == Some(main)
 }
 
 /// Copies the main checkout's TDD config into a worktree that has none, so MCP setup finds it and
@@ -148,10 +175,15 @@ fn copy_tdd_config(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::copy(source, target).map(|_| ())
 }
 
-/// The project's test time limit in seconds, as the worktree's TDD config gives it
-/// (`maxAdapterTimeoutSeconds`): the default when it has none or it cannot be read.
-pub fn test_time_limit_seconds(worktree: &Path) -> u64 {
-    std::fs::read_to_string(worktree.join(TDD_CONFIG))
+/// The project's test time limit in seconds (`maxAdapterTimeoutSeconds`), as the TDD config the server
+/// reads gives it: the one `env` points it at, else the worktree's own; the default when that sets none
+/// or cannot be read.
+pub fn test_time_limit_seconds(env: &[(String, String)], worktree: &Path) -> u64 {
+    let served = env
+        .iter()
+        .find(|(name, _)| name == "TDD_CONFIG_PATH")
+        .map_or_else(|| worktree.join(TDD_CONFIG), |(_, path)| PathBuf::from(path));
+    std::fs::read_to_string(served)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|config| config.get(TEST_TIME_LIMIT_KEY)?.as_u64())

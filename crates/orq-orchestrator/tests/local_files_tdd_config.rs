@@ -1,5 +1,6 @@
 //! The project's own TDD config wins: it is carried into the worktree before MCP setup scaffolds a
-//! template there, and every session is pointed at the main checkout's TDD files.
+//! template there, and every session is pointed at the main checkout's TDD files, or at orq's copy of
+//! the config when only the copy holds the test time limit.
 
 use std::fs;
 use std::path::Path;
@@ -67,7 +68,8 @@ fn the_main_checkouts_config_is_carried_in_before_setup_so_the_scaffold_keeps_it
         "",
         "the copy is kept out of git status"
     );
-    let config = repo.root().join(".tdd-config.json").display().to_string();
+    // The main checkout's sets no test time limit, so the server reads the copy that adds one.
+    let config = worktree.join(".tdd-config.json").display().to_string();
     assert_eq!(
         env_value(&found.env, "TDD_CONFIG_PATH"),
         Some(config.as_str())
@@ -150,7 +152,7 @@ fn the_worktree_copy_gets_the_default_test_time_limit_when_the_project_sets_none
         copy["adapter"], "cargo-adapter",
         "the project's keys are kept"
     );
-    assert_eq!(test_time_limit_seconds(&worktree), 1800);
+    assert_eq!(test_time_limit_seconds(&first.env, &worktree), 1800);
     assert_eq!(
         fs::read_to_string(repo.root().join(".tdd-config.json")).unwrap(),
         CARGO_CONFIG,
@@ -180,25 +182,47 @@ fn the_worktree_copy_gets_the_default_test_time_limit_when_the_project_sets_none
         "{\"adapter\":\"cargo-adapter\",\"maxAdapterTimeoutSeconds\":2400}",
     )
     .unwrap();
-    carry_local_files(repo.root(), &worktree, None);
+    let own = carry_local_files(repo.root(), &worktree, None);
     assert_eq!(
         config_at(&worktree.join(".tdd-config.json"))["maxAdapterTimeoutSeconds"],
         2400
     );
-    assert_eq!(test_time_limit_seconds(&worktree), 2400);
+    assert_eq!(test_time_limit_seconds(&own.env, &worktree), 2400);
+}
+
+/// The limit the prompt names is the one the TDD server enforces: a project that sets none has the server
+/// pointed at orq's copy, which holds the default, and once the main checkout sets one (the Settings page)
+/// a later session reads the main checkout's again, limit included.
+#[test]
+fn the_tdd_server_reads_the_config_whose_test_time_limit_the_session_is_told() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("server-limit");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+
+    let first = carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json").display().to_string();
+    assert_eq!(env_value(&first.env, "TDD_CONFIG_PATH"), Some(copy.as_str()), "the server is given the copy with the default");
+    assert_eq!(test_time_limit_seconds(&first.env, &worktree), 1800);
+
+    fs::write(&main, "{\"adapter\":\"cargo-adapter\",\"defaultTestDir\":\"crates\",\"testCommand\":\"cargo test\",\"maxAdapterTimeoutSeconds\":2400}").unwrap();
+    let later = carry_local_files(repo.root(), &worktree, None);
+    let main = main.display().to_string();
+    assert_eq!(env_value(&later.env, "TDD_CONFIG_PATH"), Some(main.as_str()));
+    assert_eq!(test_time_limit_seconds(&later.env, &worktree), 2400, "the main checkout's own limit, not the stale copy's");
 }
 
 #[test]
 fn a_worktree_without_a_readable_config_is_given_the_default_test_time_limit() {
     let repo = GitFixture::new();
     let worktree = repo.add_linked_worktree("no-config");
-    assert_eq!(test_time_limit_seconds(&worktree), 1800);
+    assert_eq!(test_time_limit_seconds(&[], &worktree), 1800);
     fs::write(
         worktree.join(".tdd-config.json"),
         "{\"maxAdapterTimeoutSeconds\":\"long\"}",
     )
     .unwrap();
-    assert_eq!(test_time_limit_seconds(&worktree), 1800);
+    assert_eq!(test_time_limit_seconds(&[], &worktree), 1800);
 }
 
 #[test]
