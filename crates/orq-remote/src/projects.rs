@@ -2300,7 +2300,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         object.insert(TEST_TIME_LIMIT_KEY.to_string(), seconds.into());
         let mut written = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
         written.push('\n');
-        std::fs::write(&path, written).map_err(|error| format!("{}: {error}", path.display()))?;
+        // Put in place whole, so a TDD server reading it meanwhile sees the old config or the new one.
+        orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), written.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(Some(text))
     }
 

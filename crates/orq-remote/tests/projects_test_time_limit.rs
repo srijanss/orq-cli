@@ -78,6 +78,26 @@ fn a_saved_test_time_limit_is_written_to_the_project_s_tdd_config_in_seconds_and
 }
 
 #[test]
+fn a_save_replaces_the_config_whole_so_a_reader_of_the_old_one_never_sees_it_cut_short() {
+    use std::io::Read;
+    let s = setup("test-time-limit-atomic");
+    let alpha = git_repo(&s.scan, "alpha");
+    let config = alpha.join(".tdd-config.json");
+    std::fs::write(&config, CONFIG).unwrap();
+    // A TDD server that opened the config before the save.
+    let mut reader = std::fs::File::open(&config).unwrap();
+
+    let (status, body) = save(&s, 40, 0);
+    assert_eq!(status, 200, "{body}");
+
+    let mut seen = String::new();
+    reader.read_to_string(&mut seen).unwrap();
+    assert_eq!(seen, CONFIG, "the old config, whole: the new one is put in its place, not written over it");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(written["maxAdapterTimeoutSeconds"], 2400);
+}
+
+#[test]
 fn a_project_without_a_tdd_config_shows_no_limit_and_cannot_save_one() {
     let s = setup("test-time-limit-none");
     let alpha = git_repo(&s.scan, "alpha");
