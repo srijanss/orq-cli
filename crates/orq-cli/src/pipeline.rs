@@ -1752,12 +1752,30 @@ fn feature_specs(ledger: &Path, features: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The run's `features` whose ledger kind is `refactor`, in the run's order. An unreadable ledger is an error,
-/// never none: the kind says how the session works a feature, so it is not guessed.
-fn refactor_features(ledger: &Path, features: &[String]) -> Result<Vec<String>, String> {
+/// What the session's prompt takes from the ledger about the run's `features`, from one read of it.
+struct SessionLedger {
+    /// The spec (ledger description) of each feature that has one, in the run's order.
+    specs: Vec<(String, String)>,
+    /// The features whose ledger kind is `refactor`, in the run's order.
+    refactors: Vec<String>,
+}
+
+/// The ledger's specs and refactor kinds of the run's `features`. An unreadable ledger is an error, never
+/// none: the kind says how the session works a feature, so it is not guessed.
+fn session_ledger(ledger: &Path, features: &[String]) -> Result<SessionLedger, String> {
     let entries = orq_features::load_ledger(ledger).map_err(|err| format!("cannot read the ledger for the kinds of the session's features: {}", crate::features_cmd::ledger_error_text(&err)))?;
-    let refactor = |name: &String| entries.iter().any(|entry| &entry.feature_name == name && entry.kind == orq_features::LedgerKind::Refactor);
-    Ok(features.iter().filter(|name| refactor(name)).cloned().collect())
+    let by_name: std::collections::HashMap<&str, &orq_features::FeatureEntry> = entries.iter().map(|entry| (entry.feature_name.as_str(), entry)).collect();
+    let mut found = SessionLedger { specs: Vec::new(), refactors: Vec::new() };
+    for name in features {
+        let Some(entry) = by_name.get(name.as_str()) else { continue };
+        if let Some(spec) = &entry.description {
+            found.specs.push((name.clone(), spec.clone()));
+        }
+        if entry.kind == orq_features::LedgerKind::Refactor {
+            found.refactors.push(name.clone());
+        }
+    }
+    Ok(found)
 }
 
 /// The design scope `feature`'s ledger description names (`Design package:` and `Design components:` lines).
@@ -2569,13 +2587,12 @@ fn stages(
             });
             // The session is told the features' files, and on a resumed run those already changed outside them.
             let (declared_files, undeclared_files) = session_files(store, record, &orq_features::ledger_path(options.project), members, resumed_from.map(|from| from.run_id.as_str()));
-            let specs = feature_specs(&orq_features::ledger_path(options.project), members);
-            let spec_refs: Vec<(&str, &str)> = specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
-            let refactors = match refactor_features(&orq_features::ledger_path(options.project), members) {
-                Ok(refactors) => refactors,
+            let ledger = match session_ledger(&orq_features::ledger_path(options.project), members) {
+                Ok(ledger) => ledger,
                 Err(why) => return stopped(Ending::Failed, why).map(Some),
             };
-            let refactor_refs: Vec<&str> = refactors.iter().map(String::as_str).collect();
+            let spec_refs: Vec<(&str, &str)> = ledger.specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
+            let refactor_refs: Vec<&str> = ledger.refactors.iter().map(String::as_str).collect();
             // The session runs the suites of the crates its branch changed before it finishes; before any
             // change it computes them from the base itself.
             let changed = changed_crates_since(worktree, &record.base_sha);

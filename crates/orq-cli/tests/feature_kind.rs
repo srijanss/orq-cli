@@ -196,7 +196,10 @@ fn entry(name: &str, kind: Option<&str>) -> serde_json::Value {
 
 #[test]
 fn a_refactor_features_implement_prompt_has_the_refactor_wording_and_a_tdd_features_does_not() {
-    let prompt = implement_prompt_of(entry("tidy", Some("refactor")));
+    let mut tidy = entry("tidy", Some("refactor"));
+    tidy["description"] = "Tidy the thing.".into();
+    let prompt = implement_prompt_of(tidy);
+    assert!(prompt.contains(r#"{"feature":"tidy","spec":"Tidy the thing."}"#), "the spec is read with the kind: {prompt}");
     for wording in [
         "Refactor features: tidy.",
         "start it with init_feature(kind=\"refactor\")",
