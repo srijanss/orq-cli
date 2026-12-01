@@ -1032,8 +1032,8 @@ fn unanswered_need(store: &RunStore, run_id: &str) -> Option<String> {
     })
 }
 
-/// For an unattended run whose review escalated: each finding still open becomes a draft ledger entry
-/// `review-followup-<feature>-<finding id>-<hash>` that says what was found, recorded as the run's
+/// For a run whose review escalated, attended or not: each finding still open becomes a draft ledger
+/// entry `review-followup-<feature>-<finding id>-<hash>` that says what was found, recorded as the run's
 /// `run.followups_drafted` event. One already in the ledger is kept as it is. A finding at high
 /// severity or above, or in the security category, is not left for later: `Err` names them, and
 /// nothing is drafted.
@@ -1048,7 +1048,7 @@ fn draft_followups(store: &RunStore, record: &RunRecord, ledger: &Path, review: 
         })
         .collect();
     if !serious.is_empty() {
-        return Err(format!("{}, and an unattended run does not leave a high-severity or security finding for later: {}", escalation_reason(review), serious.join(", ")));
+        return Err(format!("{}, and a high-severity or security finding is not left for later: {}", escalation_reason(review), serious.join(", ")));
     }
     let drafts: Vec<orq_features::FeatureDraft> = open
         .iter()
@@ -1099,7 +1099,7 @@ fn followup_description(feature: &str, f: &orq_orchestrator::EscalatedFinding) -
     };
     let category = f.category.as_deref().map(|c| format!(", {c}")).unwrap_or_default();
     let suggestion = f.suggestion.as_deref().map(|s| format!(" Suggested: {s}")).unwrap_or_default();
-    format!("Review follow-up of {feature}, finding {} ({}{category}){place}, left open when its unattended run's review escalated: {}{suggestion}", f.id, f.severity, f.claim)
+    format!("Review follow-up of {feature}, finding {} ({}{category}){place}, left open when its run's review escalated:{}{suggestion}", f.id, f.severity, f.claim)
 }
 
 /// The ending's note on the follow-ups the run drafted, if it drafted any.
@@ -2627,35 +2627,28 @@ fn stages(
                     return stopped(Ending::Blocked, decision).map(Some);
                 }
             }
-            // Nobody decides for an unattended run whose review escalated, however its session
-            // reported: what is left open becomes a draft follow-up and the run carries on, unless a
-            // finding is one a person must see first. A session that left no report crashed: whatever
-            // review it left, it has failed, and nothing is drafted from it.
-            let drafted = options.unattended
-                && (outcome.success || outcome.reported.is_some())
+            // Nobody decides what a review that escalated left open, whether or not a person watches the
+            // run and however its session reported: each open finding becomes a draft follow-up and the
+            // run carries on, unless a finding is one a person must see first. Then an unattended run is
+            // blocked, and an attended one waits for the decision. A session that left no report crashed:
+            // whatever review it left, it has failed, and nothing is drafted from it.
+            let drafted = (outcome.success || outcome.reported.is_some())
                 && match escalated(worktree, &record.base_sha) {
                     Some(review) => {
                         if let Err(reason) = draft_followups(store, record, &orq_features::ledger_path(options.project), &review) {
-                            return stopped(Ending::Blocked, reason).map(Some);
+                            let ending = if options.unattended { Ending::Blocked } else { Ending::NeedsReview };
+                            return stopped(ending, reason).map(Some);
                         }
                         true
                     }
                     None => false,
                 };
             if !outcome.success && !drafted {
-                // A session that stopped for its escalated review has done what it could; the
-                // decision is a human's, so the run waits for it instead of failing.
-                let review = (!options.unattended).then(|| outcome.reported.as_ref().and_then(|_| escalated(worktree, &record.base_sha))).flatten();
-                match review {
-                    Some(review) => return stopped(Ending::NeedsReview, escalation_reason(&review)).map(Some),
-                    None => {
-                        return stopped(Ending::Failed, match outcome.reported {
-                            Some(problem) => format!("the implement session reported a problem: {problem}"),
-                            None => "the implement session failed".to_string(),
-                        })
-                        .map(Some)
-                    }
-                }
+                return stopped(Ending::Failed, match outcome.reported {
+                    Some(problem) => format!("the implement session reported a problem: {problem}"),
+                    None => "the implement session failed".to_string(),
+                })
+                .map(Some);
             }
             if let ImplementCheck::Blocked { reason } = check_implement_outcome(store, run_id)? {
                 return stopped(Ending::Blocked, reason).map(Some);

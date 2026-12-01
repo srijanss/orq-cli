@@ -127,7 +127,9 @@ pub fn draft_review_description(
         },
         Err(reason) => fallback(&record, &subjects, reason),
     };
-    let draft = with_tasks_for_you(draft, &crate::implement::tasks_for_you(store, run_id)?);
+    let followups = crate::implement::followups_drafted(store, run_id)?;
+    let draft = with_section(draft, "Follow-ups drafted", &followups);
+    let draft = with_section(draft, "For you", &crate::implement::tasks_for_you(store, run_id)?);
     let payload = match &draft.source {
         DraftSource::Agent => serde_json::json!({ "source": "agent" }),
         DraftSource::Fallback { reason } => {
@@ -138,13 +140,13 @@ pub fn draft_review_description(
     Ok(draft)
 }
 
-/// `draft` with the tasks the run's sessions left for a person listed under "For you" at the end.
-fn with_tasks_for_you(mut draft: ReviewDraft, tasks: &[String]) -> ReviewDraft {
-    if tasks.is_empty() {
+/// `draft` with `items` listed under the heading `title` at the end; as it was when there are none.
+fn with_section(mut draft: ReviewDraft, title: &str, items: &[String]) -> ReviewDraft {
+    if items.is_empty() {
         return draft;
     }
-    let list: Vec<String> = tasks.iter().map(|task| format!("- {task}")).collect();
-    let section = format!("## For you\n\n{}", list.join("\n"));
+    let list: Vec<String> = items.iter().map(|item| format!("- {item}")).collect();
+    let section = format!("## {title}\n\n{}", list.join("\n"));
     let body = draft.body.trim_end();
     draft.body = if body.is_empty() {
         section

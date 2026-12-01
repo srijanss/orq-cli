@@ -141,7 +141,9 @@ pub use handoff::{
     handoff_prompt, read_handoff, write_handoff, DiffFile, GateResult, Handoff, HandoffDiff,
     PlanItem, HANDOFF_FILE,
 };
-pub use implement::{run_implement_stage, tasks_for_you, ImplementOutcome, ImplementSession};
+pub use implement::{
+    followups_drafted, run_implement_stage, tasks_for_you, ImplementOutcome, ImplementSession,
+};
 pub use interrupted::{
     owner_is_alive_in, process_is_alive, process_is_alive_in, process_start_ticks_in,
     reconcile_interrupted,

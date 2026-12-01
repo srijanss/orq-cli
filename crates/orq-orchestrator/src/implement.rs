@@ -859,29 +859,53 @@ fn for_you_heading(line: &str) -> Option<&str> {
 /// A run that took over a finished implement session from a run it resumed has that run's tasks too, in
 /// their place; a resumed run whose events cannot be read adds none.
 pub fn tasks_for_you(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
-    let mut found = TasksFound::default();
-    found.add_run(store, run_id, store.events(run_id)?);
-    Ok(found.tasks)
+    ListedOverResumes::of(store, run_id, "session.tasks_for_you", "tasks")
 }
 
-/// Tasks gathered over a run and the runs it resumed: each task once, each run read once.
-#[derive(Default)]
-struct TasksFound {
-    tasks: Vec<String>,
+/// The draft follow-ups the run made of the findings its escalated review left open, each once, in the
+/// order its `run.followups_drafted` events name them. A run that took over a finished implement session
+/// from a run it resumed has that run's drafts too, in their place, as with [`tasks_for_you`].
+pub fn followups_drafted(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
+    ListedOverResumes::of(store, run_id, "run.followups_drafted", "features")
+}
+
+/// The texts listed under `key` in the events of `kind`, gathered over a run and the runs it resumed: each
+/// text once, each run read once.
+struct ListedOverResumes {
+    kind: &'static str,
+    key: &'static str,
+    listed: Vec<String>,
     known: std::collections::HashSet<String>,
     runs: std::collections::HashSet<String>,
 }
 
-impl TasksFound {
+impl ListedOverResumes {
+    fn of(
+        store: &RunStore,
+        run_id: &str,
+        kind: &'static str,
+        key: &'static str,
+    ) -> Result<Vec<String>, StoreError> {
+        let mut found = ListedOverResumes {
+            kind,
+            key,
+            listed: Vec::new(),
+            known: Default::default(),
+            runs: Default::default(),
+        };
+        found.add_run(store, run_id, store.events(run_id)?);
+        Ok(found.listed)
+    }
+
     fn add_run(&mut self, store: &RunStore, run_id: &str, events: Vec<Event>) {
         self.runs.insert(run_id.to_string());
         for event in events {
             match event.kind.as_str() {
-                "session.tasks_for_you" => {
-                    let listed = event.payload["tasks"].as_array().into_iter().flatten();
-                    for task in listed.filter_map(|task| task.as_str()) {
-                        if !task.is_empty() && self.known.insert(task.to_string()) {
-                            self.tasks.push(task.to_string());
+                kind if kind == self.kind => {
+                    let listed = event.payload[self.key].as_array().into_iter().flatten();
+                    for text in listed.filter_map(|text| text.as_str()) {
+                        if !text.is_empty() && self.known.insert(text.to_string()) {
+                            self.listed.push(text.to_string());
                         }
                     }
                 }

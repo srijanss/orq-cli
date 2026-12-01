@@ -170,6 +170,38 @@ fn an_escalated_finding_carries_its_category_and_suggestion() {
     assert_eq!(review.findings[1].suggestion, None);
 }
 
+/// The review loop escalates at the round limit the worktree's `.tdd-config.json` sets as
+/// `reviewers.maxRounds`; one that sets none, or no config at all, keeps the limit of 3.
+#[test]
+fn a_review_escalates_at_the_round_limit_of_the_tdd_config_and_at_three_when_it_sets_none() {
+    let at_round = |tag: &str, number: u32, config: Option<&str>| {
+        let (dir, base) = repo(tag);
+        let reviewed = commit(&dir, "a.txt", "feature");
+        let open = finding("open-one", "medium", "open");
+        ledger(
+            &dir,
+            &base,
+            vec![round(&base, &reviewed, number, vec![open.clone()])],
+            vec![open],
+        );
+        if let Some(config) = config {
+            fs::write(dir.join(".tdd-config.json"), config).unwrap();
+        }
+        escalated_review(&dir, &base)
+            .unwrap()
+            .map(|review| review.rounds)
+    };
+
+    let two = Some(r#"{"adapter":"cargo-adapter","reviewers":{"maxRounds":2}}"#);
+    assert_eq!(at_round("limit-two", 2, two), Some(2));
+    assert_eq!(at_round("limit-two-at-one", 1, two), None);
+    let unset = Some(r#"{"reviewers":{"default":{"reviewer":"pi"}}}"#);
+    assert_eq!(at_round("limit-unset", 2, unset), None);
+    assert_eq!(at_round("limit-unset-at-three", 3, unset), Some(3));
+    assert_eq!(at_round("limit-no-config", 2, None), None);
+    assert_eq!(at_round("limit-no-config-at-three", 3, None), Some(3));
+}
+
 /// A run of `repo`'s linked worktree, recorded in a fresh store; `base` is where its branch starts.
 fn stored_run(
     tag: &str,

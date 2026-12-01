@@ -137,6 +137,44 @@ fn tasks_a_session_left_for_a_person_are_listed_under_for_you_in_the_description
 }
 
 #[test]
+fn the_follow_ups_a_run_drafted_from_its_escalated_review_are_listed_in_the_description() {
+    let w = world("followups", &["add the thing"]);
+    let event = |n: u32, kind: &str, payload: serde_json::Value| orq_orchestrator::Event {
+        schema_version: 1,
+        event_id: format!("e-{n}"),
+        run_id: "run-1".to_string(),
+        project_id: "repo-1".to_string(),
+        feature_id: "COM-02".to_string(),
+        kind: kind.to_string(),
+        stage: None,
+        attempt: 1,
+        occurred_at: "2026-12-01T10:00:00Z".to_string(),
+        payload,
+    };
+    let drafted = |n, names: &[&str]| event(n, "run.followups_drafted", serde_json::json!({ "features": names }));
+    w.store.append_event(&drafted(1, &["review-followup-COM-02-a-0123456789ab", "review-followup-COM-02-b-0123456789ac"])).unwrap();
+    // Named twice, it is listed once.
+    w.store.append_event(&drafted(2, &["review-followup-COM-02-a-0123456789ab"])).unwrap();
+    w.store.append_event(&event(3, "session.tasks_for_you", serde_json::json!({ "tasks": ["tell support"] }))).unwrap();
+
+    for script in ["printf 'Add the thing\\n\\nIt adds the thing.\\n'", "exit 3"] {
+        let draft =
+            draft_review_description(&w.store, "run-1", WAIT, |_| session(&w, script)).unwrap();
+
+        assert!(
+            draft.body.ends_with(concat!(
+                "## Follow-ups drafted\n\n",
+                "- review-followup-COM-02-a-0123456789ab\n",
+                "- review-followup-COM-02-b-0123456789ac\n\n",
+                "## For you\n\n- tell support"
+            )),
+            "{script}: {}",
+            draft.body
+        );
+    }
+}
+
+#[test]
 fn a_failing_agent_falls_back_to_the_first_commit_subject_and_the_commit_list() {
     let w = world("fail", &["add the thing", "fix the thing"]);
 

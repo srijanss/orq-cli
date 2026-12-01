@@ -6397,6 +6397,26 @@ function TasksForYou({ run }) {
   );
 }
 
+// "Follow-ups drafted" on a run whose review escalated with findings left for later: each became a draft
+// feature, linked to its page when the run's project is known. Entries that are not text are left out.
+function FollowupsDrafted({ run, projectId }) {
+  const drafted = Array.isArray(run.followups_drafted) ? run.followups_drafted.filter((name) => typeof name === "string" && name !== "") : [];
+  if (drafted.length === 0) return null;
+  return (
+    <div className="banner waiting-banner" role="status" data-followups-drafted>
+      <Icon name="doc" size={18} />
+      <div>
+        <strong>Follow-ups drafted</strong>
+        <ul className="tasks-for-you">
+          {drafted.map((name, at) => (
+            <li key={at} data-followup-drafted>{projectId !== null ? <FeatureLink projectId={projectId} name={name}>{name}</FeatureLink> : name}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 const SET_ASIDE_QUESTION ="Your changes to these files are stashed, the run is merged, and your changes are put back. If they conflict, they stay in the stash and orq tells you where.";
 const DIRTY_SHOWN = 10;
 
@@ -8217,6 +8237,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
           <EndingReason run={run} events={events} />
           <DirtyCheckout run={run} />
           <TasksForYou run={run} />
+          <FollowupsDrafted run={run} projectId={projectId} />
           <AcceptNotes run={run} runPath={runPath} />
           <MissingReport run={run} control={control} />
           <DesignStoppedNote run={run} control={control} />

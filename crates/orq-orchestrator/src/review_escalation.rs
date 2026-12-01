@@ -14,8 +14,10 @@ const ROUNDS_FILE: &str = ".tdd-review-rounds.json";
 const FINDINGS_FILE: &str = ".tdd-review-findings.json";
 /// A ledger is a few kilobytes; anything far larger is not one and is not read whole.
 const MAX_LEDGER_BYTES: u64 = 4 * 1024 * 1024;
-/// The review loop escalates when a blocking finding remains after this many rounds.
-const ROUND_CAP: u64 = 3;
+const CONFIG_FILE: &str = ".tdd-config.json";
+/// The review loop escalates when a blocking finding remains after this many rounds, unless the
+/// project's TDD config sets another limit.
+const DEFAULT_ROUND_LIMIT: u64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EscalatedReview {
@@ -72,7 +74,7 @@ fn latest_review(
     base: &str,
     escalated_only: bool,
 ) -> Result<Option<EscalatedReview>, String> {
-    let Some(rounds) = read_ledger(&worktree.join(ROUNDS_FILE))? else {
+    let Some(rounds) = read_json(&worktree.join(ROUNDS_FILE))? else {
         return Ok(None);
     };
     let Some(scopes) = rounds.as_object() else {
@@ -130,10 +132,12 @@ fn latest_review(
     let rejected_twice = blocking
         .iter()
         .any(|f| f.get("rejectedCount").and_then(Value::as_u64).unwrap_or(0) >= 2);
-    if escalated_only && (blocking.is_empty() || (number < ROUND_CAP && !rejected_twice)) {
+    if escalated_only
+        && (blocking.is_empty() || (!rejected_twice && number < round_limit(worktree)))
+    {
         return Ok(None);
     }
-    let live = read_ledger(&worktree.join(FINDINGS_FILE))?;
+    let live = read_json(&worktree.join(FINDINGS_FILE))?;
     let live = live
         .as_ref()
         .and_then(|l| l.get(format!("review:{named_start}")))
@@ -182,6 +186,18 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// The review loop's round limit: `reviewers.maxRounds` in the worktree's TDD config, which the TDD
+/// server escalates at; [`DEFAULT_ROUND_LIMIT`] when it sets no positive whole number there, or has no
+/// config it can read.
+fn round_limit(worktree: &Path) -> u64 {
+    read_json(&worktree.join(CONFIG_FILE))
+        .ok()
+        .flatten()
+        .and_then(|config| config.get("reviewers")?.get("maxRounds")?.as_u64())
+        .filter(|&limit| limit > 0)
+        .unwrap_or(DEFAULT_ROUND_LIMIT)
+}
+
 /// Open and at medium severity or above: what keeps a review loop from ending.
 fn is_blocking(finding: &Value) -> bool {
     text(finding, "status") == Some("open")
@@ -191,9 +207,9 @@ fn is_blocking(finding: &Value) -> bool {
         )
 }
 
-/// Read a ledger file, `None` when there is none. Opened without following a link and without
+/// Read a ledger or config file, `None` when there is none. Opened without following a link and without
 /// waiting on a pipe, then judged by the handle, since the path may be swapped after a check.
-fn read_ledger(path: &Path) -> Result<Option<Value>, String> {
+fn read_json(path: &Path) -> Result<Option<Value>, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let name = path
         .file_name()

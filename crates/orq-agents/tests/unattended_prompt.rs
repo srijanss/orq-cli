@@ -80,7 +80,7 @@ fn an_attended_session_has_no_unattended_paragraph() {
     attended.attended = true;
     let prompt = argv(&attended).last().unwrap().clone();
     assert!(!prompt.contains("Nobody is watching this session"), "{prompt}");
-    assert!(!prompt.contains("review-followup-"), "{prompt}");
+    assert!(!prompt.contains("ends the run blocked"), "{prompt}");
 }
 
 #[test]

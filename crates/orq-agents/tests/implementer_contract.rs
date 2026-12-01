@@ -97,6 +97,21 @@ fn an_attended_session_is_told_to_ask_and_wait_and_to_leave_the_marker_only_with
 }
 
 #[test]
+fn an_attended_session_finishes_a_review_that_escalated_with_only_medium_or_low_findings_without_asking() {
+    for_each_harness(|harness, model| {
+        let adapter = adapter_for(harness).unwrap();
+        let features = ["COM-01"];
+        let attended = ImplementRequest { attended: true, exit_marker: Some("/logs/implement.done"), ..request(harness, model, &features) };
+
+        let prompt = adapter.implement_argv(&attended).unwrap().last().unwrap().clone();
+        assert!(prompt.contains("If the review loop escalates at its round limit with only medium or low findings open, do not ask and do not run another round: stop the loop there and finish"), "{harness}: {prompt}");
+        assert!(prompt.contains("review-followup-<feature>-<finding id>-<hash>"), "{harness}: {prompt}");
+        assert!(prompt.contains("high, critical or security finding"), "{harness}: {prompt}");
+        assert!(prompt.find("stop the loop there and finish") < prompt.find("/logs/implement.done"), "{harness}: {prompt}");
+    });
+}
+
+#[test]
 fn every_harness_keeps_context_handoff_and_exit_marker_inside_the_one_prompt_argument() {
     for_each_harness(|harness, model| {
         let adapter = adapter_for(harness).unwrap();

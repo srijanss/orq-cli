@@ -621,11 +621,12 @@ impl HarnessAdapter for Claude {
 /// print mode needs `--verbose` for that.
 const STREAM_JSON: [&str; 3] = ["--output-format", "stream-json", "--verbose"];
 
-/// The wording that tells a session someone is there to answer it.
+/// The wording that tells a session someone is there to answer it, and that a review escalating with
+/// nothing serious open is not a question for them.
 fn attended_wording(harness: &str) -> String {
     // Skills written for unattended runs say otherwise, so this has to be said outright.
     let how = if harness == "claude" { "ask with AskUserQuestion" } else { "ask in this session" };
-    format!("\n\nA person is watching this session and can answer you, so this run is not unattended, whatever a skill's wording says. When you need a decision you cannot make yourself, {how} and wait for the answer.")
+    format!("\n\nA person is watching this session and can answer you, so this run is not unattended, whatever a skill's wording says. When you need a decision you cannot make yourself, {how} and wait for the answer. If the review loop escalates at its round limit with only medium or low findings open, do not ask and do not run another round: stop the loop there and finish; orq records each open finding as a draft follow-up (review-followup-<feature>-<finding id>-<hash>) and carries the run on. Only a high, critical or security finding left open at escalation is a decision to ask about.")
 }
 
 /// What a session nobody watches is told instead of being asked to ask: what it does when its review
