@@ -52,10 +52,10 @@ fn the_chore_features_of_a_run_are_named_with_how_to_do_and_review_them() {
     }
 }
 
-/// A resumed run of chores carries on from the branch's commits without opening a feature, and a review asked
-/// for again is still told the work is a chore.
+/// A resumed run of chores carries on from the branch's commits without opening a feature, and is still told the
+/// work is a chore.
 #[test]
-fn a_resumed_or_reviewed_again_chore_run_is_still_told_it_is_a_chore() {
+fn a_resumed_chore_run_is_still_told_it_is_a_chore() {
     let continuing = orq_agents::Continuing { run: "run-1", base: "0123456789abcdef", log: "abc chore(a): bump\n", open_feature: None };
     let mut resumed = request("claude", &["a"], &["a"]);
     resumed.continuing = Some(continuing.clone());
@@ -63,11 +63,25 @@ fn a_resumed_or_reviewed_again_chore_run_is_still_told_it_is_a_chore() {
     assert!(said.contains("This run continues run-1, which started a and did not finish it."), "{said}");
     assert!(said.contains("Continue a from those commits, without the TDD cycle, as the chore wording below says."), "{said}");
     assert!(!said.contains("init_feature"), "{said}");
+    assert!(said.contains("Review runs as usual, and this is a chore"), "{said}");
+}
 
-    let mut mixed = request("claude", &["a", "b"], &["a"]);
+/// A resumed group of chores and tdd features opens only the tdd ones again in the TDD state; a chore carries on
+/// from the commits.
+#[test]
+fn a_resumed_group_opens_only_its_tdd_features_again() {
+    let continuing = orq_agents::Continuing { run: "run-1", base: "0123456789abcdef", log: "abc feat(a): first\n", open_feature: None };
+    let mut mixed = request("claude", &["a", "b", "c"], &["b"]);
     mixed.continuing = Some(continuing);
-    assert!(prompt(&mixed).unwrap().contains("call init_feature with \"a\", \"b\""), "a run with a tdd feature still continues it in the TDD state");
+    let said = prompt(&mixed).unwrap();
+    assert!(said.contains("This run continues run-1, which started a, b, c and did not finish it."), "{said}");
+    assert!(said.contains("Continue a, c under the same featureName: call init_feature with \"a\", \"c\" and never create a new feature for this work. Continue b from those commits, without the TDD cycle, as the chore wording below says."), "{said}");
+    assert!(!said.contains("\"b\""), "the chore is never opened in the TDD state: {said}");
+}
 
+/// A review asked for again is still told the work is a chore.
+#[test]
+fn a_chore_run_reviewed_again_is_still_told_it_is_a_chore() {
     let mut again = request("pi", &["a"], &["a"]);
     again.review_again = Some(ReviewAgain { from: "0123456789abcdef", findings: "F1 medium: missing test", failed: false });
     let said = prompt(&again).unwrap();
