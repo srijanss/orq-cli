@@ -38,7 +38,7 @@ fn a_draft_and_a_field_edit_write_the_kind_only_when_given() {
     draft.kind = Some(LedgerKind::Refactor);
     assert_eq!(draft.to_json(), r#"{"featureName":"tidy","status":"draft","kind":"refactor"}"#);
 
-    let dir = std::env::temp_dir().join(format!("ledger-kind-{}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir().join(format!("ledger-kind-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
     std::fs::write(&path, "[{\"featureName\": \"tidy\", \"status\": \"draft\"}]\n").unwrap();
@@ -53,7 +53,7 @@ fn a_draft_and_a_field_edit_write_the_kind_only_when_given() {
 /// no change, whatever the status.
 #[test]
 fn an_edit_changes_the_kind_only_of_a_draft_or_pending_feature() {
-    let dir = std::env::temp_dir().join(format!("ledger-kind-locked-{}", std::process::id()));
+    let dir = orq_test_support::process_temp_dir().join(format!("ledger-kind-locked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(".tdd-features.json");
     let text = r#"[{"featureName": "d", "status": "draft"}, {"featureName": "p", "status": "pending"}, {"featureName": "busy", "status": "in_progress"}, {"featureName": "held", "status": "awaiting_delivery"}, {"featureName": "done", "status": "completed", "kind": "refactor"}]"#;
