@@ -3864,6 +3864,44 @@ mod tests {
         assert!(super::changed_crates_in("docs/plan.md\nREADME.md\n", worktree.path()).is_empty());
     }
 
+    /// Commits every file in `repo` and returns the new head.
+    fn commit_all(repo: &std::path::Path, message: &str) -> String {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(repo).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=Orq Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
+        git(&["rev-parse", "HEAD"])
+    }
+
+    /// git names the changed crates from the run's base: none yet (or a base git cannot read) leaves them
+    /// for the session to compute; a committed crate change names that crate; a docs-only change names none.
+    #[test]
+    fn changed_crates_since_reads_the_branch_s_diff_from_its_base() {
+        let fixture = orq_test_support::GitFixture::new();
+        let repo = fixture.root();
+        assert_eq!(super::changed_crates_since(repo, "HEAD"), Some(Vec::new()), "a project without crates/ has none");
+
+        std::fs::create_dir_all(repo.join("crates/orq-core/tests")).unwrap();
+        std::fs::write(repo.join("crates/orq-core/Cargo.toml"), "[package]\nname = \"orq-core\"\n").unwrap();
+        std::fs::write(repo.join("crates/orq-core/tests/a.rs"), "").unwrap();
+        let base = commit_all(repo, "crates");
+        assert_eq!(super::changed_crates_since(repo, &base), None, "no change since the base yet");
+        assert_eq!(super::changed_crates_since(repo, "0123456789abcdef0123456789abcdef01234567"), None, "a base git does not know");
+
+        std::fs::create_dir_all(repo.join("docs")).unwrap();
+        std::fs::write(repo.join("docs/plan.md"), "plan\n").unwrap();
+        let docs = commit_all(repo, "docs");
+        assert_eq!(super::changed_crates_since(repo, &base), Some(Vec::new()), "a docs-only change");
+
+        std::fs::write(repo.join("crates/orq-core/tests/a.rs"), "// changed\n").unwrap();
+        commit_all(repo, "core");
+        assert_eq!(super::changed_crates_since(repo, &docs), Some(vec![crate_named("orq-core")]));
+        assert_eq!(super::changed_crates_since(repo, &base), Some(vec![crate_named("orq-core")]));
+    }
+
     fn crate_named(name: &str) -> orq_agents::ChangedCrate {
         orq_agents::ChangedCrate { folder: name.to_string(), package: name.to_string() }
     }
