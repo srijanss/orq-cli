@@ -2560,9 +2560,11 @@ fn stages(
             // change it computes them from the base itself.
             let changed = changed_crates_since(worktree, &record.base_sha);
             let base_is_commit = (7..=64).contains(&record.base_sha.len()) && record.base_sha.bytes().all(|b| b.is_ascii_hexdigit());
+            // The sweep is given the project's test time limit, which the worktree's copy of its TDD config holds.
+            let time_limit_seconds = orq_orchestrator::test_time_limit_seconds(worktree);
             let changed_crates = match &changed {
-                Some(crates) => Some(orq_agents::ChangedCrates::Known(crates)),
-                None => base_is_commit.then_some(orq_agents::ChangedCrates::Unknown { base: &record.base_sha }),
+                Some(crates) => Some(orq_agents::ChangedCrates::Known { crates, time_limit_seconds }),
+                None => base_is_commit.then_some(orq_agents::ChangedCrates::Unknown { base: &record.base_sha, time_limit_seconds }),
             };
             let args = adapter
                 .implement_argv(&ImplementRequest {

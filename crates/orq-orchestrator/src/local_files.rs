@@ -14,6 +14,10 @@ const MCP_JSON: &str = ".mcp.json";
 const MCPCTL_TOML: &str = ".mcpctl.toml";
 const MCPCTL_LOCK: &str = ".mcpctl.lock";
 const TDD_CONFIG: &str = ".tdd-config.json";
+/// The TDD config's key for how long one run_tests call may run, in seconds: the project's test time limit.
+const TEST_TIME_LIMIT_KEY: &str = "maxAdapterTimeoutSeconds";
+/// The test time limit a project that sets none is given, long enough for a sweep of a big crate.
+pub const DEFAULT_TEST_TIME_LIMIT_SECONDS: u64 = 1800;
 /// The outside-in-tdd server's files, and the variable that points it at each.
 const TDD_FILES: [(&str, &str); 2] = [
     (TDD_CONFIG, "TDD_CONFIG_PATH"),
@@ -104,7 +108,7 @@ fn carry_tdd_config(
         ));
         return;
     }
-    if let Err(err) = std::fs::copy(&source, &target) {
+    if let Err(err) = copy_tdd_config(&source, &target) {
         notes.push(format!(
             "{TDD_CONFIG} could not be carried into the worktree ({:?})",
             err.kind()
@@ -117,6 +121,44 @@ fn carry_tdd_config(
     ));
 }
 
+/// Gives `config` the default test time limit when it sets none.
+fn with_test_time_limit(config: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    if config.contains_key(TEST_TIME_LIMIT_KEY) {
+        return false;
+    }
+    config.insert(
+        TEST_TIME_LIMIT_KEY.to_string(),
+        DEFAULT_TEST_TIME_LIMIT_SECONDS.into(),
+    );
+    true
+}
+
+/// Copies the main checkout's TDD config to `target`, with the default test time limit added when the
+/// project sets none; a config that is not a JSON object is copied as it is.
+fn copy_tdd_config(source: &Path, target: &Path) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(source)?;
+    let mut parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+    if let Some(config) = parsed.as_mut().and_then(serde_json::Value::as_object_mut) {
+        if with_test_time_limit(config) {
+            let mut text = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
+            text.push('\n');
+            return std::fs::write(target, text);
+        }
+    }
+    std::fs::copy(source, target).map(|_| ())
+}
+
+/// The project's test time limit in seconds, as the worktree's TDD config gives it
+/// (`maxAdapterTimeoutSeconds`): the default when it has none or it cannot be read.
+pub fn test_time_limit_seconds(worktree: &Path) -> u64 {
+    std::fs::read_to_string(worktree.join(TDD_CONFIG))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|config| config.get(TEST_TIME_LIMIT_KEY)?.as_u64())
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(DEFAULT_TEST_TIME_LIMIT_SECONDS)
+}
+
 /// The top-level keys whose values differ between two JSON objects, sorted; `None` when either
 /// cannot be read as one.
 fn differing_keys(a: &Path, b: &Path) -> Option<Vec<String>> {
@@ -127,7 +169,9 @@ fn differing_keys(a: &Path, b: &Path) -> Option<Vec<String>> {
             .as_object()
             .cloned()
     };
-    let (a, b) = (read(a)?, read(b)?);
+    // The test time limit orq adds to its copy is not a difference from the main checkout's.
+    let (mut a, b) = (read(a)?, read(b)?);
+    with_test_time_limit(&mut a);
     let mut keys: Vec<String> = a
         .keys()
         .chain(b.keys())

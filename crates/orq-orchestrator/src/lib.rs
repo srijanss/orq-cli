@@ -155,7 +155,7 @@ pub use launch::{
     RESUME_ANSWER_LOG,
 };
 pub use ledger_events::record_ledger_features;
-pub use local_files::{carry_local_files, LocalFiles};
+pub use local_files::{carry_local_files, test_time_limit_seconds, LocalFiles, DEFAULT_TEST_TIME_LIMIT_SECONDS};
 pub use mcp_setup::{
     run_mcp_setup, McpServerVersion, McpSetupReport, McpSetupRequest, McpTimeouts,
 };

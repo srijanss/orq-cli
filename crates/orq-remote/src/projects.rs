@@ -1614,6 +1614,7 @@ impl StoreProjects {
         });
         // Who reviews a frontend run's design, for a project whose run settings have a [design] table.
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
+        answer["test_time_limit_minutes"] = test_time_limit_minutes(&root).into();
         if let Some(design) = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.design) {
             answer["design_review"] = design.review.as_str().into();
         }
@@ -1951,6 +1952,29 @@ impl MachineRuns {
     }
 }
 
+/// The project's TDD config, which holds its test time limit.
+const TDD_CONFIG: &str = ".tdd-config.json";
+/// The TDD config's key for the test time limit, in seconds.
+const TEST_TIME_LIMIT_KEY: &str = "maxAdapterTimeoutSeconds";
+
+/// The text of the regular file at `path`; a link or anything else is refused, so a save never writes through it.
+fn read_plain_file(path: &Path) -> Result<String, String> {
+    let meta = path.symlink_metadata().map_err(|error| format!("{}: {error}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The test time limit, in whole minutes, the TDD config of the main checkout at `root` gives, the default
+/// when it sets none; `None` when the project has no config to keep one in.
+fn test_time_limit_minutes(root: &Path) -> Option<u64> {
+    let config = serde_json::from_str::<serde_json::Value>(&read_plain_file(&root.join(TDD_CONFIG)).ok()?).ok()?;
+    let config = config.as_object()?;
+    let seconds = config.get(TEST_TIME_LIMIT_KEY).and_then(serde_json::Value::as_u64).filter(|seconds| *seconds > 0).unwrap_or(orq_orchestrator::DEFAULT_TEST_TIME_LIMIT_SECONDS);
+    Some(seconds.div_ceil(60))
+}
+
 /// Why a run of project `git` may not start now under the `machine`'s limits and its own
 /// `settings`, with `active` its runs that have not ended: a run limit or a disk floor, as `orq run`
 /// words it. `None` when it may.
@@ -2263,6 +2287,31 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     fn restore_design_review(&self, id: &str, previous: Option<String>) -> Result<(), String> {
         let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
         orq_orchestrator::restore_private_settings(&root, previous.as_deref())
+    }
+
+    /// Saves the project's test time limit as `maxAdapterTimeoutSeconds` in its main checkout's .tdd-config.json,
+    /// keeping every other key; a project without one, or whose config is a link or no JSON object, is refused.
+    fn save_test_time_limit(&self, id: &str, seconds: u64) -> Result<Option<String>, String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let path = root.join(TDD_CONFIG);
+        let text = read_plain_file(&path)?;
+        let mut config = serde_json::from_str::<serde_json::Value>(&text).map_err(|error| format!("{TDD_CONFIG} is not JSON: {error}"))?;
+        let Some(object) = config.as_object_mut() else { return Err(format!("{TDD_CONFIG} is not a JSON object")) };
+        object.insert(TEST_TIME_LIMIT_KEY.to_string(), seconds.into());
+        let mut written = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
+        written.push('\n');
+        std::fs::write(&path, written).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Some(text))
+    }
+
+    /// Puts the project's .tdd-config.json back to `previous`, the text a test time limit save replaced.
+    fn restore_test_time_limit(&self, id: &str, previous: Option<String>) -> Result<(), String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        let path = root.join(TDD_CONFIG);
+        match previous {
+            Some(text) => std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display())),
+            None => Ok(()),
+        }
     }
 
     /// The popup's editor fields of one feature, and the version of the ledger they were read from.

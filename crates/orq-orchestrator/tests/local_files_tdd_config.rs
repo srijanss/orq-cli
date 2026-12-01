@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use orq_orchestrator::{carry_local_files, run_mcp_setup, McpSetupRequest, McpTimeouts};
+use orq_orchestrator::{
+    carry_local_files, run_mcp_setup, test_time_limit_seconds, McpSetupRequest, McpTimeouts,
+};
 use orq_test_support::GitFixture;
 
 const CARGO_CONFIG: &str = "{\n  \"adapter\": \"cargo-adapter\",\n  \"defaultTestDir\": \"crates\",\n  \"testCommand\": \"cargo test\"\n}\n";
@@ -53,10 +55,10 @@ fn the_main_checkouts_config_is_carried_in_before_setup_so_the_scaffold_keeps_it
         timeouts: McpTimeouts::default(),
     });
 
-    assert_eq!(
-        fs::read_to_string(worktree.join(".tdd-config.json")).unwrap(),
-        CARGO_CONFIG
-    );
+    // The project's config, with only the test time limit it set none of added.
+    let mut expected: serde_json::Value = serde_json::from_str(CARGO_CONFIG).unwrap();
+    expected["maxAdapterTimeoutSeconds"] = 1800.into();
+    assert_eq!(config_at(&worktree.join(".tdd-config.json")), expected);
     assert_eq!(
         git(
             &worktree,
@@ -126,6 +128,77 @@ fn an_ignored_worktree_copy_that_differs_is_named_by_its_keys_only_and_every_lat
         PYTEST_CONFIG,
         "the worktree's copy is not rewritten"
     );
+}
+
+fn config_at(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// A crate sweep can outlast run_tests' default timeout, so a project that sets no test time limit gets 1800
+/// seconds in the worktree copy, and the session is told the limit the copy gives.
+#[test]
+fn the_worktree_copy_gets_the_default_test_time_limit_when_the_project_sets_none_and_keeps_the_project_s_own(
+) {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("no-limit");
+    fs::write(repo.root().join(".tdd-config.json"), CARGO_CONFIG).unwrap();
+
+    let first = carry_local_files(repo.root(), &worktree, None);
+    let copy = config_at(&worktree.join(".tdd-config.json"));
+    assert_eq!(copy["maxAdapterTimeoutSeconds"], 1800);
+    assert_eq!(
+        copy["adapter"], "cargo-adapter",
+        "the project's keys are kept"
+    );
+    assert_eq!(test_time_limit_seconds(&worktree), 1800);
+    assert_eq!(
+        fs::read_to_string(repo.root().join(".tdd-config.json")).unwrap(),
+        CARGO_CONFIG,
+        "the main checkout's is not changed"
+    );
+    // A later session carrying into the same worktree finds the copy orq made, not one that differs.
+    let later = carry_local_files(repo.root(), &worktree, None);
+    for found in [&first, &later] {
+        assert!(
+            found.notes.iter().all(|n| !n.contains(".tdd-config.json")),
+            "{:?}",
+            found.notes
+        );
+    }
+    assert_eq!(
+        git(
+            &worktree,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("own-limit");
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"adapter\":\"cargo-adapter\",\"maxAdapterTimeoutSeconds\":2400}",
+    )
+    .unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    assert_eq!(
+        config_at(&worktree.join(".tdd-config.json"))["maxAdapterTimeoutSeconds"],
+        2400
+    );
+    assert_eq!(test_time_limit_seconds(&worktree), 2400);
+}
+
+#[test]
+fn a_worktree_without_a_readable_config_is_given_the_default_test_time_limit() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("no-config");
+    assert_eq!(test_time_limit_seconds(&worktree), 1800);
+    fs::write(
+        worktree.join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\":\"long\"}",
+    )
+    .unwrap();
+    assert_eq!(test_time_limit_seconds(&worktree), 1800);
 }
 
 #[test]

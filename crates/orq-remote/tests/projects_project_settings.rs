@@ -93,6 +93,7 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
         "design_reviewer": null,
         "design_verifier": null,
         "target_branch": "main",
+        "test_time_limit_minutes": 30,
         "revision": revision
     }}));
 }

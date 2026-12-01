@@ -106,14 +106,16 @@ pub struct ImplementRequest<'a> {
     pub changed_crates: Option<ChangedCrates<'a>>,
 }
 
-/// The crates an implement session's branch changed, as orq knows them when it builds the prompt.
+/// The crates an implement session's branch changed, as orq knows them when it builds the prompt. Each form
+/// carries the project's test time limit (maxAdapterTimeoutSeconds in its .tdd-config.json), which the session
+/// passes as timeoutSeconds on the sweep, since a crate sweep can outlast run_tests' default timeout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangedCrates<'a> {
     /// The crates whose test folders the session runs; none says nothing.
-    Known(&'a [ChangedCrate]),
+    Known { crates: &'a [ChangedCrate], time_limit_seconds: u64 },
     /// The branch had no change yet when the prompt was built: the session computes the crates from
     /// the run's base commit itself.
-    Unknown { base: &'a str },
+    Unknown { base: &'a str, time_limit_seconds: u64 },
 }
 
 /// One crate the branch changed: its folder under `crates/` and the package name its Cargo.toml gives,
@@ -847,8 +849,11 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
     const WHEN: &str = " Run it as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so the sweep comes after the last code change. When a review round brings more fixes, the last of those fixes closes with the sweep again.";
     const NO_FEATURE: &str = " If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally.";
     const FIX: &str = " Fix what fails in that run through the TDD cycle as usual before finishing. The gate still runs the whole workspace once after review.";
+    let (ChangedCrates::Known { time_limit_seconds, .. } | ChangedCrates::Unknown { time_limit_seconds, .. }) = changed;
+    // A sweep of many test binaries can outlast run_tests' default timeout, which would throw the whole run away.
+    let timeout = format!(" A sweep can take longer than run_tests' default time limit, so pass timeoutSeconds {time_limit_seconds} on that run_tests call (the project's test time limit). If the sweep times out, retry it once with the retryTimeoutSeconds the error gives; do not split the sweep by hand.");
     match changed {
-        ChangedCrates::Known(crates) => {
+        ChangedCrates::Known { crates, .. } => {
             if crates.is_empty() {
                 return Ok(String::new());
             }
@@ -861,17 +866,17 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
             // The cargo adapter maps one path to one test binary and refuses several, so the scope names packages.
             let packages: Vec<String> = crates.iter().map(|c| format!("-p {}", c.package)).collect();
             Ok(format!(
-                "\n\nCrate suites: run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call.{WHEN} If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{NO_FEATURE}{FIX}",
+                "\n\nCrate suites: run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call.{WHEN}{timeout} If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{NO_FEATURE}{FIX}",
                 folders = folders.join(", "),
                 scope = packages.join(" "),
             ))
         }
-        ChangedCrates::Unknown { base } => {
+        ChangedCrates::Unknown { base, .. } => {
             if !is_commit_name(base) {
                 return Err(AdapterError::InvalidValue { field: "changed crates base", value: base.to_string() });
             }
             Ok(format!(
-                "\n\nCrate suites: run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call.{WHEN} If the branch changed no crate, skip this step.{NO_FEATURE}{FIX}"
+                "\n\nCrate suites: run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call.{WHEN}{timeout} If the branch changed no crate, skip this step.{NO_FEATURE}{FIX}"
             ))
         }
     }

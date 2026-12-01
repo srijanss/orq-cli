@@ -438,6 +438,18 @@ pub trait ProjectsProvider {
         Err("this server cannot put the design review back".to_string())
     }
 
+    /// Saves project `id`'s test time limit, `seconds`, as `maxAdapterTimeoutSeconds` in its .tdd-config.json.
+    /// Answers the config's text before the save, `None` when there was none, for
+    /// [`ProjectsProvider::restore_test_time_limit`]. A provider that cannot says why.
+    fn save_test_time_limit(&self, _id: &str, _seconds: u64) -> Result<Option<String>, String> {
+        Err("this server cannot save the test time limit".to_string())
+    }
+
+    /// Puts project `id`'s .tdd-config.json back to `previous`, what a test time limit save answered.
+    fn restore_test_time_limit(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        Err("this server cannot put the test time limit back".to_string())
+    }
+
     /// The editable fields of `feature` of project `id`, as `{fields, version}`, for the web's editor; the
     /// version names the ledger as it was read. `None` when there is no such project or feature.
     fn feature_fields(&self, _id: &str, _feature: &str) -> Result<Option<Value>, String> {
@@ -3117,6 +3129,9 @@ fn delete_merged_worktrees(roots: &StorageRoots, provider: Option<&dyn ProjectsP
     reply(200, json!({ "results": results }))
 }
 
+/// The project's test time limit, in whole minutes, that its Settings page may save.
+pub const TEST_TIME_LIMIT_MINUTES: std::ops::RangeInclusive<u64> = 10..=120;
+
 /// Saves project `id`'s own agents, delivery and run limits for its Settings page. The body names the
 /// whole record and the revision it was read at; a null role is reset so runs fall back again, and a
 /// null limit is no limit.
@@ -3133,7 +3148,7 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 15] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "design_review", "revision"];
+    const KEYS: [&str; 16] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "design_review", "test_time_limit_minutes", "revision"];
     if let Some(refusal) = body_refusal(body, &KEYS) {
         audit(Outcome::Refused, Some("bad request body"));
         return refusal;
@@ -3299,6 +3314,17 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
             return error(422, "Design review must be session or rounds");
         }
     };
+    // The test time limit is kept in the project's .tdd-config.json, in seconds; left out, it is not touched.
+    let test_time_limit_minutes = match fields.get("test_time_limit_minutes") {
+        None => None,
+        Some(value) => match value.as_u64().filter(|minutes| TEST_TIME_LIMIT_MINUTES.contains(minutes)) {
+            Some(minutes) => Some(minutes),
+            None => {
+                audit(Outcome::Refused, Some("test time limit out of range"));
+                return error(422, "Test time limit must be 10 to 120 minutes");
+            }
+        },
+    };
     let [stored_preparer, stored_reviewer, stored_verifier] = stored_design;
     let keep = |index: usize, sent: Option<ProjectAgent>, stored: Option<ProjectAgent>| if left_out[index] { stored } else { sent };
     let (design_preparer, design_reviewer, design_verifier) = (keep(0, design_preparer, stored_preparer), keep(1, design_reviewer, stored_reviewer), keep(2, design_verifier, stored_verifier));
@@ -3307,7 +3333,19 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
     // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.
     // Saves with a review are made one at a time, so a put back never overwrites another save's review.
     static REVIEW_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one_at_a_time = design_review.as_ref().map(|_| REVIEW_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // The test time limit's .tdd-config.json is written the same way, after the review and put back first.
+    let _one_at_a_time = (design_review.is_some() || test_time_limit_minutes.is_some()).then(|| REVIEW_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // Puts back the private settings a review save replaced; an Err is the answer already given for a failure.
+    let put_back_review = |previous: Option<Option<String>>| -> Result<(), Response> {
+        if let (Some(previous), Some(provider)) = (previous, provider) {
+            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
+            if provider.restore_design_review(id, previous).is_err() {
+                audit(Outcome::Refused, Some("the design review could not be put back"));
+                return Err(error(500, "the design review could not be put back"));
+            }
+        }
+        Ok(())
+    };
     let previous_settings = match (&design_review, provider) {
         (Some(review), Some(provider)) => match provider.save_design_review(id, review) {
             Ok(previous) => Some(previous),
@@ -3318,20 +3356,41 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         },
         _ => None,
     };
+    let previous_config = match (test_time_limit_minutes, provider) {
+        (Some(minutes), Some(provider)) => match provider.save_test_time_limit(id, minutes * 60) {
+            Ok(previous) => Some(previous),
+            Err(_) => {
+                if let Err(response) = put_back_review(previous_settings) {
+                    return response;
+                }
+                audit(Outcome::Refused, Some("the test time limit could not be saved"));
+                return error(500, "the test time limit could not be saved");
+            }
+        },
+        _ => None,
+    };
     let saved = provider.map(|provider| provider.save_project_settings(id, revision, &settings));
     if !matches!(saved, Some(Ok(ProjectSettingsSave::Saved(_)))) {
-        if let (Some(previous), Some(provider)) = (previous_settings, provider) {
-            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
-            if provider.restore_design_review(id, previous).is_err() {
-                audit(Outcome::Refused, Some("the design review could not be put back"));
-                return error(500, "the design review could not be put back");
-            }
+        // Both are put back before either failure is answered.
+        let config_kept = match (previous_config, provider) {
+            (Some(previous), Some(provider)) => provider.restore_test_time_limit(id, previous).is_ok(),
+            _ => true,
+        };
+        if let Err(response) = put_back_review(previous_settings) {
+            return response;
+        }
+        if !config_kept {
+            audit(Outcome::Refused, Some("the test time limit could not be put back"));
+            return error(500, "the test time limit could not be put back");
         }
     }
     match saved {
         Some(Ok(ProjectSettingsSave::Saved(mut settings))) => {
             if let Some(review) = design_review {
                 settings["design_review"] = json!(review);
+            }
+            if let Some(minutes) = test_time_limit_minutes {
+                settings["test_time_limit_minutes"] = json!(minutes);
             }
             audit(Outcome::Allowed, None);
             reply(200, json!({ "settings": settings }))

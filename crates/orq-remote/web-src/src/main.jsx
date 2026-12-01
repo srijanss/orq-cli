@@ -8615,6 +8615,7 @@ function parseProjectSettings(data) {
   const limit = (value, range) => value === undefined || value === null || (Number.isInteger(value) && value >= range[0] && value <= range[1]);
   const ok = settings && typeof settings === "object" && role(settings.implementer) && role(settings.reviewer) && (settings.delivery === "push" || DELIVERIES.some(([value]) => value === settings.delivery)) && Number.isInteger(settings.revision) && settings.revision >= 0
     && limit(settings.max_active_runs, ACTIVE_RUNS_RANGE) && limit(settings.min_free_disk_gb, FREE_DISK_RANGE)
+    && (settings.test_time_limit_minutes === undefined || settings.test_time_limit_minutes === null || (Number.isInteger(settings.test_time_limit_minutes) && settings.test_time_limit_minutes > 0))
     && (settings.queue_hours === undefined || settings.queue_hours === null || typeof settings.queue_hours === "string")
     && (settings.queue_stop_on_failure === undefined || typeof settings.queue_stop_on_failure === "boolean")
     && (settings.queue_wait_for_review === undefined || typeof settings.queue_wait_for_review === "boolean")
@@ -8625,7 +8626,7 @@ function parseProjectSettings(data) {
     && (settings.design_review === undefined || DESIGN_REVIEWS.some(([value]) => value === settings.design_review));
   // Waiting for each run's review, and pulling the target, are on unless the server says they are off, as their defaults are.
   const target = typeof settings?.target_branch === "string" && settings.target_branch !== "" ? settings.target_branch : "the target";
-  return ok ? { ...settings, max_active_runs: settings.max_active_runs ?? null, min_free_disk_gb: settings.min_free_disk_gb ?? null, queue_hours: settings.queue_hours ?? null, queue_stop_on_failure: settings.queue_stop_on_failure === true, queue_wait_for_review: settings.queue_wait_for_review !== false, pull_target_before_runs: settings.pull_target_before_runs !== false, after_merge: settings.after_merge === "auto" ? "auto" : "ask", target_branch: target } : null;
+  return ok ? { ...settings, max_active_runs: settings.max_active_runs ?? null, min_free_disk_gb: settings.min_free_disk_gb ?? null, test_time_limit_minutes: settings.test_time_limit_minutes ?? null, queue_hours: settings.queue_hours ?? null, queue_stop_on_failure: settings.queue_stop_on_failure === true, queue_wait_for_review: settings.queue_wait_for_review !== false, pull_target_before_runs: settings.pull_target_before_runs !== false, after_merge: settings.after_merge === "auto" ? "auto" : "ask", target_branch: target } : null;
 }
 
 // The limits a project may put on starting a run, as the server checks them; empty is no limit.
@@ -8657,6 +8658,27 @@ function typedFloor(text) {
   if (!/^[0-9]+$/.test(trimmed)) return undefined;
   const gb = Number(trimmed);
   return gb >= FREE_DISK_RANGE[0] && gb <= FREE_DISK_RANGE[1] ? gb : undefined;
+}
+
+// How long one run_tests call may run, in minutes, as the server takes it; it is saved to the project's
+// .tdd-config.json in seconds.
+const TEST_TIME_LIMIT_RANGE = [10, 120];
+
+// A typed test time limit as Save sends it: the whole number of minutes, or undefined when it is not one in
+// range, which holds Save back.
+function typedMinutes(text) {
+  const trimmed = text.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return undefined;
+  const minutes = Number(trimmed);
+  return minutes >= TEST_TIME_LIMIT_RANGE[0] && minutes <= TEST_TIME_LIMIT_RANGE[1] ? minutes : undefined;
+}
+
+// The test time limit part of a Save: sent only when the project has one and the typed minutes changed it,
+// so a save that leaves it alone does not write the project's .tdd-config.json.
+function limitChange(typed, current) {
+  if (typed === null || current === null) return {};
+  const minutes = typedMinutes(typed);
+  return minutes === undefined || minutes === current ? {} : { test_time_limit_minutes: minutes };
 }
 
 // An agent as one line: "claude sonnet, effort medium".
@@ -8905,7 +8927,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
       }
       setOptions(listed);
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, startingRole(settings[role])])) : {};
-      setDraft({ ...design, designReview: settings.design_review, implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
+      setDraft({ ...design, designReview: settings.design_review, implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -8921,7 +8943,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, sentRole(draft[role])])) : {};
       // A server that does not say who reviews the design is not sent it, so it keeps what it has.
       if (draft.designReview !== undefined) design.design_review = draft.designReview;
-      const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, revision: draft.revision });
+      const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, ...limitChange(draft.testTimeLimit, settings.test_time_limit_minutes), revision: draft.revision });
       if (response.status === 401) return;
       if (response.ok) {
         setPhase("idle");
@@ -8977,6 +8999,12 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
           {editing ? <input type="text" inputMode="numeric" data-min-free-disk aria-label="Free disk needed to start (GB)" placeholder="No limit" value={draft.minFreeDisk} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, minFreeDisk: event.target.value })} /> : null}
           {editing && typedFloor(draft.minFreeDisk) === undefined ? <span className="error-text" data-min-free-disk-invalid>Leave it empty for no limit, or give a whole number from 1 to 500.</span> : null}
         </SettingsRow>
+        {settings.test_time_limit_minutes === null ? null : (
+          <SettingsRow label="Test time limit (minutes)" editing={editing} value={<span data-project-test-time-limit>{settings.test_time_limit_minutes + " minutes"}</span>}>
+            {editing ? <input type="text" inputMode="numeric" data-test-time-limit aria-label="Test time limit (minutes)" value={draft.testTimeLimit} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, testTimeLimit: event.target.value })} /> : null}
+            {editing && typedMinutes(draft.testTimeLimit) === undefined ? <span className="error-text" data-test-time-limit-invalid>Give a whole number of minutes from 10 to 120.</span> : null}
+          </SettingsRow>
+        )}
       </section>
       <section className="card settings-card" data-queue-settings>
         <SettingsHead icon="clock">Queue</SettingsHead>
@@ -9000,7 +9028,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
         {/* The edit's Save and Cancel close the last card it changes, sticky at the bottom on a phone. */}
         {phase === "editing" ? (
           <div className="settings-actions settings-save-bar" data-project-settings-actions>
-            <button type="button" className="primary-button" data-project-settings-save disabled={!isOfferedDelivery(draft.delivery) || typedFloor(draft.minFreeDisk) === undefined || typedHours(draft.queueHours) === undefined} onClick={() => setPhase("asking")}><Icon name="check" size={16} />Save</button>
+            <button type="button" className="primary-button" data-project-settings-save disabled={!isOfferedDelivery(draft.delivery) || typedFloor(draft.minFreeDisk) === undefined || (draft.testTimeLimit !== null && typedMinutes(draft.testTimeLimit) === undefined) || typedHours(draft.queueHours) === undefined} onClick={() => setPhase("asking")}><Icon name="check" size={16} />Save</button>
             <button type="button" className="secondary-button" data-cancel onClick={() => { setPhase("idle"); setNote(""); setConflict(false); }}>Cancel</button>
           </div>
         ) : null}

@@ -1,0 +1,105 @@
+//! `POST /api/projects/{id}/settings` with `test_time_limit_minutes` saves the project's test time limit, in
+//! seconds, as `maxAdapterTimeoutSeconds` in its .tdd-config.json before orq.db; a limit outside 10-120 minutes
+//! is refused, and when orq.db then takes nothing the config is put back to exactly the text the write replaced.
+
+use std::cell::RefCell;
+
+use orq_core::project_settings::ProjectSettings;
+use orq_core::remote_inbox::{handle_with_body, ProjectSettingsSave, ProjectsProvider, RemoteConfig, Request};
+use orq_core::storage::StorageRoots;
+use serde_json::{json, Value};
+
+struct Fake {
+    /// The config's text before a limit save; `None` is no file.
+    before: Option<String>,
+    answer: fn() -> Result<ProjectSettingsSave, String>,
+    saved: RefCell<Vec<u64>>,
+    restored: RefCell<Vec<Option<String>>>,
+}
+
+fn fake(answer: fn() -> Result<ProjectSettingsSave, String>) -> Fake {
+    Fake { before: Some("{\"adapter\":\"cargo-adapter\"}".into()), answer, saved: RefCell::new(Vec::new()), restored: RefCell::new(Vec::new()) }
+}
+
+impl ProjectsProvider for Fake {
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+
+    fn design_agents(&self, _id: &str) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+        Ok(Some([None, None, None]))
+    }
+
+    fn save_test_time_limit(&self, _id: &str, seconds: u64) -> Result<Option<String>, String> {
+        self.saved.borrow_mut().push(seconds);
+        Ok(self.before.clone())
+    }
+
+    fn restore_test_time_limit(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
+        self.restored.borrow_mut().push(previous);
+        Ok(())
+    }
+
+    fn save_project_settings(&self, _id: &str, _revision: u64, _settings: &ProjectSettings) -> Result<ProjectSettingsSave, String> {
+        (self.answer)()
+    }
+}
+
+fn roots(tag: &str) -> StorageRoots {
+    let base = orq_test_support::process_temp_dir().join(format!("orq-testlimitinbox-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let roots = StorageRoots { data: base.join("data"), config: base.join("config"), state: base.join("state"), cache: base.join("cache") };
+    roots.create_all().unwrap();
+    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    roots
+}
+
+fn save(roots: &StorageRoots, fake: &Fake, minutes: Value) -> (u16, Value) {
+    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "test_time_limit_minutes": minutes, "revision": 0});
+    let request = Request { method: "POST", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let reply = handle_with_body(roots, &RemoteConfig { token: "tok".into() }, "p", "p", &request, body.to_string().as_bytes(), fake);
+    (reply.status, reply.body)
+}
+
+#[test]
+fn a_test_time_limit_of_10_to_120_minutes_is_saved_in_seconds_and_any_other_is_refused() {
+    let roots = roots("range");
+    for minutes in [10, 40, 120] {
+        let taken = fake(|| Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
+        let (status, body) = save(&roots, &taken, json!(minutes));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(*taken.saved.borrow(), vec![minutes * 60]);
+        assert_eq!(body["settings"]["test_time_limit_minutes"], minutes, "{body}");
+        assert!(taken.restored.borrow().is_empty());
+    }
+    for minutes in [json!(9), json!(121), json!(0), json!(-30), json!(30.5), json!("30"), json!(null)] {
+        let refused = fake(|| Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
+        let (status, body) = save(&roots, &refused, minutes.clone());
+        assert_eq!(status, 422, "{minutes}: {body}");
+        assert_eq!(body["error"], "Test time limit must be 10 to 120 minutes", "{body}");
+        assert!(refused.saved.borrow().is_empty(), "{minutes}");
+    }
+}
+
+#[test]
+fn a_save_that_leaves_the_limit_out_does_not_touch_the_config() {
+    let roots = roots("left-out");
+    let taken = fake(|| Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))));
+    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "revision": 0});
+    let request = Request { method: "POST", path: "/api/projects/alpha/settings", peer: "127.0.0.1".parse().unwrap(), authorization: Some("Bearer tok") };
+    let reply = handle_with_body(&roots, &RemoteConfig { token: "tok".into() }, "p", "p", &request, body.to_string().as_bytes(), &taken);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(taken.saved.borrow().is_empty());
+}
+
+#[test]
+fn a_limit_save_orq_db_refuses_puts_the_config_back_as_it_was() {
+    let roots = roots("put-back");
+    let conflict = fake(|| Ok(ProjectSettingsSave::Conflict));
+    assert_eq!(save(&roots, &conflict, json!(30)).0, 409);
+    assert_eq!(*conflict.restored.borrow(), vec![Some("{\"adapter\":\"cargo-adapter\"}".to_string())]);
+
+    let failed = fake(|| Err("disk".into()));
+    assert_eq!(save(&roots, &failed, json!(30)).0, 500);
+    assert_eq!(failed.restored.borrow().len(), 1);
+}
