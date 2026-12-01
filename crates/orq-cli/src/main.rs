@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod doctor;
 mod features_cmd;
 mod pipeline;
 mod progress;
@@ -13,19 +14,21 @@ mod remote_serve;
 mod review;
 mod run_cmd;
 mod run_evidence;
+mod settings_cmd;
 mod snapshots;
 mod storage;
 mod worktree;
 
+use doctor::{doctor_herdr, herdr_version};
 use features_cmd::{
     feature_add, feature_edit, feature_kind, feature_set_status, features, features_archive,
     kind_root, ledger_error_text, project_inspect,
 };
-use orq_git::ResolveError;
 use run_cmd::{
     checked_design_agents, run, run_discard, run_merge, run_needs_input, run_needs_input_send, run_pause,
     run_push_send, run_resume, run_stop, run_switch, runs, without_detach_flag, RUN_VALUE_FLAGS,
 };
+use settings_cmd::{agents_of, load_machine_run_limits, load_model_config, models, project_agents, project_settings};
 
 const USAGE: &str = "usage: orq --version | orq project inspect [--cwd <path>] | orq features --repo <path> | orq features archive --repo <path> [--keep <N>] [--dry-run] | orq feature set-status --repo <path> --id <name> --status pending [--reopen] | orq feature add --repo <path> --name <name> [--description <text>] [--depends-on <name>]... [--parallelizable yes|no] [--test-file <path>] [--target-file <path>]... | orq feature edit --repo <path> --name <name> [same field flags as add] | orq feature kind --repo <path> --id <name> frontend|standard | orq models --repo <path> | orq runs --repo <path> [--json] | orq review build <run-id> --repo <path> --feature <id> --base <rev> [--head <rev>] [--review-input <file>] | orq review show <run-id> [--json] | orq review backfill | orq storage status|list|prune [--dry-run]|maintain | orq snapshots list [--project <path>] | orq snapshots diff <snapshot> [--repo <path>] | orq snapshots restore <snapshot> [--repo <path>] [--yes] | orq queue list [--json]|add <feature>...|remove <feature>|pause|resume --repo <path> | orq worktree list|remove --repo <path> [<branch>] [--yes] [--force] | orq push --repo <path> [--branch <target>] [--yes] |orq run merge <run-id> --set-aside [--no-ci-check] [--detach [--in-herdr]] [--repo <path>] | orq run --repo <path> (--feature <id> | --group <id,id,...>) --remote <name> --target <branch> [--delivery review|merge-local] [--detach [--in-herdr] | --check] | orq serve [--repo <path>] [--listen <addr:port>] [--passkey-host <name> [--no-loopback-token]] [--upgrade-now] | orq serve restart (--when-idle | --now [--force]) | orq serve install [--repo <path>] [--listen <addr:port>] [--passkey-host <name> [--no-loopback-token]] | orq serve status | orq serve uninstall | orq remote passkey list | orq remote passkey remove <label> | orq doctor herdr [--cwd <path>] | orq design review --repo <path> --feature <name> | orq design benchmark --repo <path> --cases <dir> [--agent <harness>/<model>[:effort]] [--repeat <1-5>]";
 
@@ -139,248 +142,6 @@ fn launch_cwd_error_text(err: &orq_herdr::LaunchCwdError) -> String {
 pub(crate) fn group_error(message: String) -> ExitCode {
     eprintln!("orq: {message}");
     ExitCode::from(2)
-}
-
-/// The agents the project chose for itself in this machine's orq.db, keyed by its main checkout,
-/// so a linked worktree reads its project's record. Without a database there are none.
-fn project_agents(project: &orq_git::Project) -> Result<orq_features::ProjectAgents, String> {
-    project_settings(project).map(agents_of)
-}
-
-/// The settings the project saved in this machine's orq.db, keyed by its main checkout, so a
-/// linked worktree reads its project's record. Without a database or a record they are the defaults.
-fn project_settings(project: &orq_git::Project) -> Result<orq_core::project_settings::ProjectSettings, String> {
-    let roots = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
-        .map_err(|err| format!("cannot locate the Orq data directory: {err}"))?;
-    let database = roots.database();
-    if !database.exists() {
-        return Ok(Default::default());
-    }
-    let root = orq_git::main_checkout_root(project).unwrap_or_else(|| project.root.clone());
-    if root.to_str().is_none() {
-        // Records are keyed by a UTF-8 path, so none can name this checkout.
-        return Ok(Default::default());
-    }
-    Ok(orq_core::store::Store::read_project_settings(&database, &root)
-        .map_err(|err| format!("cannot read the project's settings: {err}"))?
-        .settings)
-}
-
-fn agents_of(settings: orq_core::project_settings::ProjectSettings) -> orq_features::ProjectAgents {
-    let resolved = |agent: Option<orq_core::project_settings::ProjectAgent>| {
-        agent.map(|agent| orq_features::ResolvedModel { harness: agent.harness, model: agent.model, thinking: agent.effort })
-    };
-    orq_features::ProjectAgents { implementer: resolved(settings.implementer), reviewer: resolved(settings.reviewer) }
-}
-
-/// The machine's run limits, `[runs]` in the user's settings; none when there is no settings file.
-fn load_machine_run_limits() -> Result<orq_features::MachineRunLimits, String> {
-    let Some(path) = orq_features::settings_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    ) else {
-        return Ok(orq_features::MachineRunLimits::default());
-    };
-    orq_features::Settings::load(&path).map_err(|err| err.to_string())?.machine_run_limits()
-}
-
-/// The model profiles and the reviewer policy a project is configured with.
-fn load_model_config(
-    root: &Path,
-) -> Result<(orq_features::ModelProfiles, orq_features::TddReviewerConfig), String> {
-    let user_config = orq_features::settings_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    );
-    let profiles = orq_features::load_model_profiles(
-        user_config.as_deref().unwrap_or(Path::new("")),
-        &root.join(".orq.toml"),
-    )
-    .map_err(|err| err.to_string())?;
-    let reviewers =
-        orq_features::load_reviewer_config(&root.join(".tdd-config.json")).map_err(|err| err.to_string())?;
-    Ok((profiles, reviewers))
-}
-
-/// `orq models --repo <path>`: the model profiles, which roles each can fill,
-/// and the defaults a run would use. Unusable defaults are reported in the
-/// output; configuration that cannot be read fails the command.
-fn models(args: &[OsString]) -> ExitCode {
-    let repo = match args {
-        [flag, path] if flag == "--repo" => PathBuf::from(path),
-        _ => return usage_error(),
-    };
-    let project = match orq_git::resolve_project(&repo) {
-        Ok(project) => project,
-        Err(err) => return fail(format!("cannot resolve project: {err:?}")),
-    };
-    let user_config = orq_features::settings_path(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    );
-    let profiles = match orq_features::load_model_profiles(
-        user_config.as_deref().unwrap_or(Path::new("")),
-        &project.root.join(".orq.toml"),
-    ) {
-        Ok(profiles) => profiles,
-        Err(err) => return fail(err),
-    };
-    let reviewers = match orq_features::load_reviewer_config(&project.root.join(".tdd-config.json")) {
-        Ok(config) => config,
-        Err(err) => return fail(err),
-    };
-
-    let list: Vec<serde_json::Value> = profiles
-        .profiles()
-        .iter()
-        .map(|profile| {
-            let reviewer = reviewers.allowed_models.as_ref().is_none_or(|allowed| allowed.contains(&profile.model));
-            serde_json::json!({
-                "name": profile.name,
-                "harness": profile.harness,
-                "model": profile.model,
-                "thinking": profile.thinking,
-                "provider": profile.provider,
-                "roles": {"implementer": profile.harness == "claude", "reviewer": reviewer},
-            })
-        })
-        .collect();
-    let mut out = serde_json::json!({
-        "profiles": list,
-        "allowedModels": reviewers.allowed_models,
-        "defaults": serde_json::Value::Null,
-    });
-    let project_agents = match project_agents(&project) {
-        Ok(agents) => agents,
-        Err(message) => return fail(message),
-    };
-    match orq_features::resolve_project_run_models(&profiles, &reviewers, &orq_features::RunSelection::default(), &project_agents) {
-        Ok(resolved) => {
-            let role = |m: &orq_features::ResolvedModel| {
-                serde_json::json!({"harness": m.harness, "model": m.model, "thinking": m.thinking})
-            };
-            out["defaults"] = serde_json::json!({
-                "implementer": role(&resolved.implementer),
-                "reviewer": role(&resolved.reviewer),
-            });
-        }
-        Err(err) => out["defaultsError"] = serde_json::Value::String(err.to_string()),
-    }
-    println!("{out}");
-    ExitCode::SUCCESS
-}
-
-const HERDR_VARS: [&str; 6] = [
-    "HERDR_ACTIVE_PANE_CWD",
-    "HERDR_ACTIVE_PANE_ID",
-    "HERDR_ACTIVE_TAB_ID",
-    "HERDR_ACTIVE_WORKSPACE_ID",
-    "HERDR_SOCKET_PATH",
-    "HERDR_BIN_PATH",
-];
-
-/// `orq doctor herdr [--cwd <path>]`: a read-only report of what Herdr passed
-/// in and what Orq resolved from it. An unusable launch directory is an error,
-/// never a silent fallback to another project.
-/// How long the Herdr version probe may run before it is abandoned.
-const VERSION_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
-
-/// The most version output that is read; anything longer is not a version.
-const VERSION_PROBE_MAX_BYTES: u64 = 1024;
-
-/// `<bin> --version` stdout, or `None` when it fails, cannot start or does not
-/// finish in time. The child is killed and reaped on every path.
-fn herdr_version(bin: &OsString) -> Option<String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new(bin)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // One byte past the limit is enough to know the output is too long.
-        let _ = stdout.take(VERSION_PROBE_MAX_BYTES + 1).read_to_end(&mut bytes);
-        let _ = tx.send(bytes);
-    });
-
-    // One deadline covers both the output and the process exiting: a child
-    // that closes stdout and keeps running is cut off the same way.
-    let deadline = std::time::Instant::now() + VERSION_PROBE_TIMEOUT;
-    let bytes = rx
-        .recv_timeout(VERSION_PROBE_TIMEOUT)
-        .ok()
-        .filter(|bytes| bytes.len() as u64 <= VERSION_PROBE_MAX_BYTES);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if bytes.is_some() && std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let bytes = bytes?;
-    status?.success().then(|| String::from_utf8_lossy(&bytes).trim().to_string())
-}
-
-fn doctor_herdr(args: &[OsString]) -> ExitCode {
-    let explicit: Option<PathBuf> = match args {
-        [] => None,
-        [flag, path] if flag == "--cwd" => Some(PathBuf::from(path)),
-        _ => return usage_error(),
-    };
-
-    for var in HERDR_VARS {
-        match std::env::var_os(var) {
-            Some(value) => println!("{var}: {}", printable(&value.to_string_lossy())),
-            None => println!("{var}: (not set)"),
-        }
-    }
-    let herdr_bin = std::env::var_os("HERDR_BIN_PATH").unwrap_or_else(|| OsString::from("herdr"));
-    match herdr_version(&herdr_bin) {
-        Some(version) => println!("herdr version: {}", printable(&version)),
-        None => println!("herdr version: unavailable ({})", printable(&herdr_bin.to_string_lossy())),
-    }
-
-    let cwd = match launch_cwd(explicit.as_deref()) {
-        Ok(cwd) => cwd,
-        Err(code) => return code,
-    };
-    println!("launch directory: {}", printable(&cwd.to_string_lossy()));
-    let project = match orq_git::resolve_project(&cwd) {
-        Ok(project) => project,
-        Err(ResolveError::NotARepository { .. }) => {
-            println!("repo root: none (not a Git repository)");
-            return ExitCode::FAILURE;
-        }
-        Err(err) => return fail(format!("cannot resolve project: {err:?}")),
-    };
-    println!("repo root: {}", printable(&project.root.to_string_lossy()));
-    println!("linked worktree: {}", if project.is_linked_worktree { "yes" } else { "no" });
-    let ledger = orq_features::ledger_path(&project);
-    println!("ledger: {}", printable(&ledger.to_string_lossy()));
-    match orq_features::load_ledger(&ledger) {
-        Ok(entries) => println!("ledger status: ok ({} features)", entries.len()),
-        Err(orq_features::LedgerError::Missing { .. }) => println!("ledger status: missing"),
-        Err(orq_features::LedgerError::Unreadable { source, .. }) => {
-            println!("ledger status: unreadable ({})", printable(&source.to_string()));
-        }
-        Err(orq_features::LedgerError::Malformed { reason, .. }) => {
-            println!("ledger status: malformed ({})", printable(&reason));
-        }
-    }
-    ExitCode::SUCCESS
 }
 
 /// `provider/model` names from `pi --list-models` output: a header row, then
