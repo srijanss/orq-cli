@@ -871,6 +871,12 @@ const DENIED_CONTINUATIONS: [&str; 4] = ["push", "publish", "-rf", "serve"];
 /// A `[session] allow` form, as written, or why it is refused: it must be one command, never run
 /// through sudo or a wrapper, and never one of the deny list (git push, cargo and npm publish,
 /// rm -rf, orq serve), nor a wildcard form that could become one.
+/// A shell gives no character of a plain word a meaning of its own, so the words a rule matches are
+/// the words that run: no quotes, escapes, globs, braces, tildes, comments or groups.
+fn plain_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || " -_./:=@+,%".contains(c)
+}
+
 fn session_form(form: &str) -> Result<String, String> {
     if form.trim().is_empty() {
         return Err("must not hold an empty form".to_string());
@@ -892,6 +898,9 @@ fn session_form(form: &str) -> Result<String, String> {
         return Err(format!(
             "{form:?} uses * other than as a last word after the command"
         ));
+    }
+    if let Some(found) = command.chars().find(|c| !plain_word_char(*c)).or_else(|| words[0].contains('=').then_some('=')) {
+        return Err(format!("{form:?} holds {found:?}: a form is plain words, with no quoting, escapes, globs or assignments"));
     }
     let program = words[0].rsplit('/').next().unwrap_or(words[0]);
     if program == "sudo" {

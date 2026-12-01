@@ -127,6 +127,32 @@ fn an_empty_form_and_every_deny_list_command_however_spelled_break_the_run_toml(
     }
 }
 
+/// A permission rule is matched as a shell command: quoting, escaping or a leading assignment could
+/// run a wrapper or a deny list command the plain words do not show, so a form is plain words only.
+#[test]
+fn a_form_that_quotes_escapes_or_assigns_its_way_past_the_checks_breaks_the_run_toml() {
+    for form in [
+        "b\"ash\" -c ls",
+        "'git' push",
+        "g\\it push",
+        "git pu''sh",
+        "GIT_DIR=x git push",
+        "npm run {a,b}",
+        "ls ~root",
+        "cat ?x",
+        "ls [a]x",
+        "npm run webpack # x",
+        "npm run (x)",
+    ] {
+        let error = settings_error(form);
+        assert!(error.starts_with(".orq/run.toml: session.allow"), "{form:?}: {error}");
+        assert!(error.contains("plain words"), "{form:?}: {error}");
+    }
+    let repo = repo_with("[session]\nallow = [\"python manage.py makemigrations --check\", \"npx playwright test --project=chromium\", \"uv lock *\", \"make dist/app.js\"]\n");
+    let settings = load_run_settings(repo.root(), &|_| None).unwrap();
+    assert_eq!(settings.session_allow.len(), 4, "{:?}", settings.session_allow);
+}
+
 #[test]
 fn without_a_session_table_the_settings_are_as_before() {
     let repo = repo_with("gate = [\"cargo\", \"test\"]\n");
