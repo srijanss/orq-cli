@@ -18,6 +18,8 @@ const TDD_CONFIG: &str = ".tdd-config.json";
 const TEST_TIME_LIMIT_KEY: &str = "maxAdapterTimeoutSeconds";
 /// The test time limit a project that sets none is given, long enough for a sweep of a big crate.
 pub const DEFAULT_TEST_TIME_LIMIT_SECONDS: u64 = 1800;
+/// The limit the TDD server keeps when the config it reads sets none.
+const SERVER_TEST_TIME_LIMIT_SECONDS: u64 = 600;
 /// The outside-in-tdd server's files, and the variable that points it at each.
 const TDD_FILES: [(&str, &str); 2] = [
     (TDD_CONFIG, "TDD_CONFIG_PATH"),
@@ -113,9 +115,22 @@ fn carry_tdd_config(
     let (source, target) = (main_checkout.join(TDD_CONFIG), worktree.join(TDD_CONFIG));
     if std::fs::symlink_metadata(&target).is_ok() {
         let keys = differing_keys(&source, &target);
-        if keys.as_ref().is_none_or(|keys| !keys.is_empty()) {
+        let stale = keys.as_ref().is_none_or(|keys| !keys.is_empty());
+        // A copy orq carried in that nobody changed since is orq's, so it follows the main checkout's.
+        let source_is_file = std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file());
+        if stale && source_is_file && crate::orq_written::is_unchanged_orq_file(worktree, TDD_CONFIG) {
+            match copy_tdd_config(&source, &target) {
+                Ok(()) => notes.extend(crate::orq_written::record_orq_written_file(worktree, TDD_CONFIG)),
+                Err(err) => notes.push(format!("{TDD_CONFIG} could not be carried into the worktree again ({:?})", err.kind())),
+            }
+            return;
+        }
+        if stale {
             let which = keys.map_or("its contents".to_string(), |keys| keys.join(", "));
             notes.push(format!("the worktree's own {TDD_CONFIG} differs from the main checkout's ({which}); sessions use the main checkout's"));
+            if config_object(&source).is_some_and(|config| !config.contains_key(TEST_TIME_LIMIT_KEY)) {
+                notes.push(format!("the main checkout's {TDD_CONFIG} sets no {TEST_TIME_LIMIT_KEY}, so the TDD server keeps its own limit of {SERVER_TEST_TIME_LIMIT_SECONDS} seconds; set it there to give crate sweeps longer"));
+            }
         }
         return;
     }
@@ -176,8 +191,8 @@ fn copy_tdd_config(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 /// The project's test time limit in seconds (`maxAdapterTimeoutSeconds`), as the TDD config the server
-/// reads gives it: the one `env` points it at, else the worktree's own; the default when that sets none
-/// or cannot be read.
+/// reads gives it: the one `env` points it at, else the worktree's own; the server's own limit when that
+/// sets none or cannot be read.
 pub fn test_time_limit_seconds(env: &[(String, String)], worktree: &Path) -> u64 {
     let served = env
         .iter()
@@ -188,7 +203,7 @@ pub fn test_time_limit_seconds(env: &[(String, String)], worktree: &Path) -> u64
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|config| config.get(TEST_TIME_LIMIT_KEY)?.as_u64())
         .filter(|seconds| *seconds > 0)
-        .unwrap_or(DEFAULT_TEST_TIME_LIMIT_SECONDS)
+        .unwrap_or(SERVER_TEST_TIME_LIMIT_SECONDS)
 }
 
 /// The top-level keys whose values differ between two JSON objects, sorted; `None` when either

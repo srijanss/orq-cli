@@ -212,17 +212,62 @@ fn the_tdd_server_reads_the_config_whose_test_time_limit_the_session_is_told() {
     assert_eq!(test_time_limit_seconds(&later.env, &worktree), 2400, "the main checkout's own limit, not the stale copy's");
 }
 
+/// The copy orq carried in goes stale when the main checkout's config changes; as long as nobody edited it,
+/// it is orq's, so the next session gets it carried in again and the server keeps the default limit.
 #[test]
-fn a_worktree_without_a_readable_config_is_given_the_default_test_time_limit() {
+fn a_stale_copy_orq_carried_in_is_carried_in_again_so_the_server_keeps_the_default_limit() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("stale-copy");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+
+    let edited = CARGO_CONFIG.replace("cargo test", "cargo nextest run");
+    fs::write(&main, &edited).unwrap();
+    let later = carry_local_files(repo.root(), &worktree, None);
+
+    let copy = worktree.join(".tdd-config.json");
+    assert_eq!(env_value(&later.env, "TDD_CONFIG_PATH"), Some(copy.display().to_string().as_str()));
+    let mut expected: serde_json::Value = serde_json::from_str(&edited).unwrap();
+    expected["maxAdapterTimeoutSeconds"] = 1800.into();
+    assert_eq!(config_at(&copy), expected, "the main checkout's change, with the default");
+    assert_eq!(test_time_limit_seconds(&later.env, &worktree), 1800);
+    assert!(later.notes.iter().all(|n| !n.contains(".tdd-config.json")), "{:?}", later.notes);
+}
+
+/// A config the worktree had of its own is never rewritten, so a server pointed at a main checkout's config
+/// without a limit keeps its own default (600 seconds): the session is told that, not 1800, and a note says
+/// how to give sweeps longer.
+#[test]
+fn a_worktree_s_own_config_leaves_the_server_its_default_limit_and_the_session_is_told_that() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("own-copy");
+    fs::write(repo.root().join(".tdd-config.json"), CARGO_CONFIG).unwrap();
+    fs::write(worktree.join(".tdd-config.json"), PYTEST_CONFIG).unwrap();
+
+    let found = carry_local_files(repo.root(), &worktree, None);
+
+    assert_eq!(fs::read_to_string(worktree.join(".tdd-config.json")).unwrap(), PYTEST_CONFIG);
+    assert_eq!(test_time_limit_seconds(&found.env, &worktree), 600, "the server's own default");
+    assert!(
+        found.notes.iter().any(|n| n.contains("maxAdapterTimeoutSeconds") && n.contains("600")),
+        "{:?}",
+        found.notes
+    );
+}
+
+/// Without a config orq could carry a limit into, the server keeps its own.
+#[test]
+fn a_worktree_without_a_readable_limit_is_told_the_server_s_own() {
     let repo = GitFixture::new();
     let worktree = repo.add_linked_worktree("no-config");
-    assert_eq!(test_time_limit_seconds(&[], &worktree), 1800);
+    assert_eq!(test_time_limit_seconds(&[], &worktree), 600);
     fs::write(
         worktree.join(".tdd-config.json"),
         "{\"maxAdapterTimeoutSeconds\":\"long\"}",
     )
     .unwrap();
-    assert_eq!(test_time_limit_seconds(&[], &worktree), 1800);
+    assert_eq!(test_time_limit_seconds(&[], &worktree), 600);
 }
 
 #[test]
