@@ -30,6 +30,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>, attended: bool) -> ImplementR
         design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
+        chore_features: &[],
         feature_specs: &[],
     }
 }

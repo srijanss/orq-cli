@@ -30,6 +30,7 @@ fn request<'a>(implementer: &str, features: &'a [&'a str], refactor_features: &'
         design_in_session: false,
         changed_crates: None,
         refactor_features,
+        chore_features: &[],
         feature_specs: &[],
     }
 }

@@ -240,17 +240,16 @@ fn run_check(repo: &GitFixture, args: &[&str]) -> Output {
 }
 
 #[test]
-fn a_run_of_a_chore_or_investigate_feature_is_refused_as_not_supported_yet() {
+fn a_run_of_an_investigate_feature_is_refused_as_not_supported_yet() {
     let repo = GitFixture::new();
-    write_ledger(repo.root(), &[LedgerEntry::new("plain", "pending"), LedgerEntry::new("sweep", "pending"), LedgerEntry::new("probe", "pending")]);
-    assert!(printed(&feature(&repo, "edit", &["--name", "sweep", "--kind", "chore"]))["kind"] == "chore");
+    write_ledger(repo.root(), &[LedgerEntry::new("plain", "pending"), LedgerEntry::new("probe", "pending")]);
     assert!(printed(&feature(&repo, "edit", &["--name", "probe", "--kind", "investigate"]))["kind"] == "investigate");
 
-    for (args, feature, kind) in [(["--feature", "sweep"], "sweep", "chore"), (["--feature", "probe"], "probe", "investigate"), (["--group", "plain,sweep"], "sweep", "chore")] {
+    for args in [["--feature", "probe"], ["--group", "plain,probe"]] {
         let out = run_check(&repo, &args);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(20), "{args:?}: {stderr}");
-        assert!(stderr.contains(&format!("feature {feature} may not start a run: its kind {kind} is not supported yet")), "{stderr}");
+        assert!(stderr.contains("feature probe may not start a run: its kind investigate is not supported yet"), "{stderr}");
     }
     let out = run_check(&repo, &["--feature", "plain"]);
     assert!(out.status.success(), "a tdd feature still starts: {}", String::from_utf8_lossy(&out.stderr));

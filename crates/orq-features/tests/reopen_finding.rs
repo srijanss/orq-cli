@@ -54,6 +54,7 @@ fn prompt(reopened: &[&str]) -> String {
         design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
+        chore_features: &[],
     };
     adapter_for("claude").unwrap().implement_argv(&request).unwrap().join("\n")
 }

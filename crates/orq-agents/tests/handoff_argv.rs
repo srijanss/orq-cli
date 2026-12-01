@@ -29,6 +29,7 @@ fn a_handoff_summary_goes_into_the_one_prompt_argument_after_the_request_and_bef
         design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
+        chore_features: &[],
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();

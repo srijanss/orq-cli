@@ -26,14 +26,12 @@ impl LedgerKind {
         [LedgerKind::Tdd, LedgerKind::Refactor, LedgerKind::Chore, LedgerKind::Investigate].into_iter().find(|kind| kind.as_str() == text)
     }
 
-    /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: only `tdd`
-    /// and `refactor` have a session until the other kinds' own drafts land.
+    /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: `tdd`,
+    /// `refactor` and `chore` have a session; `investigate` waits for its own draft.
     pub fn not_runnable_yet(self) -> Option<String> {
         match self {
-            LedgerKind::Tdd | LedgerKind::Refactor => None,
-            LedgerKind::Chore | LedgerKind::Investigate => {
-                Some(format!("its kind {} is not supported yet: only tdd and refactor features can start a run", self.as_str()))
-            }
+            LedgerKind::Tdd | LedgerKind::Refactor | LedgerKind::Chore => None,
+            LedgerKind::Investigate => Some(format!("its kind {} is not supported yet: only tdd, refactor and chore features can start a run", self.as_str())),
         }
     }
 }

@@ -31,6 +31,7 @@ fn request<'a>(implementer: &str, attended: bool, changed_crates: Option<Changed
         feature_specs: &[],
         changed_crates,
         refactor_features: &[],
+        chore_features: &[],
     }
 }
 

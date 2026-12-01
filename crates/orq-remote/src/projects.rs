@@ -3014,8 +3014,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         // Read once, for the run's first page: a followed run asks for its later pages every second.
         if after.is_none() {
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.
-            let ledger = || orq_git::resolve_project(&project.path).ok().and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok()).unwrap_or_default();
-            if let Some(group) = design_group_shown(run, &events, summary.phase, &logs_dir, ledger) {
+            let ledger = orq_git::resolve_project(&project.path).ok().and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok()).unwrap_or_default();
+            // How the run's feature is done (its ledger kind), so the page says a chore is one.
+            if let Some(entry) = ledger.iter().find(|entry| entry.feature_name == record.feature_id) {
+                shown["ledger_kind"] = serde_json::json!(entry.kind.as_str());
+            }
+            if let Some(group) = design_group_shown(run, &events, summary.phase, &logs_dir, || ledger) {
                 shown["design_group"] = group;
             } else if let Some(design) = design_shown(&events, &logs_dir) {
                 shown["design"] = design;

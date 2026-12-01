@@ -32,6 +32,7 @@ fn request(implementer: &str, leave_full_suite_to_gate: bool) -> ImplementReques
         design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
+        chore_features: &[],
         feature_specs: &[],
     }
 }

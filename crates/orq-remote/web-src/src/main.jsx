@@ -8298,6 +8298,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
               {delivery === null ? null : <span data-run-delivery>{"Delivery: " + delivery}</span>}
             </p>
           )}
+          {typeof run.ledger_kind === "string" ? <p className="feature-detail-sub run-detail-sub" data-run-ledger-kind>{"Kind: " + ledgerKindOf(run.ledger_kind)}</p> : null}
         </div>
       </div>
       {run.design_files_needed !== null && typeof run.design_files_needed === "object" ? <DesignFilesNeeded run={run} control={control} /> : null}

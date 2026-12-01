@@ -1758,21 +1758,25 @@ struct SessionLedger {
     specs: Vec<(String, String)>,
     /// The features whose ledger kind is `refactor`, in the run's order.
     refactors: Vec<String>,
+    /// The features whose ledger kind is `chore`, in the run's order.
+    chores: Vec<String>,
 }
 
-/// The ledger's specs and refactor kinds of the run's `features`. An unreadable ledger is an error, never
-/// none: the kind says how the session works a feature, so it is not guessed.
+/// The ledger's specs and refactor and chore kinds of the run's `features`. An unreadable ledger is an
+/// error, never none: the kind says how the session works a feature, so it is not guessed.
 fn session_ledger(ledger: &Path, features: &[String]) -> Result<SessionLedger, String> {
     let entries = orq_features::load_ledger(ledger).map_err(|err| format!("cannot read the ledger for the kinds of the session's features: {}", crate::features_cmd::ledger_error_text(&err)))?;
     let by_name: std::collections::HashMap<&str, &orq_features::FeatureEntry> = entries.iter().map(|entry| (entry.feature_name.as_str(), entry)).collect();
-    let mut found = SessionLedger { specs: Vec::new(), refactors: Vec::new() };
+    let mut found = SessionLedger { specs: Vec::new(), refactors: Vec::new(), chores: Vec::new() };
     for name in features {
         let Some(entry) = by_name.get(name.as_str()) else { continue };
         if let Some(spec) = &entry.description {
             found.specs.push((name.clone(), spec.clone()));
         }
-        if entry.kind == orq_features::LedgerKind::Refactor {
-            found.refactors.push(name.clone());
+        match entry.kind {
+            orq_features::LedgerKind::Refactor => found.refactors.push(name.clone()),
+            orq_features::LedgerKind::Chore => found.chores.push(name.clone()),
+            orq_features::LedgerKind::Tdd | orq_features::LedgerKind::Investigate => {}
         }
     }
     Ok(found)
@@ -2311,7 +2315,8 @@ fn stopped(ending: Ending, detail: impl Into<String>) -> Result<Report, StoreErr
 /// Why a group's implement session is not done: the first member, in group order, that the ledger
 /// shows neither completed nor `awaiting_delivery` on the run's `branch` (built by a session of the
 /// run, or of one it resumes). One the session set `abandoned` (it was not `abandoned` in `before`, the
-/// ledger as the session found it) is said to be so. A single feature is not checked.
+/// ledger as the session found it) is said to be so. A chore member is never unfinished, having no TDD
+/// feature to complete. A single feature is not checked.
 fn unfinished_group_member(
     project: &orq_git::Project,
     features: &[String],
@@ -2325,10 +2330,12 @@ fn unfinished_group_member(
         Ok(entries) => entries,
         Err(err) => return Some(format!("cannot tell whether the group's features were completed: the feature ledger: {err:?}")),
     };
+    // A chore opens no TDD feature, so its session never marks it completed: its commits are its work.
     let completed = |feature: &str| {
         entries.iter().any(|e| {
             e.feature_name == feature
                 && match e.status.known() {
+                    _ if e.kind == orq_features::LedgerKind::Chore => true,
                     Some(orq_core::FeatureStatus::Completed) => true,
                     Some(orq_core::FeatureStatus::AwaitingDelivery) => e.held_on.as_deref() == Some(branch),
                     _ => false,
@@ -2593,6 +2600,7 @@ fn stages(
             };
             let spec_refs: Vec<(&str, &str)> = ledger.specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
             let refactor_refs: Vec<&str> = ledger.refactors.iter().map(String::as_str).collect();
+            let chore_refs: Vec<&str> = ledger.chores.iter().map(String::as_str).collect();
             // The session runs the suites of the crates its branch changed before it finishes; before any
             // change it computes them from the base itself.
             let changed = changed_crates_since(worktree, &record.base_sha);
@@ -2630,6 +2638,7 @@ fn stages(
                     design_in_session,
                     changed_crates,
                     refactor_features: &refactor_refs,
+                    chore_features: &chore_refs,
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
             let session = ImplementSession {
