@@ -281,8 +281,9 @@ fn a_session_with_a_marker_is_told_to_write_down_what_it_could_not_do() {
             };
             let prompt = adapter.implement_argv(&marked).unwrap().last().unwrap().clone();
             assert!(prompt.contains("create the empty file /state/logs/run-1/implement.done and then stop."), "{harness}: {prompt}");
-            assert!(prompt.contains("could not be done"), "{harness}: {prompt}");
-            assert!(prompt.contains("write what went wrong into that file"), "{harness}: {prompt}");
+            // The finish rule says when a problem is written; the marker format says what goes with it.
+            assert!(prompt.contains("and what went wrong after it"), "{harness}: {prompt}");
+            assert!(prompt.contains("and say which one"), "{harness}: {prompt}");
         }
 
         let unmarked = adapter.implement_argv(&request(harness, model, &features)).unwrap().last().unwrap().clone();
@@ -306,7 +307,7 @@ fn a_session_with_a_marker_is_told_to_start_it_with_ok_or_problem_and_when_each_
             assert!(prompt.contains("first line"), "{harness}: {prompt}");
             assert!(prompt.contains("OK"), "{harness}: {prompt}");
             assert!(prompt.contains("review"), "{harness}: {prompt}");
-            assert!(prompt.contains("failing"), "{harness}: {prompt}");
+            assert!(prompt.contains("a check the gate runs anyway"), "{harness}: {prompt}");
             assert!(prompt.contains("notes"), "{harness}: {prompt}");
         }
         let prompt = adapter.fix_argv(&fix_request(harness, model, Some("/state/logs/run-1/gate-fix.done"), false)).unwrap().last().unwrap().clone();

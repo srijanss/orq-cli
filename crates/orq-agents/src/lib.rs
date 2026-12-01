@@ -687,6 +687,7 @@ fn fix_prompt(harness: &'static str, request: &FixRequest<'_>) -> Result<String,
         prompt.push_str(&marker_for_prompt(marker)?);
         prompt.push_str(" and then stop.");
         prompt.push_str(MARKER_FORMAT);
+        prompt.push_str(FINISH_RULE);
     }
     Ok(prompt)
 }
@@ -701,7 +702,12 @@ const FINISH_STARTED_FEATURES: &str = "\n\nIf you start a feature in the TDD led
 const GATE_RUNS_AGAIN: &str = "\n\norq runs the whole gate again itself as soon as this session ends, as many times as its fix attempts allow. You do not need to run the whole gate, or the full suite, to finish: run the failing tests, or the tests for what you changed, the way you can (run_tests or your allowed commands). If you cannot run them, say so in your notes and finish anyway. Never wait for the user, or ask them, to run the gate. Writing the unrelated-failure note ends the run as blocked, with no further gate run. If you go on to bring the fix in (for example by merging the target branch), delete the note before you finish, and orq then runs the gate again as usual.";
 
 /// How a session says how it went in its finish marker: the first line decides (see the orchestrator).
-const MARKER_FORMAT: &str = " The first line of that file says how it went: leave it empty, or write OK, when the work is done; any notes go after OK. Write PROBLEM on the first line, and what went wrong after it, only if the work is not done, a required review could not run or did not end done, or tests are failing. When the work is done but leaves something for a person (a check only they can do, a process deviation they should know of), write OK on the first line, any notes, then a line `For you:` with one task per line after it, each starting with `- `; the run carries on as for OK and the tasks go on the run page and in the merge request. A task for a person is not a problem: do not write PROBLEM for it.";
+const MARKER_FORMAT: &str = " The first line of that file says how it went: leave it empty, or write OK, when the work is done; any notes go after OK. Write PROBLEM on the first line, and what went wrong after it, only as the finish rule below says. When the work is done but leaves something for a person (a check only they can do, a process deviation they should know of), write OK on the first line, any notes, then a line `For you:` with one task per line after it, each starting with `- `; the run carries on as for OK and the tasks go on the run page and in the merge request. A task for a person is not a problem: do not write PROBLEM for it.";
+
+/// The one general rule for how a session with a finish marker finishes, said right after
+/// [`MARKER_FORMAT`]: a check the gate runs anyway, or an optional step, left undone is not a problem;
+/// only what the gate cannot cover is. It replaces the case-by-case wording that made sessions stop.
+const FINISH_RULE: &str = "\n\nFinish rule: finish with OK, listing what was skipped in the notes, when the only thing not done is a check the gate runs anyway (tests, a crate suite, a build) or a step the spec marks optional. Report a problem (PROBLEM on the first line) only when one of these holds, and say which one: the behaviour asked for (the spec's, or the fix's) is not done; a review finding of high severity or in the security category is still open; or a step the gate cannot cover needs the person before the run can go on (a manual check, a command the run may not run, a decision the spec does not settle, a required review that could not run). A review whose last round ended done is done, whatever happened in earlier rounds.";
 
 /// What an implement session is told when orq's gate runs the full suite after it.
 const LEAVE_FULL_SUITE_TO_GATE: &str = "Testing: run only the tests for what you changed, through run_tests; don't run the full suite or workspace-wide test commands (including a full-suite regression sweep), because orq's gate runs the full suite after review and a gate-fix session repairs what it finds.";
@@ -848,7 +854,7 @@ fn continuing_wording(features: &[&str], continuing: &Continuing<'_>) -> Result<
 /// closing REFACTOR of the last feature or review fix rather than running after it as a separate step.
 fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, AdapterError> {
     const WHEN: &str = " Run it as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so the sweep comes after the last code change. When a review round brings more fixes, the last of those fixes closes with the sweep again.";
-    const NO_FEATURE: &str = " If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally.";
+    const NO_FEATURE: &str = " If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally: a crate suite is a check the gate runs anyway, so the finish rule says OK.";
     const FIX: &str = " Fix what fails in that run through the TDD cycle as usual before finishing. The gate still runs the whole workspace once after review.";
     let (ChangedCrates::Known { time_limit_seconds, .. } | ChangedCrates::Unknown { time_limit_seconds, .. }) = changed;
     // A sweep of many test binaries can outlast run_tests' default timeout, which would throw the whole run away.
@@ -990,7 +996,7 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
         prompt.push_str(&quoted);
         prompt.push_str(" and then stop.");
         prompt.push_str(MARKER_FORMAT);
-        prompt.push_str(" If any part of this could not be done the way it was asked, including a review that could not run, write what went wrong into that file after PROBLEM instead of leaving it empty.");
+        prompt.push_str(FINISH_RULE);
         if !request.attended {
             prompt.push_str(" Nobody can answer a permission prompt here, so a command or tool outside this run's permissions is refused: if the work needed one, name the command or tool that was refused in that file, so it can be allowed.");
         }
