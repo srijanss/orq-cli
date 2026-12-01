@@ -1,4 +1,4 @@
-//! After its last code change, an implement session runs the full test suites of every crate its branch
+//! Once its review loop has ended, an implement session runs the full test suites of every crate its branch
 //! changed, so a crate test that reads the changed source fails in the session and not first in the gate.
 
 use orq_agents::{adapter_for, ChangedCrate, ChangedCrates, ImplementRequest, ModelSpec};
@@ -117,10 +117,10 @@ fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_cra
     }
 }
 
-/// run_tests needs an open TDD feature: after the last one is completed the sweep is refused, so it runs as the
+/// An outside-in-tdd older than 0.8.0 runs no check with no feature open: there the sweep falls back to the
 /// regressionScope of the last closing REFACTOR, and a "No active feature" answer is noted, not a problem.
 #[test]
-fn both_wordings_run_the_sweep_in_the_last_closing_refactor_and_note_a_missing_feature() {
+fn both_wordings_fall_back_to_the_last_closing_refactor_when_run_tests_refuses_a_check() {
     let crates = [named("orq-remote"), named("orq-core")];
     let base = "0123456789abcdef0123456789abcdef01234567";
     for harness in ["claude", "pi"] {
@@ -128,12 +128,11 @@ fn both_wordings_run_the_sweep_in_the_last_closing_refactor_and_note_a_missing_f
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
                 let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
-                at("as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete");
-                at("so the sweep comes after the last code change");
-                at("When a review round brings more fixes, the last of those fixes closes with the sweep again.");
+                at("run_tests' own description says whether it runs a check with no active feature");
+                at("If it does not, or run_tests refuses the check (an outside-in-tdd older than 0.8.0), fall back:");
+                at("run the sweep as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so it comes after the last code change");
                 at("If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem");
                 at("write in your notes that the final crate sweep did not run after the last change, and finish normally");
-                at("Fix what fails in that run through the TDD cycle as usual before finishing.");
                 at("The gate still runs the whole workspace once after review.");
                 assert!(!prompt.contains("before you write the finish marker"), "{harness} attended={attended} {changed:?}: {prompt}");
             }
@@ -155,6 +154,68 @@ fn both_wordings_pass_the_project_s_test_time_limit_as_timeout_seconds_and_retry
                 at(&format!("pass timeoutSeconds {limit} on that run_tests call"));
                 at("the project's test time limit");
                 at("If the sweep times out, retry it once with the retryTimeoutSeconds the error gives; do not split the sweep by hand.");
+            }
+        }
+    }
+}
+
+/// Every changed crate's suites, run on each review round's last fix, repeat what the next round's sweep runs
+/// again: cycles close on the tests of what they changed, and the whole sweep runs once, as a check after review.
+#[test]
+fn both_wordings_close_cycles_narrowly_and_run_the_sweep_once_as_a_check_after_the_review_loop() {
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [known(&crates), unknown(base)] {
+                let prompt = prompt(&request(harness, attended, Some(changed.clone())));
+                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                at("While features and review fixes are open, close each cycle's base-level REFACTOR with a narrow regressionScope");
+                at("the `--test <name>` selectors of the crate's tests the change touched or named, not whole crates");
+                at("regressionScope \"-p orq-agents --test changed_crates_prompt\"");
+                at("Run the full crate sweep once, after the review loop has ended done: call run_tests with no feature open");
+                at("which runs it as a check (mode \"check\", outside-in-tdd 0.8.0 or later)");
+                at(&format!("pass timeoutSeconds {LIMIT} on that run_tests call"));
+            }
+        }
+    }
+}
+
+/// A failing sweep comes after the review loop, so its fixes are fixed, rerun narrowly and reviewed on their own.
+#[test]
+fn both_wordings_say_how_a_failing_sweep_is_fixed_rerun_and_its_non_test_fixes_reviewed() {
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [known(&crates), unknown(base)] {
+                let prompt = prompt(&request(harness, attended, Some(changed.clone())));
+                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                at("If the sweep fails, fix each failure through the TDD cycle as usual");
+                at("then rerun only the failing tests' binaries in check mode");
+                at("If a fix changed non-test code, start one review round of just those fix commits");
+                at("it does not count toward the two-round limit");
+                at("medium and low ones become review-followup-* drafts");
+                at("a high, critical or security one stops the run, as at the round limit");
+            }
+        }
+    }
+}
+
+/// The sweep runs once, so no wording asks for one on each review round's last fix, and the notes say how it went.
+#[test]
+fn both_wordings_report_the_final_sweep_in_the_notes_and_no_longer_sweep_each_review_round() {
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [known(&crates), unknown(base)] {
+                let prompt = prompt(&request(harness, attended, Some(changed.clone())));
+                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                at("In your notes, say whether the final crate sweep ran and its counts (tests passed and failed)");
+                for stale in ["When a review round brings more fixes", "closes with the sweep again", "each review round"] {
+                    assert!(!prompt.contains(stale), "{harness} attended={attended} {changed:?} still has {stale:?}: {prompt}");
+                }
             }
         }
     }
