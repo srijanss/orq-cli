@@ -888,6 +888,9 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     if let Some(note) = followups_note(&store, &report.run_id) {
         add_note(&mut report, note);
     }
+    if let Some(note) = tasks_for_you_note(&store, &report.run_id) {
+        add_note(&mut report, note);
+    }
     if matches!(report.ending, Ending::Merged | Ending::ReviewReady) {
         if let Some(note) = flaky_note(&store, &report.run_id) {
             add_note(&mut report, note);
@@ -1103,6 +1106,13 @@ fn followup_description(feature: &str, f: &orq_orchestrator::EscalatedFinding) -
 fn followups_note(store: &RunStore, run_id: &str) -> Option<String> {
     let drafted = features_in_events(store, run_id, "run.followups_drafted").ok()?;
     (!drafted.is_empty()).then(|| format!("Follow-ups drafted: {}", drafted.join(", ")))
+}
+
+/// The ending's note on the tasks the run's sessions left for a person, if they left any. It goes into
+/// the run's report and its notification.
+fn tasks_for_you_note(store: &RunStore, run_id: &str) -> Option<String> {
+    let tasks = orq_orchestrator::tasks_for_you(store, run_id).ok()?;
+    (!tasks.is_empty()).then(|| format!("For you: {}", tasks.join("; ")))
 }
 
 /// The findings still open in an escalated review, one line each, for the session that reviews again.

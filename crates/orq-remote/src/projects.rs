@@ -2892,6 +2892,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             shown["answer"] = answer.into();
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
+        let tasks = tasks_for_you_shown(&events);
+        if !tasks.is_empty() {
+            shown["tasks_for_you"] = serde_json::json!(tasks);
+        }
         if let Some(reason) = ending_reason(&events, &summary) {
             let findings = ending_findings(&reason, &record.worktree);
             if !findings.is_empty() {
@@ -3060,6 +3064,20 @@ fn flaky_tests_shown(payload: &serde_json::Value) -> serde_json::Value {
 fn undeclared_files_shown(payload: &serde_json::Value) -> serde_json::Value {
     let files: Vec<_> = payload.get("files").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|file| Some(orq_core::redact::redact(file.as_str()?))).collect();
     serde_json::json!(files)
+}
+
+/// The tasks the run's sessions left for a person, from its `session.tasks_for_you` events: each a
+/// non-empty text, redacted, once, in the order recorded.
+fn tasks_for_you_shown(events: &[orq_orchestrator::Event]) -> Vec<String> {
+    let mut tasks: Vec<String> = Vec::new();
+    let listed = events.iter().filter(|event| event.kind == "session.tasks_for_you").flat_map(|event| event.payload.get("tasks").and_then(|v| v.as_array()).into_iter().flatten());
+    for task in listed.filter_map(|task| task.as_str()).filter(|task| !task.is_empty()) {
+        let task = orq_core::redact::redact(task);
+        if !tasks.contains(&task) {
+            tasks.push(task);
+        }
+    }
+    tasks
 }
 
 /// What the run page shows of a `target.pull_warning` event: why the start could not pull its target,

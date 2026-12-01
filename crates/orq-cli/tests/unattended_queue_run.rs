@@ -233,6 +233,20 @@ fn an_unattended_run_whose_review_escalated_with_a_high_or_security_finding_ends
     }
 }
 
+/// Work that is done but leaves a task for a person is delivered: a merge-local run still merges, and
+/// its report names each task.
+#[test]
+fn an_unattended_run_whose_session_left_tasks_for_a_person_merges_and_its_report_lists_them() {
+    let agent = feature_agent();
+    let w = world("for-you", &agent, "", "OK\\nreviewed, round 2 ended done\\nFor you:\\n- check the payment page on staging\\n- tell support\\n");
+
+    let output = run(&w, &["--unattended", "--delivery", "merge-local"]);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(stdout.contains("state: merged"), "{stdout}\n{stderr}");
+    assert!(stderr.contains("For you: check the payment page on staging; tell support"), "{stdout}\n{stderr}");
+}
+
 #[test]
 fn an_unattended_run_whose_session_needs_a_decision_ends_blocked_with_it() {
     let agent = feature_agent();

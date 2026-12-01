@@ -209,10 +209,10 @@ pub(crate) fn run_session_stage_with(
             end
         });
     let marker = session.exit_marker.and_then(marker_report);
-    let (reported, notes) = match marker {
-        Some(Marker::Problem(problem)) => (Some(problem), None),
-        Some(Marker::Finished { notes }) => (None, notes),
-        None => (None, None),
+    let (reported, notes, tasks) = match marker {
+        Some(Marker::Problem(problem)) => (Some(problem), None, Vec::new()),
+        Some(Marker::Finished { notes, tasks }) => (None, notes, tasks),
+        None => (None, None, Vec::new()),
     };
     // A session that failed by its exit status has already failed, whatever its marker says.
     let finished = match &status {
@@ -332,6 +332,13 @@ pub(crate) fn run_session_stage_with(
         store.append_event(&event(
             "session.notes",
             serde_json::json!({ "notes": notes }),
+        ))?;
+    }
+    // Tasks a finished session left for a person go on with the run, to its page, review and report.
+    if outcome.success && !tasks.is_empty() {
+        store.append_event(&event(
+            "session.tasks_for_you",
+            serde_json::json!({ "tasks": tasks }),
         ))?;
     }
     Ok(outcome)
@@ -697,11 +704,15 @@ const MARKER_REPORT_LIMIT: usize = 2000;
 
 /// What a session's finish marker says. The first line decides: `OK` (or nothing at all) is finished,
 /// with anything after `OK` (on its line after a colon or a space, or on the lines after it) kept as
-/// notes; `PROBLEM` is a failure with the text after it as the reason;
+/// notes, up to a `For you:` line whose following lines are tasks left for a person (the work is still
+/// done); `PROBLEM` is a failure with the text after it as the reason;
 /// anything else is a failure with the whole text as the reason.
 #[derive(Debug, PartialEq, Eq)]
 enum Marker {
-    Finished { notes: Option<String> },
+    Finished {
+        notes: Option<String>,
+        tasks: Vec<String>,
+    },
     Problem(String),
 }
 
@@ -772,7 +783,10 @@ fn marker_report_with(marker: &Path, between: impl FnOnce()) -> Option<Marker> {
                     .to_string(),
             )
         } else {
-            Marker::Finished { notes: None }
+            Marker::Finished {
+                notes: None,
+                tasks: Vec::new(),
+            }
         });
     }
     let (first, after) = text.split_once('\n').unwrap_or((text, ""));
@@ -789,9 +803,11 @@ fn marker_report_with(marker: &Path, between: impl FnOnce()) -> Option<Marker> {
                     .to_string(),
             ));
         }
+        let (after, tasks) = split_tasks_for_you(after);
         let notes = clean(&format!("{} {after}", rest.trim_start_matches(':')));
         return Some(Marker::Finished {
             notes: (!notes.is_empty()).then_some(notes),
+            tasks,
         });
     }
     // `PROBLEM` alone, or followed by the reason on the same line or the lines after it.
@@ -806,6 +822,54 @@ fn marker_report_with(marker: &Path, between: impl FnOnce()) -> Option<Marker> {
         Some(reason) => reason,
         None => clean(text),
     }))
+}
+
+/// The most tasks for a person one finish marker records.
+const MAX_TASKS_FOR_YOU: usize = 20;
+
+/// The lines after an `OK` first line split at a `For you:` line: the notes before it, and each task
+/// after it (one per line, a leading `-` or `*` dropped, blank lines skipped). No such line, no tasks.
+fn split_tasks_for_you(after: &str) -> (String, Vec<String>) {
+    let mut lines = after.lines();
+    let mut notes = Vec::new();
+    for line in lines.by_ref() {
+        let Some(first) = for_you_heading(line) else {
+            notes.push(line);
+            continue;
+        };
+        let tasks = std::iter::once(first)
+            .chain(lines)
+            .map(|task| clean(task.trim().trim_start_matches(['-', '*'])))
+            .filter(|task| !task.is_empty())
+            .take(MAX_TASKS_FOR_YOU)
+            .collect();
+        return (notes.join("\n"), tasks);
+    }
+    (notes.join("\n"), Vec::new())
+}
+
+/// What follows `For you:` on its own line (any case), `None` when `line` is not that heading.
+fn for_you_heading(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let heading = line.get(..8)?;
+    heading.eq_ignore_ascii_case("for you:").then(|| &line[8..])
+}
+
+/// The tasks for a person the run's sessions left in their finish markers, each once, in the order recorded.
+pub fn tasks_for_you(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
+    let mut tasks: Vec<String> = Vec::new();
+    for event in store.events(run_id)? {
+        if event.kind != "session.tasks_for_you" {
+            continue;
+        }
+        let listed = event.payload["tasks"].as_array().into_iter().flatten();
+        for task in listed.filter_map(|task| task.as_str()) {
+            if !task.is_empty() && !tasks.iter().any(|known| known == task) {
+                tasks.push(task.to_string());
+            }
+        }
+    }
+    Ok(tasks)
 }
 
 /// `text` as one line of at most `MARKER_REPORT_LIMIT` characters, with control characters as spaces.

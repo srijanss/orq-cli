@@ -299,6 +299,23 @@ fn a_session_with_a_marker_is_told_to_start_it_with_ok_or_problem_and_when_each_
     });
 }
 
+/// Work that is done but leaves a check or a task for a person is finished, not a problem: the marker
+/// says so in a `For you:` section after OK.
+#[test]
+fn a_session_with_a_marker_is_told_to_list_tasks_for_a_person_under_for_you_and_that_they_are_not_a_problem() {
+    for_each_harness(|harness, model| {
+        let features = ["COM-01"];
+        let adapter = adapter_for(harness).unwrap();
+        let marked = ImplementRequest { exit_marker: Some("/state/logs/run-1/implement.done"), ..request(harness, model, &features) };
+        let implement = adapter.implement_argv(&marked).unwrap().last().unwrap().clone();
+        let fix = adapter.fix_argv(&fix_request(harness, model, Some("/state/logs/run-1/gate-fix.done"), false)).unwrap().last().unwrap().clone();
+        for prompt in [implement, fix] {
+            assert!(prompt.contains("For you:"), "{harness}: {prompt}");
+            assert!(prompt.contains("task for a person is not a problem"), "{harness}: {prompt}");
+        }
+    });
+}
+
 /// An unattended session is refused whatever its run's permissions do not allow, with nobody to ask:
 /// it says which command or tool it needed, so a person can allow it.
 #[test]

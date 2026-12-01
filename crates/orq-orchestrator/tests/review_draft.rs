@@ -106,6 +106,37 @@ fn the_agents_first_line_is_the_title_and_the_rest_the_description() {
 }
 
 #[test]
+fn tasks_a_session_left_for_a_person_are_listed_under_for_you_in_the_description() {
+    let w = world("for-you", &["add the thing"]);
+    let event = orq_orchestrator::Event {
+        schema_version: 1,
+        event_id: "e-1".to_string(),
+        run_id: "run-1".to_string(),
+        project_id: "repo-1".to_string(),
+        feature_id: "COM-02".to_string(),
+        kind: "session.tasks_for_you".to_string(),
+        stage: Some("implement_and_review".to_string()),
+        attempt: 1,
+        occurred_at: "2026-12-01T10:00:00Z".to_string(),
+        payload: serde_json::json!({ "tasks": ["check the payment page on staging"] }),
+    };
+    w.store.append_event(&event).unwrap();
+
+    for script in ["printf 'Add the thing\\n\\nIt adds the thing.\\n'", "exit 3"] {
+        let draft =
+            draft_review_description(&w.store, "run-1", WAIT, |_| session(&w, script)).unwrap();
+
+        assert!(
+            draft
+                .body
+                .ends_with("## For you\n\n- check the payment page on staging"),
+            "{script}: {}",
+            draft.body
+        );
+    }
+}
+
+#[test]
 fn a_failing_agent_falls_back_to_the_first_commit_subject_and_the_commit_list() {
     let w = world("fail", &["add the thing", "fix the thing"]);
 

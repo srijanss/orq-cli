@@ -127,6 +127,7 @@ pub fn draft_review_description(
         },
         Err(reason) => fallback(&record, &subjects, reason),
     };
+    let draft = with_tasks_for_you(draft, &crate::implement::tasks_for_you(store, run_id)?);
     let payload = match &draft.source {
         DraftSource::Agent => serde_json::json!({ "source": "agent" }),
         DraftSource::Fallback { reason } => {
@@ -135,6 +136,22 @@ pub fn draft_review_description(
     };
     record_event(store, &record, "stage.completed", payload)?;
     Ok(draft)
+}
+
+/// `draft` with the tasks the run's sessions left for a person listed under "For you" at the end.
+fn with_tasks_for_you(mut draft: ReviewDraft, tasks: &[String]) -> ReviewDraft {
+    if tasks.is_empty() {
+        return draft;
+    }
+    let list: Vec<String> = tasks.iter().map(|task| format!("- {task}")).collect();
+    let section = format!("## For you\n\n{}", list.join("\n"));
+    let body = draft.body.trim_end();
+    draft.body = if body.is_empty() {
+        section
+    } else {
+        format!("{body}\n\n{section}")
+    };
+    draft
 }
 
 fn commit_subjects(record: &RunRecord) -> Result<Vec<String>, StoreError> {

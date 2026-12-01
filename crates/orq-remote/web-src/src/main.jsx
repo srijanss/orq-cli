@@ -6377,7 +6377,27 @@ function acceptable(run) {
   return ACCEPTABLE.includes(run.state) && !(run.state === "design_files_needed" && run.stage === "design_package");
 }
 
-const SET_ASIDE_QUESTION = "Your changes to these files are stashed, the run is merged, and your changes are put back. If they conflict, they stay in the stash and orq tells you where.";
+// "For you" on a run whose sessions finished their work but left tasks only a person can do, as their finish
+// markers listed them; whatever state the run is in, they stay here. Entries that are not text are left out.
+function TasksForYou({ run }) {
+  const tasks = Array.isArray(run.tasks_for_you) ? run.tasks_for_you.filter((task) => typeof task === "string" && task !== "") : [];
+  if (tasks.length === 0) return null;
+  return (
+    <div className="banner waiting-banner" role="status" data-tasks-for-you>
+      <Icon name="alert" size={18} />
+      <div>
+        <strong>For you</strong>
+        <ul className="tasks-for-you">
+          {tasks.map((task, at) => (
+            <li key={at} data-task-for-you>{task}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+const SET_ASIDE_QUESTION ="Your changes to these files are stashed, the run is merged, and your changes are put back. If they conflict, they stay in the stash and orq tells you where.";
 const DIRTY_SHOWN = 10;
 
 // The files a blocked run waits on because the checkout has uncommitted changes to them, or null when it
@@ -8196,6 +8216,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
           </div>
           <EndingReason run={run} events={events} />
           <DirtyCheckout run={run} />
+          <TasksForYou run={run} />
           <AcceptNotes run={run} runPath={runPath} />
           <MissingReport run={run} control={control} />
           <DesignStoppedNote run={run} control={control} />

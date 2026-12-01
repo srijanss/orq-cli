@@ -602,3 +602,24 @@ fn an_ok_colon_first_line_cut_by_the_read_limit_is_reported_as_cut() {
     );
     assert!(notes_events(&store).is_empty());
 }
+
+#[test]
+fn ok_with_a_for_you_section_finishes_and_records_each_task_for_a_person() {
+    let (store, root) = setup("for-you");
+    let marker = root.join("worktree/done.marker");
+    let script = format!(
+        "printf 'OK\\nreviewed, round 2 ended done\\nFor you:\\n- check the payment page on staging\\n' > {}; sleep 30",
+        marker.display()
+    );
+    let args = args(&script);
+
+    let outcome = run_implement_stage(&store, "run-1", &session(&root, &args, &marker)).unwrap();
+
+    assert!(outcome.success, "{outcome:?}");
+    assert_eq!(outcome.reported, None);
+    assert_eq!(
+        orq_orchestrator::tasks_for_you(&store, "run-1").unwrap(),
+        ["check the payment page on staging"]
+    );
+    assert_eq!(notes_events(&store), ["reviewed, round 2 ended done"]);
+}
