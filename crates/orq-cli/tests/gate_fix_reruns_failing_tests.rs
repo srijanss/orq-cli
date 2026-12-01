@@ -216,3 +216,33 @@ fn a_gate_that_only_mentions_nextest_offers_its_fix_session_no_nextest_rerun() {
     assert!(!argv.contains("cargo nextest run -p"), "an echo or a comment is not a nextest run: {argv}\n{stderr}");
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
+
+/// A failing gate script that has the nextest command after a `;` only inside quotes and a comment.
+const NEXTEST_IN_QUOTES_GATE: &str = "gate = [\"sh\", \"-c\", \"echo 'see; cargo nextest run' \\\"or; cargo nextest run\\\" # x; cargo nextest run\\nfalse\"]\n";
+
+#[test]
+fn a_gate_script_with_the_nextest_text_only_in_quotes_or_a_comment_offers_its_fix_session_no_nextest_rerun() {
+    let w = world("quoted", NEXTEST_IN_QUOTES_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest run -p"), "quoted or commented text is not a command: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
+}
+
+/// A failing gate whose command is not cargo: one of its arguments only holds the nextest command's text.
+const NEXTEST_AS_ARGUMENT_GATE: &str = "gate = [\"false\", \"see; cargo nextest run\"]\n";
+
+#[test]
+fn a_gate_whose_argument_only_holds_the_nextest_text_offers_its_fix_session_no_nextest_rerun() {
+    let w = world("argument", NEXTEST_AS_ARGUMENT_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest run -p"), "an argument is not a command: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
+}

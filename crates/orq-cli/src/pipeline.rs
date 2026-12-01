@@ -3553,18 +3553,71 @@ fn review_report_timeout() -> Duration {
     std::env::var("ORQ_REVIEW_BUILD_TIMEOUT_MS").ok().and_then(|ms| ms.parse().ok()).map(Duration::from_millis).unwrap_or(REVIEW_REPORT_TIMEOUT)
 }
 
-/// Whether `gate` runs cargo-nextest: a step that is `cargo nextest ...`, or a script step with a shell
-/// command (at its start, or after a newline, `;`, `&` or `|`) that is. Text that only mentions it, echoed
-/// or commented out, does not count.
+/// Whether `gate` runs cargo-nextest: a step that is `cargo nextest ...`, or a `sh -c <script>` step (or
+/// bash's, zsh's, dash's) whose script has a command (at its start, or after a newline, `;`, `&` or `|`)
+/// that is. Text that only mentions it, as an argument, echoed or commented out, does not count.
 fn runs_nextest(gate: &orq_orchestrator::Gate) -> bool {
-    let runs = |command: &str| {
-        let mut words = command.split_whitespace();
-        words.next() == Some("cargo") && words.next() == Some("nextest")
+    let runs = |words: &[String]| words.get(..2).is_some_and(|start| start[0] == "cargo" && start[1] == "nextest");
+    steps_of(gate)
+        .iter()
+        .any(|step| runs(step) || shell_script(step).is_some_and(|script| shell_commands(script).iter().any(|c| runs(c))))
+}
+
+/// The words of each command in a shell `script`, split at newlines, `;`, `&`, `|` and parentheses. Quotes
+/// keep their text in one word (a separator or `#` in them splits nothing), a backslash escapes the next
+/// character, and a `#` that starts a word comments out the rest of its line.
+fn shell_commands(script: &str) -> Vec<Vec<String>> {
+    let mut commands = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut chars = script.chars();
+    let end_word = |word: &mut Option<String>, commands: &mut Vec<Vec<String>>| {
+        if let Some(w) = word.take() {
+            commands.last_mut().expect("there is always a command").push(w);
+        }
     };
-    steps_of(gate).iter().any(|step| {
-        step.get(..2).is_some_and(|start| start[0] == "cargo" && start[1] == "nextest")
-            || step.iter().any(|word| word.split(['\n', ';', '&', '|']).any(runs))
-    })
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                w.extend(chars.by_ref().take_while(|&c| c != '\''));
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                let next = chars.next();
+                if next != Some('\n') {
+                    word.get_or_insert_with(String::new).extend(next);
+                }
+            }
+            '#' if word.is_none() => {
+                chars.by_ref().find(|&c| c == '\n');
+                commands.push(Vec::new());
+            }
+            '\n' | ';' | '&' | '|' | '(' | ')' => {
+                end_word(&mut word, &mut commands);
+                commands.push(Vec::new());
+            }
+            c if c.is_whitespace() => end_word(&mut word, &mut commands),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    end_word(&mut word, &mut commands);
+    commands
+}
+
+/// The script of a step that hands one to a shell: `sh -c <script> ...` (or bash, zsh, dash, by name or path).
+fn shell_script(step: &[String]) -> Option<&str> {
+    let [shell, flag, script, ..] = step else { return None };
+    let name = shell.rsplit('/').next().unwrap_or(shell);
+    (matches!(name, "sh" | "bash" | "zsh" | "dash") && flag == "-c").then_some(script.as_str())
 }
 
 /// The commands `gate` runs; none for a gate with nothing to check.
