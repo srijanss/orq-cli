@@ -41,7 +41,10 @@ fn prompt(request: &ImplementRequest<'_>) -> Result<String, orq_agents::AdapterE
 
 const WORDING: &str = "Each is a chore (a dependency upgrade, a migration, a build step, a config change) and runs without the TDD cycle, whatever the skill says: open no TDD feature for it and make the change with your own file tools. Do what the spec says; add or change tests only where behaviour changes. Run the project's allowed commands the change needs, and run the affected suites before finishing, through run_tests with no feature open (a check, with a regressionScope naming them). Commit the change, with a message that starts `chore(<feature>):`.";
 
-const REVIEW_WORDING: &str = "Review runs as usual, and this is a chore: the review checks the change does what the spec says and breaks nothing, and does not ask for tests of behaviour the chore did not change. Fix a finding without the TDD cycle too, adding a test only where the fix changes behaviour; reject a finding that only asks for tests of unchanged behaviour (record_review_finding, status rejected, with that reason). The finish rule applies.";
+const REVIEW_WORDING: &str = "Review runs as usual, and this is a chore: the review checks the change does what the spec says and breaks nothing, and does not ask for tests of behaviour the chore did not change. Fix a finding as the review loop says, with init_feature(reviewFindingId=..., reviewFindingScope=...) under the finding's own name, so complete_feature marks it fixed: with kind=\"refactor\" when the fix changes no behaviour, through the TDD cycle when it does. Reject a finding that only asks for tests of unchanged behaviour (record_review_finding, status rejected, with that reason). The finish rule applies.";
+
+/// What a chore is never told: to open it, or a resumed one, as a TDD or refactor feature.
+const OPENS_THE_CHORE: [&str; 2] = ["call init_feature with", "start it with init_feature(kind="];
 
 #[test]
 fn the_chore_features_of_a_run_are_named_with_how_to_do_and_review_them() {
@@ -62,7 +65,9 @@ fn a_resumed_chore_run_is_still_told_it_is_a_chore() {
     let said = prompt(&resumed).unwrap();
     assert!(said.contains("This run continues run-1, which started a and did not finish it."), "{said}");
     assert!(said.contains("Continue a from those commits, without the TDD cycle, as the chore wording below says."), "{said}");
-    assert!(!said.contains("init_feature"), "{said}");
+    for opens in OPENS_THE_CHORE {
+        assert!(!said.contains(opens), "{opens} in:\n{said}");
+    }
     assert!(said.contains("Review runs as usual, and this is a chore"), "{said}");
 }
 
@@ -118,30 +123,29 @@ fn a_run_of_chores_only_runs_its_crate_sweep_without_the_tdd_cycle() {
     }
 }
 
-/// The TDD tools no chore uses.
-const TDD_TOOLS: [&str; 4] = ["init_feature", "write_code", "drill_down", "complete_feature"];
-
+/// A run of chores only opens no TDD feature for a chore, but fixes its review findings, reopened ones too, under
+/// their own names, so complete_feature closes them; the refusal rules for those fixes are the usual ones.
 #[test]
-fn a_run_of_chores_only_says_nothing_of_the_tdd_tools_and_still_stops_on_a_refusal() {
+fn a_run_of_chores_only_fixes_its_review_findings_reopened_or_new_under_their_own_names() {
     let declared = ["Cargo.toml".to_string()];
-    let mut chores = request("claude", &["a", "b"], &["a", "b"]);
-    chores.declared_files = &declared;
-    let said = prompt(&chores).unwrap();
-    for tool in TDD_TOOLS {
-        assert!(!said.contains(tool), "{tool} in:\n{said}");
-    }
-    for wording in [
-        "When an edit, a file change or a command the work needs is refused (by a hook or the run's permissions), never edit around it silently: commit what is done and passing, then stop and say PROBLEM in implement.done: each refused file or command, why the work needs it, and what is left.",
-        "The features declare the files listed below.",
-        "Before start_review, check each committed file outside them is needed and tested, and name it and why in implement.done.",
-    ] {
-        assert!(said.contains(wording), "{wording:?} missing from:\n{said}");
-    }
-
-    let mut mixed = request("claude", &["a", "b"], &["b"]);
-    mixed.declared_files = &declared;
-    let prompt = prompt(&mixed).unwrap();
-    for tool in ["init_feature(reviewFindingId=...)", "write_code", "drill_down"] {
-        assert!(prompt.contains(tool), "a run with a tdd feature keeps {tool}:\n{prompt}");
+    for harness in ["claude", "pi"] {
+        let mut chores = request(harness, &["a", "b"], &["a", "b"]);
+        chores.declared_files = &declared;
+        chores.reopened_findings = &["stale-lock"];
+        let said = prompt(&chores).unwrap();
+        for opens in OPENS_THE_CHORE {
+            assert!(!said.contains(opens), "{opens} in the {harness} prompt:\n{said}");
+        }
+        for wording in [
+            "Review finding stale-lock was reopened: a review round found it open again after it was fixed and completed, so orq set the feature stale-lock back to pending. Fix it under its own name with init_feature(reviewFindingId=...), as any other finding.",
+            REVIEW_WORDING,
+            "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it",
+            "Starting a fix for a review finding with init_feature(reviewFindingId=...), under the finding's own feature name, is the normal review loop and allowed.",
+            "The features declare the files listed below.",
+            "Before start_review, check each committed file outside them is needed and tested, and name it and why in implement.done.",
+        ] {
+            assert!(said.contains(wording), "{wording:?} missing from the {harness} prompt:\n{said}");
+        }
+        assert!(!said.contains("without the TDD cycle too"), "a finding fix is never told to skip the review loop: {said}");
     }
 }

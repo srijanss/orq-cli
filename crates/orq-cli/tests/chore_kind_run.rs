@@ -150,8 +150,12 @@ fn a_chore_runs_implement_prompt_has_the_chore_wording_and_no_init_feature_instr
     for wording in CHORE_WORDING {
         assert!(prompt.contains(wording), "{wording:?} missing from:\n{prompt}");
     }
-    assert!(!prompt.contains("init_feature"), "a chore opens no TDD feature:\n{prompt}");
-    assert!(!prompt.contains("write_code"), "a chore writes with the session's own file tools:\n{prompt}");
+    // init_feature is named only for a review finding's fix, under the finding's own name.
+    for opens in ["call init_feature with", "start it with init_feature(kind=", "init_feature(featureName"] {
+        assert!(!prompt.contains(opens), "a chore opens no TDD feature ({opens}):\n{prompt}");
+    }
+    assert!(prompt.contains("open no TDD feature for it and make the change with your own file tools"), "{prompt}");
+    assert!(prompt.contains("with init_feature(reviewFindingId=..., reviewFindingScope=...) under the finding's own name"), "{prompt}");
 
     let ran = run(&[entry("plain", None)], |_| String::new());
     assert!(!ran.prompt().contains("Chore features") && !ran.prompt().contains("without the TDD cycle"), "{}", ran.prompt());
