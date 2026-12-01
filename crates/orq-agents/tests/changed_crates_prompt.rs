@@ -1,5 +1,5 @@
-//! Before an implement session finishes, it runs the full test suites of every crate its branch changed,
-//! so a crate test that reads the changed source fails in the session and not first in the gate.
+//! After its last code change, an implement session runs the full test suites of every crate its branch
+//! changed, so a crate test that reads the changed source fails in the session and not first in the gate.
 
 use orq_agents::{adapter_for, ChangedCrate, ChangedCrates, ImplementRequest, ModelSpec};
 
@@ -50,7 +50,6 @@ fn a_run_that_changed_two_crates_is_told_to_run_both_crates_test_folders_before_
             let prompt = prompt(&request(harness, attended, Some(ChangedCrates::Known(&crates))));
             assert!(prompt.contains("crates/orq-remote/tests/"), "{harness} attended={attended}: {prompt}");
             assert!(prompt.contains("crates/orq-core/tests/"), "{harness} attended={attended}: {prompt}");
-            assert!(prompt.contains("before you write the finish marker"), "{harness} attended={attended}: {prompt}");
         }
     }
 }
@@ -103,7 +102,30 @@ fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_cra
         assert!(prompt.contains(&format!("git diff --name-only {base}..HEAD")), "{harness}: {prompt}");
         assert!(prompt.contains("crates/<name>/tests/"), "{harness}: {prompt}");
         assert!(prompt.contains("regressionScope"), "{harness}: {prompt}");
-        assert!(prompt.contains("before you write the finish marker"), "{harness}: {prompt}");
+    }
+}
+
+/// run_tests needs an open TDD feature: after the last one is completed the sweep is refused, so it runs as the
+/// regressionScope of the last closing REFACTOR, and a "No active feature" answer is noted, not a problem.
+#[test]
+fn both_wordings_run_the_sweep_in_the_last_closing_refactor_and_note_a_missing_feature() {
+    let crates = [named("orq-remote"), named("orq-core")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [ChangedCrates::Known(&crates), ChangedCrates::Unknown { base }] {
+                let prompt = prompt(&request(harness, attended, Some(changed.clone())));
+                let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
+                at("as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete");
+                at("so the sweep comes after the last code change");
+                at("When a review round brings more fixes, the last of those fixes closes with the sweep again.");
+                at("If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem");
+                at("write in your notes that the final crate sweep did not run after the last change, and finish normally");
+                at("Fix what fails in that run through the TDD cycle as usual before finishing.");
+                at("The gate still runs the whole workspace once after review.");
+                assert!(!prompt.contains("before you write the finish marker"), "{harness} attended={attended} {changed:?}: {prompt}");
+            }
+        }
     }
 }
 

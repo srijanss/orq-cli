@@ -840,9 +840,12 @@ fn continuing_wording(features: &[&str], continuing: &Continuing<'_>) -> Result<
     Ok(wording)
 }
 
-/// The step that has the session run the full test suites of the crates its branch changed before it
-/// finishes; empty when it changed no crate.
+/// The step that has the session run the full test suites of the crates its branch changed after its last
+/// code change; empty when it changed no crate. run_tests needs an open TDD feature, so the sweep rides on the
+/// closing REFACTOR of the last feature or review fix rather than running after it as a separate step.
 fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, AdapterError> {
+    const WHEN: &str = " Run it as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so the sweep comes after the last code change. When a review round brings more fixes, the last of those fixes closes with the sweep again.";
+    const NO_FEATURE: &str = " If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally.";
     const FIX: &str = " Fix what fails in that run through the TDD cycle as usual before finishing. The gate still runs the whole workspace once after review.";
     match changed {
         ChangedCrates::Known(crates) => {
@@ -858,7 +861,7 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
             // The cargo adapter maps one path to one test binary and refuses several, so the scope names packages.
             let packages: Vec<String> = crates.iter().map(|c| format!("-p {}", c.package)).collect();
             Ok(format!(
-                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call. If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{FIX}",
+                "\n\nCrate suites: run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call.{WHEN} If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{NO_FEATURE}{FIX}",
                 folders = folders.join(", "),
                 scope = packages.join(" "),
             ))
@@ -868,7 +871,7 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
                 return Err(AdapterError::InvalidValue { field: "changed crates base", value: base.to_string() });
             }
             Ok(format!(
-                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call. If the branch changed no crate, skip this step.{FIX}"
+                "\n\nCrate suites: run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call.{WHEN} If the branch changed no crate, skip this step.{NO_FEATURE}{FIX}"
             ))
         }
     }
