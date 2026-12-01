@@ -492,20 +492,20 @@ fn session_rules_path(worktree: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// The session rules an earlier refresh added; none when nothing was recorded.
-fn installed_session_rules(worktree: &Path) -> Vec<String> {
-    session_rules_path(worktree)
+fn installed_session_rules(record: Option<&Path>) -> Vec<String> {
+    record
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
 }
 
-/// Records `rules` as the session rules orq added; a note when they could not be recorded and any
-/// are, or were, held, since a rule not recorded could not be taken back.
-fn record_session_rules(worktree: &Path, rules: &[&str], installed: &[String]) -> Option<String> {
+/// Records `rules` at `record` as the session rules orq added; a note when they could not be recorded
+/// and any are, or were, held, since a rule not recorded could not be taken back.
+fn record_session_rules(record: Option<&Path>, rules: &[&str], installed: &[String]) -> Option<String> {
     if rules.is_empty() && installed.is_empty() {
         return None;
     }
-    let written = session_rules_path(worktree)
+    let written = record
         .ok_or_else(|| "its git directory could not be found".to_string())
         .and_then(|path| std::fs::write(path, serde_json::json!(rules).to_string()).map_err(|err| format!("{:?}", err.kind())));
     written.err().map(|why| format!("the session.allow rules orq added were not recorded ({why}): one removed from the list later stays allowed in this worktree"))
@@ -754,7 +754,9 @@ fn apply_run_permissions(
         .iter()
         .map(|form| crate::run_settings::session_allow_rule(form))
         .collect();
-    let installed = installed_session_rules(worktree);
+    // Where orq records the session rules it added, looked up once for the read and the write.
+    let record = session_rules_path(worktree);
+    let installed = installed_session_rules(record.as_deref());
     let logs = logs.to_string_lossy();
     // A path rule beginning with `//` is absolute: the session writes its exit marker there.
     let marker_rule = format!("Edit(/{logs}/**)");
@@ -928,7 +930,7 @@ fn apply_run_permissions(
             .map(String::as_str)
             .filter(|rule| allowed.contains(rule) && (added_now.contains(rule) || installed.iter().any(|held| held == rule)))
             .collect();
-        notes.extend(record_session_rules(worktree, &managed, &installed));
+        notes.extend(record_session_rules(record.as_deref(), &managed, &installed));
         return (notes, refused, commands);
     };
     // Rules a file Claude Code still reads allows; one it cannot parse allows nothing.
