@@ -101,6 +101,62 @@ fn a_form_removed_from_the_list_is_taken_out_of_the_settings_on_the_next_refresh
     assert!(allow.contains(&"Bash(make dist)".to_string()), "the worktree's own rule stays: {allow:?}");
 }
 
+fn git_dir(worktree: &Path) -> PathBuf {
+    let out = std::process::Command::new("git").arg("-C").arg(worktree).args(["rev-parse", "--absolute-git-dir"]).output().unwrap();
+    PathBuf::from(String::from_utf8(out.stdout).unwrap().trim())
+}
+
+/// orq cannot take back a rule it does not know it added: a record of its rules it cannot read fails
+/// the refresh, so no session starts with a rule the project may have taken off its list.
+#[test]
+fn a_record_of_the_added_rules_that_cannot_be_read_fails_the_refresh() {
+    let repo = repo_with("");
+    for (tag, spoil) in [("malformed", 0), ("folder", 1)] {
+        let worktree = repo.add_linked_worktree(tag);
+        let base = head(&worktree);
+        let forms = vec!["npm run webpack".to_string()];
+        refresh_run_permissions_with_session(&worktree, &[], &forms, &logs(tag), &base).unwrap();
+        let record = git_dir(&worktree).join("orq-session-allow.json");
+        assert!(record.exists(), "{tag}: the record is written");
+        fs::remove_file(&record).unwrap();
+        if spoil == 0 {
+            fs::write(&record, "[\"Bash(npm run web").unwrap();
+        } else {
+            fs::create_dir(&record).unwrap();
+        }
+
+        let refused = refresh_run_permissions_with_session(&worktree, &[], &[], &logs(tag), &base).unwrap_err();
+
+        assert!(refused.contains("could not be read"), "{tag}: {refused}");
+    }
+}
+
+/// A rule is recorded as orq's before the settings allow it: when the record cannot be written, the
+/// settings are not given the new rule, and the refresh says why.
+#[test]
+fn a_new_form_is_not_allowed_when_orq_cannot_record_it_first() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = repo_with("");
+    let worktree = repo.add_linked_worktree("unrecorded");
+    let base = head(&worktree);
+    let dir = git_dir(&worktree);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let refreshed = refresh_run_permissions_with_session(&worktree, &[], &["npm run webpack".to_string()], &logs("unrecorded"), &base);
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let notes = match refreshed {
+        Ok(permissions) => {
+            assert!(!permissions.allowed_commands.contains(&"Bash(npm run webpack)".to_string()), "{:?}", permissions.allowed_commands);
+            permissions.notes
+        }
+        Err(why) => vec![why],
+    };
+    let allow = fs::read_to_string(worktree.join(".claude/settings.local.json")).unwrap_or_default();
+    assert!(!allow.contains("npm run webpack"), "{allow}");
+    assert!(notes.iter().any(|note| note.contains("could not be recorded")), "{notes:?}");
+}
+
 fn commit_file(worktree: &Path, path: &str, contents: &str) {
     let file = worktree.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();

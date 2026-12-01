@@ -492,23 +492,34 @@ fn session_rules_path(worktree: &Path) -> Option<std::path::PathBuf> {
 }
 
 /// The session rules an earlier refresh added; none when nothing was recorded.
-fn installed_session_rules(record: Option<&Path>) -> Vec<String> {
-    record
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// None for a worktree with no record, or no git directory to hold one; a record that is there but
+/// cannot be read is an error, since orq could not then tell which rules to take back.
+fn installed_session_rules(record: Option<&Path>) -> Result<Vec<String>, String> {
+    let Some(path) = record else { return Ok(Vec::new()) };
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("{:?}", err.kind())),
+    };
+    serde_json::from_str(&text).map_err(|_| "it is not a JSON list of rules".to_string())
+}
+
+/// Writes `rules` to `record` whole or not at all: a write cut short leaves the earlier record.
+fn write_session_rules(record: Option<&Path>, rules: &[&str]) -> Result<(), String> {
+    let path = record.ok_or("its git directory could not be found")?;
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, serde_json::json!(rules).to_string())
+        .and_then(|()| std::fs::rename(&partial, path))
+        .map_err(|err| format!("{:?}", err.kind()))
 }
 
 /// Records `rules` at `record` as the session rules orq added; a note when they could not be recorded
-/// and any are, or were, held, since a rule not recorded could not be taken back.
+/// and any are, or were, held. The record written before the settings still names every one of them.
 fn record_session_rules(record: Option<&Path>, rules: &[&str], installed: &[String]) -> Option<String> {
     if rules.is_empty() && installed.is_empty() {
         return None;
     }
-    let written = record
-        .ok_or_else(|| "its git directory could not be found".to_string())
-        .and_then(|path| std::fs::write(path, serde_json::json!(rules).to_string()).map_err(|err| format!("{:?}", err.kind())));
-    written.err().map(|why| format!("the session.allow rules orq added were not recorded ({why}): one removed from the list later stays allowed in this worktree"))
+    write_session_rules(record, rules).err().map(|why| format!("the session.allow rules orq added were not recorded again ({why}); the record still names those it held"))
 }
 
 /// [`interpreter_script`] for a `[session] allow` rule, which may give its script arguments: the
@@ -756,7 +767,14 @@ fn apply_run_permissions(
         .collect();
     // Where orq records the session rules it added, looked up once for the read and the write.
     let record = session_rules_path(worktree);
-    let installed = installed_session_rules(record.as_deref());
+    let installed = match installed_session_rules(record.as_deref()) {
+        Ok(installed) => installed,
+        // Fails closed: a rule orq added and cannot now name could be one the project took back.
+        Err(why) => {
+            let shown = record.as_deref().map_or_else(|| SESSION_RULES.to_string(), |path| path.display().to_string());
+            return (Vec::new(), Some(format!("the record of the session.allow rules orq added, {shown}, could not be read ({why}): orq cannot tell which to take back, so the session's permissions were not refreshed")), Vec::new());
+        }
+    };
     let logs = logs.to_string_lossy();
     // A path rule beginning with `//` is absolute: the session writes its exit marker there.
     let marker_rule = format!("Edit(/{logs}/**)");
@@ -901,6 +919,13 @@ fn apply_run_permissions(
                     }
                 }
             }
+        }
+        // A session rule is recorded as orq's before the file allows it, so a write cut short after
+        // this still leaves orq able to take it back; one that cannot be recorded leaves the file as it was.
+        let adding: Vec<&str> = added_now.iter().copied().filter(|rule| session_rules.iter().any(|ours| ours == rule)).collect();
+        if !adding.is_empty() {
+            let pending: Vec<&str> = installed.iter().map(String::as_str).chain(adding.iter().copied().filter(|rule| !installed.iter().any(|held| held == rule))).collect();
+            write_session_rules(record.as_deref(), &pending).map_err(|why| format!("the session.allow rules it would add could not be recorded first ({why})"))?;
         }
         // The rules the file now holds, those it already held too, but for any a deny rule refuses.
         let rules = |key: &str| {
