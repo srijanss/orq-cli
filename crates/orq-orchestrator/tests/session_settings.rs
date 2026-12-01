@@ -907,3 +907,26 @@ fn the_writing_forms_of_the_read_only_commands_stay_denied_beside_the_existing_d
         );
     }
 }
+
+/// Whether the written settings let `command` run: an allow rule names it and no deny rule does.
+fn runs(permissions: &serde_json::Value, command: &str) -> bool {
+    orq_orchestrator::allows_command(&strings(&permissions["allow"]), command)
+        && !orq_orchestrator::allows_command(&strings(&permissions["deny"]), command)
+}
+
+/// `uniq`'s second operand is a file it writes: a session reads with it, from a pipe or one file.
+#[test]
+fn uniq_reads_but_never_writes_an_output_operand() {
+    let (permissions, _) = run_permissions("read-only-uniq");
+
+    for reads in ["uniq", "uniq -c", "uniq names.txt", "uniq -cd"] {
+        assert!(runs(&permissions, reads), "{reads} is refused");
+    }
+    for writes in [
+        "uniq input.txt /tmp/output.txt",
+        "uniq -c input.txt output.txt",
+        "uniq -f 1 input.txt output.txt",
+    ] {
+        assert!(!runs(&permissions, writes), "{writes} may run");
+    }
+}
