@@ -246,3 +246,35 @@ fn a_gate_whose_argument_only_holds_the_nextest_text_offers_its_fix_session_no_n
     assert!(!argv.contains("cargo nextest run -p"), "an argument is not a command: {argv}\n{stderr}");
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
+
+/// A failing gate that runs cargo-nextest through a login shell, its `-c` combined with another option.
+const NEXTEST_IN_LOGIN_SHELL_GATE: &str = "gate = [\"bash\", \"-lc\", \"cargo nextest run --workspace\"]\n";
+
+#[test]
+fn a_gate_running_nextest_through_bash_lc_offers_its_fix_session_the_nextest_rerun() {
+    let w = world("bash-lc", NEXTEST_IN_LOGIN_SHELL_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(argv.contains(RERUN_FORM), "`bash -lc` runs the script: {argv}\n{stderr}");
+    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
+    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
+}
+
+/// A failing gate that runs cargo-nextest through a shell given an option before its `-c`.
+const NEXTEST_AFTER_SHELL_OPTION_GATE: &str = "gate = [\"bash\", \"-e\", \"-c\", \"cargo nextest run --workspace\"]\n";
+
+#[test]
+fn a_gate_running_nextest_through_bash_e_c_offers_its_fix_session_the_nextest_rerun() {
+    let w = world("bash-e-c", NEXTEST_AFTER_SHELL_OPTION_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(argv.contains(RERUN_FORM), "`bash -e -c` runs the script: {argv}\n{stderr}");
+    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
+    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
+}

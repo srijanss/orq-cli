@@ -3613,11 +3613,35 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
     commands
 }
 
-/// The script of a step that hands one to a shell: `sh -c <script> ...` (or bash, zsh, dash, by name or path).
+/// The script of a step that hands one to a shell: `sh -c <script> ...` (or bash, zsh, dash, by name or path),
+/// with any other options before the script, `-c` among them or combined with them (`bash -lc`, `bash -e -c`).
 fn shell_script(step: &[String]) -> Option<&str> {
-    let [shell, flag, script, ..] = step else { return None };
+    let (shell, args) = step.split_first()?;
     let name = shell.rsplit('/').next().unwrap_or(shell);
-    (matches!(name, "sh" | "bash" | "zsh" | "dash") && flag == "-c").then_some(script.as_str())
+    if !matches!(name, "sh" | "bash" | "zsh" | "dash") {
+        return None;
+    }
+    let mut command_string = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => break,
+            // Long options that take the next word as their value.
+            "--rcfile" | "--init-file" => {
+                args.next();
+            }
+            long if long.starts_with("--") => {}
+            option if option.len() > 1 && (option.starts_with('-') || option.starts_with('+')) => {
+                command_string |= option.starts_with('-') && option.contains('c');
+                // `-o <name>` and bash's `-O <name>` take the next word as their value.
+                if option.ends_with(['o', 'O']) {
+                    args.next();
+                }
+            }
+            script => return command_string.then_some(script),
+        }
+    }
+    args.next().filter(|_| command_string).map(String::as_str)
 }
 
 /// The commands `gate` runs; none for a gate with nothing to check.
