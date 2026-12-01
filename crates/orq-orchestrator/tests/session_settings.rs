@@ -930,3 +930,36 @@ fn uniq_reads_but_never_writes_an_output_operand() {
         assert!(!runs(&permissions, writes), "{writes} may run");
     }
 }
+
+/// A short option that writes may share a cluster with others (`-no`, `-bC`): refused wherever it
+/// sits, the command still runs from a pipe or with options that do not write.
+#[test]
+fn clustered_short_options_that_write_stay_denied() {
+    let (permissions, _) = run_permissions("read-only-clusters");
+
+    for reads in [
+        "sort",
+        "sort -rn",
+        "sort -u names.txt",
+        "sort -k2,2 -t: names.txt",
+        "tree -L 2",
+        "tree -a",
+        "file Cargo.toml",
+        "file -b names.txt",
+    ] {
+        assert!(runs(&permissions, reads), "{reads} is refused");
+    }
+    for writes in [
+        "sort -no output.txt input.txt",
+        "sort -nrooutput.txt input.txt",
+        "sort input.txt -uo output.txt",
+        "sort --out=output.txt input.txt",
+        "sort --compress=sh input.txt",
+        "tree -ao output.txt",
+        "tree -L 2 -ao output.txt",
+        "file -bC -m magic",
+        "file -z -bC -m magic",
+    ] {
+        assert!(!runs(&permissions, writes), "{writes} may run");
+    }
+}

@@ -345,7 +345,7 @@ const ALLOWED_SCRIPTS: [(&str, &str); 1] = [("Bash(node build.mjs)", "build.mjs"
 /// Publishing to a remote is orq's own step, never the session's, whatever else is allowed. The
 /// read-only commands of `ALLOWED` stay read-only: their forms that delete, write a file or run
 /// another command are refused, a deny rule winning over the allow rule.
-const DENIED: [&str; 18] = [
+const DENIED: [&str; 17] = [
     "Bash(git push:*)",
     "Bash(cargo publish:*)",
     "Bash(npm publish:*)",
@@ -357,18 +357,20 @@ const DENIED: [&str; 18] = [
     "Bash(find *-fls*)",
     // A preprocessor runs a command on each file searched.
     "Bash(rg *--pre*)",
-    // Long options may be shortened: `--o` is `--output`, `--co` is `--compress-program`.
-    "Bash(sort -o*)",
-    "Bash(sort * -o*)",
-    "Bash(sort *--o*)",
-    "Bash(sort *--co*)",
-    "Bash(tree -o*)",
-    "Bash(tree * -o*)",
+    // A short option that writes may share a cluster (`-no`, `-bC`) and a long one may be shortened
+    // (`--out`, `--compress`), so any option followed by its letter anywhere after it is refused:
+    // `sort -o`, `--output` and `--compress-program`, `tree -o`, `file -C`. Piped input and options
+    // without that letter still run.
+    "Bash(sort -*o*)",
+    "Bash(sort * -*o*)",
+    "Bash(tree -*o*)",
+    "Bash(tree * -*o*)",
     // `uniq`'s second operand is a file it writes: it reads from a pipe or one file, one word on.
     // Not `uniq * *`: a trailing ` *` also matches no more words, which would refuse `uniq -c`.
     "Bash(uniq * **)",
     // Compiling a magic file writes it beside the source.
-    "Bash(file *-C*)",
+    "Bash(file -*C*)",
+    "Bash(file * -*C*)",
     "Bash(file *--co*)",
 ];
 
