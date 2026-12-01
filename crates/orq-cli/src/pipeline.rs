@@ -3553,9 +3553,18 @@ fn review_report_timeout() -> Duration {
     std::env::var("ORQ_REVIEW_BUILD_TIMEOUT_MS").ok().and_then(|ms| ms.parse().ok()).map(Duration::from_millis).unwrap_or(REVIEW_REPORT_TIMEOUT)
 }
 
-/// Whether `gate` runs cargo-nextest: a step running `cargo nextest`, or a script step whose text does.
+/// Whether `gate` runs cargo-nextest: a step that is `cargo nextest ...`, or a script step with a shell
+/// command (at its start, or after a newline, `;`, `&` or `|`) that is. Text that only mentions it, echoed
+/// or commented out, does not count.
 fn runs_nextest(gate: &orq_orchestrator::Gate) -> bool {
-    steps_of(gate).iter().any(|step| step.windows(2).any(|w| w[0] == "cargo" && w[1] == "nextest") || step.iter().any(|word| word.contains("cargo nextest")))
+    let runs = |command: &str| {
+        let mut words = command.split_whitespace();
+        words.next() == Some("cargo") && words.next() == Some("nextest")
+    };
+    steps_of(gate).iter().any(|step| {
+        step.get(..2).is_some_and(|start| start[0] == "cargo" && start[1] == "nextest")
+            || step.iter().any(|word| word.split(['\n', ';', '&', '|']).any(runs))
+    })
 }
 
 /// The commands `gate` runs; none for a gate with nothing to check.
