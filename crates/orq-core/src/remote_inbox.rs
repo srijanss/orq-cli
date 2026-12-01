@@ -3419,14 +3419,17 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         },
         _ => None,
     };
+    // The review's put back runs even when the session's fails: it restores the whole private file.
+    let put_back_both = |session: Option<Option<String>>, review: Option<Option<String>>| -> Result<(), Response> {
+        let session_kept = put_back_session(session);
+        let review_kept = put_back_review(review);
+        session_kept.and(review_kept)
+    };
     let previous_config = match (test_time_limit_minutes, provider) {
         (Some(minutes), Some(provider)) => match provider.save_test_time_limit(id, minutes * 60) {
             Ok(previous) => Some(previous),
             Err(_) => {
-                if let Err(response) = put_back_session(previous_session) {
-                    return response;
-                }
-                if let Err(response) = put_back_review(previous_settings) {
+                if let Err(response) = put_back_both(previous_session, previous_settings) {
                     return response;
                 }
                 audit(Outcome::Refused, Some("the test time limit could not be saved"));
@@ -3442,10 +3445,7 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
             (Some(previous), Some(provider)) => provider.restore_test_time_limit(id, previous).is_ok(),
             _ => true,
         };
-        if let Err(response) = put_back_session(previous_session) {
-            return response;
-        }
-        if let Err(response) = put_back_review(previous_settings) {
+        if let Err(response) = put_back_both(previous_session, previous_settings) {
             return response;
         }
         if !config_kept {
