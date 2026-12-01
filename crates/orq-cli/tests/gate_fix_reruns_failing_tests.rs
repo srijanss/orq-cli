@@ -201,7 +201,8 @@ fn a_gate_fix_session_whose_gate_runs_no_nextest_is_neither_told_nor_allowed_the
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest"), "a gate without nextest gets no nextest re-run: {argv}\n{stderr}");
+    // `cargo nextest list` is a read-only command every session may run, so only the re-run is checked.
+    assert!(!argv.contains("cargo nextest run"), "a gate without nextest gets no nextest re-run: {argv}\n{stderr}");
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
 
