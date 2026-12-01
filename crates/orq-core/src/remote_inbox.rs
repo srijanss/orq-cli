@@ -650,6 +650,8 @@ pub struct FeatureInput {
     pub parallelizable: Option<bool>,
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
+    /// The ledger kind (tdd, refactor, chore or investigate), as sent; the project side checks the value.
+    pub kind: Option<String>,
 }
 
 /// How a save of a project's own settings ended.
@@ -1602,7 +1604,7 @@ fn feature_save_body(body: &[u8], feature: Option<&str>) -> Result<(FeatureInput
 fn feature_save_fields(body: &serde_json::Map<String, Value>, feature: Option<&str>) -> Result<(FeatureInput, Option<String>), Response> {
     let bad = || error(400, "the request body is not one this action takes");
     let Some(Value::Object(fields)) = body.get("fields") else { return Err(bad()) };
-    const FIELDS: [&str; 6] = ["name", "description", "depends_on", "parallelizable", "test_file", "target_files"];
+    const FIELDS: [&str; 7] = ["name", "description", "depends_on", "parallelizable", "test_file", "target_files", "kind"];
     if !fields.keys().all(|key| FIELDS.contains(&key.as_str())) {
         return Err(bad());
     }
@@ -1628,6 +1630,7 @@ fn feature_save_fields(body: &serde_json::Map<String, Value>, feature: Option<&s
         parallelizable,
         test_file: text("test_file")?,
         target_files: names("target_files")?,
+        kind: text("kind")?,
     };
     let version = match body.get("version") {
         None | Some(Value::Null) => None,

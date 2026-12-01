@@ -169,6 +169,7 @@ struct FieldFlags {
     parallelizable: Option<bool>,
     test_file: Option<String>,
     target_files: Option<Vec<String>>,
+    kind: Option<orq_features::LedgerKind>,
 }
 
 /// Parses `--flag value` pairs.
@@ -187,6 +188,13 @@ fn parse_field_flags(args: &[OsString]) -> Result<FieldFlags, String> {
             "--depends-on" => flags.depends_on.get_or_insert_with(Vec::new).push(text()?),
             "--test-file" => flags.test_file = Some(text()?),
             "--target-file" => flags.target_files.get_or_insert_with(Vec::new).push(text()?),
+            "--kind" => {
+                let kind = text()?;
+                flags.kind = Some(
+                    orq_features::LedgerKind::parse(&kind)
+                        .ok_or(format!("--kind must be {}, not {kind:?}", orq_features::LEDGER_KINDS))?,
+                )
+            }
             "--parallelizable" => {
                 flags.parallelizable = Some(match text()?.as_str() {
                     "yes" => true,
@@ -213,6 +221,7 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
     if !entry.target_files.is_empty() {
         map.insert("targetFiles".into(), entry.target_files.clone().into());
     }
+    map.insert("kind".into(), entry.kind.as_str().into());
     json
 }
 
@@ -257,6 +266,7 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         parallelizable: flags.parallelizable,
         test_file: flags.test_file,
         target_files: flags.target_files,
+        kind: flags.kind,
     };
     match loaded.append(&draft) {
         Ok(entry) => {
@@ -294,6 +304,7 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         parallelizable: flags.parallelizable,
         test_file: flags.test_file,
         target_files: flags.target_files,
+        kind: flags.kind,
     };
     match loaded.edit_fields(&name, &edits) {
         Ok(entry) => {

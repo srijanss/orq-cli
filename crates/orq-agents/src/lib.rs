@@ -104,6 +104,9 @@ pub struct ImplementRequest<'a> {
     /// The crates under `crates/` the run's branch changed since its base: the session is told to run
     /// their full test suites before it finishes. `None` says nothing about it.
     pub changed_crates: Option<ChangedCrates<'a>>,
+    /// The features whose ledger kind is `refactor`: the session is told to start each with
+    /// init_feature(kind="refactor") and keep the tests passing throughout. Empty says nothing.
+    pub refactor_features: &'a [&'a str],
 }
 
 /// The crates an implement session's branch changed, as orq knows them when it builds the prompt. Each form
@@ -901,6 +904,23 @@ fn reopened_findings_wording(findings: &[&str]) -> Result<String, AdapterError> 
     Ok(wording)
 }
 
+/// The outside-in-tdd-mcp release whose init_feature first takes `kind`, which a refactor feature needs.
+const TDD_SERVER_WITH_KIND: &str = "0.8.0";
+
+/// How the session does the refactor features of the run: nothing when there are none.
+fn refactor_wording(features: &[&str]) -> Result<String, AdapterError> {
+    if features.is_empty() {
+        return Ok(String::new());
+    }
+    for feature in features {
+        plain("refactor feature", feature)?;
+    }
+    Ok(format!(
+        "\n\nRefactor features: {names}. Each is a refactor of behaviour that already exists, not new behaviour: start it with init_feature(kind=\"refactor\"). The tests must pass before and after the change. Do not write a test only to have a RED. Move or rename tests freely, but do not weaken, skip or delete one without a reason, and give the reason in your notes. If init_feature refuses kind, the project's locked outside-in-tdd is too old for a refactor feature: do not fall back to TDD by starting it without kind; stop there and report a problem saying the feature needs outside-in-tdd-mcp {TDD_SERVER_WITH_KIND} or later.",
+        names = features.join(", "),
+    ))
+}
+
 fn implement_prompt(harness: &'static str, command: &str, request: &ImplementRequest<'_>) -> Result<String, AdapterError> {
     if request.implementer.harness != harness {
         return Err(AdapterError::WrongHarness { adapter: harness, requested: request.implementer.harness.clone() });
@@ -948,6 +968,7 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
         prompt.push_str(&continuing_wording(request.features, continuing)?);
     }
     prompt.push_str(&reopened_findings_wording(request.reopened_findings)?);
+    prompt.push_str(&refactor_wording(request.refactor_features)?);
     if request.leave_full_suite_to_gate {
         prompt.push_str("\n\n");
         prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);

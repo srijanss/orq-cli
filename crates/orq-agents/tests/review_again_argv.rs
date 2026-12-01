@@ -29,6 +29,7 @@ fn request<'a>(implementer: &str, review_again: Option<ReviewAgain<'a>>) -> Impl
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     }
 }

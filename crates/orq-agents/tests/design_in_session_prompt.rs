@@ -40,6 +40,7 @@ fn request(implementer: &str, frontend: bool, design_in_session: bool) -> Implem
         frontend,
         design_in_session,
         changed_crates: None,
+        refactor_features: &[],
     }
 }
 

@@ -4630,7 +4630,22 @@ function featureDraft(fields) {
     target_files: list(fields.target_files).join(", "),
     parallelizable: fields.parallelizable === true ? "yes" : fields.parallelizable === false ? "no" : "",
     depends_on: list(fields.depends_on),
+    kind: ledgerKindOf(fields.kind),
   };
+}
+
+// The ledger kinds a feature may have (orq_features::LEDGER_KINDS); an entry without one, or with one this page
+// does not know, is tdd. Not the frontend/standard kind, which orq keeps apart from the ledger.
+const LEDGER_KINDS = ["tdd", "refactor", "chore", "investigate"];
+
+function ledgerKindOf(kind) {
+  return LEDGER_KINDS.includes(kind) ? kind : "tdd";
+}
+
+// The kind is sent only when it is not the default, so a feature added as tdd gets no "kind" in the ledger.
+function withoutDefaultKind(fields) {
+  const { kind, ...rest } = fields;
+  return kind === "tdd" ? rest : fields;
 }
 
 // What the editor sends: a blank box is null, the target files one path per comma or line, and the
@@ -4702,6 +4717,7 @@ function featureFields(draft, features, empty = null) {
     parallelizable: draft.parallelizable === "yes" ? true : draft.parallelizable === "no" ? false : null,
     test_file: blank(draft.test_file),
     target_files: draft.target_files.split(/[,\n]/).map((path) => path.trim()).filter((path) => path !== ""),
+    kind: draft.kind,
   };
 }
 
@@ -5283,7 +5299,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     let changed = false;
     try {
       const path = target !== null ? target.path : controlPath(control, adding ? "features" : "features/" + encodeURIComponent(name));
-      const response = await actionRequest(path, control.token, target !== null ? target.body(fields) : adding ? { fields } : { fields: changedFields(draft, opened, features), version });
+      const response = await actionRequest(path, control.token, target !== null ? target.body(withoutDefaultKind(fields)) : adding ? { fields: withoutDefaultKind(fields) } : { fields: changedFields(draft, opened, features), version });
       if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && offersFrontend && frontend) {
@@ -5317,6 +5333,9 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   const toggle = (dependency) => setDraft({ ...draft, depends_on: draft.depends_on.includes(dependency) ? draft.depends_on.filter((entry) => entry !== dependency) : [...draft.depends_on, dependency] });
   const question = (adding ? "Add " : "Save ") + shownName + "?";
   const others = features.filter((feature) => feature.name !== name);
+  // The kind says how a run works the feature, so it is chosen on a new feature or a draft, never once queued.
+  // A Todo move saves elsewhere and is left as tdd.
+  const offersKind = target === null && (adding || features.some((feature) => feature.name === name && feature.status === "draft"));
   const parts = (
     <>
       {phase === "editing" ? (
@@ -5333,6 +5352,17 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
           <label className="field"><span className="field-label">Test file</span><input type="text" data-field-test-file value={draft.test_file} autoComplete="off" spellCheck={false} onChange={set("test_file")} /></label>
           <label className="field"><span className="field-label">Target files</span><input type="text" data-field-target-files value={draft.target_files} autoComplete="off" spellCheck={false} placeholder="src/a.rs, src/b.rs" onChange={set("target_files")} /></label>
           <label className="field"><span className="field-label">Parallelizable</span><select data-field-parallelizable value={draft.parallelizable} onChange={set("parallelizable")}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select></label>
+          {offersKind ? (
+            <label className="field">
+              <span className="field-label">Kind</span>
+              <select data-field-kind value={draft.kind} onChange={set("kind")}>
+                <option value="tdd">TDD</option>
+                <option value="refactor">Refactor</option>
+                <option value="chore">Chore</option>
+                <option value="investigate">Investigate</option>
+              </select>
+            </label>
+          ) : null}
           {others.length > 0 ? <DependsPicker others={others} chosen={draft.depends_on} onToggle={toggle} /> : null}
           {offersFrontend ? (
             <div className="settings-row settings-check" data-editor-frontend-row>
@@ -5824,6 +5854,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
               <FeatureState status={feature.status} />
             </div>
             <p className="feature-detail-sub">{[...(validTime(facts.updated) === null ? [] : [<Fragment key="u">{"Updated "}<Moment at={facts.updated} /></Fragment>]), ...(validTime(feature.recorded_at ?? null) === null ? [] : [<Fragment key="r">{"Recorded "}<Moment at={feature.recorded_at} /></Fragment>])].flatMap((part, index) => (index === 0 ? [part] : [" · ", part]))}</p>
+            <p className="feature-detail-sub" data-ledger-kind>{"Kind: " + ledgerKindOf(feature.ledger_kind)}</p>
           </div>
         </div>
         {control !== null ? (

@@ -324,6 +324,12 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
             vec![feature.to_string()]
         }
     };
+    // Only the kinds a session can do start a run: chore and investigate wait for their own drafts.
+    for name in &features {
+        if let Some(why) = ledger.iter().find(|entry| &entry.feature_name == name).and_then(|entry| entry.kind.not_runnable_yet()) {
+            return refuse(resuming, &format!("feature {} may not start a run: {why}", printable(name)), EXIT_INELIGIBLE);
+        }
+    }
     // A group member's session needs a TDD server that counts an earlier member awaiting delivery on the
     // run's branch as a met dependency.
     if features.len() > 1 && tdd_server_below_awaiting_delivery(&project.root) {

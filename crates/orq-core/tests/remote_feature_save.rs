@@ -87,6 +87,7 @@ fn an_add_and_an_edit_are_saved_with_the_fields_and_version_sent_and_audited() {
         parallelizable: Some(true),
         test_file: Some("tests/new.rs".into()),
         target_files: Some(vec!["src/new.rs".into()]),
+        kind: None,
     };
     assert_eq!(saves[0], ("p-1".into(), None, added, Some("v1".into())));
     let edited = FeatureInput { name: Some("f-1".into()), description: Some("Reworded".into()), target_files: Some(vec!["src/a.rs".into()]), ..FeatureInput::default() };

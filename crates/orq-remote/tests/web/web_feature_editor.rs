@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 12] = [
+const SELECTORS: [&str; 14] = [
+    "[data-field-kind]",
+    "[data-ledger-kind]",
     "[data-feature-edit]",
     "[data-feature-add]",
     "[data-field-name]",
@@ -174,6 +176,35 @@ fn refused_values_keep_the_editor_a_conflict_offers_reload_and_cancel_sends_noth
     assert!(posts(&out).is_empty(), "cancelling sends nothing: {out}");
     assert_eq!(count(last(&out), "[data-field-description]"), 0, "the second Cancel closes the editor: {out}");
     assert_eq!(count(last(&out), "[data-feature-edit]"), 1, "{out}");
+}
+
+/// A feature's page says its ledger kind (tdd when the list gives none); the editor offers the kind only on a
+/// draft, and an edit sends it only when it was changed.
+#[test]
+fn the_ledger_kind_shows_on_a_feature_and_is_changed_only_on_a_draft() {
+    let Some(out) = detail("next-one", true, vec![fields()], vec![json!({"click": "[data-feature-edit]"})]) else { return };
+    assert_eq!(count(&out["frames"][1], "[data-ledger-kind]"), 1, "{out}");
+    assert!(texts(&out["frames"][1]).iter().any(|t| t == "Kind: tdd"), "{out}");
+    assert_eq!(count(last(&out), "[data-field-description]"), 1, "the editor is open: {out}");
+    assert_eq!(count(last(&out), "[data-field-kind]"), 0, "a pending feature's kind is not offered: {out}");
+
+    let sketch = json!({"status": 200, "json": {"fields": {"name": "sketch", "description": null, "depends_on": [], "parallelizable": null, "test_file": null, "target_files": [], "kind": "tdd"}, "version": "v1"}});
+    let saved = json!({"status": 200, "json": {"feature": "sketch"}});
+    let steps = vec![
+        json!({"click": "[data-feature-edit]"}),
+        json!({"set": "[data-field-kind]", "value": "refactor"}),
+        json!({"click": "[data-feature-save]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = detail("sketch", true, vec![sketch, saved], steps) else { return };
+    assert_eq!(count(&out["frames"][2], "[data-field-kind]"), 1, "a draft's kind is offered: {out}");
+    let sent = posts(&out);
+    assert_eq!(sent.len(), 1, "{out}");
+    let body: Value = serde_json::from_str(sent[0]["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body, json!({"fields": {"kind": "refactor"}, "version": "v1"}));
+
+    let Some(out) = list(true, vec![], vec![json!({"click": "[data-feature-add]"})]) else { return };
+    assert_eq!(count(last(&out), "[data-field-kind]"), 1, "a new feature's kind is offered: {out}");
 }
 
 #[test]

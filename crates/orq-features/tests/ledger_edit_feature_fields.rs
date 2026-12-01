@@ -24,6 +24,7 @@ fn changes_only_the_named_fields_and_keeps_everything_else_byte_for_byte() {
         parallelizable: Some(true),
         test_file: Some("tests/b.rs".into()),
         target_files: Some(vec!["src/b.rs".into()]),
+        kind: None,
     };
 
     let entry = loaded.edit_fields("b", &edits).unwrap();

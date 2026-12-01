@@ -323,7 +323,7 @@ fn setup(label: &str) -> Setup {
         .status()
         .unwrap()
         .success());
-    let described = |name: &str, components: &str| json!({"featureName": name, "dependsOn": [], "status": "in_progress", "kind": "frontend", "description": format!("Design package: shop\nDesign components: {components}")});
+    let described = |name: &str, components: &str| json!({"featureName": name, "dependsOn": [], "status": "in_progress", "description": format!("Design package: shop\nDesign components: {components}")});
     let ledger = json!([
         described("shop-header", "header, nav"),
         described("shop-cards", "cards"),

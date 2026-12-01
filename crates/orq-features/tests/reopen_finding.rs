@@ -53,6 +53,7 @@ fn prompt(reopened: &[&str]) -> String {
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
     };
     adapter_for("claude").unwrap().implement_argv(&request).unwrap().join("\n")
 }

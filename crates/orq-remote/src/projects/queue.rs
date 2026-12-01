@@ -1519,6 +1519,7 @@ mod tests {
             parallelizable: None,
             held_on: None,
             held_by: None,
+            kind: Default::default(),
         }
     }
 

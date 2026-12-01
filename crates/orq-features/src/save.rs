@@ -73,6 +73,7 @@ pub struct FieldEdits {
     pub parallelizable: Option<bool>,
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
+    pub kind: Option<crate::LedgerKind>,
 }
 
 /// Why fields could not be edited.
@@ -270,7 +271,8 @@ impl LoadedLedger {
             && edits.depends_on.is_none()
             && edits.test_file.is_none()
             && edits.target_files.is_none()
-            && edits.parallelizable.is_none();
+            && edits.parallelizable.is_none()
+            && edits.kind.is_none();
         if !nothing {
             self.save(&edited).map_err(EditFieldsError::Save)?;
         }
@@ -300,6 +302,9 @@ impl LoadedLedger {
         }
         if let Some(v) = edits.parallelizable {
             members.push(("parallelizable", json(v.into())));
+        }
+        if let Some(v) = edits.kind {
+            members.push(("kind", json(v.as_str().into())));
         }
         let text = std::str::from_utf8(&self.bytes).map_err(|_| EditFieldsError::Malformed)?;
         if members.is_empty() {

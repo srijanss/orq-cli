@@ -1,5 +1,46 @@
 use serde_json::{json, Value};
 
+/// How a feature's work is done, as its ledger entry's `kind` says: `tdd` when it has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LedgerKind {
+    #[default]
+    Tdd,
+    Refactor,
+    Chore,
+    Investigate,
+}
+
+impl LedgerKind {
+    /// The kind as written in `.tdd-features.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LedgerKind::Tdd => "tdd",
+            LedgerKind::Refactor => "refactor",
+            LedgerKind::Chore => "chore",
+            LedgerKind::Investigate => "investigate",
+        }
+    }
+
+    /// The kind `text` names; `None` for any other text.
+    pub fn parse(text: &str) -> Option<Self> {
+        [LedgerKind::Tdd, LedgerKind::Refactor, LedgerKind::Chore, LedgerKind::Investigate].into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: only `tdd`
+    /// and `refactor` have a session until the other kinds' own drafts land.
+    pub fn not_runnable_yet(self) -> Option<String> {
+        match self {
+            LedgerKind::Tdd | LedgerKind::Refactor => None,
+            LedgerKind::Chore | LedgerKind::Investigate => {
+                Some(format!("its kind {} is not supported yet: only tdd and refactor features can start a run", self.as_str()))
+            }
+        }
+    }
+}
+
+/// The words a refused kind is told with.
+pub const LEDGER_KINDS: &str = "tdd, refactor, chore or investigate";
+
 /// A new feature as the user describes it: only a name is required, and only
 /// the fields given are ever written, so a draft never gains default content.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -10,6 +51,7 @@ pub struct FeatureDraft {
     pub parallelizable: Option<bool>,
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
+    pub kind: Option<LedgerKind>,
 }
 
 impl FeatureDraft {
@@ -27,6 +69,9 @@ impl FeatureDraft {
             fields.push(("dependsOn", json!(depends_on)));
         }
         fields.push(("status", json!("draft")));
+        if let Some(kind) = self.kind {
+            fields.push(("kind", json!(kind.as_str())));
+        }
         if let Some(test_file) = &self.test_file {
             fields.push(("testFile", json!(test_file)));
         }

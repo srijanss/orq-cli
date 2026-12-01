@@ -53,6 +53,7 @@ fn the_claude_implement_argv_runs_implement_and_review_with_the_runs_reviewer_as
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -98,6 +99,7 @@ fn an_implement_request_the_adapter_cannot_serve_is_a_typed_error() {
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     // The implementer model must belong to the adapter's own harness.
@@ -142,6 +144,7 @@ fn the_implementers_thinking_level_is_passed_to_claude_as_its_effort() {
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -177,6 +180,7 @@ fn a_reviewer_harness_no_adapter_exists_for_is_refused_before_any_argv_is_built(
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     assert!(matches!(
@@ -209,6 +213,7 @@ fn extra_context_is_appended_to_the_request_as_one_argument_and_bad_text_is_refu
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -272,6 +277,7 @@ fn an_exit_marker_makes_the_claude_prompt_ask_for_the_file_as_the_last_step() {
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
 
@@ -308,6 +314,7 @@ fn an_exit_marker_with_spaces_is_quoted_and_one_that_cannot_be_named_safely_is_r
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
         })
     };
@@ -343,6 +350,7 @@ fn a_remote_control_name_makes_claude_start_with_remote_control_before_the_promp
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
         })
     };
@@ -440,6 +448,7 @@ fn a_group_implement_request_lists_the_features_in_order_and_asks_for_a_commit_p
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -487,6 +496,7 @@ fn a_group_implement_request_asks_for_every_feature_to_be_completed_the_usual_wa
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     };
     let prompt = claude.implement_argv(&request).unwrap().pop().unwrap();

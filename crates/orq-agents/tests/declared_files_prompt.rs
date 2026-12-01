@@ -34,6 +34,7 @@ fn request<'a>(implementer: &str, declared_files: &'a [String], undeclared_files
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
     }
 }
 

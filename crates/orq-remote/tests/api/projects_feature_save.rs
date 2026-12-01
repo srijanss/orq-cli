@@ -105,6 +105,35 @@ fn an_add_appends_a_draft_and_refused_values_are_said_in_the_ledgers_words() {
     assert_eq!(std::fs::read(&file).unwrap(), before, "a refused save writes nothing");
 }
 
+/// The ledger kind (`tdd` when left out) is set on an add and changed only on a draft; another value is refused.
+#[test]
+fn the_ledger_kind_is_saved_on_an_add_and_on_a_draft_and_refused_elsewhere() {
+    let s = setup("ledger-kind");
+    let alpha = git_repo(&s.scan, "alpha");
+    let file = alpha.join(".tdd-features.json");
+    std::fs::write(&file, LEDGER).unwrap();
+    let version = || sha256(&std::fs::read(&file).unwrap());
+    let entries = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+
+    let add = json!({"fields": {"name": "f-tidy", "kind": "refactor"}, "version": version()});
+    assert_eq!(post(&s, "/api/projects/alpha/features", add), (200, json!({"feature": "f-tidy"})));
+    assert_eq!(entries()[2], json!({"featureName": "f-tidy", "status": "draft", "kind": "refactor"}));
+    let edit = json!({"fields": {"kind": "investigate"}, "version": version()});
+    assert_eq!(post(&s, "/api/projects/alpha/features/f-tidy", edit), (200, json!({"feature": "f-tidy"})));
+    assert_eq!(entries()[2]["kind"], "investigate");
+
+    let before = std::fs::read(&file).unwrap();
+    let refused = |error: &str| (422, json!({"error": error}));
+    let pending = json!({"fields": {"kind": "chore"}, "version": version()});
+    assert_eq!(post(&s, "/api/projects/alpha/features/f-one", pending), refused("the kind of f-one can be changed only while it is a draft"));
+    let unknown = json!({"fields": {"kind": "spike"}, "version": version()});
+    assert_eq!(post(&s, "/api/projects/alpha/features/f-tidy", unknown), refused("kind must be tdd, refactor, chore or investigate"));
+    assert_eq!(post(&s, "/api/projects/alpha/features", json!({"fields": {"name": "f-odd", "kind": "spike"}, "version": version()})), refused("kind must be tdd, refactor, chore or investigate"));
+    assert_eq!(std::fs::read(&file).unwrap(), before, "a refused kind writes nothing");
+    let same = json!({"fields": {"kind": "tdd", "description": "One thing, again"}, "version": version()});
+    assert_eq!(post(&s, "/api/projects/alpha/features/f-one", same).0, 200, "a pending feature's kind sent unchanged is no change");
+}
+
 #[test]
 fn a_refused_name_says_which_character_and_where() {
     let s = setup("name-character");

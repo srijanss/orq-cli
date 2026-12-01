@@ -18,6 +18,7 @@ fn draft(name: &str, depends: &[&str]) -> FeatureDraft {
         parallelizable: None,
         test_file: None,
         target_files: None,
+        kind: None,
     }
 }
 

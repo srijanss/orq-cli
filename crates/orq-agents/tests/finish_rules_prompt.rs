@@ -31,6 +31,7 @@ fn implement_request<'a>(harness: &str, model: &str, attended: bool, review_agai
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     }
 }

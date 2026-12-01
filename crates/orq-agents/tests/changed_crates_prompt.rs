@@ -30,6 +30,7 @@ fn request<'a>(implementer: &str, attended: bool, changed_crates: Option<Changed
         design_in_session: false,
         feature_specs: &[],
         changed_crates,
+        refactor_features: &[],
     }
 }
 

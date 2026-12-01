@@ -131,6 +131,7 @@ fn candidate(index: usize, value: &Value) -> Result<Candidate, ExtractError> {
         parallelizable,
         test_file: string(index, map, "testFile")?,
         target_files: strings(index, map, "targetFiles")?,
+        kind: None,
     };
     let ignored_fields = LEDGER_OWNED
         .iter()

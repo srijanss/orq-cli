@@ -29,6 +29,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>) -> ImplementRequest<'a> {
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     }
 }

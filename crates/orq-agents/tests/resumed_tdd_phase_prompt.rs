@@ -29,6 +29,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>, attended: bool) -> ImplementR
         frontend: false,
         design_in_session: false,
         changed_crates: None,
+        refactor_features: &[],
         feature_specs: &[],
     }
 }

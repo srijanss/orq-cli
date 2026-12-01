@@ -1752,6 +1752,13 @@ fn feature_specs(ledger: &Path, features: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The run's `features` whose ledger kind is `refactor`, in the run's order. An unreadable ledger gives none.
+fn refactor_features(ledger: &Path, features: &[String]) -> Vec<String> {
+    let Ok(entries) = orq_features::load_ledger(ledger) else { return Vec::new() };
+    let refactor = |name: &String| entries.iter().any(|entry| &entry.feature_name == name && entry.kind == orq_features::LedgerKind::Refactor);
+    features.iter().filter(|name| refactor(name)).cloned().collect()
+}
+
 /// The design scope `feature`'s ledger description names (`Design package:` and `Design components:` lines).
 /// `None` without the lines (the package is the feature's own folder, the whole page), or without a description.
 fn ledger_design_scope(ledger: &Path, feature: &str) -> Result<Option<orq_orchestrator::DesignScope>, String> {
@@ -2563,6 +2570,8 @@ fn stages(
             let (declared_files, undeclared_files) = session_files(store, record, &orq_features::ledger_path(options.project), members, resumed_from.map(|from| from.run_id.as_str()));
             let specs = feature_specs(&orq_features::ledger_path(options.project), members);
             let spec_refs: Vec<(&str, &str)> = specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
+            let refactors = refactor_features(&orq_features::ledger_path(options.project), members);
+            let refactor_refs: Vec<&str> = refactors.iter().map(String::as_str).collect();
             // The session runs the suites of the crates its branch changed before it finishes; before any
             // change it computes them from the base itself.
             let changed = changed_crates_since(worktree, &record.base_sha);
@@ -2599,6 +2608,7 @@ fn stages(
                     frontend: !members.is_empty() && members.iter().all(|m| frontend.contains(m)),
                     design_in_session,
                     changed_crates,
+                    refactor_features: &refactor_refs,
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
             let session = ImplementSession {

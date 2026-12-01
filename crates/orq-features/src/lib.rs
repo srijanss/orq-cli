@@ -20,6 +20,8 @@ pub struct FeatureEntry {
     pub held_on: Option<String>,
     /// The run an `awaiting_delivery` entry waits on (`heldBy`).
     pub held_by: Option<String>,
+    /// How the feature's work is done (`kind`); `tdd` when the entry has none.
+    pub kind: LedgerKind,
 }
 
 /// A ledger status: one Orq knows, or the verbatim text of one it does not.
@@ -85,6 +87,8 @@ struct RawEntry {
     held_on: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present_value")]
     held_by: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present_value")]
+    kind: Option<serde_json::Value>,
 }
 
 fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
@@ -127,8 +131,16 @@ impl RawEntry {
                 ));
             }
         };
+        let kind = match &self.kind {
+            None => LedgerKind::Tdd,
+            Some(value) => match value.as_str().and_then(LedgerKind::parse) {
+                Some(kind) => kind,
+                None => return Err(format!("feature \"{}\": kind must be {LEDGER_KINDS} when present", self.feature_name)),
+            },
+        };
         let mut entry = FeatureEntry::from(self);
         entry.parallelizable = parallelizable;
+        entry.kind = kind;
         Ok(entry)
     }
 }
@@ -147,6 +159,7 @@ impl From<RawEntry> for FeatureEntry {
             cycles_completed: raw.cycles_completed,
             held_on: raw.held_on.and_then(|value| value.as_str().map(str::to_string)),
             held_by: raw.held_by.and_then(|value| value.as_str().map(str::to_string)),
+            kind: LedgerKind::Tdd,
         }
     }
 }
@@ -292,7 +305,7 @@ pub use reviewer_config::{
 };
 
 mod draft;
-pub use draft::FeatureDraft;
+pub use draft::{FeatureDraft, LedgerKind, LEDGER_KINDS};
 
 mod promote;
 pub use promote::{implementing_run, in_implement_step, promote_feature, RunEvents, promote_feature_waiting, reopen_completed_feature, reopen_open_findings, PromoteError, ReopenedFinding, FINDING_REOPENED};

@@ -2360,6 +2360,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "parallelizable": entry.parallelizable,
             "test_file": entry.test_file.as_deref().map(redact),
             "target_files": entry.target_files.iter().map(|path| redact(path)).collect::<Vec<_>>(),
+            "kind": entry.kind.as_str(),
         });
         Ok(Some(serde_json::json!({ "fields": fields, "version": version })))
     }
@@ -2408,6 +2409,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             SaveError::Locked => Ok(FeatureSave::Conflict("the ledger is locked by another writer; nothing was written, try again".to_string())),
             SaveError::Io(error) => Err(format!("{error}")),
         };
+        let kind = match fields.kind.as_deref().map(orq_features::LedgerKind::parse) {
+            None => None,
+            Some(Some(kind)) => Some(kind),
+            Some(None) => return refused("kind must be tdd, refactor, chore or investigate".to_string()),
+        };
         let Some(feature) = feature else {
             let name = fields.name.clone().unwrap_or_default();
             // The web adds no feature it could not then name: never a path, and a refusal says which character.
@@ -2421,6 +2427,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 parallelizable: fields.parallelizable,
                 test_file: fields.test_file.clone(),
                 target_files: fields.target_files.clone().filter(|paths| !paths.is_empty()),
+                kind,
             };
             return match loaded.append(&draft) {
                 Ok(_) => Ok(FeatureSave::Saved),
@@ -2440,7 +2447,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             parallelizable: fields.parallelizable.filter(|value| Some(*value) != current.parallelizable),
             test_file: differs(text(&fields.test_file, &current.test_file), &current.test_file),
             target_files: list(&fields.target_files, &current.target_files).filter(|paths| *paths != current.target_files),
+            kind: kind.filter(|kind| *kind != current.kind),
         };
+        // The kind says how a run works the feature, so it changes only before the feature is queued.
+        if edits.kind.is_some() && current.status != orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Draft) {
+            return refused(format!("the kind of {feature} can be changed only while it is a draft"));
+        }
         match loaded.edit_fields(feature, &edits) {
             Ok(_) => Ok(FeatureSave::Saved),
             Err(EditFieldsError::UnknownFeature) => Ok(FeatureSave::Unknown),
@@ -2635,7 +2647,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .map(|entry| {
                 let kind = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" };
                 let package = design_package_of(&root, &entry.feature_name, entry.description.as_deref()).map(|package| orq_core::redact::redact(&package));
-                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "design_package": package});
+                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "design_package": package});
                 // The branch and run a feature awaiting delivery waits on; a feature held by no run has neither.
                 for (key, value) in [("held_on", &entry.held_on), ("held_by", &entry.held_by)] {
                     if let Some(value) = value {

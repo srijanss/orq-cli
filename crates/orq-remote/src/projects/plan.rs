@@ -333,6 +333,7 @@ fn replace_draft(ledger: &Path, feature: &str, read: &Value, marker: &PlanMarker
         parallelizable: None,
         test_file: Some(marker.test_file.clone().unwrap_or_default()),
         target_files: Some(marker.target_files.clone()),
+        kind: None,
     };
     let after = match loaded.edited_fields(feature, &edits) {
         Ok(after) => after,
@@ -378,6 +379,7 @@ fn apply_marker(roots: &orq_core::storage::StorageRoots, ledger: &Path, idea: &P
                 parallelizable: None,
                 test_file: marker.test_file.clone().filter(|path| !path.is_empty()),
                 target_files: Some(marker.target_files.clone()).filter(|paths| !paths.is_empty()),
+                kind: None,
             };
             // A problem only in an existing entry does not refuse the draft; it is kept as the run's warning.
             let appended = loaded.append_many_noting(std::slice::from_ref(&draft)).map_err(|error| format!("the draft could not be saved: {error}"))?;

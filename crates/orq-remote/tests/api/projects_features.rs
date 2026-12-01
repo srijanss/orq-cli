@@ -56,12 +56,28 @@ fn a_project_lists_its_own_ledger_features_in_order_with_status_and_dependencies
     let (status, body) = get(&s, "/api/projects/alpha/features");
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["features"], json!([
-        {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "kind": "standard", "design_package": null},
-        {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "kind": "standard", "design_package": null},
-        {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "kind": "standard", "design_package": null}
+        {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "kind": "standard", "ledger_kind": "tdd", "design_package": null},
+        {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "design_package": null},
+        {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "design_package": null}
     ]), "{body}");
     let (_, beta_body) = get(&s, "/api/projects/beta/features");
     assert_eq!(beta_body["features"].as_array().unwrap().len(), 1, "{beta_body}");
+}
+
+/// The list says each feature's ledger kind beside the frontend/standard kind, tdd when the entry has none.
+#[test]
+fn the_list_says_each_features_ledger_kind() {
+    let s = setup("features-ledger-kind");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::write(alpha.join(".tdd-features.json"), json!([
+        {"featureName": "tidy", "status": "draft", "kind": "refactor"},
+        {"featureName": "plain", "status": "pending"}
+    ]).to_string()).unwrap();
+
+    let (status, body) = get(&s, "/api/projects/alpha/features");
+    assert_eq!(status, 200, "{body}");
+    let kinds: Vec<(&str, &str, &str)> = body["features"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["ledger_kind"].as_str().unwrap_or("-"), f["kind"].as_str().unwrap())).collect();
+    assert_eq!(kinds, [("tidy", "refactor", "standard"), ("plain", "tdd", "standard")]);
 }
 
 #[test]
