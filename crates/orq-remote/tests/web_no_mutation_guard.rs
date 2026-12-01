@@ -231,6 +231,12 @@ fn fetch_arguments(code: &str) -> Vec<&str> {
     }).collect()
 }
 
+/// Whether `code` builds a Request (`Request(` not part of a longer name such as XMLHttpRequest). A Request is
+/// fetched with its own method, so a module that builds one could send a change the fetch call does not show.
+fn builds_a_request(code: &str) -> bool {
+    code.match_indices("Request(").any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'))
+}
+
 /// The options a fetch call's `arguments` pass after the URL (after its first top-level comma), if any.
 fn fetch_options(arguments: &str) -> Option<&str> {
     let mut depth = 0;
@@ -248,6 +254,9 @@ fn fetch_options(arguments: &str) -> Option<&str> {
 /// Why `arguments` (a fetch call's) may change something, or None when they are plainly a read: no options, or an
 /// object literal whose only method is "GET". Options the guard cannot read (a variable, a spread) count as a change.
 fn mutation(arguments: &str) -> Option<String> {
+    if builds_a_request(arguments) {
+        return Some("fetches a Request, which carries its own method".to_string());
+    }
     let options = fetch_options(arguments)?;
     if !options.starts_with('{') || options.contains("...") {
         return Some(format!("passes options the guard cannot read: {options}"));
@@ -282,16 +291,22 @@ fn no_web_module_but_api_js_sends_a_mutation() {
                 offences.push(format!("{name}: uses {sender}"));
             }
         }
+        if builds_a_request(&code) {
+            offences.push(format!("{name}: builds a Request, which a fetch sends with its own method"));
+        }
     }
     assert!(fetches > 0, "the web modules' reads were found");
     assert!(offences.is_empty(), "a change sent outside api.js, which declares the routes the page may change: {offences:?}");
     // The check itself sees a mutation in the forms it is written in.
-    for sent in ["path, { method: \"POST\", headers }", "path, { method, headers }", "path, options", "path, { ...options }", "path, { method: \"GET\", body: \"DELETE\" }", "f(a, b), { method: m }"] {
+    for sent in ["path, { method: \"POST\", headers }", "path, { method, headers }", "path, options", "path, { ...options }", "path, { method: \"GET\", body: \"DELETE\" }", "f(a, b), { method: m }", "new Request(path, { method: \"POST\" })", "new Request(path)"] {
         assert!(mutation(sent).is_some(), "{sent} reads as a mutation");
     }
     for read in ["path, { method: \"GET\", headers, signal }", "request", "\"/auth/status\", { cache: \"no-store\" }", "f(a, b)"] {
         assert!(mutation(read).is_none(), "{read} reads as a read");
     }
+    // A Request built elsewhere and fetched later carries its own method, so no module but api.js builds one.
+    assert_eq!(builds_a_request("const sent = new Request(path, { method: \"POST\" });"), true);
+    assert_eq!(builds_a_request("const request = event.request; new XMLHttpRequest();"), false);
 }
 
 /// api.js run in node with `fetch` stubbed to record what is sent: each check's name and whether it held.
