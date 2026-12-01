@@ -278,3 +278,36 @@ fn a_gate_running_nextest_through_bash_e_c_offers_its_fix_session_the_nextest_re
     let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
     assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
 }
+
+/// A failing gate script whose nextest command is only a line of a here-document's text.
+const NEXTEST_IN_HEREDOC_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"printf '%s\\\\n' example <<'EOF'\\ncargo nextest run\\nEOF\\nfalse\"]\n";
+
+#[test]
+fn a_gate_script_with_the_nextest_text_only_in_a_here_document_offers_its_fix_session_no_nextest_rerun() {
+    let w = world("heredoc", NEXTEST_IN_HEREDOC_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest run -p"), "a here-document's text is not a command: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
+}
+
+/// A failing gate script whose nextest command is only in a tab-stripped (`<<-`) here-document, ended by
+/// an indented delimiter.
+const NEXTEST_IN_TAB_HEREDOC_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"cat <<-END >/dev/null\\n\\tcargo nextest run\\n\\tEND\\nfalse\"]\n";
+
+#[test]
+fn a_gate_script_with_the_nextest_text_only_in_a_tab_stripped_here_document_offers_its_fix_session_no_nextest_rerun() {
+    let w = world("tab-heredoc", NEXTEST_IN_TAB_HEREDOC_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest run -p"), "a here-document's text is not a command: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
+}

@@ -3565,11 +3565,14 @@ fn runs_nextest(gate: &orq_orchestrator::Gate) -> bool {
 
 /// The words of each command in a shell `script`, split at newlines, `;`, `&`, `|` and parentheses. Quotes
 /// keep their text in one word (a separator or `#` in them splits nothing), a backslash escapes the next
-/// character, and a `#` that starts a word comments out the rest of its line.
+/// character, a `#` that starts a word comments out the rest of its line, and a here-document's lines (after
+/// `<<` or `<<-` and its delimiter) are text, not commands.
 fn shell_commands(script: &str) -> Vec<Vec<String>> {
     let mut commands = vec![Vec::new()];
     let mut word: Option<String> = None;
-    let mut chars = script.chars();
+    let mut chars = script.chars().peekable();
+    // The here-documents opened on the current line, in order: each one's delimiter and whether it is `<<-`.
+    let mut heredocs: Vec<(String, bool)> = Vec::new();
     let end_word = |word: &mut Option<String>, commands: &mut Vec<Vec<String>>| {
         if let Some(w) = word.take() {
             commands.last_mut().expect("there is always a command").push(w);
@@ -3600,8 +3603,23 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
             '#' if word.is_none() => {
                 chars.by_ref().find(|&c| c == '\n');
                 commands.push(Vec::new());
+                skip_heredoc_bodies(&mut chars, &mut heredocs);
             }
-            '\n' | ';' | '&' | '|' | '(' | ')' => {
+            '<' if chars.peek() == Some(&'<') => {
+                end_word(&mut word, &mut commands);
+                chars.next();
+                if chars.next_if_eq(&'<').is_none() {
+                    let strip_tabs = chars.next_if_eq(&'-').is_some();
+                    while chars.next_if(|&c| c == ' ' || c == '\t').is_some() {}
+                    heredocs.push((heredoc_delimiter(&mut chars), strip_tabs));
+                }
+            }
+            '\n' => {
+                end_word(&mut word, &mut commands);
+                commands.push(Vec::new());
+                skip_heredoc_bodies(&mut chars, &mut heredocs);
+            }
+            ';' | '&' | '|' | '(' | ')' => {
                 end_word(&mut word, &mut commands);
                 commands.push(Vec::new());
             }
@@ -3611,6 +3629,34 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
     }
     end_word(&mut word, &mut commands);
     commands
+}
+
+/// Reads a here-document's delimiter word, its quotes and backslashes removed.
+fn heredoc_delimiter(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut delimiter = String::new();
+    while let Some(c) = chars.next_if(|&c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>')) {
+        match c {
+            '\'' => delimiter.extend(chars.by_ref().take_while(|&c| c != '\'')),
+            '"' => delimiter.extend(chars.by_ref().take_while(|&c| c != '"')),
+            '\\' => delimiter.extend(chars.next()),
+            c => delimiter.push(c),
+        }
+    }
+    delimiter
+}
+
+/// Skips the bodies of the here-documents opened on the line just ended, each up to its delimiter line
+/// (leading tabs stripped for `<<-`), and forgets them.
+fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<(String, bool)>) {
+    for (delimiter, strip_tabs) in heredocs.drain(..) {
+        loop {
+            let line: String = chars.by_ref().take_while(|&c| c != '\n').collect();
+            let line = if strip_tabs { line.trim_start_matches('\t') } else { &line };
+            if line == delimiter || chars.peek().is_none() {
+                break;
+            }
+        }
+    }
 }
 
 /// The script of a step that hands one to a shell: `sh -c <script> ...` (or bash, zsh, dash, by name or path),
