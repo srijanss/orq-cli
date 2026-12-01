@@ -624,6 +624,32 @@ fn ok_with_a_for_you_section_finishes_and_records_each_task_for_a_person() {
     assert_eq!(notes_events(&store), ["reviewed, round 2 ended done"]);
 }
 
+/// A session that wrote OK with tasks but then failed by its exit status or a signal has not finished its
+/// work: it fails, and leaves no task for a person.
+#[test]
+fn a_session_that_wrote_tasks_for_you_but_then_failed_records_none() {
+    for (tag, end) in [("for-you-exit", "exit 3"), ("for-you-killed", "kill -9 $$")] {
+        let (store, root) = setup(tag);
+        let marker = root.join("worktree/done.marker");
+        let script = format!(
+            "printf 'OK\\nFor you:\\n- check the payment page on staging\\n' > {}; {end}",
+            marker.display()
+        );
+        let args = args(&script);
+
+        let outcome =
+            run_implement_stage(&store, "run-1", &session(&root, &args, &marker)).unwrap();
+
+        assert!(!outcome.success, "{tag}: {outcome:?}");
+        assert!(
+            orq_orchestrator::tasks_for_you(&store, "run-1")
+                .unwrap()
+                .is_empty(),
+            "{tag}"
+        );
+    }
+}
+
 fn add_event(store: &RunStore, run_id: &str, n: usize, kind: &str, stage: &str, payload: serde_json::Value) {
     store
         .append_event(&orq_orchestrator::Event {
