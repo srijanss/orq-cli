@@ -363,3 +363,21 @@ fn a_command_substitution_spanning_here_document_lines_that_runs_nextest_offers_
     let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
     assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
 }
+
+/// A failing gate script whose here-document's command substitution has a quoted and an escaped `)` before
+/// the nextest command it runs.
+const NEXTEST_AFTER_QUOTED_PARENTHESIS_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\n$(printf ')' \\\")\\\" \\\\); cargo nextest run --workspace)\\nEOF\\nfalse\"]\n";
+
+#[test]
+fn a_quoted_or_escaped_parenthesis_does_not_end_a_here_document_substitution_that_runs_nextest() {
+    let w = world("quoted-parenthesis", NEXTEST_AFTER_QUOTED_PARENTHESIS_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(argv.contains(RERUN_FORM), "the substitution runs nextest: {argv}\n{stderr}");
+    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
+    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
+}

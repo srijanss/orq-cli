@@ -3702,17 +3702,40 @@ fn command_substitutions(text: &str) -> Vec<String> {
                 chars.next();
             }
             '$' if chars.next_if_eq(&'(').is_some() => {
+                // Up to its `)`: a parenthesis in quotes or after a backslash nests nothing.
                 let (mut depth, mut script) = (1, String::new());
-                for c in chars.by_ref() {
-                    depth += match c {
-                        '(' => 1,
-                        ')' => -1,
-                        _ => 0,
-                    };
-                    if depth == 0 {
-                        break;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => script.extend(std::iter::once(c).chain(chars.next())),
+                        '\'' => {
+                            script.push(c);
+                            script.extend(chars.by_ref().take_while(|&c| c != '\''));
+                            script.push('\'');
+                        }
+                        '"' => {
+                            script.push(c);
+                            while let Some(c) = chars.next() {
+                                script.push(c);
+                                match c {
+                                    '"' => break,
+                                    '\\' => script.extend(chars.next()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        '(' => {
+                            depth += 1;
+                            script.push(c);
+                        }
+                        ')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            script.push(c);
+                        }
+                        c => script.push(c),
                     }
-                    script.push(c);
                 }
                 scripts.push(script);
             }
