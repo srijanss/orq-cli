@@ -119,10 +119,24 @@ function fits(route, parts) {
   return head === parts[0] && fits(rest, parts.slice(1));
 }
 
+// Whether `path` is already in the form the browser sends: a path on this origin that resolving leaves as it is.
+// A dot segment (encoded or not), a backslash, a fragment or another origin would send a route other than the one
+// read here, so such a path is never taken as declared.
+function canonical(path) {
+  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\\#]/.test(path)) return false;
+  const pathname = path.split("?")[0];
+  if (/%2e/i.test(pathname)) return false;
+  try {
+    return new URL(path, "http://orq.invalid").pathname === pathname;
+  } catch (unparsable) {
+    return false;
+  }
+}
+
 // Whether ROUTES declares `path` (its query aside) under `method`, in any case.
 export function declared(method, path) {
   const name = String(method).toLowerCase();
-  if (!Object.prototype.hasOwnProperty.call(ROUTES, name) || typeof path !== "string") return false;
+  if (!Object.prototype.hasOwnProperty.call(ROUTES, name) || !canonical(path)) return false;
   const parts = path.split("?")[0].split("/");
   return ROUTES[name].some((route) => fits(route.split("/"), parts));
 }

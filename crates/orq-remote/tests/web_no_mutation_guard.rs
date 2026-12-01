@@ -321,6 +321,13 @@ const checks = {
   "a dot segment for a name": await refused(() => api.actionRequest("/api/todo/../delete", "t")),
   "a dot segment in a branch": await refused(() => api.actionRequest("/api/storage/worktrees/p/a/./delete", "t")),
   "another origin": await refused(() => api.actionRequest("//elsewhere.test/api/todo", "t")),
+  "a full address": await refused(() => api.actionRequest("https://elsewhere.test/api/todo", "t")),
+  "an encoded dot segment": await refused(() => api.actionRequest("/api/todo/%2e%2E/delete", "t")),
+  "an encoded dot in a branch": await refused(() => api.actionRequest("/api/storage/worktrees/p/a/%2e/delete", "t")),
+  "a backslash": await refused(() => api.actionRequest("/api/todo/a\\..\\b/delete", "t")),
+  "a fragment": await refused(() => api.actionRequest("/api/todo/x#/../../delete", "t")),
+  "an upload's encoded dot segment": await refused(() => api.uploadRequest("/api/projects/%2e%2e/design-packages", "t", null, () => {})),
+  "a push route's encoded dot segment": await refused(() => api.pushRequest("t", "DELETE", "mutes/%2e%2e")),
   "a passkey change elsewhere": await refused(() => api.sendJson("post", "/auth/passkeys/k/explode", {}, {})),
 };
 await api.actionRequest("/api/projects/p/runs/r/pause?from=page", "t");
@@ -342,5 +349,5 @@ fn api_js_refuses_a_route_it_does_not_declare() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let checks: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
     let failed: Vec<&String> = checks.iter().filter(|(_, held)| held != &&serde_json::Value::Bool(true)).map(|(name, _)| name).collect();
-    assert!(checks.len() == 12 && failed.is_empty(), "api.js did not hold: {failed:?}");
+    assert!(checks.len() == 19 && failed.is_empty(), "api.js did not hold: {failed:?}");
 }
