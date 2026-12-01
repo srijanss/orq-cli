@@ -231,10 +231,12 @@ fn fetch_arguments(code: &str) -> Vec<&str> {
     }).collect()
 }
 
-/// Whether `code` builds a Request (`Request(` not part of a longer name such as XMLHttpRequest). A Request is
-/// fetched with its own method, so a module that builds one could send a change the fetch call does not show.
+/// Whether `code` names the Request constructor: the word `Request` on its own, not part of a longer name such as
+/// XMLHttpRequest, whatever follows it (a space, a comment, an alias). A Request is fetched with its own method,
+/// so a module that can build one could send a change the fetch call does not show.
 fn builds_a_request(code: &str) -> bool {
-    code.match_indices("Request(").any(|(at, _)| !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$'))
+    let name_char = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.match_indices("Request").any(|(at, word)| !code[..at].ends_with(name_char) && !code[at + word.len()..].starts_with(name_char))
 }
 
 /// The options a fetch call's `arguments` pass after the URL (after its first top-level comma), if any.
@@ -332,6 +334,9 @@ fn no_web_module_but_api_js_sends_a_mutation() {
     // A Request built elsewhere and fetched later carries its own method, so no module but api.js builds one.
     assert_eq!(builds_a_request("const sent = new Request(path, { method: \"POST\" });"), true);
     assert_eq!(builds_a_request("const request = event.request; new XMLHttpRequest();"), false);
+    for built in ["new Request (path, { method: \"POST\" })", "new Request\n(path)", "new Request/* x */(path)", "new window.Request(path)", "const R = Request; new R(path)"] {
+        assert!(builds_a_request(built), "{built} builds a Request");
+    }
 }
 
 /// api.js run in node with `fetch` stubbed to record what is sent: each check's name and whether it held.
