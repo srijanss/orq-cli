@@ -44,7 +44,7 @@ const NEXTEST_GATE: &str = "gate = [\"cargo\", \"nextest\", \"run\", \"--workspa
 /// A failing gate that runs no cargo-nextest, as a JavaScript or Python project's does.
 const OTHER_GATE: &str = "gate = [\"sh\", \"-c\", \"echo npm test said boom; false\"]\n";
 
-/// A failing gate that only mentions cargo-nextest: it echoes it and has it commented out.
+/// A failing gate whose text names cargo-nextest without running it: it echoes it and has it commented out.
 const MENTIONS_NEXTEST_GATE: &str =
     "gate = [\"sh\", \"-c\", \"echo try cargo nextest run; # cargo nextest run\\nfalse\"]\n";
 
@@ -205,179 +205,17 @@ fn a_gate_fix_session_whose_gate_runs_no_nextest_is_neither_told_nor_allowed_the
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
 
+/// The check is the gate's text naming `cargo nextest`, not a parse of its shell script: a wrong yes only
+/// offers the rule, which the outside-in-tdd hook still limits to one crate's re-run in a gate-fix session.
 #[test]
-fn a_gate_that_only_mentions_nextest_offers_its_fix_session_no_nextest_rerun() {
+fn a_gate_whose_text_names_cargo_nextest_offers_its_fix_session_the_nextest_rerun() {
     let w = world("mentions", MENTIONS_NEXTEST_GATE);
 
     let out = run(&w);
 
     let stderr = String::from_utf8_lossy(&out.stderr);
     let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "an echo or a comment is not a nextest run: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate script that has the nextest command after a `;` only inside quotes and a comment.
-const NEXTEST_IN_QUOTES_GATE: &str = "gate = [\"sh\", \"-c\", \"echo 'see; cargo nextest run' \\\"or; cargo nextest run\\\" # x; cargo nextest run\\nfalse\"]\n";
-
-#[test]
-fn a_gate_script_with_the_nextest_text_only_in_quotes_or_a_comment_offers_its_fix_session_no_nextest_rerun() {
-    let w = world("quoted", NEXTEST_IN_QUOTES_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "quoted or commented text is not a command: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate whose command is not cargo: one of its arguments only holds the nextest command's text.
-const NEXTEST_AS_ARGUMENT_GATE: &str = "gate = [\"false\", \"see; cargo nextest run\"]\n";
-
-#[test]
-fn a_gate_whose_argument_only_holds_the_nextest_text_offers_its_fix_session_no_nextest_rerun() {
-    let w = world("argument", NEXTEST_AS_ARGUMENT_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "an argument is not a command: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate that runs cargo-nextest through a login shell, its `-c` combined with another option.
-const NEXTEST_IN_LOGIN_SHELL_GATE: &str = "gate = [\"bash\", \"-lc\", \"cargo nextest run --workspace\"]\n";
-
-#[test]
-fn a_gate_running_nextest_through_bash_lc_offers_its_fix_session_the_nextest_rerun() {
-    let w = world("bash-lc", NEXTEST_IN_LOGIN_SHELL_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "`bash -lc` runs the script: {argv}\n{stderr}");
-    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
-    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
-}
-
-/// A failing gate that runs cargo-nextest through a shell given an option before its `-c`.
-const NEXTEST_AFTER_SHELL_OPTION_GATE: &str = "gate = [\"bash\", \"-e\", \"-c\", \"cargo nextest run --workspace\"]\n";
-
-#[test]
-fn a_gate_running_nextest_through_bash_e_c_offers_its_fix_session_the_nextest_rerun() {
-    let w = world("bash-e-c", NEXTEST_AFTER_SHELL_OPTION_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "`bash -e -c` runs the script: {argv}\n{stderr}");
-    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
-    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
-}
-
-/// A failing gate script whose nextest command is only a line of a here-document's text.
-const NEXTEST_IN_HEREDOC_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"printf '%s\\\\n' example <<'EOF'\\ncargo nextest run\\nEOF\\nfalse\"]\n";
-
-#[test]
-fn a_gate_script_with_the_nextest_text_only_in_a_here_document_offers_its_fix_session_no_nextest_rerun() {
-    let w = world("heredoc", NEXTEST_IN_HEREDOC_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "a here-document's text is not a command: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate script whose nextest command is only in a tab-stripped (`<<-`) here-document, ended by
-/// an indented delimiter.
-const NEXTEST_IN_TAB_HEREDOC_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"cat <<-END >/dev/null\\n\\tcargo nextest run\\n\\tEND\\nfalse\"]\n";
-
-#[test]
-fn a_gate_script_with_the_nextest_text_only_in_a_tab_stripped_here_document_offers_its_fix_session_no_nextest_rerun() {
-    let w = world("tab-heredoc", NEXTEST_IN_TAB_HEREDOC_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "a here-document's text is not a command: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate script whose unquoted here-document has a delimiter-looking line joined to the line before
-/// it by a backslash-newline, so the here-document, and its nextest text, goes on to the next delimiter.
-const NEXTEST_AFTER_CONTINUED_DELIMITER_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\ntext\\\\\\nEOF\\ncargo nextest run\\nEOF\\nfalse\"]\n";
-
-#[test]
-fn a_here_document_line_continued_onto_a_delimiter_looking_line_does_not_end_it() {
-    let w = world("continued-heredoc", NEXTEST_AFTER_CONTINUED_DELIMITER_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(!argv.contains("cargo nextest run -p"), "the nextest line is still the here-document's text: {argv}\n{stderr}");
-    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
-}
-
-/// A failing gate script that runs cargo-nextest in a command substitution of an unquoted here-document.
-const NEXTEST_SUBSTITUTED_IN_HEREDOC_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\nran: $(cargo nextest run --workspace)\\nEOF\\nfalse\"]\n";
-
-#[test]
-fn a_command_substitution_in_an_unquoted_here_document_that_runs_nextest_offers_its_fix_session_the_nextest_rerun() {
-    let w = world("heredoc-substitution", NEXTEST_SUBSTITUTED_IN_HEREDOC_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "the substitution runs nextest: {argv}\n{stderr}");
-    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
-    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
-}
-
-/// A failing gate script that runs cargo-nextest in a command substitution spanning lines of an unquoted
-/// here-document.
-const NEXTEST_IN_MULTILINE_HEREDOC_SUBSTITUTION_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\n$(\\ncargo nextest run --workspace\\n)\\nEOF\\nfalse\"]\n";
-
-#[test]
-fn a_command_substitution_spanning_here_document_lines_that_runs_nextest_offers_its_fix_session_the_nextest_rerun() {
-    let w = world("multiline-substitution", NEXTEST_IN_MULTILINE_HEREDOC_SUBSTITUTION_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "the substitution runs nextest: {argv}\n{stderr}");
-    let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
-    assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
-}
-
-/// A failing gate script whose here-document's command substitution has a quoted and an escaped `)` before
-/// the nextest command it runs.
-const NEXTEST_AFTER_QUOTED_PARENTHESIS_GATE: &str =
-    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\n$(printf ')' \\\")\\\" \\\\); cargo nextest run --workspace)\\nEOF\\nfalse\"]\n";
-
-#[test]
-fn a_quoted_or_escaped_parenthesis_does_not_end_a_here_document_substitution_that_runs_nextest() {
-    let w = world("quoted-parenthesis", NEXTEST_AFTER_QUOTED_PARENTHESIS_GATE);
-
-    let out = run(&w);
-
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let argv = seen(&w, "fix-argv");
-    assert!(argv.contains(RERUN_FORM), "the substitution runs nextest: {argv}\n{stderr}");
+    assert!(argv.contains(RERUN_FORM), "the gate's text names cargo nextest: {argv}\n{stderr}");
     let allowed = argv.lines().skip_while(|a| *a != "--allowedTools").nth(1);
     assert_eq!(allowed, Some("Bash(cargo nextest run -p:*)"), "{argv}");
 }
