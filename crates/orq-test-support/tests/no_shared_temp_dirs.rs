@@ -15,7 +15,7 @@ const ALLOWED: [(&str, usize, &str); 6] = [
     ("crates/orq-orchestrator/src/design_capture.rs", 1, "production scratch space: the browser profile, removed when the browser stops"),
     ("crates/orq-cli/src/pipeline.rs", 1, "production scratch space, not a test; its tests use the process temp dir"),
     ("crates/orq-cli/src/remote_launch.rs", 1, "production scratch file: a person's design issues, private to the user and removed once the resume has read them"),
-    ("crates/orq-remote/tests/web_deps_policy.rs", 1, "only compared against, never made"),
+    ("crates/orq-remote/tests/web/web_deps_policy.rs", 1,"only compared against, never made"),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
