@@ -109,11 +109,19 @@ pub struct ImplementRequest<'a> {
 /// The crates an implement session's branch changed, as orq knows them when it builds the prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangedCrates<'a> {
-    /// The crate names (`crates/<name>/`) whose test folders the session runs; none says nothing.
-    Known(&'a [String]),
+    /// The crates whose test folders the session runs; none says nothing.
+    Known(&'a [ChangedCrate]),
     /// The branch had no change yet when the prompt was built: the session computes the crates from
     /// the run's base commit itself.
     Unknown { base: &'a str },
+}
+
+/// One crate the branch changed: its folder under `crates/` and the package name its Cargo.toml gives,
+/// which is what cargo selects it by and need not be the folder's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangedCrate {
+    pub folder: String,
+    pub package: String,
 }
 
 /// The most of a person's answer a resumed session is given.
@@ -841,16 +849,16 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
             if crates.is_empty() {
                 return Ok(String::new());
             }
-            for name in crates.iter() {
+            for name in crates.iter().flat_map(|c| [&c.folder, &c.package]) {
                 if name.is_empty() || name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
                     return Err(AdapterError::InvalidValue { field: "changed crate", value: name.clone() });
                 }
             }
-            let folders: Vec<String> = crates.iter().map(|name| format!("crates/{name}/tests/")).collect();
+            let folders: Vec<String> = crates.iter().map(|c| format!("crates/{}/tests/", c.folder)).collect();
             // The cargo adapter maps one path to one test binary and refuses several, so the scope names packages.
-            let packages: Vec<String> = crates.iter().map(|name| format!("-p {name}")).collect();
+            let packages: Vec<String> = crates.iter().map(|c| format!("-p {}", c.package)).collect();
             Ok(format!(
-                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call. If you change another crate under crates/, add -p <name> for it to that scope.{FIX}",
+                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call. If you change another crate under crates/, add -p <package> for it to that scope, with the package name from its Cargo.toml.{FIX}",
                 folders = folders.join(", "),
                 scope = packages.join(" "),
             ))
@@ -860,7 +868,7 @@ fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, Adapter
                 return Err(AdapterError::InvalidValue { field: "changed crates base", value: base.to_string() });
             }
             Ok(format!(
-                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <name> -p <other>\"), which runs each crate's tests folder and unit tests in one call. If the branch changed no crate, skip this step.{FIX}"
+                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call. If the branch changed no crate, skip this step.{FIX}"
             ))
         }
     }

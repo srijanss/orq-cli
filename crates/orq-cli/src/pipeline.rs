@@ -1919,9 +1919,10 @@ fn short_log(worktree: &Path, base: &str) -> String {
     }
 }
 
-/// The crates (`crates/<name>/`) among the changed file `names`, one a line, that have a tests folder in
-/// `worktree`, each once and sorted; a file right under `crates/` names none.
-fn changed_crates_in(names: &str, worktree: &Path) -> Vec<String> {
+/// The crates (`crates/<folder>/`) among the changed file `names`, one a line, that have a tests folder in
+/// `worktree`, each once and sorted by folder, with the package name their Cargo.toml gives (cargo selects
+/// a crate by it); a file right under `crates/`, or a crate whose manifest gives no package name, names none.
+fn changed_crates_in(names: &str, worktree: &Path) -> Vec<orq_agents::ChangedCrate> {
     let crates: std::collections::BTreeSet<&str> = names
         .lines()
         .filter_map(|line| {
@@ -1931,13 +1932,24 @@ fn changed_crates_in(names: &str, worktree: &Path) -> Vec<String> {
             Some(name)
         })
         .collect();
-    crates.into_iter().filter(|name| worktree.join("crates").join(name).join("tests").is_dir()).map(str::to_string).collect()
+    crates
+        .into_iter()
+        .filter_map(|folder| {
+            let dir = worktree.join("crates").join(folder);
+            if !dir.join("tests").is_dir() {
+                return None;
+            }
+            let manifest: toml_edit::DocumentMut = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?.parse().ok()?;
+            let package = manifest.get("package")?.get("name")?.as_str()?.to_string();
+            Some(orq_agents::ChangedCrate { folder: folder.to_string(), package })
+        })
+        .collect()
 }
 
 /// The crates the branch changed since `base`, for the implement session to run the suites of: `None`
 /// when the branch has no change yet (or git cannot tell), so the session computes them itself. A
 /// project without a crates folder has none.
-fn changed_crates_since(worktree: &Path, base: &str) -> Option<Vec<String>> {
+fn changed_crates_since(worktree: &Path, base: &str) -> Option<Vec<orq_agents::ChangedCrate>> {
     if !worktree.join("crates").is_dir() {
         return Some(Vec::new());
     }
@@ -3844,9 +3856,30 @@ mod tests {
         for folder in ["crates/orq-remote/tests", "crates/orq-core/tests", "crates/orq-web/src"] {
             std::fs::create_dir_all(worktree.path().join(folder)).unwrap();
         }
+        for name in ["orq-remote", "orq-core", "orq-web"] {
+            std::fs::write(worktree.path().join("crates").join(name).join("Cargo.toml"), format!("[package]\nname = \"{name}\"\n")).unwrap();
+        }
         let names = "docs/plan.md\ncrates/orq-remote/src/lib.rs\ncrates/orq-core/tests/a.rs\ncrates/orq-remote/Cargo.toml\ncrates/orq-web/src/x.rs\ncrates/README.md\n";
-        assert_eq!(super::changed_crates_in(names, worktree.path()), vec!["orq-core".to_string(), "orq-remote".to_string()]);
+        assert_eq!(super::changed_crates_in(names, worktree.path()), vec![crate_named("orq-core"), crate_named("orq-remote")]);
         assert!(super::changed_crates_in("docs/plan.md\nREADME.md\n", worktree.path()).is_empty());
+    }
+
+    fn crate_named(name: &str) -> orq_agents::ChangedCrate {
+        orq_agents::ChangedCrate { folder: name.to_string(), package: name.to_string() }
+    }
+
+    /// Cargo selects a crate by the package name in its Cargo.toml, which need not be its folder's; a
+    /// changed crate whose manifest gives no package name is not named.
+    #[test]
+    fn a_changed_crate_is_named_by_the_package_name_in_its_cargo_toml() {
+        let worktree = orq_test_support::TempDir::new("orq-changed-crate-package");
+        for folder in ["crates/core/tests", "crates/broken/tests"] {
+            std::fs::create_dir_all(worktree.path().join(folder)).unwrap();
+        }
+        std::fs::write(worktree.path().join("crates/core/Cargo.toml"), "[package]\nname = \"project-core\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(worktree.path().join("crates/broken/Cargo.toml"), "not = [toml").unwrap();
+        let changed = super::changed_crates_in("crates/core/src/lib.rs\ncrates/broken/src/lib.rs\n", worktree.path());
+        assert_eq!(changed, vec![orq_agents::ChangedCrate { folder: "core".to_string(), package: "project-core".to_string() }]);
     }
 
     /// A design review that asks for files pauses the run as `design_files_needed`, with the reason, the
