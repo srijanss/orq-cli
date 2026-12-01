@@ -311,3 +311,20 @@ fn a_gate_script_with_the_nextest_text_only_in_a_tab_stripped_here_document_offe
     assert!(!argv.contains("cargo nextest run -p"), "a here-document's text is not a command: {argv}\n{stderr}");
     assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
 }
+
+/// A failing gate script whose unquoted here-document has a delimiter-looking line joined to the line before
+/// it by a backslash-newline, so the here-document, and its nextest text, goes on to the next delimiter.
+const NEXTEST_AFTER_CONTINUED_DELIMITER_GATE: &str =
+    "gate = [\"sh\", \"-c\", \"cat <<EOF >/dev/null\\ntext\\\\\\nEOF\\ncargo nextest run\\nEOF\\nfalse\"]\n";
+
+#[test]
+fn a_here_document_line_continued_onto_a_delimiter_looking_line_does_not_end_it() {
+    let w = world("continued-heredoc", NEXTEST_AFTER_CONTINUED_DELIMITER_GATE);
+
+    let out = run(&w);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let argv = seen(&w, "fix-argv");
+    assert!(!argv.contains("cargo nextest run -p"), "the nextest line is still the here-document's text: {argv}\n{stderr}");
+    assert!(!argv.lines().any(|a| a == "--allowedTools"), "{argv}");
+}

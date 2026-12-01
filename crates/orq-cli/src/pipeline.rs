@@ -3571,8 +3571,8 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
     let mut commands = vec![Vec::new()];
     let mut word: Option<String> = None;
     let mut chars = script.chars().peekable();
-    // The here-documents opened on the current line, in order: each one's delimiter and whether it is `<<-`.
-    let mut heredocs: Vec<(String, bool)> = Vec::new();
+    // The here-documents opened on the current line, in order.
+    let mut heredocs: Vec<Heredoc> = Vec::new();
     let end_word = |word: &mut Option<String>, commands: &mut Vec<Vec<String>>| {
         if let Some(w) = word.take() {
             commands.last_mut().expect("there is always a command").push(w);
@@ -3611,7 +3611,7 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
                 if chars.next_if_eq(&'<').is_none() {
                     let strip_tabs = chars.next_if_eq(&'-').is_some();
                     while chars.next_if(|&c| c == ' ' || c == '\t').is_some() {}
-                    heredocs.push((heredoc_delimiter(&mut chars), strip_tabs));
+                    heredocs.push(heredoc(&mut chars, strip_tabs));
                 }
             }
             '\n' => {
@@ -3631,30 +3631,47 @@ fn shell_commands(script: &str) -> Vec<Vec<String>> {
     commands
 }
 
-/// Reads a here-document's delimiter word, its quotes and backslashes removed.
-fn heredoc_delimiter(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
-    let mut delimiter = String::new();
+/// A here-document opened on a script's line, whose body starts on the next line.
+struct Heredoc {
+    /// The word whose line ends it, its quotes and backslashes removed.
+    delimiter: String,
+    /// `<<-`: leading tabs are stripped from its lines.
+    strip_tabs: bool,
+    /// Its delimiter had quoting, so its lines are taken as they are: a backslash-newline joins none.
+    quoted: bool,
+}
+
+/// Reads the delimiter word of a here-document opened by `<<` (`<<-` when `strip_tabs`).
+fn heredoc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, strip_tabs: bool) -> Heredoc {
+    let (mut delimiter, mut quoted) = (String::new(), false);
     while let Some(c) = chars.next_if(|&c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>')) {
         match c {
             '\'' => delimiter.extend(chars.by_ref().take_while(|&c| c != '\'')),
             '"' => delimiter.extend(chars.by_ref().take_while(|&c| c != '"')),
             '\\' => delimiter.extend(chars.next()),
-            c => delimiter.push(c),
+            c => {
+                delimiter.push(c);
+                continue;
+            }
         }
+        quoted = true;
     }
-    delimiter
+    Heredoc { delimiter, strip_tabs, quoted }
 }
 
 /// Skips the bodies of the here-documents opened on the line just ended, each up to its delimiter line
-/// (leading tabs stripped for `<<-`), and forgets them.
-fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<(String, bool)>) {
-    for (delimiter, strip_tabs) in heredocs.drain(..) {
+/// (leading tabs stripped for `<<-`), and forgets them. In an unquoted one a line ending in an unescaped
+/// backslash goes on to the next, so the next cannot end it.
+fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<Heredoc>) {
+    for heredoc in heredocs.drain(..) {
+        let mut continued = false;
         loop {
             let line: String = chars.by_ref().take_while(|&c| c != '\n').collect();
-            let line = if strip_tabs { line.trim_start_matches('\t') } else { &line };
-            if line == delimiter || chars.peek().is_none() {
+            let line = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { &line };
+            if (!continued && line == heredoc.delimiter) || chars.peek().is_none() {
                 break;
             }
+            continued = !heredoc.quoted && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1;
         }
     }
 }
