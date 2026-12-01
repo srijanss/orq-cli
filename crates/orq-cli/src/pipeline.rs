@@ -3666,24 +3666,26 @@ fn heredoc(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, strip_tabs: boo
 /// Skips the bodies of the here-documents opened on the line just ended, each up to its delimiter line
 /// (leading tabs stripped for `<<-`), and forgets them. In an unquoted one a line ending in an unescaped
 /// backslash goes on to the next, so the next cannot end it, and its command substitutions (`$(...)` and
-/// backquotes) run: their scripts are returned.
+/// backquotes, which may span its lines) run: their scripts are returned.
 fn skip_heredoc_bodies(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, heredocs: &mut Vec<Heredoc>) -> Vec<String> {
     let mut substitutions = Vec::new();
     for heredoc in heredocs.drain(..) {
-        let mut continued = false;
+        let (mut continued, mut body) = (false, String::new());
         loop {
             let line: String = chars.by_ref().take_while(|&c| c != '\n').collect();
             let line = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { &line };
             if !continued && line == heredoc.delimiter {
                 break;
             }
-            if !heredoc.quoted {
-                substitutions.extend(command_substitutions(line));
-            }
+            body.push_str(line);
+            body.push('\n');
             if chars.peek().is_none() {
                 break;
             }
             continued = !heredoc.quoted && (line.len() - line.trim_end_matches('\\').len()) % 2 == 1;
+        }
+        if !heredoc.quoted {
+            substitutions.extend(command_substitutions(&body));
         }
     }
     substitutions
