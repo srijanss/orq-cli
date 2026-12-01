@@ -1966,6 +1966,17 @@ fn read_plain_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// What a config save at `path` answers once its write gave `outcome`: the text it replaced, `previous`, to put
+/// back. A write that failed after `written` was put in place (its directory could not be synced) still
+/// took, so it answers that text too, never a failure that leaves the change with nothing to undo it.
+fn config_saved(outcome: std::io::Result<()>, path: &Path, written: &str, previous: String) -> Result<Option<String>, String> {
+    match outcome {
+        Ok(()) => Ok(Some(previous)),
+        Err(_) if read_plain_file(path).is_ok_and(|now| now == written) => Ok(Some(previous)),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
 /// The test time limit, in whole minutes, the TDD config of the main checkout at `root` gives, the default
 /// when it sets none; `None` when the project has no config to keep one in.
 fn test_time_limit_minutes(root: &Path) -> Option<u64> {
@@ -2301,8 +2312,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let mut written = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
         written.push('\n');
         // Put in place whole, so a TDD server reading it meanwhile sees the old config or the new one.
-        orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), written.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Some(text))
+        let outcome = orq_core::storage::write_atomic(&root, Path::new(TDD_CONFIG), written.as_bytes());
+        config_saved(outcome, &path, &written, text)
     }
 
     /// Puts the project's .tdd-config.json back to `previous`, the text a test time limit save replaced, whole
@@ -3612,6 +3623,29 @@ fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Option<String
 fn ledger_version(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod config_saved_tests {
+    use super::config_saved;
+
+    #[test]
+    fn a_write_that_fails_after_the_new_config_is_in_place_still_answers_the_text_to_put_back() {
+        let dir = orq_test_support::process_temp_dir().join(format!("orq-config-saved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".tdd-config.json");
+        let failed = || Err(std::io::Error::other("the directory could not be synced"));
+
+        // The rename happened, then syncing its directory failed: the save took, so it can be undone.
+        std::fs::write(&path, "new\n").unwrap();
+        assert_eq!(config_saved(failed(), &path, "new\n", "old\n".to_string()), Ok(Some("old\n".to_string())));
+        // Nothing was put in place: a failure, with nothing to undo.
+        std::fs::write(&path, "old\n").unwrap();
+        assert!(config_saved(failed(), &path, "new\n", "old\n".to_string()).is_err());
+        assert_eq!(config_saved(Ok(()), &path, "new\n", "old\n".to_string()), Ok(Some("old\n".to_string())));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
