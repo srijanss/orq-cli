@@ -33,6 +33,7 @@ fn request<'a>(implementer: &str, declared_files: &'a [String], undeclared_files
         reopened_findings: &[],
         frontend: false,
         design_in_session: false,
+        changed_crates: None,
     }
 }
 

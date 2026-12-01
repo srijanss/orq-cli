@@ -27,6 +27,7 @@ fn request<'a>(implementer: &str, feature_specs: &'a [(&'a str, &'a str)]) -> Im
         reopened_findings: &[],
         frontend: false,
         design_in_session: false,
+        changed_crates: None,
         feature_specs,
     }
 }

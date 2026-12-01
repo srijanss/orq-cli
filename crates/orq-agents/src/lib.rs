@@ -101,6 +101,19 @@ pub struct ImplementRequest<'a> {
     /// automated rounds: the session is told where the package is and how to review it with them.
     /// Said only when `frontend` is set.
     pub design_in_session: bool,
+    /// The crates under `crates/` the run's branch changed since its base: the session is told to run
+    /// their full test suites before it finishes. `None` says nothing about it.
+    pub changed_crates: Option<ChangedCrates<'a>>,
+}
+
+/// The crates an implement session's branch changed, as orq knows them when it builds the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChangedCrates<'a> {
+    /// The crate names (`crates/<name>/`) whose test folders the session runs; none says nothing.
+    Known(&'a [String]),
+    /// The branch had no change yet when the prompt was built: the session computes the crates from
+    /// the run's base commit itself.
+    Unknown { base: &'a str },
 }
 
 /// The most of a person's answer a resumed session is given.
@@ -819,6 +832,40 @@ fn continuing_wording(features: &[&str], continuing: &Continuing<'_>) -> Result<
     Ok(wording)
 }
 
+/// The step that has the session run the full test suites of the crates its branch changed before it
+/// finishes; empty when it changed no crate.
+fn changed_crates_wording(changed: &ChangedCrates<'_>) -> Result<String, AdapterError> {
+    const FIX: &str = " Fix what fails in that run through the TDD cycle as usual before finishing. The gate still runs the whole workspace once after review.";
+    match changed {
+        ChangedCrates::Known(crates) => {
+            if crates.is_empty() {
+                return Ok(String::new());
+            }
+            for name in crates.iter() {
+                if name.is_empty() || name.starts_with('-') || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                    return Err(AdapterError::InvalidValue { field: "changed crate", value: name.clone() });
+                }
+            }
+            let folders: Vec<String> = crates.iter().map(|name| format!("crates/{name}/tests/")).collect();
+            // The cargo adapter maps one path to one test binary and refuses several, so the scope names packages.
+            let packages: Vec<String> = crates.iter().map(|name| format!("-p {name}")).collect();
+            Ok(format!(
+                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed ({folders}) through run_tests with regressionScope \"{scope}\", which runs each crate's tests folder and unit tests in one call. If you change another crate under crates/, add -p <name> for it to that scope.{FIX}",
+                folders = folders.join(", "),
+                scope = packages.join(" "),
+            ))
+        }
+        ChangedCrates::Unknown { base } => {
+            if !is_commit_name(base) {
+                return Err(AdapterError::InvalidValue { field: "changed crates base", value: base.to_string() });
+            }
+            Ok(format!(
+                "\n\nCrate suites: before you finish, and before you write the finish marker, run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <name> -p <other>\"), which runs each crate's tests folder and unit tests in one call. If the branch changed no crate, skip this step.{FIX}"
+            ))
+        }
+    }
+}
+
 /// What the session is told of the review findings orq reopened before it: nothing when there are none.
 fn reopened_findings_wording(findings: &[&str]) -> Result<String, AdapterError> {
     let mut wording = String::new();
@@ -881,6 +928,9 @@ fn implement_prompt(harness: &'static str, command: &str, request: &ImplementReq
     if request.leave_full_suite_to_gate {
         prompt.push_str("\n\n");
         prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);
+    }
+    if let Some(changed) = &request.changed_crates {
+        prompt.push_str(&changed_crates_wording(changed)?);
     }
     if request.frontend {
         prompt.push_str("\n\n");

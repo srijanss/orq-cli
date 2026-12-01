@@ -51,6 +51,7 @@ fn implement_prompt(harness: &str, model: &str) -> String {
         reopened_findings: &[],
         frontend: false,
         design_in_session: false,
+        changed_crates: None,
         feature_specs: &[],
     };
     adapter_for(harness).unwrap().implement_argv(&request).unwrap().last().unwrap().clone()

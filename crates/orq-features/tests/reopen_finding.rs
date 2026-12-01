@@ -52,6 +52,7 @@ fn prompt(reopened: &[&str]) -> String {
         reopened_findings: reopened,
         frontend: false,
         design_in_session: false,
+        changed_crates: None,
     };
     adapter_for("claude").unwrap().implement_argv(&request).unwrap().join("\n")
 }

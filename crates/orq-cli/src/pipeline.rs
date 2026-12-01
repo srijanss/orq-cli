@@ -1919,6 +1919,33 @@ fn short_log(worktree: &Path, base: &str) -> String {
     }
 }
 
+/// The crates (`crates/<name>/`) among the changed file `names`, one a line, that have a tests folder in
+/// `worktree`, each once and sorted; a file right under `crates/` names none.
+fn changed_crates_in(names: &str, worktree: &Path) -> Vec<String> {
+    let crates: std::collections::BTreeSet<&str> = names
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.trim().strip_prefix("crates/")?.splitn(2, '/');
+            let name = parts.next().filter(|n| !n.is_empty())?;
+            parts.next()?;
+            Some(name)
+        })
+        .collect();
+    crates.into_iter().filter(|name| worktree.join("crates").join(name).join("tests").is_dir()).map(str::to_string).collect()
+}
+
+/// The crates the branch changed since `base`, for the implement session to run the suites of: `None`
+/// when the branch has no change yet (or git cannot tell), so the session computes them itself. A
+/// project without a crates folder has none.
+fn changed_crates_since(worktree: &Path, base: &str) -> Option<Vec<String>> {
+    if !worktree.join("crates").is_dir() {
+        return Some(Vec::new());
+    }
+    let output = Command::new("git").arg("-C").arg(worktree).args(["diff", "--name-only", &format!("{base}..HEAD")]).output().ok()?;
+    let names = String::from_utf8_lossy(&output.stdout);
+    (output.status.success() && !names.trim().is_empty()).then(|| changed_crates_in(&names, worktree))
+}
+
 /// Add `note` to what the report says about its ending.
 /// The project's design settings ask for the design to be reviewed in the session (`[design] review = "session"`).
 fn session_review_asked(settings: &orq_orchestrator::RunSettings) -> bool {
@@ -2507,6 +2534,14 @@ fn stages(
             let (declared_files, undeclared_files) = session_files(store, record, &orq_features::ledger_path(options.project), members, resumed_from.map(|from| from.run_id.as_str()));
             let specs = feature_specs(&orq_features::ledger_path(options.project), members);
             let spec_refs: Vec<(&str, &str)> = specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
+            // The session runs the suites of the crates its branch changed before it finishes; before any
+            // change it computes them from the base itself.
+            let changed = changed_crates_since(worktree, &record.base_sha);
+            let base_is_commit = (7..=64).contains(&record.base_sha.len()) && record.base_sha.bytes().all(|b| b.is_ascii_hexdigit());
+            let changed_crates = match &changed {
+                Some(crates) => Some(orq_agents::ChangedCrates::Known(crates)),
+                None => base_is_commit.then_some(orq_agents::ChangedCrates::Unknown { base: &record.base_sha }),
+            };
             let args = adapter
                 .implement_argv(&ImplementRequest {
                     feature_specs: &spec_refs,
@@ -2532,6 +2567,7 @@ fn stages(
                     // A frontend run's session, or a design group's frontend member's.
                     frontend: !members.is_empty() && members.iter().all(|m| frontend.contains(m)),
                     design_in_session,
+                    changed_crates,
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
             let session = ImplementSession {
@@ -3798,6 +3834,19 @@ mod tests {
 
     fn output(code: i32, stdout: &str) -> Output {
         Output { status: ExitStatus::from_raw(code << 8), stdout: stdout.as_bytes().to_vec(), stderr: b"fatal: bad object\n".to_vec() }
+    }
+
+    /// The implement session is told the crates its branch changed that have a tests folder, each once,
+    /// from the changed files under crates/; docs and files right under crates/ name none.
+    #[test]
+    fn the_changed_crates_are_those_under_crates_with_a_tests_folder_that_the_branch_changed() {
+        let worktree = orq_test_support::TempDir::new("orq-changed-crates");
+        for folder in ["crates/orq-remote/tests", "crates/orq-core/tests", "crates/orq-web/src"] {
+            std::fs::create_dir_all(worktree.path().join(folder)).unwrap();
+        }
+        let names = "docs/plan.md\ncrates/orq-remote/src/lib.rs\ncrates/orq-core/tests/a.rs\ncrates/orq-remote/Cargo.toml\ncrates/orq-web/src/x.rs\ncrates/README.md\n";
+        assert_eq!(super::changed_crates_in(names, worktree.path()), vec!["orq-core".to_string(), "orq-remote".to_string()]);
+        assert!(super::changed_crates_in("docs/plan.md\nREADME.md\n", worktree.path()).is_empty());
     }
 
     /// A design review that asks for files pauses the run as `design_files_needed`, with the reason, the
