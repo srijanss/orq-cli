@@ -163,6 +163,7 @@ mod web_script_behaviour;
 mod web_security_step_up;
 mod web_server_restart;
 mod web_service_worker;
+mod web_session_allow;
 mod web_sessions_end_all;
 mod web_settings_agents;
 mod web_settings_buttons_spacing;

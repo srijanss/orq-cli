@@ -7626,6 +7626,7 @@ function EventItem({ event, onLog = null }) {
       {failure !== null && failure.reason !== null ? <span className="event-meta event-failure" data-event-failure>{failure.reason}</span> : null}
       {failure !== null && failure.log !== null && onLog !== null ? <button type="button" className="link-button" data-event-log onClick={() => onLog(failure.log)}>Open log at the error</button> : null}
       {event.mcp ? <McpSetup mcp={event.mcp} /> : null}
+      {Array.isArray(event.session_allow) ? <SessionAllow forms={event.session_allow} /> : null}
       {event.set_aside ? <SetAside setAside={event.set_aside} /> : null}
     </li>
   );
@@ -7781,6 +7782,19 @@ function McpSetup({ mcp }) {
       ))}
       {notes.map((note, at) => (
         <li key={"n" + at} className="event-meta mcp-note">{note}</li>
+      ))}
+    </ul>
+  );
+}
+
+// The commands the run's project let its sessions run, from the run's settings event.
+function SessionAllow({ forms }) {
+  const shown = forms.filter((form) => typeof form === "string");
+  return (
+    <ul className="mcp-setup" data-run-session-allow>
+      <li className="event-meta">Commands this project allows</li>
+      {shown.map((form, at) => (
+        <li key={at} className="event-meta"><code>{form}</code></li>
       ))}
     </ul>
   );
@@ -8644,10 +8658,16 @@ function parseProjectSettings(data) {
     && (settings.after_merge === undefined || settings.after_merge === "ask" || settings.after_merge === "auto")
     && (settings.target_branch === undefined || typeof settings.target_branch === "string")
     && DESIGN_ROLES.every(([, role]) => settings[role] === undefined || settings[role] === null || isPicked(settings[role]))
-    && (settings.design_review === undefined || DESIGN_REVIEWS.some(([value]) => value === settings.design_review));
+    && (settings.design_review === undefined || DESIGN_REVIEWS.some(([value]) => value === settings.design_review))
+    && (settings.session_allow === undefined || (Array.isArray(settings.session_allow) && settings.session_allow.every((form) => typeof form === "string")));
   // Waiting for each run's review, and pulling the target, are on unless the server says they are off, as their defaults are.
   const target = typeof settings?.target_branch === "string" && settings.target_branch !== "" ? settings.target_branch : "the target";
   return ok ? { ...settings, max_active_runs: settings.max_active_runs ?? null, min_free_disk_gb: settings.min_free_disk_gb ?? null, test_time_limit_minutes: settings.test_time_limit_minutes ?? null, queue_hours: settings.queue_hours ?? null, queue_stop_on_failure: settings.queue_stop_on_failure === true, queue_wait_for_review: settings.queue_wait_for_review !== false, pull_target_before_runs: settings.pull_target_before_runs !== false, after_merge: settings.after_merge === "auto" ? "auto" : "ask", target_branch: target } : null;
+}
+
+// The command forms typed one per line: each trimmed, blank lines dropped. The server checks each.
+function typedForms(text) {
+  return String(text ?? "").split("\n").map((line) => line.trim()).filter((line) => line !== "");
 }
 
 // The limits a project may put on starting a run, as the server checks them; empty is no limit.
@@ -8925,6 +8945,8 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
   const [conflict, setConflict] = useState(false);
   // A server older than the design roles sends none, and a save then leaves them out too.
   const hasDesign = settings.design_reviewer !== undefined;
+  // Likewise the commands its runs' sessions may run: one form per line while editing.
+  const hasSessionAllow = Array.isArray(settings.session_allow);
   const edit = async () => {
     setPhase("loading");
     setNote("");
@@ -8948,7 +8970,7 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
       }
       setOptions(listed);
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, startingRole(settings[role])])) : {};
-      setDraft({ ...design, designReview: settings.design_review, implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
+      setDraft({ ...design, designReview: settings.design_review, sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -8964,6 +8986,9 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
       const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, sentRole(draft[role])])) : {};
       // A server that does not say who reviews the design is not sent it, so it keeps what it has.
       if (draft.designReview !== undefined) design.design_review = draft.designReview;
+      // The list goes only when it changed, so an unchanged one asks for no step-up.
+      const forms = typedForms(draft.sessionAllow);
+      if (hasSessionAllow && forms.join("\n") !== settings.session_allow.join("\n")) design.session_allow = forms;
       const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, ...limitChange(draft.testTimeLimit, settings.test_time_limit_minutes), revision: draft.revision });
       if (response.status === 401) return;
       if (response.ok) {
@@ -9026,6 +9051,11 @@ function ProjectSettingsView({ settings, path, token, projectId, onChanged }) {
             {editing && typedMinutes(draft.testTimeLimit) === undefined ? <span className="error-text" data-test-time-limit-invalid>Give a whole number of minutes from 10 to 120.</span> : null}
           </SettingsRow>
         )}
+        {hasSessionAllow ? (
+          <SettingsRow label="Commands a run's session may run" editing={editing} value={<span data-session-allow>{settings.session_allow.length === 0 ? "None" : settings.session_allow.join(", ")}</span>}>
+            {editing ? <textarea data-session-allow-input aria-label="Commands a run's session may run, one per line" placeholder={"npm run webpack\nuv lock *"} rows={4} value={draft.sessionAllow} disabled={phase !== "editing"} onChange={(event) => setDraft({ ...draft, sessionAllow: event.target.value })} /> : null}
+          </SettingsRow>
+        ) : null}
       </section>
       <section className="card settings-card" data-queue-settings>
         <SettingsHead icon="clock">Queue</SettingsHead>

@@ -438,6 +438,24 @@ pub trait ProjectsProvider {
         Err("this server cannot put the design review back".to_string())
     }
 
+    /// Why `forms` cannot be a project's `[session] allow` list, naming the bad form; `None` when every one
+    /// may be. A provider that cannot check refuses nothing here, and its save says why it cannot.
+    fn session_allow_refusal(&self, _forms: &[String]) -> Option<String> {
+        None
+    }
+
+    /// Saves the commands project `id`'s run sessions may run beside orq's own as `[session] allow` in its
+    /// private run settings. Answers the private settings' text before the save, `None` when there was
+    /// none, for [`ProjectsProvider::restore_session_allow`]. A provider that cannot says why.
+    fn save_session_allow(&self, _id: &str, _forms: &[String]) -> Result<Option<String>, String> {
+        Err("this server cannot save the session's commands".to_string())
+    }
+
+    /// Puts project `id`'s private run settings back to `previous`, what a session commands save answered.
+    fn restore_session_allow(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        Err("this server cannot put the session's commands back".to_string())
+    }
+
     /// Saves project `id`'s test time limit, `seconds`, as `maxAdapterTimeoutSeconds` in its .tdd-config.json.
     /// Answers the config's text before the save, `None` when there was none, for
     /// [`ProjectsProvider::restore_test_time_limit`]. A provider that cannot says why.
@@ -867,6 +885,14 @@ pub fn step_up_action(method: &str, path: &str, body: &[u8], provider: Option<&d
         }
         if fields["after_merge"] == "auto" && current()["after_merge"] != "auto" {
             return Some("project.after_merge_auto");
+        }
+        // What a run's session may run is widened or narrowed only by a person who signs again.
+        if let Some(wanted) = fields.get("session_allow") {
+            let current = current();
+            let stored = current.get("session_allow").cloned().unwrap_or_else(|| json!([]));
+            if *wanted != stored {
+                return Some("project.session_allow");
+            }
         }
     }
     None
@@ -3148,7 +3174,7 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 16] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "design_review", "test_time_limit_minutes", "revision"];
+    const KEYS: [&str; 17] =["implementer", "reviewer", "delivery", "max_active_runs", "min_free_disk_gb", "queue_hours", "queue_stop_on_failure", "queue_wait_for_review", "pull_target_before_runs", "after_merge", "design_preparer", "design_reviewer", "design_verifier", "design_review", "test_time_limit_minutes", "session_allow", "revision"];
     if let Some(refusal) = body_refusal(body, &KEYS) {
         audit(Outcome::Refused, Some("bad request body"));
         return refusal;
@@ -3325,6 +3351,19 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
             }
         },
     };
+    // The commands a run's session may run are kept in the project's run settings; left out, they are kept.
+    let session_allow = match fields.get("session_allow") {
+        None => None,
+        Some(Value::Array(forms)) if forms.iter().all(Value::is_string) => Some(forms.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()),
+        Some(_) => {
+            audit(Outcome::Refused, Some("bad request body"));
+            return error(400, "the request body is not one this action takes");
+        }
+    };
+    if let Some(refusal) = session_allow.as_deref().and_then(|forms| provider.and_then(|provider| provider.session_allow_refusal(forms))) {
+        audit(Outcome::Refused, Some("a session command was refused"));
+        return error(422, &refusal);
+    }
     let [stored_preparer, stored_reviewer, stored_verifier] = stored_design;
     let keep = |index: usize, sent: Option<ProjectAgent>, stored: Option<ProjectAgent>| if left_out[index] { stored } else { sent };
     let (design_preparer, design_reviewer, design_verifier) = (keep(0, design_preparer, stored_preparer), keep(1, design_reviewer, stored_reviewer), keep(2, design_verifier, stored_verifier));
@@ -3334,7 +3373,8 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
     // Saves with a review are made one at a time, so a put back never overwrites another save's review.
     static REVIEW_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // The test time limit's .tdd-config.json is written the same way, after the review and put back first.
-    let _one_at_a_time = (design_review.is_some() || test_time_limit_minutes.is_some()).then(|| REVIEW_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // The session's commands are written to the same private settings, after the review and put back before it.
+    let _one_at_a_time = (design_review.is_some() || session_allow.is_some() || test_time_limit_minutes.is_some()).then(|| REVIEW_SAVES.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
     // Puts back the private settings a review save replaced; an Err is the answer already given for a failure.
     let put_back_review = |previous: Option<Option<String>>| -> Result<(), Response> {
         if let (Some(previous), Some(provider)) = (previous, provider) {
@@ -3356,10 +3396,36 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         },
         _ => None,
     };
+    // Puts back the private settings a session commands save replaced, before the review's put back.
+    let put_back_session = |previous: Option<Option<String>>| -> Result<(), Response> {
+        if let (Some(previous), Some(provider)) = (previous, provider) {
+            if provider.restore_session_allow(id, previous).is_err() {
+                audit(Outcome::Refused, Some("the session's commands could not be put back"));
+                return Err(error(500, "the session's commands could not be put back"));
+            }
+        }
+        Ok(())
+    };
+    let previous_session = match (&session_allow, provider) {
+        (Some(forms), Some(provider)) => match provider.save_session_allow(id, forms) {
+            Ok(previous) => Some(previous),
+            Err(_) => {
+                if let Err(response) = put_back_review(previous_settings) {
+                    return response;
+                }
+                audit(Outcome::Refused, Some("the session's commands could not be saved"));
+                return error(500, "the session's commands could not be saved");
+            }
+        },
+        _ => None,
+    };
     let previous_config = match (test_time_limit_minutes, provider) {
         (Some(minutes), Some(provider)) => match provider.save_test_time_limit(id, minutes * 60) {
             Ok(previous) => Some(previous),
             Err(_) => {
+                if let Err(response) = put_back_session(previous_session) {
+                    return response;
+                }
                 if let Err(response) = put_back_review(previous_settings) {
                     return response;
                 }
@@ -3376,6 +3442,9 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
             (Some(previous), Some(provider)) => provider.restore_test_time_limit(id, previous).is_ok(),
             _ => true,
         };
+        if let Err(response) = put_back_session(previous_session) {
+            return response;
+        }
         if let Err(response) = put_back_review(previous_settings) {
             return response;
         }
@@ -3388,6 +3457,9 @@ fn save_project_settings(roots: &StorageRoots, provider: Option<&dyn ProjectsPro
         Some(Ok(ProjectSettingsSave::Saved(mut settings))) => {
             if let Some(review) = design_review {
                 settings["design_review"] = json!(review);
+            }
+            if let Some(forms) = session_allow {
+                settings["session_allow"] = json!(forms);
             }
             if let Some(minutes) = test_time_limit_minutes {
                 settings["test_time_limit_minutes"] = json!(minutes);

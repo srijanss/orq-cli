@@ -217,8 +217,9 @@ pub use run_list::{
     RunListing, UNATTENDED_EVENT,
 };
 pub use run_settings::{
-    load_run_settings, model as checked_model, restore_private_settings, save_design_review_setting, save_mcp_servers_setting, DesignMode,
-    DesignReviewBy, DesignSettings, RunSettings, SettingsError, Viewport,
+    load_run_settings, model as checked_model, restore_private_settings, save_design_review_setting, save_mcp_servers_setting,
+    save_session_allow_setting, session_allow_refusal, session_allow_rule, DesignMode, DesignReviewBy, DesignSettings,
+    RunSettings, SettingsError, Viewport,
 };
 pub use run_status::{
     record_capability_skipped, record_mcp_setup, record_model_switched, record_run_completed,
@@ -233,8 +234,9 @@ pub use session_references::{
 };
 pub use session_settings::{
     allows_command, exclude_worktrees_dir, prepare_mcp_servers, prepare_project_mcp,
-    refresh_run_permissions, remove_needs_input_hook, setup_mcp_servers, write_needs_input_hook,
-    write_run_permissions, write_session_settings, RunPermissions,
+    record_session_settings, refresh_run_permissions, refresh_run_permissions_with_session,
+    remove_needs_input_hook, setup_mcp_servers, write_needs_input_hook, write_run_permissions,
+    write_session_settings, RunPermissions,
 };
 pub use session_usage::{remember_transcript, usage_from_result, ModelUsage, SessionUsage};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};

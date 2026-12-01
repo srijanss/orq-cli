@@ -211,6 +211,32 @@ fn the_worktrees_session_settings_let_the_implementer_work_unattended() {
     assert!(dirs.iter().any(|dir| dir.parent() == Some(logs.as_path())), "the run's logs directory, under {}: {dirs:?}", logs.display());
 }
 
+/// The project's `[session] allow` forms go into the session's allow list, and the run's settings
+/// event lists them so the run page shows what the run could do.
+#[test]
+fn the_projects_session_allow_forms_reach_the_session_settings_and_the_runs_settings_event() {
+    let w = world("session-allow");
+    let gate_seen = w.base.join("settings-seen");
+    settings(&w, &format!("gate = [\"sh\", \"-c\", \"cat .claude/settings.local.json > {}\"]\n\n[session]\nallow = [\"npm run webpack\", \"uv lock *\"]\n", gate_seen.display()));
+    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+
+    let out = run(&w, &agent, &w.base.join("agent-seen"));
+
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let seen: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gate_seen).unwrap()).unwrap();
+    let allow: Vec<String> = serde_json::from_value(seen["permissions"]["allow"].clone()).unwrap();
+    for wanted in ["Bash(npm run webpack)", "Bash(uv lock:*)"] {
+        assert!(allow.iter().any(|rule| rule == wanted), "{wanted} in {allow:?}");
+    }
+    let events: Vec<serde_json::Value> = std::fs::read_dir(w.state.join("orq/runs"))
+        .unwrap()
+        .flat_map(|dir| std::fs::read_to_string(dir.unwrap().path().join("events.jsonl")).unwrap_or_default().lines().map(String::from).collect::<Vec<_>>())
+        .map(|line| serde_json::from_str(&line).unwrap())
+        .collect();
+    let event = events.iter().find(|event| event["type"] == "run.settings").expect("a run.settings event");
+    assert_eq!(event["payload"]["session_allow"], serde_json::json!(["npm run webpack", "uv lock *"]));
+}
+
 /// A session nobody watches is told which command forms its settings allow, so it does not reach
 /// for one that is refused.
 #[test]

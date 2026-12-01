@@ -2381,7 +2381,8 @@ fn recheck_permissions(store: &RunStore, record: &RunRecord, settings: &orq_orch
 fn write_permissions(store: &RunStore, record: &RunRecord, settings: &orq_orchestrator::RunSettings, logs: &Path) -> Result<orq_orchestrator::RunPermissions, StoreError> {
     let base = orq_orchestrator::rebased_onto(store, &record.run_id)?.unwrap_or_else(|| record.base_sha.clone());
     let extra = settings.allowed_tools.as_deref().unwrap_or_default();
-    orq_orchestrator::refresh_run_permissions(&record.worktree, extra, logs, &base).map_err(StoreError::Corrupt)
+    orq_orchestrator::refresh_run_permissions_with_session(&record.worktree, extra, &settings.session_allow, logs, &base)
+        .map_err(StoreError::Corrupt)
 }
 
 /// What a resumed run takes over from the run it continues; all `None` for a new run.
@@ -2467,6 +2468,12 @@ fn stages(
             }
         }
         notes.extend(mcp.notes);
+        // The project's own command forms are listed on the run, so it is visible what the run could do.
+        if !settings.session_allow.is_empty() {
+            if let Err(err) = orq_orchestrator::record_session_settings(store, record, &settings.session_allow) {
+                notes.push(format!("the run's events do not record the commands its project allows: {err}"));
+            }
+        }
         // Nobody may be there to answer a permission prompt, and the exit marker goes into the logs.
         let permissions = write_permissions(store, record, settings, logs)?;
         notes.extend(permissions.notes);

@@ -83,6 +83,18 @@ pub struct RunSettings {
     pub rebase_rebuild: Option<Vec<String>>,
     /// `[design]`: the frontend run's browser and loop settings; `None` when no file has the table.
     pub design: Option<DesignSettings>,
+    /// `[session] allow`: the exact command forms a run's session may run beside orq's own, each
+    /// added to its allow list as [`session_allow_rule`] spells it. Empty when no file sets it.
+    pub session_allow: Vec<String>,
+}
+
+/// The permission rule a `[session] allow` form is added as: `Bash(<form>)`, or `Bash(<form>:*)`
+/// for a form ending in ` *`, which lets more words follow.
+pub fn session_allow_rule(form: &str) -> String {
+    match form.strip_suffix(" *") {
+        Some(prefix) => format!("Bash({prefix}:*)"),
+        None => format!("Bash({form})"),
+    }
 }
 
 /// The `[design]` table, with the defaults filled in for every key no source set.
@@ -274,6 +286,7 @@ struct Layer {
     full_suite_in_session: Option<bool>,
     rebase_generated: Option<Vec<String>>,
     rebase_rebuild: Option<Vec<String>>,
+    session_allow: Option<Vec<String>>,
     design: DesignLayer,
 }
 
@@ -309,6 +322,7 @@ impl Layer {
             full_suite_in_session: self.full_suite_in_session.or(lower.full_suite_in_session),
             rebase_generated: self.rebase_generated.or(lower.rebase_generated),
             rebase_rebuild: self.rebase_rebuild.or(lower.rebase_rebuild),
+            session_allow: self.session_allow.or(lower.session_allow),
             design: self.design.over(lower.design),
         }
     }
@@ -366,6 +380,7 @@ pub fn load_run_settings(
         rebase_generated: merged.rebase_generated,
         rebase_rebuild: merged.rebase_rebuild,
         design: merged.design.settings(),
+        session_allow: merged.session_allow.unwrap_or_default(),
     })
 }
 
@@ -396,6 +411,39 @@ pub fn save_design_review_setting(repo: &Path, review: DesignReviewBy) -> Result
         design.insert("review", toml_edit::value(review.as_str()));
         Ok(())
     })
+}
+
+/// Saves `forms` as `[session] allow` in the private file of the repository at `repo`, keeping its
+/// other keys and comments. Each form is checked as a read checks it, and a bad one is refused with
+/// its reason, writing nothing. Answers the file's text before the save, `None` when there was no
+/// file, for [`restore_private_settings`].
+pub fn save_session_allow_setting(repo: &Path, forms: &[String]) -> Result<Option<String>, String> {
+    if let Some(refusal) = session_allow_refusal(forms) {
+        return Err(refusal);
+    }
+    let mut array = toml_edit::Array::new();
+    for form in forms {
+        array.push(form.as_str());
+    }
+    edit_private_settings(repo, |doc| {
+        let session = doc.entry("session").or_insert_with(toml_edit::table);
+        let Some(session) = session.as_table_like_mut() else {
+            return Err(format!(
+                "{PRIVATE_LABEL}: session is not a table, so it was left untouched"
+            ));
+        };
+        session.insert("allow", toml_edit::value(array));
+        Ok(())
+    })
+}
+
+/// Why `forms` cannot be a `[session] allow` list, naming the first bad form and its reason as a read
+/// would; `None` when every form may be.
+pub fn session_allow_refusal(forms: &[String]) -> Option<String> {
+    forms
+        .iter()
+        .find_map(|form| session_form(form).err())
+        .map(|reason| format!("session.allow {reason}"))
 }
 
 /// Puts the private settings file of the repository at `repo` back to `previous`, the text a save
@@ -584,6 +632,10 @@ fn read_layer(path: &Path, label: &str) -> Result<Layer, SettingsError> {
             read_design_table(item, label, &mut layer.design)?;
             continue;
         }
+        if key == "session" {
+            read_session_table(item, label, &mut layer)?;
+            continue;
+        }
         if key == "release" || key == "after_merge" {
             // Read by the project's merge steps; checked here with their parsers so every reader of the
             // file agrees, and a bad value names the same key everywhere.
@@ -769,6 +821,121 @@ fn read_rebase_table(
         }
     }
     Ok(())
+}
+
+/// The `[session]` table: `allow`, a list of exact command forms.
+fn read_session_table(
+    item: &toml_edit::Item,
+    label: &str,
+    layer: &mut Layer,
+) -> Result<(), SettingsError> {
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| invalid(label, "session must be a table".to_string()))?;
+    for (key, item) in table.iter() {
+        let bad = |reason: &str| invalid(label, format!("session.{key} {reason}"));
+        let value = item
+            .as_value()
+            .ok_or_else(|| bad("must be a plain value"))?;
+        match key {
+            "allow" => {
+                layer.session_allow = Some(
+                    json_of(value)
+                        .as_array()
+                        .ok_or_else(|| bad("must be a list of commands"))?
+                        .iter()
+                        .map(|form| {
+                            let form =
+                                form.as_str().ok_or_else(|| bad("must hold only strings"))?;
+                            session_form(form).map_err(|r| bad(&r))
+                        })
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            _ => return Err(bad("is not a setting")),
+        }
+    }
+    Ok(())
+}
+
+/// Characters that chain, substitute or redirect commands: a form is one command, as written.
+const SHELL_SEPARATORS: [char; 7] = [';', '&', '|', '$', '`', '>', '<'];
+/// Programs that run another command they are given, which the deny list cannot see.
+const SESSION_WRAPPERS: [&str; 16] = [
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "env", "xargs", "eval", "exec", "nohup", "command",
+    "nice", "time", "timeout", "watch",
+];
+/// What a wildcard form could be continued with to reach a command of the deny list.
+const DENIED_CONTINUATIONS: [&str; 4] = ["push", "publish", "-rf", "serve"];
+
+/// A `[session] allow` form, as written, or why it is refused: it must be one command, never run
+/// through sudo or a wrapper, and never one of the deny list (git push, cargo and npm publish,
+/// rm -rf, orq serve), nor a wildcard form that could become one.
+fn session_form(form: &str) -> Result<String, String> {
+    if form.trim().is_empty() {
+        return Err("must not hold an empty form".to_string());
+    }
+    if let Some(found) = form
+        .chars()
+        .find(|c| SHELL_SEPARATORS.contains(c) || c.is_control())
+    {
+        return Err(format!(
+            "{form:?} holds a shell separator, substitution or redirection ({found:?}): a form is one command"
+        ));
+    }
+    let (command, wildcard) = match form.strip_suffix(" *") {
+        Some(command) => (command, true),
+        None => (form, false),
+    };
+    let words: Vec<&str> = command.split_whitespace().collect();
+    if words.is_empty() || command.contains('*') {
+        return Err(format!(
+            "{form:?} uses * other than as a last word after the command"
+        ));
+    }
+    let program = words[0].rsplit('/').next().unwrap_or(words[0]);
+    if program == "sudo" {
+        return Err(format!("{form:?} starts with sudo, which a run never uses"));
+    }
+    if SESSION_WRAPPERS.contains(&program) {
+        return Err(format!(
+            "{form:?} starts with {program}, which runs another command: name that command itself"
+        ));
+    }
+    let continuations: &[&str] = if wildcard { &DENIED_CONTINUATIONS } else { &[] };
+    let denied = denied_command(program, &words[1..]).or_else(|| {
+        continuations.iter().find_map(|more| {
+            let mut words = words[1..].to_vec();
+            words.push(more);
+            denied_command(program, &words)
+        })
+    });
+    if let Some(denied) = denied {
+        return Err(format!(
+            "{form:?} is on the deny list ({denied}): orq does that itself or never lets a session"
+        ));
+    }
+    Ok(form.to_string())
+}
+
+/// The deny list command that `program` run with `args` is, if any: git push, cargo or npm publish,
+/// a recursive rm, or orq serve, wherever the subcommand stands among the options.
+fn denied_command(program: &str, args: &[&str]) -> Option<&'static str> {
+    let has = |word: &str| args.contains(&word);
+    match program {
+        "git" if has("push") => Some("git push"),
+        "cargo" if has("publish") => Some("cargo publish"),
+        "npm" if has("publish") => Some("npm publish"),
+        "orq" if has("serve") => Some("orq serve"),
+        "rm" if args.iter().any(|arg| {
+            *arg == "--recursive"
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R']))
+        }) =>
+        {
+            Some("rm -rf")
+        }
+        _ => None,
+    }
 }
 
 /// The `[design]` table and its `[design.viewports]` subtable. Every key is checked by the same

@@ -178,6 +178,25 @@ fn a_gate_start_carries_its_scope_member_and_apps_and_nothing_else() {
 }
 
 #[test]
+fn a_run_settings_event_carries_the_command_forms_the_project_allows_and_nothing_else() {
+    let s = setup("timeline-session-allow");
+    let alpha = git_repo(&s.scan, "alpha");
+    let project = project_id(&alpha);
+    add_run(&s, "r1", &project, "main", &[("run.started", None, "2026-11-01T10:00:00Z")]);
+    let store = RunStore::new(&s.roots.state);
+    let payload = json!({"session_allow": ["npm run webpack", "uv lock *", 7], "extra": "secret extra"});
+    store.append_event(&Event { schema_version: 1, event_id: "r1-settings".into(), run_id: "r1".into(), project_id: project, feature_id: "f-r1".into(), kind: "run.settings".into(), stage: None, attempt: 1, occurred_at: "2026-11-01T10:01:00Z".into(), payload }).unwrap();
+
+    let (status, body) = get(&s, "/api/projects/alpha/runs/r1");
+
+    assert_eq!(status, 200, "{body}");
+    let events = body["events"].as_array().unwrap();
+    assert_eq!(events[1]["session_allow"], json!(["npm run webpack", "uv lock *"]), "{body}");
+    assert!(events[0].get("session_allow").is_none(), "{body}");
+    assert!(!body.to_string().contains("secret"), "{body}");
+}
+
+#[test]
 fn an_mcp_setup_event_carries_its_servers_versions_sources_and_notes_and_nothing_else() {
     let s = setup("timeline-mcp");
     let alpha = git_repo(&s.scan, "alpha");

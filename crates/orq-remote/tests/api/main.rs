@@ -70,6 +70,7 @@ mod projects_run_timeline;
 mod projects_run_undeclared_files;
 mod projects_runs;
 mod projects_runs_query;
+mod projects_session_allow_setting;
 mod projects_settings;
 mod projects_storage_cleanup;
 mod projects_test_time_limit;

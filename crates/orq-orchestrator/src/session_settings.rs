@@ -682,7 +682,7 @@ pub fn write_run_permissions(
     logs: &Path,
     base: &str,
 ) -> Vec<String> {
-    let (mut notes, unrevoked, _) = apply_run_permissions(worktree, extra, logs, base);
+    let (mut notes, unrevoked, _) = apply_run_permissions(worktree, extra, &[], logs, base);
     notes.extend(unrevoked);
     notes
 }
@@ -703,10 +703,15 @@ pub struct RunPermissions {
 fn apply_run_permissions(
     worktree: &Path,
     extra: &[String],
+    session: &[String],
     logs: &Path,
     base: &str,
 ) -> (Vec<String>, Option<String>, Vec<String>) {
     let mut notes = Vec::new();
+    let session_rules: Vec<String> = session
+        .iter()
+        .map(|form| crate::run_settings::session_allow_rule(form))
+        .collect();
     let logs = logs.to_string_lossy();
     // A path rule beginning with `//` is absolute: the session writes its exit marker there.
     let marker_rule = format!("Edit(/{logs}/**)");
@@ -807,6 +812,8 @@ fn apply_run_permissions(
             None => allowed.push(rule),
         }
     }
+    // The project's `[session] allow` forms were checked when its settings were read.
+    allowed.extend(session_rules.iter().map(String::as_str));
     // A rule left out for one reason stays out, however else it was allowed.
     allowed.retain(|rule| !withdrawn.contains(rule));
     let mut commands: Vec<String> = Vec::new();
@@ -1009,13 +1016,46 @@ pub fn refresh_run_permissions(
     logs: &Path,
     base: &str,
 ) -> Result<RunPermissions, String> {
-    match apply_run_permissions(worktree, extra, logs, base) {
+    refresh_run_permissions_with_session(worktree, extra, &[], logs, base)
+}
+
+/// Like [`refresh_run_permissions`], also allowing the project's `[session] allow` forms
+/// (`session`), each as [`session_allow_rule`](crate::session_allow_rule) spells it.
+pub fn refresh_run_permissions_with_session(
+    worktree: &Path,
+    extra: &[String],
+    session: &[String],
+    logs: &Path,
+    base: &str,
+) -> Result<RunPermissions, String> {
+    match apply_run_permissions(worktree, extra, session, logs, base) {
         (_, Some(unrevoked), _) => Err(unrevoked),
         (notes, None, allowed_commands) => Ok(RunPermissions {
             notes,
             allowed_commands,
         }),
     }
+}
+
+/// Records the run's settings event: the project's `[session] allow` forms (`session_allow`), the
+/// commands its session may run beside orq's own, so it is visible what the run could do.
+pub fn record_session_settings(
+    store: &crate::RunStore,
+    record: &crate::RunRecord,
+    session_allow: &[String],
+) -> Result<(), crate::StoreError> {
+    store.append_event(&crate::Event {
+        schema_version: 1,
+        event_id: crate::implement::next_event_id(&record.run_id),
+        run_id: record.run_id.clone(),
+        project_id: record.project_id.clone(),
+        feature_id: record.feature_id.clone(),
+        kind: "run.settings".to_string(),
+        stage: None,
+        attempt: 1,
+        occurred_at: crate::implement::now_rfc3339(),
+        payload: serde_json::json!({ "session_allow": session_allow }),
+    })
 }
 
 /// Takes out of `entries` the commands `write_needs_input_hook` wrote and nothing beside them: an

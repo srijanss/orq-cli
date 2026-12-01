@@ -1615,8 +1615,12 @@ impl StoreProjects {
         // Who reviews a frontend run's design, for a project whose run settings have a [design] table.
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
         answer["test_time_limit_minutes"] = test_time_limit_minutes(&root).into();
-        if let Some(design) = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()).ok().and_then(|settings| settings.design) {
-            answer["design_review"] = design.review.as_str().into();
+        // And the commands its run sessions may run beside orq's own, for a project whose run settings read.
+        if let Ok(settings) = orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok()) {
+            if let Some(design) = &settings.design {
+                answer["design_review"] = design.review.as_str().into();
+            }
+            answer["session_allow"] = settings.session_allow.into();
         }
         answer
     }
@@ -2300,6 +2304,22 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         orq_orchestrator::restore_private_settings(&root, previous.as_deref())
     }
 
+    fn session_allow_refusal(&self, forms: &[String]) -> Option<String> {
+        orq_orchestrator::session_allow_refusal(forms)
+    }
+
+    /// Saves the commands the project's run sessions may run as `[session] allow` in its main checkout's
+    /// private run settings, which every run of the project reads.
+    fn save_session_allow(&self, id: &str, forms: &[String]) -> Result<Option<String>, String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        orq_orchestrator::save_session_allow_setting(&root, forms)
+    }
+
+    fn restore_session_allow(&self, id: &str, previous: Option<String>) -> Result<(), String> {
+        let Some((_, root)) = self.settings_key(id)? else { return Err("unknown project".to_string()) };
+        orq_orchestrator::restore_private_settings(&root, previous.as_deref())
+    }
+
     /// Saves the project's test time limit as `maxAdapterTimeoutSeconds` in its main checkout's .tdd-config.json,
     /// keeping every other key; a project without one, or whose config is a link or no JSON object, is refused.
     fn save_test_time_limit(&self, id: &str, seconds: u64) -> Result<Option<String>, String> {
@@ -2913,6 +2933,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 if event.kind == "mcp.setup" {
                     listed["mcp"] = mcp_setup_shown(&event.payload);
                 }
+                if event.kind == "run.settings" {
+                    listed["session_allow"] = session_allow_shown(&event.payload);
+                }
                 if event.kind == "merge.set_aside" {
                     listed["set_aside"] = set_aside_shown(&record.run_id, &event.payload);
                 }
@@ -3448,6 +3471,13 @@ fn mcp_setup_shown(payload: &serde_json::Value) -> serde_json::Value {
         .collect();
     let notes: Vec<_> = payload.get("notes").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|note| text(Some(note))).collect();
     serde_json::json!({"servers": servers, "notes": notes})
+}
+
+/// What the run page shows of a `run.settings` event: the command forms the project let the run's
+/// sessions run, as text. Anything else the payload holds is left out.
+fn session_allow_shown(payload: &serde_json::Value) -> serde_json::Value {
+    let forms: Vec<_> = payload.get("session_allow").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|form| form.as_str()).collect();
+    serde_json::json!(forms)
 }
 
 fn counts(project: &Project, reviews: Option<&orq_core::store::Store>, active: &Result<std::collections::HashMap<String, RunCounts>, String>) -> Result<Counts, String> {
