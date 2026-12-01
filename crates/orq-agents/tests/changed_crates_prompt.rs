@@ -117,10 +117,11 @@ fn a_prompt_built_before_any_change_tells_the_session_to_compute_the_changed_cra
     }
 }
 
-/// An outside-in-tdd older than 0.8.0 runs no check with no feature open: there the sweep falls back to the
-/// regressionScope of the last closing REFACTOR, and a "No active feature" answer is noted, not a problem.
+/// An outside-in-tdd older than 0.8.0 runs no check with no feature open, and once the last feature is complete
+/// no closing REFACTOR is left to sweep on: so the session tells which it has before its first feature and, with
+/// an old one, sweeps on the last closing REFACTOR from the start. A refusal it did not expect is noted, not a problem.
 #[test]
-fn both_wordings_fall_back_to_the_last_closing_refactor_when_run_tests_refuses_a_check() {
+fn both_wordings_decide_the_fallback_before_the_first_feature_and_only_note_a_refusal_found_too_late() {
     let crates = [named("orq-remote"), named("orq-core")];
     let base = "0123456789abcdef0123456789abcdef01234567";
     for harness in ["claude", "pi"] {
@@ -128,12 +129,15 @@ fn both_wordings_fall_back_to_the_last_closing_refactor_when_run_tests_refuses_a
             for changed in [known(&crates), unknown(base)] {
                 let prompt = prompt(&request(harness, attended, Some(changed.clone())));
                 let at = |s: &str| assert!(prompt.contains(s), "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}");
-                at("run_tests' own description says whether it runs a check with no active feature");
-                at("If it does not, or run_tests refuses the check (an outside-in-tdd older than 0.8.0), fall back:");
-                at("run the sweep as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so it comes after the last code change");
-                at("If run_tests answers \"No active feature\" when you come to the sweep, do not start a feature to run it and do not report a problem");
+                let decide = "Before you start the first feature, read run_tests' own description: it says whether it runs a check with no active feature.";
+                at(decide);
+                at("If it does not (an outside-in-tdd older than 0.8.0), take the fallback from the start: run the sweep as the regressionScope of the closing base-level REFACTOR of the last feature or review fix you complete, so it comes after the last code change, and run no check after the review loop.");
+                at("If run_tests refuses the check anyway (\"No active feature\") once every feature is complete, do not start a feature to run it and do not report a problem");
                 at("write in your notes that the final crate sweep did not run after the last change, and finish normally");
                 at("The gate still runs the whole workspace once after review.");
+                let once = prompt.find("Run the full crate sweep once").expect("the once-after-review sweep");
+                assert!(prompt.find(decide).unwrap() < once, "{harness} attended={attended} {changed:?} decides the fallback after the sweep: {prompt}");
+                assert!(!prompt.contains("If it does not, or run_tests refuses the check"), "{harness} attended={attended} {changed:?}: {prompt}");
                 assert!(!prompt.contains("before you write the finish marker"), "{harness} attended={attended} {changed:?}: {prompt}");
             }
         }
