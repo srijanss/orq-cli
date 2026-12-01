@@ -756,6 +756,23 @@ fn refused_turn() -> Vec<Value> {
     ]
 }
 
+// The allow route's 401 refuses the passkey answer it carries, not the sign-in: the page says why and stays
+// signed in (signing out would read who is signed in once more), as with any other refusal.
+#[test]
+fn a_passkey_answer_the_allow_route_refuses_is_said_and_does_not_sign_out() {
+    let at = format!("/projects/alpha/reviews?ask={CHAT}");
+    let allowing = |answer: Value| {
+        let routes = vec![route("GET", CHAT_PATH, vec![reply(conversation(refused_turn(), vec![], false))]), route("POST", &format!("{CHAT_PATH}/allow"), vec![answer])];
+        let note = "var n = document.querySelector('[data-ask-refused] [role=alert]'); return n ? n.textContent : null;";
+        open(1440, &at, routes, true, vec![json!({"click": "[data-ask-refused] [data-ask-allow=chat]"}), json!({"wait": "[data-ask-refused] [role=alert]"}), json!({"eval": "note", "js": note})])
+    };
+    let Some(failed) = allowing(json!({"status": 500, "body": {"error": "the rule could not be saved"}})) else { return };
+    let Some(refused) = allowing(json!({"status": 401, "body": {"error": "the passkey check did not go through"}})) else { return };
+    assert_eq!(eval(&refused, "note"), "the passkey check did not go through", "{refused}");
+    let asked = |result: &Value| sent(result, "GET", "/auth/status").len();
+    assert_eq!(asked(&refused), asked(&failed), "not signed out: {refused}");
+}
+
 #[test]
 fn a_refused_call_offers_allow_buttons_that_ask_for_the_passkey_and_then_offers_try_again() {
     let at = format!("/projects/alpha/reviews?ask={CHAT}");

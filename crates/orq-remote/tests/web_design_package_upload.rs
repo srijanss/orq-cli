@@ -527,6 +527,20 @@ fn a_passkey_sessions_upload_carries_its_csrf_token_and_a_step_up_is_done_once_b
 }
 
 #[test]
+fn an_upload_refused_for_the_sign_in_after_its_step_up_signs_out() {
+    let zip = package(Some("egiftit-home"));
+    let upload = vec![json!({"click": "[data-package-upload]"}), json!({"wait": "[data-package-name-from=manifest]"}), json!({"click": "[data-package-send]"}), json!({"wait": ".signin-page"})];
+    let status = |signed_in: bool, keep: bool| json!({"method": "GET", "url": "/auth/status", "status": 200, "json": {"passkeys": true, "signed_in": signed_in, "csrf": "c-1"}, "keep": keep});
+    let begin = answer("POST", "/auth/confirm/begin", 200, json!({"challenge": "AAAA", "rpId": "127.0.0.1", "userVerification": "preferred", "timeout": 1000, "allowCredentials": []}));
+    // Read on opening, then for the CSRF token of the upload, of the step-up and of the upload sent again.
+    let mut plan = vec![status(true, false), status(true, false), status(true, false), status(true, false)];
+    plan.extend([answer("POST", UPLOAD, 401, json!({"error": "step_up_required"})), begin, answer("POST", "/auth/step-up", 200, json!({})), answer("POST", UPLOAD, 401, json!({"error": "unauthorized"})), status(false, true)]);
+    let Some(page) = open_as(true, 1280, "/projects/demo/features/home", vec![feature("home", "frontend", None)], plan, Some(zip_file(&zip)), upload) else { return };
+    let uploads = page.sent().into_iter().filter(|s| s["url"].as_str().unwrap().contains("design-packages")).count();
+    assert_eq!(uploads, 2, "sent once more after the step-up, then signed out: {}", page.result);
+}
+
+#[test]
 fn with_frontend_off_there_is_no_package_field_and_no_upload() {
     let zip = package(Some("egiftit-home"));
     let mut steps = adding(false, "", false);

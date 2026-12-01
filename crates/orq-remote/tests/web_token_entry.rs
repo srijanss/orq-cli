@@ -279,6 +279,55 @@ fn signing_in_again_after_a_401_is_signed_out_by_the_next_401() {
     assert!(shows_the_token_entry(&out), "the second sign-in was refused too: {out}");
 }
 
+/// Restart server from Settings, signed in with a passkey session, the server answering the restart with
+/// `replies` in turn and the browser answering the passkey prompt (or dismissing it when `cancel`).
+fn restart_as_session(replies: Vec<Value>, cancel: bool) -> Option<Value> {
+    let settings = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}, "server": {"running": "orq 0.1.0", "installed": "orq 0.2.0", "newer_installed": true, "restart_pending": false, "waiting_for": 1}}});
+    let answer = json!({"rawId": [1, 2, 3], "clientDataJSON": [4, 5], "authenticatorData": [6, 7], "signature": [8, 9]});
+    let mut responses = vec![settings.clone()];
+    responses.extend(replies);
+    responses.push(settings);
+    harness(json!({
+        "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
+        "webauthn": {"secure": true, "api": true, "answer": answer, "cancel": cancel},
+        "auth_replies": {
+            "/auth/confirm/begin": {"challenge": "AAAA", "rpId": "127.0.0.1", "userVerification": "required", "timeout": 60000, "allowCredentials": []},
+            "/auth/step-up": {"stepped_up": true}
+        },
+        "responses": responses, "steps": [{"click": "[data-restart-server]"}, {"click": "[data-confirm]"}],
+        "selectors": ["[data-restart-server]", "[data-confirm]"]
+    }))
+}
+
+fn status_reads(out: &Value) -> usize {
+    out["authRequests"].as_array().unwrap().iter().filter(|r| r["url"] == "/auth/status").count()
+}
+
+fn restarts(out: &Value) -> usize {
+    out["requests"].as_array().unwrap().iter().filter(|r| r["url"] == "/api/server/restart").count()
+}
+
+// Signing out reads the sign-in state once more, so each case is held against the same path ending in a 500.
+#[test]
+fn a_passkey_sessions_action_signs_out_on_a_refused_sign_in_but_not_on_a_step_up_it_asks_for() {
+    let refused = json!({"status": 401, "json": {"error": "unauthorized"}});
+    let failed = json!({"status": 500, "json": {"error": "boom"}});
+    let needed = json!({"status": 401, "json": {"error": "step_up_required"}});
+
+    let Some(kept) = restart_as_session(vec![failed.clone()], false) else { return };
+    let Some(ended) = restart_as_session(vec![refused.clone()], false) else { return };
+    assert_eq!(status_reads(&ended), status_reads(&kept) + 1, "an ordinary 401 signs out: {ended}");
+
+    let Some(cancelled) = restart_as_session(vec![needed.clone()], true) else { return };
+    assert_eq!(restarts(&cancelled), 1, "{cancelled}");
+    assert_eq!(status_reads(&cancelled), status_reads(&kept), "a step-up asked for, then dismissed, does not sign out: {cancelled}");
+
+    let Some(retried) = restart_as_session(vec![needed.clone(), failed], false) else { return };
+    let Some(refused_again) = restart_as_session(vec![needed, refused], false) else { return };
+    assert_eq!((restarts(&retried), restarts(&refused_again)), (2, 2), "sent once more after the step-up: {refused_again}");
+    assert_eq!(status_reads(&refused_again), status_reads(&retried) + 1, "a refused sign-in after the step-up signs out: {refused_again}");
+}
+
 #[test]
 fn there_is_no_remember_me_and_the_field_is_a_password_input_that_is_not_stored_by_the_browser() {
     let code = code();
