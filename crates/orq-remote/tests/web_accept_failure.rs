@@ -59,7 +59,7 @@ fn texts(frame: &Value) -> Vec<String> {
     frame["settled"]["texts"].as_array().unwrap().iter().filter_map(|t| t.as_str()).map(String::from).collect()
 }
 
-const LONG_NAME: &str = "orq-tui::ui_status_filter_names_and_a_very_long_module_path::unknown_statuses_are_listed_in_the_filter_after_the_known_ones";
+const LONG_NAME: &str = "orq-remote::ui_status_filter_names_and_a_very_long_module_path::unknown_statuses_are_listed_in_the_filter_after_the_known_ones";
 
 fn two_tests() -> Value {
     json!([

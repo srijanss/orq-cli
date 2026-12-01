@@ -189,7 +189,7 @@ fn only_the_webs_run_merge_set_aside_call_is_allowed_and_only_in_remote_launch()
 #[test]
 fn no_production_code_path_can_invoke_a_merge() {
     let mut seen = 0;
-    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator", "orq-tui"] {
+    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator"] {
         for (path, text) in crate_sources(krate) {
             if path.ends_with("no_merge.rs") {
                 continue; // the guard itself has to name what it forbids
@@ -221,7 +221,7 @@ fn only_the_person_started_push_commands_build_a_target_push_and_only_target_pus
     let mut starters = Vec::new();
     let mut checkers = Vec::new();
     let mut seen = 0;
-    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator", "orq-remote", "orq-tui"] {
+    for krate in ["orq-agents", "orq-cli", "orq-core", "orq-features", "orq-git", "orq-herdr", "orq-orchestrator", "orq-remote"] {
         for (path, text) in crate_sources(krate) {
             seen += 1;
             let name = path.to_string_lossy().replace('\\', "/");
@@ -246,7 +246,7 @@ fn only_the_person_started_push_commands_build_a_target_push_and_only_target_pus
 #[test]
 fn the_terminal_ui_exposes_no_approve_or_merge_control() {
     let mut seen = 0;
-    for krate in ["orq-tui", "orq-herdr"] {
+    for krate in ["orq-herdr"] {
         for (path, text) in crate_sources(krate) {
             seen += 1;
             let lower = text.to_lowercase();

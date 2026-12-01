@@ -4,7 +4,7 @@
 
 use orq_orchestrator::find_test_failures;
 
-const FAILING: &str = "orq-tui::ui_status_filter_names unknown_statuses_are_listed";
+const FAILING: &str = "orq-remote::ui_status_filter_names unknown_statuses_are_listed";
 
 /// A nextest run of 4389 tests in which one failed, as nextest prints it: the failure's STDOUT and STDERR blocks
 /// right after its FAIL line, far before the end, and the summary repeating the FAIL line.
@@ -14,7 +14,7 @@ fn nextest_run() -> String {
         if n == 4382 {
             out.push_str(&format!("        FAIL [   0.010s] ({n}/4389) {FAILING}\n"));
             out.push_str(&format!("──── STDOUT:             {FAILING}\n\nrunning 1 test\ntest unknown_statuses_are_listed ... FAILED\n\nfailures:\n\nfailures:\n    unknown_statuses_are_listed\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n\n"));
-            out.push_str(&format!("──── STDERR:             {FAILING}\n\nthread 'unknown_statuses_are_listed' panicked at crates/orq-tui/tests/ui_status_filter_names.rs:12:5:\nassertion `left == right` failed\n  left: [\"waiting\"]\n right: [\"waiting\", \"accepting\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n"));
+            out.push_str(&format!("──── STDERR:             {FAILING}\n\nthread 'unknown_statuses_are_listed' panicked at crates/orq-remote/tests/ui_status_filter_names.rs:12:5:\nassertion `left == right` failed\n  left: [\"waiting\"]\n right: [\"waiting\", \"accepting\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n"));
         } else {
             out.push_str(&format!(
                 "        PASS [   0.004s] ({n}/4389) orq-core::suite test_{n}\n"
@@ -42,7 +42,7 @@ fn a_nextest_run_gives_the_one_failing_test_with_its_panic_and_left_right() {
     assert_eq!(failures.more, 0);
     let output = &failures.tests[0].output;
     assert!(
-        output.contains("panicked at crates/orq-tui/tests/ui_status_filter_names.rs:12:5"),
+        output.contains("panicked at crates/orq-remote/tests/ui_status_filter_names.rs:12:5"),
         "{output}"
     );
     assert!(output.contains("left: [\"waiting\"]"), "{output}");

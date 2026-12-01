@@ -78,7 +78,7 @@ fn failed_run(tag: &str) -> (GitFixture, PathBuf, RunStore) {
     (repo, root, store)
 }
 
-const FAILING: &str = "orq-tui::ui_status unknown_statuses_are_listed";
+const FAILING: &str = "orq-remote::ui_status unknown_statuses_are_listed";
 
 /// A nextest run whose one failure, with its panic, is printed long before its last 400 passing lines.
 fn nextest_script() -> String {
