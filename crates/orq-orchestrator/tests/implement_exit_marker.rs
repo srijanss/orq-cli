@@ -623,3 +623,42 @@ fn ok_with_a_for_you_section_finishes_and_records_each_task_for_a_person() {
     );
     assert_eq!(notes_events(&store), ["reviewed, round 2 ended done"]);
 }
+
+fn add_event(store: &RunStore, run_id: &str, n: usize, kind: &str, stage: &str, payload: serde_json::Value) {
+    store
+        .append_event(&orq_orchestrator::Event {
+            schema_version: 1,
+            event_id: format!("{run_id}-{n}"),
+            run_id: run_id.to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            kind: kind.to_string(),
+            stage: Some(stage.to_string()),
+            attempt: 1,
+            occurred_at: "2026-12-01T10:00:00Z".to_string(),
+            payload,
+        })
+        .unwrap();
+}
+
+/// A run resumed past its implement stage takes over the session the run it resumed finished, and with it
+/// the tasks that session left for a person, each once.
+#[test]
+fn a_run_that_inherited_its_implement_stage_has_the_tasks_of_the_runs_it_resumed() {
+    let (store, _root) = setup("for-you-resumed");
+    for run_id in ["run-0", "run-2"] {
+        let mut record = store.load("run-1").unwrap();
+        record.run_id = run_id.to_string();
+        store.create(&record).unwrap();
+    }
+    let tasks = |list: &[&str]| serde_json::json!({ "tasks": list });
+    add_event(&store, "run-0", 0, "session.tasks_for_you", "implement_and_review", tasks(&["check the payment page on staging"]));
+    add_event(&store, "run-1", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-0" }));
+    add_event(&store, "run-1", 1, "session.tasks_for_you", "gate_fix", tasks(&["check the payment page on staging", "tell support"]));
+    add_event(&store, "run-2", 0, "stage.completed", "implement_and_review", serde_json::json!({ "resumed_from": "run-1" }));
+
+    assert_eq!(
+        orq_orchestrator::tasks_for_you(&store, "run-2").unwrap(),
+        ["check the payment page on staging", "tell support"]
+    );
+}

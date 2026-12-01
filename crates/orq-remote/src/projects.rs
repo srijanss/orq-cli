@@ -2892,7 +2892,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             shown["answer"] = answer.into();
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
-        let tasks = tasks_for_you_shown(&events);
+        let tasks = tasks_for_you_shown(&store, run);
         if !tasks.is_empty() {
             shown["tasks_for_you"] = serde_json::json!(tasks);
         }
@@ -3066,18 +3066,11 @@ fn undeclared_files_shown(payload: &serde_json::Value) -> serde_json::Value {
     serde_json::json!(files)
 }
 
-/// The tasks the run's sessions left for a person, from its `session.tasks_for_you` events: each a
-/// non-empty text, redacted, once, in the order recorded.
-fn tasks_for_you_shown(events: &[orq_orchestrator::Event]) -> Vec<String> {
-    let mut tasks: Vec<String> = Vec::new();
-    let listed = events.iter().filter(|event| event.kind == "session.tasks_for_you").flat_map(|event| event.payload.get("tasks").and_then(|v| v.as_array()).into_iter().flatten());
-    for task in listed.filter_map(|task| task.as_str()).filter(|task| !task.is_empty()) {
-        let task = orq_core::redact::redact(task);
-        if !tasks.contains(&task) {
-            tasks.push(task);
-        }
-    }
-    tasks
+/// The tasks the run's sessions, and those of the runs it took a finished session over from, left for a
+/// person: each redacted, once, in the order recorded. None when they cannot be read.
+fn tasks_for_you_shown(store: &orq_orchestrator::RunStore, run: &str) -> Vec<String> {
+    let mut known = std::collections::HashSet::new();
+    orq_orchestrator::tasks_for_you(store, run).unwrap_or_default().iter().map(|task| orq_core::redact::redact(task)).filter(|task| known.insert(task.clone())).collect()
 }
 
 /// What the run page shows of a `target.pull_warning` event: why the start could not pull its target,

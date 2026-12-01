@@ -67,6 +67,19 @@ fn the_run_lists_each_task_its_sessions_left_for_a_person_once_and_redacted() {
 }
 
 #[test]
+fn a_run_resumed_past_its_implement_stage_lists_the_tasks_of_the_run_it_resumed() {
+    let s = setup("tasks-for-you-resumed");
+    let alpha = git_repo(&s.scan, "alpha");
+    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
+    add_run(&s, "r-0", &project, &[("stage.started", json!({})), ("session.tasks_for_you", json!({"tasks": ["check the payment page on staging"]})), ("stage.completed", json!({"exit_code": 0}))]);
+    add_run(&s, "r-1", &project, &[("stage.completed", json!({"resumed_from": "r-0"}))]);
+
+    let page = ask(&s, "/api/projects/alpha/runs/r-1");
+
+    assert_eq!(page["run"]["tasks_for_you"], json!(["check the payment page on staging"]), "{page}");
+}
+
+#[test]
 fn a_run_with_no_task_for_a_person_has_no_list() {
     let s = setup("tasks-for-you-none");
     let alpha = git_repo(&s.scan, "alpha");

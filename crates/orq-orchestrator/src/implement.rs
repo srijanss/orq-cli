@@ -856,20 +856,48 @@ fn for_you_heading(line: &str) -> Option<&str> {
 }
 
 /// The tasks for a person the run's sessions left in their finish markers, each once, in the order recorded.
+/// A run that took over a finished implement session from a run it resumed has that run's tasks too, in
+/// their place; a resumed run whose events cannot be read adds none.
 pub fn tasks_for_you(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
-    let mut tasks: Vec<String> = Vec::new();
-    for event in store.events(run_id)? {
-        if event.kind != "session.tasks_for_you" {
-            continue;
-        }
-        let listed = event.payload["tasks"].as_array().into_iter().flatten();
-        for task in listed.filter_map(|task| task.as_str()) {
-            if !task.is_empty() && !tasks.iter().any(|known| known == task) {
-                tasks.push(task.to_string());
+    let mut found = TasksFound::default();
+    found.add_run(store, run_id, store.events(run_id)?);
+    Ok(found.tasks)
+}
+
+/// Tasks gathered over a run and the runs it resumed: each task once, each run read once.
+#[derive(Default)]
+struct TasksFound {
+    tasks: Vec<String>,
+    known: std::collections::HashSet<String>,
+    runs: std::collections::HashSet<String>,
+}
+
+impl TasksFound {
+    fn add_run(&mut self, store: &RunStore, run_id: &str, events: Vec<Event>) {
+        self.runs.insert(run_id.to_string());
+        for event in events {
+            match event.kind.as_str() {
+                "session.tasks_for_you" => {
+                    let listed = event.payload["tasks"].as_array().into_iter().flatten();
+                    for task in listed.filter_map(|task| task.as_str()) {
+                        if !task.is_empty() && self.known.insert(task.to_string()) {
+                            self.tasks.push(task.to_string());
+                        }
+                    }
+                }
+                "stage.completed" => {
+                    let Some(from) = event.payload["resumed_from"].as_str() else {
+                        continue;
+                    };
+                    if !self.runs.contains(from) {
+                        let events = store.events(from).unwrap_or_default();
+                        self.add_run(store, from, events);
+                    }
+                }
+                _ => {}
             }
         }
     }
-    Ok(tasks)
 }
 
 /// `text` as one line of at most `MARKER_REPORT_LIMIT` characters, with control characters as spaces.
