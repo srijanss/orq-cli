@@ -330,33 +330,6 @@ fn report_lines(the_plan: &orq_core::retention::PrunePlan, report: &orq_core::pr
     lines
 }
 
-pub(crate) fn ui_view(ctx: &Ctx) -> orq_tui::StorageView {
-    let failed = |error: String| orq_tui::StorageView { error: Some(error), ..Default::default() };
-    let policy = match policy(&ctx.roots) {
-        Ok(policy) => policy,
-        Err(error) => return failed(error),
-    };
-    let items = match inventory(&ctx.roots.data) {
-        Ok(items) => items,
-        Err(error) => return failed(format!("cannot measure storage: {error}")),
-    };
-    let mut by_class: BTreeMap<&str, (usize, u64)> = BTreeMap::new();
-    for item in &items {
-        let entry = by_class.entry(item.class.as_str()).or_default();
-        entry.0 += 1;
-        entry.1 += item.bytes;
-    }
-    let total: u64 = items.iter().map(|i| i.bytes).sum();
-    let mut usage = vec![format!("total: {} file(s), {}", items.len(), human_bytes(total))];
-    usage.extend(by_class.into_iter().map(|(class, (count, bytes))| format!("{class}: {count} file(s), {}", human_bytes(bytes))));
-    orq_tui::StorageView {
-        error: None,
-        usage,
-        policy: vec![policy_summary(&policy)],
-        last_cleanup: last_cleanup(&ctx.roots).map(format_time),
-    }
-}
-
 /// What a cleanup would do, as lines to read; empty when there is nothing to do.
 pub(crate) fn ui_preview(ctx: &Ctx) -> Result<(Vec<String>, PrunePlan), String> {
     let policy = policy(&ctx.roots)?;
@@ -383,7 +356,7 @@ pub(crate) fn ui_prune(ctx: &Ctx, previewed: &PrunePlan) -> Result<Vec<String>, 
     Ok(report_lines(previewed, &report))
 }
 
-/// The web's storage cleanup: the same preview and prune as the popup's, on storage opened afresh for each call.
+/// The web's storage cleanup: preview and prune on storage opened afresh for each call.
 pub(crate) struct WebCleanup {
     open: Box<dyn Fn() -> Result<Ctx, String> + Send + Sync>,
 }
@@ -462,24 +435,13 @@ mod tests {
     }
 
     #[test]
-    fn the_view_has_usage_by_category_the_policy_and_the_last_cleanup() {
-        let c = ctx("view");
-        old_failed_run(&c, "old-run", 2048);
-        let view = ui_view(&c);
-        assert_eq!(view.error, None);
-        assert!(view.usage.iter().any(|l| l.contains("log") && l.contains("2.0 KiB")), "{:?}", view.usage);
-        assert!(view.policy.iter().any(|l| l.contains("failed") && l.contains("30")), "{:?}", view.policy);
-        assert_eq!(view.last_cleanup, None);
-    }
-
-    #[test]
     fn preview_lists_what_would_go_and_removes_nothing() {
         let c = ctx("preview");
         old_failed_run(&c, "old-run", 2048);
         let (lines, _) = ui_preview(&c).unwrap();
         assert!(lines.iter().any(|l| l.contains("runs/old-run/events.jsonl")), "{lines:?}");
         assert!(c.roots.data.join("runs/old-run/events.jsonl").exists());
-        assert_eq!(ui_view(&c).last_cleanup, None, "a preview is not a cleanup");
+        assert_eq!(last_cleanup(&c.roots), None, "a preview is not a cleanup");
     }
 
     #[test]
@@ -496,7 +458,7 @@ mod tests {
         let lines = ui_prune(&c, &previewed).unwrap();
         assert!(lines.iter().any(|l| l.contains("Removed 1 file(s)") && l.contains("2.0 KiB")), "{lines:?}");
         assert!(!c.roots.data.join("runs/old-run/events.jsonl").exists());
-        assert!(ui_view(&c).last_cleanup.is_some());
+        assert!(last_cleanup(&c.roots).is_some());
     }
 
     #[test]
@@ -533,14 +495,13 @@ mod tests {
         let (_, previewed) = ui_preview(&c).unwrap();
         ui_prune(&c, &previewed).unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
-        assert!(ui_view(&c).last_cleanup.is_some(), "the stamp replaces the link instead");
+        assert!(last_cleanup(&c.roots).is_some(), "the stamp replaces the link instead");
     }
 
     #[test]
     fn a_broken_config_is_an_error_not_a_default_policy() {
         let c = ctx("badconfig");
         std::fs::write(c.roots.config_file(), "[retention]\nfailed_days = \"x\"").unwrap();
-        assert!(ui_view(&c).error.is_some());
         assert!(ui_preview(&c).is_err());
         assert!(ui_prune(&c, &PrunePlan::default()).is_err());
     }

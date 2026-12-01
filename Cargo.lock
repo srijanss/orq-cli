@@ -1233,7 +1233,6 @@ dependencies = [
  "orq-orchestrator",
  "orq-remote",
  "orq-test-support",
- "orq-tui",
  "rusqlite",
  "serde_json",
  "toml_edit",

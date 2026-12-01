@@ -15,7 +15,6 @@ orq-git = { path = "../orq-git" }
 orq-herdr = { path = "../orq-herdr" }
 orq-orchestrator = { path = "../orq-orchestrator" }
 orq-remote = { path = "../orq-remote" }
-orq-tui = { path = "../orq-tui" }
 serde_json = "1"
 toml_edit = "0.22"
 
