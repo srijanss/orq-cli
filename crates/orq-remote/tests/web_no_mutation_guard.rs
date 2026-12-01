@@ -268,17 +268,32 @@ fn mutation(arguments: &str) -> Option<String> {
     MUTATING.into_iter().find(|name| options.contains(&format!("\"{name}\""))).map(|name| format!("names {name}"))
 }
 
+/// The web modules (.js and .jsx) under `dir` and its folders, each with its path from `dir`, but for `dir`'s own
+/// api.js: the module the page's changes leave from.
+fn web_modules(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut modules = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(dir).unwrap().to_string_lossy().replace('\\', "/");
+            if name != "api.js" && (name.ends_with(".js") || name.ends_with(".jsx")) {
+                modules.push((name, path));
+            }
+        }
+    }
+    modules
+}
+
 #[test]
 fn no_web_module_but_api_js_sends_a_mutation() {
-    let dir = crate_dir().join("web-src/src");
     let mut offences = Vec::new();
     let mut fetches = 0;
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if name == "api.js" || !(name.ends_with(".js") || name.ends_with(".jsx")) {
-            continue;
-        }
+    for (name, path) in web_modules(&crate_dir().join("web-src/src")) {
         let code = code_lines(&read(path));
         for arguments in fetch_arguments(&code) {
             fetches += 1;
@@ -304,6 +319,16 @@ fn no_web_module_but_api_js_sends_a_mutation() {
     for read in ["path, { method: \"GET\", headers, signal }", "request", "\"/auth/status\", { cache: \"no-store\" }", "f(a, b)"] {
         assert!(mutation(read).is_none(), "{read} reads as a read");
     }
+    // A module in a folder is read too; only the top api.js is the request module.
+    let fixture = web_deps::private_temp_dir("mutation-guard-modules");
+    std::fs::create_dir_all(fixture.join("views/deep")).unwrap();
+    for file in ["api.js", "main.jsx", "views/api.js", "views/deep/list.jsx", "views/notes.md"] {
+        std::fs::write(fixture.join(file), "").unwrap();
+    }
+    let mut found: Vec<String> = web_modules(&fixture).into_iter().map(|(name, _)| name).collect();
+    found.sort();
+    std::fs::remove_dir_all(&fixture).unwrap();
+    assert_eq!(found, ["main.jsx", "views/api.js", "views/deep/list.jsx"]);
     // A Request built elsewhere and fetched later carries its own method, so no module but api.js builds one.
     assert_eq!(builds_a_request("const sent = new Request(path, { method: \"POST\" });"), true);
     assert_eq!(builds_a_request("const request = event.request; new XMLHttpRequest();"), false);
