@@ -136,6 +136,13 @@ fn git(dir: &Path, args: &[&str]) {
 /// The prompt orq gives the implement session of an `orq run` of the feature `entry` describes, the
 /// project's only one: its `claude` is a fake agent that keeps the prompt it is started with.
 fn implement_prompt_of(entry: serde_json::Value) -> String {
+    let (prompt, out) = implement_run(entry, |_| String::new());
+    prompt.unwrap_or_else(|| panic!("no implement prompt kept\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// An `orq run` of the feature `entry` describes, with `run_toml(project root)` added to the project's run
+/// settings: the prompt its implement session was started with, if one was, and what orq said.
+fn implement_run(entry: serde_json::Value, run_toml: impl Fn(&Path) -> String) -> (Option<String>, Output) {
     let repo = GitFixture::new();
     let home = repo.root().with_extension("orq-home");
     std::fs::create_dir_all(home.join("config/orq")).unwrap();
@@ -149,7 +156,7 @@ fn implement_prompt_of(entry: serde_json::Value) -> String {
     let feature = entry["featureName"].as_str().unwrap().to_string();
     std::fs::write(repo.root().join(".tdd-features.json"), serde_json::json!([entry]).to_string()).unwrap();
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "explain_failures = false\n").unwrap();
+    std::fs::write(repo.root().join(".orq/run.toml"), format!("explain_failures = false\n{}", run_toml(repo.root()))).unwrap();
 
     let url = "https://github.example/o/r/pull/7";
     let github = orq_test_support::FakeProvider::builder()
@@ -176,7 +183,7 @@ fn implement_prompt_of(entry: serde_json::Value) -> String {
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .output()
         .unwrap();
-    std::fs::read_to_string(&prompt).unwrap_or_else(|_| panic!("no implement prompt kept\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    (std::fs::read_to_string(&prompt).ok(), out)
 }
 
 fn entry(name: &str, kind: Option<&str>) -> serde_json::Value {
@@ -207,6 +214,19 @@ fn a_refactor_features_implement_prompt_has_the_refactor_wording_and_a_tdd_featu
         let prompt = implement_prompt_of(entry("plain", kind));
         assert!(!prompt.contains("Refactor features") && !prompt.contains("kind=\"refactor\""), "{kind:?}: {prompt}");
     }
+}
+
+/// A ledger orq cannot read when it builds the session's prompt (here, broken by a setup step after the run's
+/// checks read it) leaves the feature's kind unknown: no session starts, rather than one that may treat a
+/// refactor as TDD.
+#[test]
+fn a_ledger_unreadable_when_the_prompt_is_built_starts_no_session() {
+    let breaks_the_ledger = |root: &Path| format!("setup = [[\"sh\", \"-c\", \"printf broken > '{}'\"]]\n", root.join(".tdd-features.json").display());
+    let (prompt, out) = implement_run(entry("tidy", Some("refactor")), breaks_the_ledger);
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(prompt.is_none(), "a session started with: {prompt:?}\n{said}");
+    assert!(!out.status.success(), "{said}");
+    assert!(said.contains("cannot read the ledger for the kinds of the session's features"), "{said}");
 }
 
 /// `orq run --check` of `args` (a `--feature` or `--group`) in a project with an origin remote.

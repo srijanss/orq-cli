@@ -1752,11 +1752,12 @@ fn feature_specs(ledger: &Path, features: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The run's `features` whose ledger kind is `refactor`, in the run's order. An unreadable ledger gives none.
-fn refactor_features(ledger: &Path, features: &[String]) -> Vec<String> {
-    let Ok(entries) = orq_features::load_ledger(ledger) else { return Vec::new() };
+/// The run's `features` whose ledger kind is `refactor`, in the run's order. An unreadable ledger is an error,
+/// never none: the kind says how the session works a feature, so it is not guessed.
+fn refactor_features(ledger: &Path, features: &[String]) -> Result<Vec<String>, String> {
+    let entries = orq_features::load_ledger(ledger).map_err(|err| format!("cannot read the ledger for the kinds of the session's features: {}", crate::features_cmd::ledger_error_text(&err)))?;
     let refactor = |name: &String| entries.iter().any(|entry| &entry.feature_name == name && entry.kind == orq_features::LedgerKind::Refactor);
-    features.iter().filter(|name| refactor(name)).cloned().collect()
+    Ok(features.iter().filter(|name| refactor(name)).cloned().collect())
 }
 
 /// The design scope `feature`'s ledger description names (`Design package:` and `Design components:` lines).
@@ -2570,7 +2571,10 @@ fn stages(
             let (declared_files, undeclared_files) = session_files(store, record, &orq_features::ledger_path(options.project), members, resumed_from.map(|from| from.run_id.as_str()));
             let specs = feature_specs(&orq_features::ledger_path(options.project), members);
             let spec_refs: Vec<(&str, &str)> = specs.iter().map(|(name, spec)| (name.as_str(), spec.as_str())).collect();
-            let refactors = refactor_features(&orq_features::ledger_path(options.project), members);
+            let refactors = match refactor_features(&orq_features::ledger_path(options.project), members) {
+                Ok(refactors) => refactors,
+                Err(why) => return stopped(Ending::Failed, why).map(Some),
+            };
             let refactor_refs: Vec<&str> = refactors.iter().map(String::as_str).collect();
             // The session runs the suites of the crates its branch changed before it finishes; before any
             // change it computes them from the base itself.
