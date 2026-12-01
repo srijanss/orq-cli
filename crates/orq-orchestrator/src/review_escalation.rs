@@ -27,7 +27,8 @@ pub struct EscalatedReview {
     pub reviewed_head: String,
     /// Rounds run in that review.
     pub rounds: u64,
-    /// The findings that blocked the review when it escalated, with their status now.
+    /// The findings open in the review's last round, at any severity, with their status now: those that
+    /// blocked it and the low ones it would have finished with.
     pub findings: Vec<EscalatedFinding>,
     /// Commits made after the last reviewed head, oldest first: no reviewer has seen them.
     pub unreviewed_commits: Vec<UnreviewedCommit>,
@@ -124,11 +125,18 @@ fn latest_review(
         return Ok(None);
     };
     let number = round.get("round").and_then(Value::as_u64).unwrap_or(0);
-    let blocking: Vec<&Value> = round
+    // Whether the review escalated is a question of its blocking findings; what it left is every
+    // finding still open in its round, at any severity.
+    let open: Vec<&Value> = round
         .get("findings")
         .and_then(Value::as_array)
-        .map(|f| f.iter().filter(|f| is_blocking(f)).collect())
+        .map(|f| {
+            f.iter()
+                .filter(|f| text(f, "status") == Some("open"))
+                .collect()
+        })
         .unwrap_or_default();
+    let blocking: Vec<&Value> = open.iter().copied().filter(|f| is_blocking(f)).collect();
     let rejected_twice = blocking
         .iter()
         .any(|f| f.get("rejectedCount").and_then(Value::as_u64).unwrap_or(0) >= 2);
@@ -151,7 +159,7 @@ fn latest_review(
                 .or_insert_with(|| text(entry, "status"));
         }
     }
-    let findings = blocking
+    let findings = open
         .iter()
         .map(|f| {
             let id = text(f, "id").unwrap_or("").to_string();

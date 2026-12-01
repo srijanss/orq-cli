@@ -129,7 +129,9 @@ fn a_review_that_escalated_at_the_round_cap_names_its_open_findings_and_the_comm
         findings,
         vec![
             ("still-there", "high", "open"),
-            ("fixed-by-hand", "medium", "fixed")
+            ("fixed-by-hand", "medium", "fixed"),
+            // A low finding did not keep the review going, but it is still open when it escalated.
+            ("minor", "low", "open")
         ]
     );
     assert_eq!(review.findings[0].claim, "claim of still-there");
@@ -500,7 +502,8 @@ fn the_last_review_of_a_run_is_read_whether_or_not_it_escalated() {
         .iter()
         .map(|f| (f.id.as_str(), f.status.as_str()))
         .collect();
-    assert_eq!(findings, vec![("open-one", "open")]);
+    // The low finding has left the live ledger since: it was fixed.
+    assert_eq!(findings, vec![("open-one", "open"), ("minor", "fixed")]);
     let commits: Vec<&str> = review
         .unreviewed_commits
         .iter()

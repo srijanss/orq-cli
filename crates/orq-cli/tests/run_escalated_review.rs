@@ -53,6 +53,19 @@ fn world_marking(tag: &str, agent: &FakeAgent, round: Option<u32>, marker_text: 
 
 /// `world_marking`, with the one open finding at `severity`.
 fn world_finding(tag: &str, agent: &FakeAgent, round: Option<u32>, severity: &str, marker_text: &str) -> World {
+    world_findings(tag, agent, round, &[("leak", severity, None)], marker_text)
+}
+
+/// `world_marking`, with these open findings: each its id, severity and category, if any.
+fn world_findings(tag: &str, agent: &FakeAgent, round: Option<u32>, findings: &[(&str, &str, Option<&str>)], marker_text: &str) -> World {
+    let recorded: Vec<String> = findings
+        .iter()
+        .map(|(id, severity, category)| {
+            let category = category.map(|c| format!(",\"category\":\"{c}\"")).unwrap_or_default();
+            format!("{{\"id\":\"{id}\",\"severity\":\"{severity}\",\"status\":\"open\",\"claim\":\"the token reaches the log\"{category}}}")
+        })
+        .collect();
+    let live: Vec<String> = findings.iter().map(|(id, severity, _)| format!("{{\"id\":\"{id}\",\"severity\":\"{severity}\",\"status\":\"open\"}}")).collect();
     let root = orq_test_support::process_temp_dir().join(format!("orq-run-escalated-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("config/orq")).unwrap();
@@ -74,12 +87,12 @@ fn world_finding(tag: &str, agent: &FakeAgent, round: Option<u32>, severity: &st
             concat!(
                 "base=$(git rev-parse HEAD~1); head=$(git rev-parse HEAD)\n",
                 "printf '{{\"review:%s\":[{{\"start\":\"%s\",\"head\":\"%s\",\"reviewer\":\"pi\",\"model\":\"m\",\"round\":{round},",
-                "\"recordedAt\":\"2026-11-07T12:00:00+00:00\",\"findings\":[{{\"id\":\"leak\",\"severity\":\"{severity}\",\"status\":\"open\",",
-                "\"claim\":\"the token reaches the log\"}}]}}]}}' \"$base\" \"$base\" \"$head\" > .tdd-review-rounds.json\n",
-                "printf '{{\"review:%s\":[{{\"id\":\"leak\",\"severity\":\"{severity}\",\"status\":\"open\"}}]}}' \"$base\" > .tdd-review-findings.json\n",
+                "\"recordedAt\":\"2026-11-07T12:00:00+00:00\",\"findings\":[{recorded}]}}]}}' \"$base\" \"$base\" \"$head\" > .tdd-review-rounds.json\n",
+                "printf '{{\"review:%s\":[{live}]}}' \"$base\" > .tdd-review-findings.json\n",
             ),
             round = round,
-            severity = severity
+            recorded = recorded.join(","),
+            live = live.join(",")
         ),
         None => String::new(),
     };
@@ -199,6 +212,34 @@ fn the_merge_request_of_a_run_whose_review_escalated_lists_the_follow_ups_it_dra
     let body = create.args.windows(2).find(|a| a[0] == "--body").map(|a| a[1].clone()).unwrap_or_else(|| panic!("{:?}", create.args));
     assert!(body.contains("## Follow-ups drafted"), "{body}");
     assert!(body.contains(&format!("- {}", drafted[0])), "{body}");
+}
+
+#[test]
+fn an_attended_run_whose_review_escalated_drafts_its_low_findings_with_its_medium_ones() {
+    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let w = world_findings("attended-low", &agent, Some(3), &[("leak", "medium", None), ("naming", "low", None)], "PROBLEM\\nthe review escalated after 3 rounds\\n");
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let drafted = drafted_followups(&stderr);
+    assert!(matches!(&drafted[..], [a, b] if a.starts_with("review-followup-COM-01-leak-") && b.starts_with("review-followup-COM-01-naming-")), "{drafted:?}\n{stdout}\n{stderr}");
+    assert_eq!(status_of(w.repo.root(), &drafted[1]), "draft");
+}
+
+#[test]
+fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_a_decision_and_drafts_nothing() {
+    let agent = FakeAgent::builder().write_file("feature.txt", "done\n").commit("feat: add the feature").build();
+    let w = world_findings("attended-low-security", &agent, Some(3), &[("leak", "medium", None), ("header", "low", Some("security"))], "PROBLEM\\nthe review escalated after 3 rounds\\n");
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stderr.contains("header (low, security)"), "{stderr}");
+    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
 }
 
 /// The page of the run's last run, as orq serve's API gives it.
