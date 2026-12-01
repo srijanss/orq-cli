@@ -1,6 +1,9 @@
 //! A project's run limit and disk floor through the web: the settings API saves and checks both,
 //! a start the project's limits refuse is a 409 with the reason and never reaches the launcher,
 //! and the project listing says why a start would be refused (`start_blocked`).
+//!
+//! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
+//! in the process, which is safe only while no other test in the binary touches that variable.
 
 mod web_deps;
 

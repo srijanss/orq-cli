@@ -1,6 +1,9 @@
 //! The run queues under this machine's `[runs]` limits: a full machine is waited out, never a
 //! pause, and when slots are scarce the oldest waiting entry across every project starts first; a
 //! machine disk floor the start falls under pauses the queue with the machine's reason.
+//!
+//! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
+//! in the process, which is safe only while no other test in the binary touches that variable.
 
 mod web_deps;
 

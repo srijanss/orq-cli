@@ -3,6 +3,9 @@
 //! within the project's run limit, disk floor and queue hours, never while a restart is pending. A
 //! completed run's entry leaves the queue; a failed one stays, marked failed, and only its dependents
 //! wait. Each round is driven here with a fake launcher and a stated time of day.
+//!
+//! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
+//! in the process, which is safe only while no other test in the binary touches that variable.
 
 mod web_deps;
 

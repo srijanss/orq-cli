@@ -2,6 +2,9 @@
 //! project listing carries the machine's active runs, limits and free disk, each project's
 //! `start_blocked` gives the machine's reason, and a start or a blocked run's resume the machine
 //! refuses is a 409 that never reaches the launcher, while a paused run's resume is not counted.
+//!
+//! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
+//! in the process, which is safe only while no other test in the binary touches that variable.
 
 mod web_deps;
 
