@@ -703,7 +703,8 @@ mod summary_session_tests {
 
     #[test]
     fn a_session_past_its_deadline_is_refused_and_its_whole_group_is_gone() {
-        let dir = std::env::temp_dir().join(format!("orq-summary-unit-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-summary-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let script = "echo $$ > pids; sleep 30 & echo $! >> pids; sleep 30".to_string();
