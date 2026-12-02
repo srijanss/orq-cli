@@ -76,37 +76,69 @@ fn edit_changes_the_effort_and_an_empty_model_clears_it() {
     assert!(printed.get("model").is_none(), "{printed}");
 }
 
-#[test]
-fn with_a_pi_implementer_the_model_must_be_one_pi_lists() {
+/// A project whose implementer is on pi, with `pi` on the path a `sh` script of `body` when given, and no `pi`
+/// on the path at all otherwise (the path is then a folder holding only `git`).
+struct PiWorld {
+    repo: GitFixture,
+    home: PathBuf,
+    path: String,
+}
+
+fn pi_world(tag: &str, body: Option<&str>) -> PiWorld {
+    use std::os::unix::fs::PermissionsExt;
     let repo = GitFixture::new();
     let home = config_home(
-        "pi",
+        tag,
         "harness = \"pi\"\nmodel = \"openai/gpt-5\"\nthinking = \"medium\"\n",
     );
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let pi = bin.join("pi");
-    std::fs::write(
-        &pi,
-        "#!/bin/sh\nprintf 'provider model context\\nopenai gpt-5 400K\\nkimi k2 128K\\n'\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    let add = |name: &str, args: &[&str]| {
+    let path = match body {
+        Some(body) => {
+            let pi = bin.join("pi");
+            std::fs::write(&pi, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+        }
+        None => {
+            let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|dir| dir.join("git"))
+                .find(|git| git.is_file())
+                .expect("git on the path");
+            std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+            bin.display().to_string()
+        }
+    };
+    PiWorld { repo, home, path }
+}
+
+impl PiWorld {
+    fn feature(&self, verb: &str, name: &str, args: &[&str]) -> Output {
         orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-            .args(["feature", "add", "--repo"])
-            .arg(repo.root())
+            .args(["feature", verb, "--repo"])
+            .arg(self.repo.root())
             .args(["--name", name])
             .args(args)
-            .env("XDG_CONFIG_HOME", &home)
-            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", &self.home)
+            .env("PATH", &self.path)
             .env_remove("HERDR_ACTIVE_PANE_CWD")
             .env_remove("TDD_FEATURES_PATH")
             .output()
             .unwrap()
-    };
+    }
+
+    fn ledger_text(&self) -> Option<String> {
+        std::fs::read_to_string(self.repo.root().join(".tdd-features.json")).ok()
+    }
+}
+
+#[test]
+fn with_a_pi_implementer_the_model_must_be_one_pi_lists() {
+    let w = pi_world(
+        "pi",
+        Some("printf 'provider model context\\nopenai gpt-5 400K\\nkimi k2 128K\\n'"),
+    );
+    let add = |name: &str, args: &[&str]| w.feature("add", name, args);
 
     let listed = add("a", &["--model", "kimi/k2", "--effort", "minimal"]);
     assert!(listed.status.success(), "{}", stderr(&listed));
@@ -117,6 +149,56 @@ fn with_a_pi_implementer_the_model_must_be_one_pi_lists() {
         "{}",
         stderr(&unlisted)
     );
+}
+
+#[test]
+fn a_pi_model_is_refused_when_pi_cannot_list_its_models_and_nothing_is_written() {
+    // pi failing, pi taking longer than the listing may, and no pi on the path at all.
+    for (tag, body) in [
+        ("pi-fails", Some("echo broken >&2\nexit 1")),
+        ("pi-hangs", Some("exec sleep 30")),
+        ("pi-missing", None),
+    ] {
+        let w = pi_world(tag, body);
+        let added = w.feature("add", "a", &["--effort", "high"]);
+        assert!(added.status.success(), "{tag}: {}", stderr(&added));
+        let before = w.ledger_text();
+
+        for (verb, name) in [("add", "b"), ("edit", "a")] {
+            let begun = std::time::Instant::now();
+            let out = w.feature(verb, name, &["--model", "openai/gpt-5"]);
+            assert!(!out.status.success(), "{tag} {verb}");
+            assert!(
+                stderr(&out).contains("pi's models could not be listed"),
+                "{tag} {verb}: {}",
+                stderr(&out)
+            );
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(20),
+                "{tag} {verb}: refused after {:?}",
+                begun.elapsed()
+            );
+            assert_eq!(w.ledger_text(), before, "{tag} {verb}: nothing written");
+        }
+    }
+}
+
+#[test]
+fn an_effort_alone_does_not_ask_pi_for_its_models() {
+    let w = pi_world("pi-effort", Some("exit 1"));
+    let asked = w.home.join("pi-asked");
+    let pi = w.home.join("bin/pi");
+    std::fs::write(
+        &pi,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", asked.display()),
+    )
+    .unwrap();
+
+    let added = w.feature("add", "a", &["--effort", "minimal"]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let edited = w.feature("edit", "a", &["--effort", "max"]);
+    assert!(edited.status.success(), "{}", stderr(&edited));
+    assert!(!asked.exists(), "pi was asked for its models");
 }
 
 #[test]
