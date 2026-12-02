@@ -517,31 +517,51 @@ fn check_regular_files(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Creates an empty file beside `path`, under an unpredictable name, with the permissions of the
+/// regular file at `path` (0600 when there is none), so nothing written to it is ever readable by
+/// anyone `path` does not let read it.
+fn create_temp_beside(path: &Path) -> std::io::Result<(std::fs::File, PathBuf)> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mode = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o777,
+        _ => 0o600,
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut attempts = 0;
+    loop {
+        let suffix =
+            orq_core::passkey_challenge::random_b64url(12).map_err(std::io::Error::other)?;
+        let temp = path.with_file_name(format!("{name}.{suffix}.orq-setup"));
+        // Created this narrow: the umask can only take bits off `mode`, never add any.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(&temp)
+        {
+            Ok(file) => {
+                // Put back bits the umask took off, never more than `path` itself has.
+                if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(err);
+                }
+                return Ok((file, temp));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// Writes `bytes` to a new file beside `path` and renames it over `path`, so the write replaces
 /// what is at `path` (keeping a regular file's permissions) and never follows a symlink there.
 fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp = path.with_file_name(format!(".{name}.orq-setup-{}", std::process::id()));
-    let open = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-    };
-    let mut file = match open() {
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            std::fs::remove_file(&temp)?;
-            open()?
-        }
-        other => other?,
-    };
+    let (mut file, temp) = create_temp_beside(path)?;
     let written = (|| {
         file.write_all(bytes)?;
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_file() => file.set_permissions(meta.permissions())?,
-            _ => {}
-        }
         file.sync_all()?;
         drop(file);
         std::fs::rename(&temp, path)
@@ -570,4 +590,55 @@ fn locked_versions(root: &Path) -> Vec<String> {
             Some(printable(&format!("{name} {version}")))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_temp_beside;
+    use orq_test_support::TempDir;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &std::path::Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn the_temporary_file_has_the_original_files_permissions_before_anything_is_written() {
+        let dir = TempDir::new("orq-setup-temp");
+        for (original, expected) in [(Some(0o600), 0o600), (Some(0o640), 0o640), (None, 0o600)] {
+            let path = dir.join(".tdd-config.json");
+            let _ = std::fs::remove_file(&path);
+            if let Some(original) = original {
+                std::fs::write(&path, "{\"token\": \"secret\"}\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(original)).unwrap();
+            }
+
+            let (_file, temp) = create_temp_beside(&path).unwrap();
+
+            assert_eq!(temp.parent(), path.parent(), "{original:?}");
+            assert_ne!(temp, path, "{original:?}");
+            assert_eq!(mode(&temp), expected, "{original:?}");
+            assert_eq!(std::fs::metadata(&temp).unwrap().len(), 0, "{original:?}");
+            std::fs::remove_file(&temp).unwrap();
+        }
+    }
+
+    #[test]
+    fn temporary_files_beside_one_file_get_unpredictable_names() {
+        let dir = TempDir::new("orq-setup-temp");
+        let path = dir.join(".tdd-config.json");
+
+        let (_one, first) = create_temp_beside(&path).unwrap();
+        let (_two, second) = create_temp_beside(&path).unwrap();
+
+        assert_ne!(first, second);
+        for temp in [&first, &second] {
+            let name = temp.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(".tdd-config.json."), "{name}");
+            assert!(
+                !name.contains(&std::process::id().to_string()),
+                "the process id is predictable: {name}"
+            );
+        }
+    }
 }
