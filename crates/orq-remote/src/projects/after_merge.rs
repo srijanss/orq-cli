@@ -257,6 +257,8 @@ thread_local! {
     static HISTORIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread looked for the projects under the scan root.
     static DISCOVERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread looked at a run's event log to stamp it.
+    static LOGS_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone)]
@@ -285,6 +287,8 @@ fn file_stamp(path: &Path) -> Option<Option<Stamp>> {
 
 /// The stamp of `run`'s event log under `state`; `None` when it has none or it cannot be read.
 fn log_stamp(state: &Path, run: &str) -> Option<Stamp> {
+    #[cfg(test)]
+    LOGS_LOOKED_AT.with(|looked| looked.set(looked.get() + 1));
     file_stamp(&state.join("runs").join(run).join("events.jsonl")).flatten()
 }
 
@@ -381,11 +385,13 @@ fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
         if locked(&IN_FLIGHT).contains(&key) {
             continue;
         }
+        let cached = locked(&KNOWN).get(&key).cloned();
+        if matches!(cached, Some(Known::Settled)) {
+            continue;
+        }
         // Stamped before the log is read: a log that grows meanwhile is read again next time.
         let stamp = log_stamp(state, run);
-        let cached = locked(&KNOWN).get(&key).cloned();
         let merge = match (cached, stamp) {
-            (Some(Known::Settled), _) => continue,
             (
                 Some(Known::At {
                     log,
@@ -1090,6 +1096,22 @@ mod tests {
             1,
             "the settings are read now and give the merge commands"
         );
+    }
+
+    #[test]
+    fn a_settled_merge_s_log_is_not_even_looked_at_again() {
+        let (projects, state, _repo) = merged_project("settled-unstatted");
+        event(
+            &RunStore::new(&state),
+            "run-1",
+            COMMANDS,
+            json!({"ran": true, "ok": true, "merged": "abc", "commands": []}),
+        );
+        let looks = || LOGS_LOOKED_AT.with(std::cell::Cell::get);
+        assert_eq!(projects.merges_unsettled(), 0);
+        let before = looks();
+        assert_eq!(projects.merges_unsettled(), 0);
+        assert_eq!(looks(), before, "a settled run's log is not looked at");
     }
 
     #[test]
