@@ -588,6 +588,13 @@ pub trait ProjectsProvider {
         Ok(ProjectSettingsSave::Unknown)
     }
 
+    /// Takes the lock every writer of project `id`'s private run settings shares, held while the guard
+    /// lives, so a save put back after orq.db refuses never erases what another writer saved meanwhile.
+    /// `None` when the provider has no such lock.
+    fn lock_private_settings(&self, _id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {
+        Ok(None)
+    }
+
     /// Saves who reviews project `id`'s frontend design, `session` or `rounds`, in its private run settings.
     /// Answers the private settings' text before the save, `None` when there was none, for
     /// [`ProjectsProvider::restore_design_review`]. A provider that cannot says why.
@@ -5109,6 +5116,23 @@ fn save_project_settings(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             });
+    // Every writer of the private settings, in this process or another, waits from the first private write
+    // until the last put back, so a put back never erases what another writer saved meanwhile.
+    let _private_settings_held =
+        match (design_review.is_some() || session_allow.is_some(), provider) {
+            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
+            (true, Some(provider)) => match provider.lock_private_settings(id) {
+                Ok(held) => held,
+                Err(_) => {
+                    audit(
+                        Outcome::Refused,
+                        Some("the project's private settings could not be locked"),
+                    );
+                    return error(500, "the project's private settings could not be locked");
+                }
+            },
+            _ => None,
+        };
     // Puts back the private settings a review save replaced; an Err is the answer already given for a failure.
     let put_back_review = |previous: Option<Option<String>>| -> Result<(), Response> {
         if let (Some(previous), Some(provider)) = (previous, provider) {

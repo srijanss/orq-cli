@@ -194,6 +194,150 @@ fn review_saves_sent_at_once_are_made_one_after_another_so_a_put_back_never_over
     );
 }
 
+/// Records, in order, each step a settings save takes through the provider, the private settings
+/// lock's taking and its release among them.
+struct Steps {
+    steps: std::rc::Rc<RefCell<Vec<&'static str>>>,
+    lock_fails: bool,
+}
+
+/// Records its release when the handler drops it.
+struct Held(std::rc::Rc<RefCell<Vec<&'static str>>>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push("unlock");
+    }
+}
+
+impl ProjectsProvider for Steps {
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+
+    fn design_agents(
+        &self,
+        _id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+        Ok(Some([None, None, None]))
+    }
+
+    fn lock_private_settings(&self, _id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {
+        if self.lock_fails {
+            return Err("/home/someone/.git/orq/run.toml.lock: denied".into());
+        }
+        self.steps.borrow_mut().push("lock");
+        Ok(Some(Box::new(Held(self.steps.clone()))))
+    }
+
+    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
+        self.steps.borrow_mut().push("save review");
+        Ok(None)
+    }
+
+    fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        self.steps.borrow_mut().push("put back review");
+        Ok(())
+    }
+
+    fn save_session_allow(&self, _id: &str, _forms: &[String]) -> Result<Option<String>, String> {
+        self.steps.borrow_mut().push("save session");
+        Ok(None)
+    }
+
+    fn restore_session_allow(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        self.steps.borrow_mut().push("put back session");
+        Ok(())
+    }
+
+    fn save_project_settings(
+        &self,
+        _id: &str,
+        _revision: u64,
+        _settings: &ProjectSettings,
+    ) -> Result<ProjectSettingsSave, String> {
+        self.steps.borrow_mut().push("orq.db");
+        Ok(ProjectSettingsSave::Conflict)
+    }
+}
+
+fn save_both(roots: &StorageRoots, provider: &dyn ProjectsProvider) -> (u16, Value) {
+    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "session_allow": ["uv lock"], "revision": 0});
+    let request = Request {
+        method: "POST",
+        path: "/api/projects/alpha/settings",
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let reply = handle_with_body(
+        roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        "p",
+        "p",
+        &request,
+        body.to_string().as_bytes(),
+        provider,
+    );
+    (reply.status, reply.body)
+}
+
+#[test]
+fn the_private_settings_lock_is_held_from_before_the_private_writes_until_after_their_put_back() {
+    let roots = roots("lock-held");
+    let steps = Steps {
+        steps: Default::default(),
+        lock_fails: false,
+    };
+    let (status, body) = save_both(&roots, &steps);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        *steps.steps.borrow(),
+        vec![
+            "lock",
+            "save review",
+            "save session",
+            "orq.db",
+            "put back session",
+            "put back review",
+            "unlock"
+        ]
+    );
+}
+
+#[test]
+fn a_save_whose_private_settings_cannot_be_locked_writes_nothing_and_is_answered_500_naming_no_path(
+) {
+    let roots = roots("lock-fails");
+    let steps = Steps {
+        steps: Default::default(),
+        lock_fails: true,
+    };
+    let (status, body) = save_both(&roots, &steps);
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(
+        body["error"], "the project's private settings could not be locked",
+        "{body}"
+    );
+    assert!(!body.to_string().contains("/home/someone"), "{body}");
+    assert!(
+        steps.steps.borrow().is_empty(),
+        "{:?}",
+        steps.steps.borrow()
+    );
+    let audit = orq_core::remote_audit::read(&roots, 10).unwrap();
+    assert!(
+        audit.iter().any(|line| line["outcome"] == "refused"
+            && line["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("the project's private settings could not be locked")),
+        "{audit:?}"
+    );
+    assert!(!format!("{audit:?}").contains("/home/someone"), "{audit:?}");
+}
+
 #[test]
 fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited(
 ) {

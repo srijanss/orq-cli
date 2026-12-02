@@ -3615,6 +3615,17 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         }
     }
 
+    /// The lock every writer of the project's main checkout's private run settings takes, in this process
+    /// or another.
+    fn lock_private_settings(&self, id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {
+        let Some((_, root)) = self.settings_key(id)? else {
+            return Err("unknown project".to_string());
+        };
+        Ok(Some(Box::new(orq_orchestrator::lock_private_settings(
+            &root,
+        )?)))
+    }
+
     /// Saves who reviews the project's frontend design as `[design] review` in its main checkout's private
     /// run settings, which every run of the project reads.
     fn save_design_review(&self, id: &str, review: &str) -> Result<Option<String>, String> {

@@ -221,10 +221,10 @@ pub use run_list::{
     RunListing, UNATTENDED_EVENT,
 };
 pub use run_settings::{
-    load_run_settings, model as checked_model, restore_private_settings,
+    load_run_settings, lock_private_settings, model as checked_model, restore_private_settings,
     save_design_review_setting, save_mcp_servers_setting, save_session_allow_setting,
     session_allow_refusal, session_allow_rule, DesignMode, DesignReviewBy, DesignSettings,
-    RunSettings, SettingsError, Viewport,
+    PrivateSettingsLock, RunSettings, SettingsError, Viewport,
 };
 pub use run_status::{
     record_capability_skipped, record_mcp_setup, record_model_switched, record_run_completed,

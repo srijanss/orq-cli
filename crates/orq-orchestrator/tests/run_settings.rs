@@ -662,11 +662,16 @@ fn saving_mcp_servers_leaves_no_temp_file_behind() {
     let r = repo("save-mcp-clean");
     orq_orchestrator::save_mcp_servers_setting(&r, &["a".to_string()]).unwrap();
 
-    let names: Vec<String> = fs::read_dir(r.join(".git/orq"))
+    let mut names: Vec<String> = fs::read_dir(r.join(".git/orq"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["run.toml".to_string()]);
+    names.sort();
+    // The lock file every writer takes stays, so a writer waiting on it never locks a removed file.
+    assert_eq!(
+        names,
+        vec!["run.toml".to_string(), "run.toml.lock".to_string()]
+    );
 }
 
 /// Run by `saving_mcp_servers_keeps_the_mode_under_a_restrictive_umask` in a child process, since a umask

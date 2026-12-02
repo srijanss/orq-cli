@@ -454,6 +454,7 @@ pub fn session_allow_refusal(forms: &[String]) -> Option<String> {
 /// Puts the private settings file of the repository at `repo` back to `previous`, the text a save
 /// answered, removing the file when there was none.
 pub fn restore_private_settings(repo: &Path, previous: Option<&str>) -> Result<(), String> {
+    let _lock = lock_private_settings(repo)?;
     let dir = private_settings_dir(repo)?;
     match previous {
         Some(text) => write_private_settings(&dir, text),
@@ -463,6 +464,118 @@ pub fn restore_private_settings(repo: &Path, previous: Option<&str>) -> Result<(
             }
             _ => Ok(()),
         },
+    }
+}
+
+/// The lock every writer of a repository's private settings file takes: an exclusive `flock` on
+/// `run.toml.lock` beside it, so writers in other processes wait too. A save that may have to be put
+/// back holds it from its write to its put back, so nothing another writer saves meanwhile is erased.
+/// The thread holding it may take it again (each writer takes it itself); another thread waits.
+pub struct PrivateSettingsLock {
+    path: std::path::PathBuf,
+    /// Held by its thread: dropped elsewhere it would free another thread's hold.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+/// One held lock file: the thread holding it, how many of its locks are live, and the locked file
+/// (`None` while the holder still waits for the `flock`).
+struct HeldPrivateSettings {
+    owner: std::thread::ThreadId,
+    depth: usize,
+    file: Option<std::fs::File>,
+}
+
+static HELD_PRIVATE_SETTINGS: std::sync::Mutex<BTreeMap<std::path::PathBuf, HeldPrivateSettings>> =
+    std::sync::Mutex::new(BTreeMap::new());
+static PRIVATE_SETTINGS_FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn held_private_settings(
+) -> std::sync::MutexGuard<'static, BTreeMap<std::path::PathBuf, HeldPrivateSettings>> {
+    HELD_PRIVATE_SETTINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Takes the private settings lock of the repository at `repo`, waiting while another thread or
+/// process holds it.
+pub fn lock_private_settings(repo: &Path) -> Result<PrivateSettingsLock, String> {
+    let dir = private_settings_dir(repo)?;
+    let fail = |err: std::io::Error| format!("{PRIVATE_LABEL}: {:?}", err.kind());
+    std::fs::create_dir_all(&dir).map_err(fail)?;
+    // One key per directory however the repository was named, so its own thread never waits on itself.
+    let path = dir.canonicalize().map_err(fail)?.join("run.toml.lock");
+    let lock = |path: &Path| PrivateSettingsLock {
+        path: path.to_path_buf(),
+        _not_send: std::marker::PhantomData,
+    };
+    let me = std::thread::current().id();
+    let mut held = held_private_settings();
+    loop {
+        match held.get_mut(&path) {
+            Some(entry) if entry.owner == me => {
+                entry.depth += 1;
+                return Ok(lock(&path));
+            }
+            Some(_) => {
+                held = PRIVATE_SETTINGS_FREED
+                    .wait(held)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            }
+            None => break,
+        }
+    }
+    held.insert(
+        path.clone(),
+        HeldPrivateSettings {
+            owner: me,
+            depth: 1,
+            file: None,
+        },
+    );
+    drop(held);
+    // The process-wide wait is taken outside the map, so other repositories' writers are not held up.
+    let locked = open_lock_file(&path).and_then(|file| file.lock().map(|()| file));
+    let mut held = held_private_settings();
+    match locked {
+        Ok(file) => {
+            if let Some(entry) = held.get_mut(&path) {
+                entry.file = Some(file);
+            }
+            Ok(lock(&path))
+        }
+        Err(err) => {
+            held.remove(&path);
+            PRIVATE_SETTINGS_FREED.notify_all();
+            Err(fail(err))
+        }
+    }
+}
+
+/// The lock file, created private; a planted link is never followed.
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+impl Drop for PrivateSettingsLock {
+    fn drop(&mut self) {
+        let mut held = held_private_settings();
+        let Some(entry) = held.get_mut(&self.path) else {
+            return;
+        };
+        entry.depth -= 1;
+        if entry.depth == 0 {
+            // Closing the file ends the flock.
+            held.remove(&self.path);
+            PRIVATE_SETTINGS_FREED.notify_all();
+        }
     }
 }
 
@@ -479,6 +592,7 @@ fn edit_private_settings(
     repo: &Path,
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
+    let _lock = lock_private_settings(repo)?;
     let dir = private_settings_dir(repo)?;
     let previous = match std::fs::read_to_string(dir.join("run.toml")) {
         Ok(text) => Some(text),
