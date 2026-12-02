@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 
 use orq_test_support::{write_executable, GitFixture, TempDir};
 
@@ -33,6 +33,8 @@ esac
 /// `FAKE_ADAPTER_ERROR` it prints that on stderr and nothing on stdout and exits 1, as an
 /// adapter does when its test runner cannot run at all. With `FAKE_ADAPTER_HANG` it hangs: it
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
+/// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open,
+/// records its own pid and that one's there, and exits at once.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 /// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
@@ -44,6 +46,11 @@ if [ -n "$FAKE_ADAPTER_HANG" ]; then
   "$FAKE_SLEEP" 60 &
   echo $! > "$FAKE_ADAPTER_HANG"
   "$FAKE_SLEEP" 60
+fi
+if [ -n "$FAKE_ADAPTER_LEAVE" ]; then
+  "$FAKE_SLEEP" 60 &
+  printf '%s %s\n' "$$" "$!" > "$FAKE_ADAPTER_LEAVE"
+  exit 0
 fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
@@ -130,6 +137,11 @@ impl Fixture {
     }
 
     fn orq_with(&self, args: &[&str], result: &str, env: &[(&str, &str)]) -> Output {
+        self.command(args, result, env).output().unwrap()
+    }
+
+    /// `orq <args>` as `orq_with` runs it, not yet started.
+    fn command(&self, args: &[&str], result: &str, env: &[(&str, &str)]) -> Command {
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
             .args(args)
@@ -148,7 +160,7 @@ impl Fixture {
         for (name, value) in env {
             command.env(name, value);
         }
-        command.output().unwrap()
+        command
     }
 
     /// A Rust repository, set up with `orq project setup --yes` and the adapter printing `result`.
@@ -550,20 +562,90 @@ fn an_adapter_that_hangs_is_stopped_at_the_projects_time_limit_with_all_it_start
     );
     let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
     let gone = (0..100).any(|_| {
-        let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        let ended = state.is_empty()
-            || state
-                .rsplit(')')
-                .next()
-                .unwrap_or("")
-                .trim_start()
-                .starts_with('Z');
+        let ended = matches!(process_state(&pid), None | Some('Z'));
         if !ended {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         ended
     });
     assert!(gone, "what the adapter started is stopped too (pid {pid})");
+}
+
+/// The state letter of process `pid` from `/proc/<pid>/stat` (`Z` for one exited but not yet
+/// reaped), or `None` once it is gone.
+fn process_state(pid: &str) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit(')').next()?.trim_start().chars().next()
+}
+
+#[test]
+fn an_adapter_that_exits_is_kept_unreaped_until_all_it_started_is_stopped() {
+    let fixture = Fixture::new();
+    let repo = GitFixture::new();
+    fs::write(
+        repo.root().join("Cargo.toml"),
+        "[package]\nname = \"repo\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\": 3}\n",
+    )
+    .unwrap();
+    let root = repo.root().display().to_string();
+    let pid_file = fixture.bin.join("left.pids");
+    let sleep = real_program("sleep").display().to_string();
+
+    let orq = fixture
+        .command(
+            &["project", "setup", "--repo", root.as_str(), "--yes"],
+            &result(3, 0, serde_json::json!([])),
+            &[
+                ("FAKE_ADAPTER_LEAVE", pid_file.to_str().unwrap()),
+                ("FAKE_SLEEP", sleep.as_str()),
+            ],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pids = (0..400)
+        .find_map(|_| {
+            let pids = fs::read_to_string(&pid_file).unwrap_or_default();
+            if pids.ends_with('\n') {
+                return Some(pids);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            None
+        })
+        .expect("the adapter ran");
+    let (adapter, left) = pids.trim().split_once(' ').unwrap();
+    // Long after the adapter exited, while what it left still holds its output open.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let adapter_state = process_state(adapter);
+    let out = orq.wait_with_output().unwrap();
+
+    assert_eq!(
+        adapter_state,
+        Some('Z'),
+        "the exited adapter stays unreaped, so its process group stays orq's, until orq stops \
+         that group: {}",
+        text(&out)
+    );
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let gone = (0..100).any(|_| {
+        let ended = matches!(process_state(left), None | Some('Z'));
+        if !ended {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ended
+    });
+    assert!(gone, "what the adapter left is stopped (pid {left})");
+    assert_eq!(
+        process_state(adapter),
+        None,
+        "the adapter is reaped in the end"
+    );
 }
 
 #[test]

@@ -407,14 +407,14 @@ fn run_adapter(
         )
     };
     let outcome = (|| {
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if std::time::Instant::now() >= deadline => return Err(timed_out()),
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+        loop {
+            match exited(&child) {
+                Ok(true) => break,
+                Ok(false) if std::time::Instant::now() >= deadline => return Err(timed_out()),
+                Ok(false) => std::thread::sleep(std::time::Duration::from_millis(25)),
                 Err(err) => return Err(format!("the {adapter} adapter's run failed: {err}")),
             }
-        };
+        }
         let collected = |output: &std::sync::mpsc::Receiver<Drained>| {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             output.recv_timeout(left).map_err(|_| timed_out())
@@ -426,17 +426,45 @@ fn run_adapter(
                 MAX_RESULT >> 20
             ));
         }
-        Ok(std::process::Output {
-            status,
-            stdout: stdout.bytes,
-            stderr: collected(&stderr)?.bytes,
-        })
+        Ok((stdout.bytes, collected(&stderr)?.bytes))
     })();
-    // SAFETY: killpg only signals the group this function created; its leader is not yet reaped.
+    // SAFETY: killpg only signals the group this function created. Its leader, the adapter, is
+    // not reaped before the wait below (`exited` only observes its exit), so its pid, and with
+    // it the group's id, cannot be reused by another process until then.
     unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
-    outcome
+    let status = child.wait();
+    let (stdout, stderr) = outcome?;
+    Ok(std::process::Output {
+        status: status.map_err(|err| format!("the {adapter} adapter's run failed: {err}"))?,
+        stdout,
+        stderr,
+    })
+}
+
+/// Whether `child` has exited, observed without reaping it (`WNOWAIT`), so its pid, and the
+/// process group it leads, stay its own until `Child::wait` reaps it.
+fn exited(child: &std::process::Child) -> std::io::Result<bool> {
+    // SAFETY: an all-zero siginfo_t is a valid value; waitid only writes into it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waits on this process's own child, writing only into `info`.
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if result == -1 {
+        let err = std::io::Error::last_os_error();
+        return match err.kind() {
+            std::io::ErrorKind::Interrupted => Ok(false),
+            _ => Err(err),
+        };
+    }
+    // With WNOHANG, waitid leaves si_pid 0 while the child is still running.
+    // SAFETY: `info` was zeroed and then filled by waitid; si_pid reads its pid field.
+    Ok(unsafe { info.si_pid() } != 0)
 }
 
 /// The most the adapter may print on stdout, where its JSON result goes.
