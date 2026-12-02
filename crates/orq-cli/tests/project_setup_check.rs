@@ -34,6 +34,7 @@ esac
 /// adapter does when its test runner cannot run at all. With `FAKE_ADAPTER_HANG` it hangs: it
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
+/// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
 printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 if [ -n "$FAKE_ADAPTER_FLOOD" ]; then
@@ -49,6 +50,7 @@ if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   exit 1
 fi
 printf '%s\n' "$FAKE_ADAPTER_RESULT"
+exit "${FAKE_ADAPTER_EXIT:-0}"
 "#;
 
 /// `cargo new --lib <name>` makes the crate and its git repository; `cargo generate-lockfile`
@@ -362,6 +364,68 @@ fn a_failures_terminal_escapes_are_shown_escaped_never_raw() {
     let said = text(&out);
     assert!(said.contains("smoke::\\u{1b}[2Jcleared"), "{said}");
     assert!(said.contains("\\u{1b}]0;spoofed title\\u{7}"), "{said}");
+}
+
+#[test]
+fn a_result_that_is_not_a_sound_pass_fails_the_setup_keeping_its_files() {
+    let passing = result(3, 0, serde_json::json!([]));
+    let cases: [(&str, String, &str, &str); 6] = [
+        (
+            "not JSON",
+            "collected 3 items".into(),
+            "0",
+            "could not run the tests",
+        ),
+        (
+            "cut short",
+            r#"{"passed": 3, "failed": 0, "durat"#.into(),
+            "0",
+            "could not run the tests",
+        ),
+        (
+            "no passed count",
+            r#"{"failed": 0}"#.into(),
+            "0",
+            "run failed",
+        ),
+        (
+            "a passed count as text",
+            r#"{"passed": "3", "failed": 0}"#.into(),
+            "0",
+            "run failed",
+        ),
+        (
+            "a negative passed count",
+            r#"{"passed": -1, "failed": 0}"#.into(),
+            "0",
+            "run failed",
+        ),
+        (
+            "a pass with a failing exit",
+            passing.clone(),
+            "1",
+            "could not run the tests",
+        ),
+    ];
+    for (case, printed, exit, said_part) in cases {
+        let fixture = Fixture::new();
+
+        let (repo, out) = fixture.setup_with(&[], &printed, &[("FAKE_ADAPTER_EXIT", exit)]);
+
+        assert!(
+            !out.status.success(),
+            "{case}: orq succeeded: {}",
+            text(&out)
+        );
+        let said = text(&out);
+        assert!(said.contains("cargo-adapter"), "{case}: {said}");
+        assert!(said.contains(said_part), "{case}: {said}");
+        assert!(!said.contains("ready:"), "{case}: {said}");
+        assert!(!said.contains("no tests found"), "{case}: {said}");
+        for kept in [".tdd-config.json", ".tdd-features.json", ".mcpctl.toml"] {
+            assert!(repo.root().join(kept).is_file(), "{case}: {kept} is kept");
+        }
+    }
 }
 
 #[test]
