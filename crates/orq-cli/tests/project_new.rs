@@ -1,6 +1,7 @@
 //! `orq project new <name>`: makes a new project folder with a language starter and one passing
 //! test, sets it up for orq and commits it on `main`, with fake `mcpctl`, `cargo`, `uv`, `node`
-//! and `npm` on PATH that record their calls and write what the real ones would.
+//! and `npm` on PATH that record their calls and write what the real ones would. Projects are
+//! made with `--no-check`: the adapter check at the end is `project_setup_check.rs`'s.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -211,7 +212,7 @@ impl Fixture {
     fn command(&self, args: &[&str]) -> std::process::Command {
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
-            .args(["project", "new"])
+            .args(["project", "new", "--no-check"])
             .args(args)
             .env("PATH", self.bin.path())
             .env("HOME", self.home.path())

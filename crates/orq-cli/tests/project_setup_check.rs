@@ -1,0 +1,484 @@
+//! The check at the end of `orq project setup` and `orq project new`: orq runs the project's
+//! adapter once, as outside-in-tdd does, from the outside-in-tdd-mcp that `mcpctl info` names,
+//! and says whether the project's tests run. The fake `mcpctl info` points at a fake install
+//! whose `adapters/cargo-adapter/run.sh` prints the JSON result in `FAKE_ADAPTER_RESULT`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use orq_test_support::{write_executable, GitFixture, TempDir};
+
+/// `mcpctl setup --all` writes its config and a scaffolded `.tdd-config.json`; `mcpctl info
+/// outside-in-tdd-mcp` describes the install at `$FAKE_TDD_HOME`, or fails with
+/// `FAKE_MCPCTL_INFO_FAIL`.
+const FAKE_MCPCTL: &str = r#"#!/bin/sh
+printf '%s|mcpctl %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+case "$1" in
+  info)
+    if [ -n "$FAKE_MCPCTL_INFO_FAIL" ]; then
+      echo "error: $2 is not installed" >&2
+      exit 1
+    fi
+    printf 'name: %s\nversion: 0.9.0\npath: %s\n' "$2" "$FAKE_TDD_HOME"
+    ;;
+  setup)
+    printf '[project]\nname = "repo"\n' > .mcpctl.toml
+    printf '{}\n' > .tdd-config.json
+    ;;
+esac
+"#;
+
+/// The adapter: records its call and prints the result it was given. With
+/// `FAKE_ADAPTER_ERROR` it prints that on stderr and nothing on stdout and exits 1, as an
+/// adapter does when its test runner cannot run at all.
+const FAKE_RUN_SH: &str = r#"#!/bin/sh
+printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ -n "$FAKE_ADAPTER_ERROR" ]; then
+  printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
+  exit 1
+fi
+printf '%s\n' "$FAKE_ADAPTER_RESULT"
+"#;
+
+/// `cargo new --lib <name>` makes the crate and its git repository; `cargo generate-lockfile`
+/// writes `Cargo.lock`.
+const FAKE_CARGO: &str = r#"#!/bin/sh
+printf '%s|cargo %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+case "$1" in
+  new)
+    mkdir -p "$3/src"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "$3" > "$3/Cargo.toml"
+    printf 'pub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n' > "$3/src/lib.rs"
+    printf '/target\n' > "$3/.gitignore"
+    git init -q "$3"
+    ;;
+  generate-lockfile)
+    printf 'version = 4\n' > Cargo.lock
+    ;;
+esac
+"#;
+
+/// A PATH of fake tools (with the real git and mkdir), a fake outside-in-tdd-mcp install, and
+/// the file every fake's calls go to.
+struct Fixture {
+    bin: TempDir,
+    tdd_home: TempDir,
+    calls: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let bin = TempDir::new("orq-check-bin");
+        let tdd_home = TempDir::new("orq-check-tdd");
+        let calls = bin.join("calls.log");
+        fs::write(&calls, "").unwrap();
+        for program in ["git", "mkdir"] {
+            write_executable(
+                &bin.join(program),
+                &format!(
+                    "#!/bin/sh\nexec '{}' \"$@\"\n",
+                    real_program(program).display()
+                ),
+            );
+        }
+        write_executable(&bin.join("mcpctl"), FAKE_MCPCTL);
+        write_executable(&bin.join("cargo"), FAKE_CARGO);
+        for tool in ["uv", "node", "npm"] {
+            write_executable(&bin.join(tool), "#!/bin/sh\n");
+        }
+        let adapter = tdd_home.join("adapters").join("cargo-adapter");
+        fs::create_dir_all(&adapter).unwrap();
+        write_executable(&adapter.join("run.sh"), FAKE_RUN_SH);
+        Fixture {
+            bin,
+            tdd_home,
+            calls,
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.calls)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn adapter_calls(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call.contains("|run.sh "))
+            .collect()
+    }
+
+    /// Runs `orq <args>` with the adapter printing `result`.
+    fn orq(&self, args: &[&str], result: &str) -> Output {
+        self.orq_with(args, result, &[])
+    }
+
+    fn orq_with(&self, args: &[&str], result: &str, env: &[(&str, &str)]) -> Output {
+        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+        command
+            .args(args)
+            .env("PATH", self.bin.path())
+            .env("FAKE_CALLS", &self.calls)
+            .env("FAKE_TDD_HOME", self.tdd_home.path())
+            .env("FAKE_ADAPTER_RESULT", result)
+            // `project new` commits: git stays away from the developer's config.
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .stdin(std::process::Stdio::null());
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    }
+
+    /// A Rust repository, set up with `orq project setup --yes` and the adapter printing `result`.
+    fn setup(&self, extra: &[&str], result: &str) -> (GitFixture, Output) {
+        self.setup_with(extra, result, &[])
+    }
+
+    fn setup_with(
+        &self,
+        extra: &[&str],
+        result: &str,
+        env: &[(&str, &str)],
+    ) -> (GitFixture, Output) {
+        let repo = GitFixture::new();
+        fs::write(
+            repo.root().join("Cargo.toml"),
+            "[package]\nname = \"repo\"\n",
+        )
+        .unwrap();
+        let root = repo.root().display().to_string();
+        let mut args = vec!["project", "setup", "--repo", root.as_str(), "--yes"];
+        args.extend(extra);
+        let out = self.orq_with(&args, result, env);
+        (repo, out)
+    }
+
+    /// `orq project new demo --language rust --yes` in a new parent folder, with the adapter
+    /// printing `result`; the parent and the project's path.
+    fn new_project(&self, extra: &[&str], result: &str) -> (TempDir, PathBuf, Output) {
+        let parent = TempDir::new("orq-check-parent");
+        let dir = canonical(parent.path());
+        let mut args = vec![
+            "project",
+            "new",
+            "demo",
+            "--dir",
+            dir.as_str(),
+            "--language",
+            "rust",
+            "--yes",
+        ];
+        args.extend(extra);
+        let out = self.orq(&args, result);
+        let project = Path::new(&dir).join("demo");
+        (parent, project, out)
+    }
+}
+
+fn real_program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn result(passed: u64, failed: u64, failures: serde_json::Value) -> String {
+    serde_json::json!({
+        "passed": passed,
+        "failed": failed,
+        "duration_ms": 12,
+        "failures": failures,
+        "raw_output": "",
+    })
+    .to_string()
+}
+
+fn canonical(path: &Path) -> String {
+    path.canonicalize().unwrap().display().to_string()
+}
+
+#[test]
+fn a_setup_whose_adapter_passes_three_tests_says_ready() {
+    let fixture = Fixture::new();
+
+    let (repo, out) = fixture.setup(&[], &result(3, 0, serde_json::json!([])));
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    let root = canonical(repo.root());
+    assert_eq!(
+        fixture.adapter_calls(),
+        vec![format!("{root}|run.sh tests/ {root}")],
+        "the adapter runs once, on the test folder, in the repository"
+    );
+    let out = text(&out);
+    assert!(
+        out.contains("ready: 3 tests passed through cargo-adapter"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_setup_whose_adapter_finds_no_tests_notes_it_and_succeeds() {
+    let fixture = Fixture::new();
+
+    let (_repo, out) = fixture.setup(&[], &result(0, 0, serde_json::json!([])));
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert_eq!(fixture.adapter_calls().len(), 1);
+    let out = text(&out);
+    assert!(out.contains("set up, no tests found under tests/"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+}
+
+#[test]
+fn a_setup_whose_adapter_fails_a_test_names_it_and_fails_keeping_its_files() {
+    let fixture = Fixture::new();
+    let failures = serde_json::json!([
+        {"name": "smoke::the_library_adds", "message": "assertion failed: add(2, 2) == 4"},
+        {"name": "smoke::second", "message": "second failure"},
+    ]);
+
+    let (repo, out) = fixture.setup(&[], &result(2, 2, failures));
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let out = text(&out);
+    assert!(out.contains("smoke::the_library_adds"), "{out}");
+    assert!(out.contains("assertion failed: add(2, 2) == 4"), "{out}");
+    assert!(
+        !out.contains("second failure"),
+        "only the first failure: {out}"
+    );
+    assert!(!out.contains("ready:"), "{out}");
+    for kept in [
+        ".tdd-config.json",
+        ".tdd-features.json",
+        ".gitignore",
+        ".mcpctl.toml",
+    ] {
+        assert!(repo.root().join(kept).is_file(), "{kept} is kept");
+    }
+}
+
+#[test]
+fn a_failures_message_is_shown_with_secrets_redacted_and_cut_short() {
+    let fixture = Fixture::new();
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let message = format!(
+        "token {secret} rejected\n{}END-OF-MESSAGE",
+        "x".repeat(5000)
+    );
+    let failures = serde_json::json!([{"name": "smoke::auth", "message": message}]);
+
+    let (_repo, out) = fixture.setup(&[], &result(0, 1, failures));
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let out = text(&out);
+    assert!(out.contains("smoke::auth"), "{out}");
+    assert!(out.contains("rejected"), "{out}");
+    assert!(!out.contains(secret), "the token is redacted: {out}");
+    assert!(out.contains("[REDACTED]"), "{out}");
+    assert!(
+        !out.contains("END-OF-MESSAGE"),
+        "the message is capped: {out}"
+    );
+    assert!(
+        out.len() < 2000,
+        "the message is capped: {} bytes",
+        out.len()
+    );
+}
+
+#[test]
+fn an_adapter_that_cannot_run_its_tests_fails_the_setup_with_its_last_line() {
+    let fixture = Fixture::new();
+    let error = "pytest-adapter: pytest produced no JSON report.\n\
+                 error: unrecognized arguments: --json-report";
+
+    let (repo, out) = fixture.setup_with(&[], "", &[("FAKE_ADAPTER_ERROR", error)]);
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let out = text(&out);
+    assert!(out.contains("cargo-adapter"), "{out}");
+    assert!(
+        out.contains("error: unrecognized arguments: --json-report"),
+        "{out}"
+    );
+    assert!(!out.contains("ready:"), "{out}");
+    assert!(
+        repo.root().join(".tdd-config.json").is_file(),
+        "the setup is kept"
+    );
+}
+
+#[test]
+fn a_failing_mcpctl_info_fails_the_setup_with_its_last_line() {
+    let fixture = Fixture::new();
+
+    let (repo, out) = fixture.setup_with(
+        &[],
+        &result(3, 0, serde_json::json!([])),
+        &[("FAKE_MCPCTL_INFO_FAIL", "1")],
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    let out = text(&out);
+    assert!(
+        out.contains("error: outside-in-tdd-mcp is not installed"),
+        "{out}"
+    );
+    assert!(
+        repo.root().join(".tdd-config.json").is_file(),
+        "the setup is kept"
+    );
+}
+
+#[test]
+fn an_install_without_the_adapter_fails_the_setup_naming_what_is_missing() {
+    let fixture = Fixture::new();
+    let empty = TempDir::new("orq-check-empty-tdd");
+    let empty_path = empty.path().display().to_string();
+
+    let (repo, out) = fixture.setup_with(
+        &[],
+        &result(3, 0, serde_json::json!([])),
+        &[("FAKE_TDD_HOME", empty_path.as_str())],
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    let out = text(&out);
+    assert!(out.contains("adapters/cargo-adapter/run.sh"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+    assert!(
+        repo.root().join(".tdd-config.json").is_file(),
+        "the setup is kept"
+    );
+}
+
+#[test]
+fn an_adapter_name_that_is_a_path_is_refused_without_running_anything() {
+    let fixture = Fixture::new();
+    let repo = GitFixture::new();
+    fs::write(
+        repo.root().join("Cargo.toml"),
+        "[package]\nname = \"repo\"\n",
+    )
+    .unwrap();
+    // `adapters/../adapters/cargo-adapter/run.sh` is the fake adapter itself.
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"adapter\": \"../adapters/cargo-adapter\"}\n",
+    )
+    .unwrap();
+    let root = repo.root().display().to_string();
+
+    let out = fixture.orq(
+        &["project", "setup", "--repo", root.as_str(), "--yes"],
+        &result(3, 0, serde_json::json!([])),
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    let out = text(&out);
+    assert!(out.contains("../adapters/cargo-adapter"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+}
+
+#[test]
+fn no_check_sets_up_without_calling_mcpctl_info_or_the_adapter() {
+    let fixture = Fixture::new();
+
+    let (_repo, out) = fixture.setup(&["--no-check"], &result(0, 1, serde_json::json!([])));
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.contains("mcpctl info")),
+        "{:?}",
+        fixture.calls()
+    );
+    let out = text(&out);
+    assert!(!out.contains("ready:"), "{out}");
+    assert!(!out.contains("no tests found"), "{out}");
+}
+
+#[test]
+fn a_new_project_whose_starter_test_passes_says_ready() {
+    let fixture = Fixture::new();
+
+    let (_parent, project, out) = fixture.new_project(&[], &result(1, 0, serde_json::json!([])));
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    let project = project.display().to_string();
+    assert_eq!(
+        fixture.adapter_calls(),
+        vec![format!("{project}|run.sh tests/ {project}")]
+    );
+    let out = text(&out);
+    assert!(
+        out.contains("ready: 1 tests passed through cargo-adapter"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_new_project_whose_adapter_finds_no_tests_fails_keeping_the_project() {
+    let fixture = Fixture::new();
+
+    let (_parent, project, out) = fixture.new_project(&[], &result(0, 0, serde_json::json!([])));
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let out = text(&out);
+    assert!(out.contains("no tests found under tests/"), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+    assert!(
+        project.join("tests/smoke.rs").is_file(),
+        "the starter is kept"
+    );
+    assert!(
+        project.join(".tdd-config.json").is_file(),
+        "the setup is kept"
+    );
+}
+
+#[test]
+fn no_check_makes_a_new_project_without_calling_mcpctl_info_or_the_adapter() {
+    let fixture = Fixture::new();
+
+    let (_parent, _project, out) =
+        fixture.new_project(&["--no-check"], &result(0, 0, serde_json::json!([])));
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    assert!(
+        !fixture
+            .calls()
+            .iter()
+            .any(|call| call.contains("mcpctl info")),
+        "{:?}",
+        fixture.calls()
+    );
+}

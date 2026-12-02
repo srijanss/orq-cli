@@ -1,7 +1,8 @@
-//! `orq project setup --repo <path> [--language rust|python|js] [--yes]`: gets an existing
-//! repository ready for orq: its MCPs through `mcpctl setup --all`, `.tdd-config.json`'s adapter
-//! and test folder, an empty ledger and the local-tooling `.gitignore` lines. Nothing is installed
-//! and nothing is committed.
+//! `orq project setup --repo <path> [--language rust|python|js] [--yes] [--no-check]`: gets an
+//! existing repository ready for orq: its MCPs through `mcpctl setup --all`, `.tdd-config.json`'s
+//! adapter and test folder, an empty ledger and the local-tooling `.gitignore` lines, then runs
+//! the adapter once to prove the tests run (unless `--no-check`). Nothing is installed and
+//! nothing is committed.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -168,9 +169,11 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
     let mut repo: Option<PathBuf> = None;
     let mut chosen: Option<Language> = None;
     let mut yes = false;
+    let mut check = true;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.to_str() {
+            Some("--no-check") => check = false,
             Some("--repo") => match rest.next() {
                 Some(path) => repo = Some(PathBuf::from(path)),
                 None => return usage_error(),
@@ -244,10 +247,165 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
             if done.report.written.iter().any(|name| name == GITIGNORE) {
                 println!("orq commits nothing: commit {GITIGNORE} yourself");
             }
-            ExitCode::SUCCESS
+            if !check {
+                return ExitCode::SUCCESS;
+            }
+            check_adapter(&mcpctl, &root, &done.adapter, NoTests::Note)
         }
         Err(message) => fail(message),
     }
+}
+
+/// What a check that finds no tests means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoTests {
+    /// An existing repository may have none yet: a note.
+    Note,
+    /// A new project's starter has one: an error.
+    Error,
+}
+
+/// Runs the project's adapter once and says how it went: success when its tests pass, or when
+/// it finds none and `no_tests` is only a note; the files written stay either way.
+fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str, no_tests: NoTests) -> ExitCode {
+    match prove_adapter(mcpctl, root, adapter) {
+        Ok(Proof::Ready(passed)) => {
+            println!(
+                "ready: {passed} tests passed through {}",
+                printable(adapter)
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(Proof::NoTests(test_dir)) if no_tests == NoTests::Note => {
+            println!("set up, no tests found under {}", printable(&test_dir));
+            ExitCode::SUCCESS
+        }
+        Ok(Proof::NoTests(test_dir)) => fail(format!(
+            "no tests found under {test_dir} through {adapter}: the starter's test should run"
+        )),
+        Err(message) => fail(message),
+    }
+}
+
+/// The installed MCP whose adapters run a project's tests.
+const TDD_MCP: &str = "outside-in-tdd-mcp";
+
+/// What one run of the project's adapter showed.
+enum Proof {
+    /// This many tests passed and none failed.
+    Ready(u64),
+    /// No test ran under this test folder.
+    NoTests(String),
+}
+
+/// Runs the project's adapter once, as outside-in-tdd does: the installed outside-in-tdd-mcp's
+/// `adapters/<adapter>/run.sh <defaultTestDir> <repo>`, reading the JSON result it prints.
+fn prove_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> Result<Proof, String> {
+    let test_dir = match read_config(root)?
+        .as_ref()
+        .and_then(|config| config.get("defaultTestDir"))
+    {
+        Some(serde_json::Value::String(dir)) => dir.clone(),
+        _ => return Err(format!("{CONFIG} names no defaultTestDir to run")),
+    };
+    let script = adapter_script(mcpctl, root, adapter)?;
+    let output = Command::new(&script)
+        .arg(&test_dir)
+        .arg(root)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("the {adapter} adapter could not be started: {err}"))?;
+    let result = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        .ok()
+        .filter(|_| output.status.success());
+    let Some(result) = result else {
+        return Err(failed_run(
+            &format!("the {adapter} adapter could not run the tests"),
+            &output,
+        ));
+    };
+    let count = |key: &str| result.get(key).and_then(serde_json::Value::as_u64);
+    match (count("passed"), count("failed")) {
+        (Some(0), Some(0)) => Ok(Proof::NoTests(test_dir)),
+        (Some(passed), Some(0)) => Ok(Proof::Ready(passed)),
+        (_, Some(failed)) if failed > 0 => {
+            let first = result
+                .get("failures")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|failures| failures.first());
+            let field = |key: &str| {
+                first
+                    .and_then(|failure| failure.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+            };
+            Err(format!(
+                "{failed} test(s) failed through {adapter}; the first, {}: {}",
+                shown(field("name")),
+                shown(field("message"))
+            ))
+        }
+        _ => Err(format!("the {adapter} adapter's run failed")),
+    }
+}
+
+/// `what` happened, with the last line of the run's output as `shown`, else its exit status.
+fn failed_run(what: &str, output: &std::process::Output) -> String {
+    match last_line(&output.stderr).or_else(|| last_line(&output.stdout)) {
+        Some(line) => format!("{what}: {}", shown(&line)),
+        None => format!("{what} ({})", output.status),
+    }
+}
+
+/// The longest piece of a test's name or message a failed check quotes.
+const MAX_FAILURE: usize = 500;
+
+/// Adapter output as a summary may show it: secrets redacted, cut to `MAX_FAILURE` characters.
+fn shown(text: &str) -> String {
+    orq_core::redact::redact(text.trim())
+        .chars()
+        .take(MAX_FAILURE)
+        .collect()
+}
+
+/// The installed outside-in-tdd-mcp's `adapters/<adapter>/run.sh`, found under a path
+/// `mcpctl info outside-in-tdd-mcp` prints.
+fn adapter_script(mcpctl: &Path, root: &Path, adapter: &str) -> Result<PathBuf, String> {
+    // The name comes from the repository's config: only a plain name, so the script found is
+    // always one of the install's own adapters.
+    if !valid_name(adapter) {
+        return Err(format!(
+            "{CONFIG} names the adapter {}, which is not an adapter's name",
+            printable(adapter)
+        ));
+    }
+    let output = Command::new(mcpctl)
+        .args(["info", TDD_MCP])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("mcpctl info {TDD_MCP} could not be started: {err}"))?;
+    if !output.status.success() {
+        return Err(failed_run(
+            &format!("mcpctl info {TDD_MCP} failed"),
+            &output,
+        ));
+    }
+    let relative = Path::new("adapters").join(adapter).join("run.sh");
+    let text = String::from_utf8_lossy(&output.stdout);
+    text.lines()
+        .filter_map(|line| line.split_once(':').map(|(_, value)| value))
+        .map(|value| value.trim().trim_end_matches(',').trim_matches('"'))
+        .filter(|value| value.starts_with('/'))
+        .map(|dir| Path::new(dir).join(&relative))
+        .find(|script| script.is_file())
+        .ok_or_else(|| {
+            format!(
+                "mcpctl info {TDD_MCP} names no install with {}",
+                relative.display()
+            )
+        })
 }
 
 /// What a finished setup ends with, for its summary.
@@ -371,17 +529,20 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// `orq project new <name> [--dir <parent>] [--language rust|python|js] [--yes]`: makes
-/// `<parent>/<name>` with a language starter and one passing test, sets it up as `orq project
-/// setup` does and commits it on `main`. No remote is made.
+/// `orq project new <name> [--dir <parent>] [--language rust|python|js] [--yes] [--no-check]`:
+/// makes `<parent>/<name>` with a language starter and one passing test, sets it up as `orq
+/// project setup` does, commits it on `main` and runs the adapter once, where finding no test is
+/// an error. No remote is made.
 pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
     let mut name: Option<String> = None;
     let mut dir: Option<PathBuf> = None;
     let mut chosen: Option<Language> = None;
     let mut yes = false;
+    let mut check = true;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.to_str() {
+            Some("--no-check") => check = false,
             Some("--dir") => match rest.next() {
                 Some(path) => dir = Some(PathBuf::from(path)),
                 None => return usage_error(),
@@ -459,7 +620,10 @@ pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
             print_setup(language, &done, &project);
             println!("committed: the starter, on main");
             println!("no remote: add one with git remote add origin <url>");
-            ExitCode::SUCCESS
+            if !check {
+                return ExitCode::SUCCESS;
+            }
+            check_adapter(&mcpctl, &project, &done.adapter, NoTests::Error)
         }
         Err((step, message)) => {
             // What was made stays for the person to look at; nothing is deleted.

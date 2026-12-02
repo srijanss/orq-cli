@@ -1,5 +1,6 @@
 //! `orq project setup --repo <path>`: gets an existing repository ready for orq, with fake
-//! `mcpctl`, `cargo`, `uv`, `node` and `npm` on PATH that record their calls.
+//! `mcpctl`, `cargo`, `uv`, `node` and `npm` on PATH that record their calls. The setups run
+//! with `--no-check`: the adapter check at the end is `project_setup_check.rs`'s.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -128,7 +129,7 @@ impl Setup {
         use std::io::Write;
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
-            .args(["project", "setup", "--repo"])
+            .args(["project", "setup", "--no-check", "--repo"])
             .arg(self.root())
             .args(args)
             .env("PATH", self.bin.path())
@@ -149,7 +150,7 @@ impl Setup {
     fn orq_in(&self, repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
-            .args(["project", "setup", "--repo"])
+            .args(["project", "setup", "--no-check", "--repo"])
             .arg(repo)
             .args(args)
             .env("PATH", self.bin.path())
