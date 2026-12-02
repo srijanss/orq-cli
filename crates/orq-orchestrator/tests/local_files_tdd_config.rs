@@ -257,6 +257,56 @@ fn a_stale_copy_orq_carried_in_is_carried_in_again_so_the_server_keeps_the_defau
     );
 }
 
+/// A copy orq carried in and recorded is orq's only while nobody edited it: once the user edited it, a later
+/// session never overwrites it, even when the main checkout's config changed, and the server is pointed at
+/// the main checkout's config, whose limit (none, so the server's own) is the one the session is told.
+#[test]
+fn an_edited_carried_copy_is_never_carried_in_again_and_the_server_reads_the_main_config() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("edited-copy");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+    let first = carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json");
+    assert_eq!(
+        env_value(&first.env, "TDD_CONFIG_PATH"),
+        Some(copy.display().to_string().as_str()),
+        "carried in and recorded as orq's"
+    );
+
+    let user_edit = CARGO_CONFIG.replace("cargo test", "cargo test --release");
+    fs::write(&copy, &user_edit).unwrap();
+    fs::write(
+        &main,
+        CARGO_CONFIG.replace("cargo test", "cargo nextest run"),
+    )
+    .unwrap();
+    let later = carry_local_files(repo.root(), &worktree, None);
+
+    assert_eq!(
+        fs::read(&copy).unwrap(),
+        user_edit.as_bytes(),
+        "the user's edit is kept byte for byte"
+    );
+    let main_path = main.display().to_string();
+    assert_eq!(
+        env_value(&later.env, "TDD_CONFIG_PATH"),
+        Some(main_path.as_str()),
+        "the server reads the main checkout's config"
+    );
+    assert_eq!(
+        test_time_limit_seconds(&later.env, &worktree),
+        600,
+        "the main checkout's config sets none, so the server's own limit is reported"
+    );
+    let note = later
+        .notes
+        .iter()
+        .find(|n| n.contains("the worktree's own .tdd-config.json differs"))
+        .expect("a note on the edited copy");
+    assert!(note.contains("testCommand"), "{note}");
+}
+
 /// Carrying a stale copy in again replaces the file whole: a session already reading the copy keeps the whole
 /// config it opened, never a truncated or half-written one, and nothing is left beside it.
 #[test]
