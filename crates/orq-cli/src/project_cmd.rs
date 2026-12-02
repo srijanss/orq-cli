@@ -527,6 +527,39 @@ test("the library adds", () => {
 });
 "#;
 
+/// The module `uv init --package` made: the one folder under `src/`, its name only letters,
+/// digits and `_`, so it goes into the smoke test's string as it is.
+fn package_module(project: &Path) -> Result<String, String> {
+    let src = project.join("src");
+    let entries = std::fs::read_dir(&src).map_err(|err| format!("{}: {err}", src.display()))?;
+    let mut modules = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("{}: {err}", src.display()))?;
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            modules.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    match modules.as_slice() {
+        [module]
+            if !module.is_empty()
+                && module
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            Ok(module.clone())
+        }
+        _ => Err(format!(
+            "{} should hold the one package folder uv makes, found: {}",
+            src.display(),
+            if modules.is_empty() {
+                "none".to_string()
+            } else {
+                printable(&modules.join(", "))
+            }
+        )),
+    }
+}
+
 /// Makes the starter, the repository and the setup, then the first commit; on failure, the step
 /// that failed and why.
 fn make_project(
@@ -564,12 +597,14 @@ fn make_project(
         }
         Language::Python => {
             step("uv", &["init", "--package", name], parent)?;
-            // uv names the package's module after the project, lowercased, `-` made `_`.
-            let module = name.to_ascii_lowercase().replace('-', "_");
+            // uv's own rule names the module, so it is read from what uv made, not guessed.
+            let module = package_module(project)
+                .map_err(|message| ("finding the package uv made".to_string(), message))?;
+            // import_module takes any module name, even one that is not a Python identifier.
             write(
                 "tests/test_smoke.py",
                 &format!(
-                    "import {module}\n\n\ndef test_the_package_imports():\n    assert {module}.__name__ == \"{module}\"\n"
+                    "import importlib\n\n\ndef test_the_package_imports():\n    package = importlib.import_module(\"{module}\")\n    assert package.__name__ == \"{module}\"\n"
                 ),
             )?;
             step(

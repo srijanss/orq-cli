@@ -47,7 +47,7 @@ const FAKE_UV: &str = r#"#!/bin/sh
 printf '%s|uv %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 case "$1" in
   init)
-    pkg=$(printf '%s' "$3" | tr 'A-Z-' 'a-z_')
+    pkg=$(printf '%s' "$3" | tr 'A-Z-' 'a-z_' | tr -s '_')
     mkdir -p "$3/src/$pkg"
     printf '[project]\nname = "%s"\n' "$3" > "$3/pyproject.toml"
     printf 'def main() -> None:\n    print("Hello")\n' > "$3/src/$pkg/__init__.py"
@@ -318,8 +318,40 @@ fn a_python_project_is_made_with_a_smoke_test_set_up_and_committed_on_main() {
         ]
     );
     let smoke = fs::read_to_string(project.join("tests/test_smoke.py")).unwrap();
-    assert!(smoke.contains("import demo_py"), "{smoke}");
+    assert!(smoke.contains("import_module(\"demo_py\")"), "{smoke}");
     assert_eq!(config(&project)["adapter"], "pytest-adapter");
+    assert_one_commit_on_main(
+        &project,
+        &[
+            ".gitignore",
+            "pyproject.toml",
+            "src/demo_py/__init__.py",
+            "tests/test_smoke.py",
+            "uv.lock",
+        ],
+    );
+}
+
+/// uv lowercases the name, makes `-` a `_` and squeezes runs of `_`; the smoke test imports the
+/// module uv made, not one orq guesses.
+#[test]
+fn a_python_name_uv_squeezes_gets_a_smoke_test_for_the_module_uv_made() {
+    let new = Fixture::all_tools();
+
+    succeeded(&new.orq(&[
+        "Demo--Py",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        "python",
+        "--yes",
+    ]));
+
+    let project = new.parent().join("Demo--Py");
+    let smoke = fs::read_to_string(project.join("tests/test_smoke.py")).unwrap();
+    assert!(smoke.contains("import importlib"), "{smoke}");
+    assert!(smoke.contains("import_module(\"demo_py\")"), "{smoke}");
+    assert!(!smoke.contains("demo__py"), "{smoke}");
     assert_one_commit_on_main(
         &project,
         &[
