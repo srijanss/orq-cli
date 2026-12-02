@@ -583,6 +583,62 @@ fn a_failed_setup_with_no_config_removes_the_config_and_lock_it_made_and_the_nex
 }
 
 #[test]
+fn a_lock_it_cannot_read_does_not_stop_a_setup_that_keeps_the_mcps() {
+    let setup = Setup::all_tools();
+    setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+    setup.write(".mcpctl.toml", "[project]\nname = \"repo\"\n");
+    fs::create_dir(setup.root().join(".mcpctl.lock")).unwrap();
+
+    let out = succeeded(&setup.orq(&["--yes"]));
+
+    assert!(setup.calls().is_empty(), "{:?}", setup.calls());
+    assert_eq!(setup.config()["adapter"], "cargo-adapter", "{out}");
+}
+
+#[test]
+fn a_lock_that_is_not_a_regular_file_stops_a_setup_that_runs_mcpctl_before_anything_changes() {
+    let setup = Setup::all_tools();
+    setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+    let fifo = std::ffi::CString::new(
+        setup
+            .root()
+            .join(".mcpctl.lock")
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+
+    // A read of the FIFO would wait for a writer forever; the setup must not open it.
+    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    command
+        .args(["project", "setup", "--yes", "--repo"])
+        .arg(setup.root())
+        .env("PATH", setup.bin.path())
+        .env("FAKE_CALLS", &setup.calls)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("orq project setup hung on the .mcpctl.lock FIFO");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains(".mcpctl.lock is not a regular file"), "{out}");
+    assert!(setup.calls().is_empty(), "{:?}", setup.calls());
+    assert_unchanged(&setup, &["Cargo.toml", ".mcpctl.lock"]);
+}
+
+#[test]
 fn an_existing_lock_is_put_back_byte_for_byte_when_mcpctl_overwrites_it_and_fails() {
     let lock = "version = 1\n\n[[mcp]]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.7.2\"\n";
     let setup = Setup::all_tools();

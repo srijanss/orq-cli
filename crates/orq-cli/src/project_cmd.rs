@@ -253,10 +253,18 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
     let mut report = Report::default();
 
     let ran_mcpctl = !root.join(MCPCTL_CONFIG).exists();
-    // The lock as it is, so a failed mcpctl run that rewrote it leaves its pins as they were.
-    let lock_before = match read_bytes(&root.join(MCPCTL_LOCK)) {
-        Ok(bytes) => bytes,
-        Err(err) => return fail(format!("cannot read {MCPCTL_LOCK}: {err}")),
+    // The lock as it is, so a failed mcpctl run that rewrote it leaves its pins as they were. It
+    // is read only when it is a regular file: a FIFO there would block the read forever.
+    let lock_before = if ran_mcpctl {
+        if let Err(message) = check_regular_file(&root, MCPCTL_LOCK) {
+            return fail(message);
+        }
+        match read_bytes(&root.join(MCPCTL_LOCK)) {
+            Ok(bytes) => bytes,
+            Err(err) => return fail(format!("cannot read {MCPCTL_LOCK}: {err}")),
+        }
+    } else {
+        None
     };
     // A failed setup puts the config and lock back and takes away what this run's mcpctl made,
     // so the next run sets the MCPs up again instead of keeping a half-made `.mcpctl.toml`.
@@ -511,21 +519,23 @@ fn append_gitignore(root: &Path) -> std::io::Result<bool> {
 /// The files setup writes must be regular files of the repository's own, never symlinks that
 /// would carry a write outside it.
 fn check_regular_files(root: &Path) -> Result<(), String> {
-    for name in [CONFIG, LEDGER, GITIGNORE] {
-        match std::fs::symlink_metadata(root.join(name)) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!(
-                    "{name} is a symlink: orq project setup writes only regular files in the \
-                     repository; replace it with a regular file"
-                ))
-            }
-            Ok(meta) if !meta.is_file() => return Err(format!("{name} is not a regular file")),
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("cannot read {name}: {err}")),
-        }
+    [CONFIG, LEDGER, GITIGNORE]
+        .into_iter()
+        .try_for_each(|name| check_regular_file(root, name))
+}
+
+/// `name` in the repository is a regular file of its own, or there is none.
+fn check_regular_file(root: &Path, name: &str) -> Result<(), String> {
+    match std::fs::symlink_metadata(root.join(name)) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{name} is a symlink: orq project setup writes only regular files in the \
+             repository; replace it with a regular file"
+        )),
+        Ok(meta) if !meta.is_file() => Err(format!("{name} is not a regular file")),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("cannot read {name}: {err}")),
     }
-    Ok(())
 }
 
 /// Creates an empty file beside `path`, under an unpredictable name, with the permissions of the
