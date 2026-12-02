@@ -846,6 +846,10 @@ pub struct FeatureInput {
     pub target_files: Option<Vec<String>>,
     /// The ledger kind (tdd, refactor, chore or investigate), as sent; the project side checks the value.
     pub kind: Option<String>,
+    /// The implementer's effort and model for the feature, as sent; empty clears one, and the project side
+    /// checks them against the implementer's harness.
+    pub effort: Option<String>,
+    pub model: Option<String>,
 }
 
 /// How a save of a project's own settings ended.
@@ -2247,7 +2251,7 @@ fn feature_save_fields(
     let Some(Value::Object(fields)) = body.get("fields") else {
         return Err(bad());
     };
-    const FIELDS: [&str; 7] = [
+    const FIELDS: [&str; 9] = [
         "name",
         "description",
         "depends_on",
@@ -2255,6 +2259,8 @@ fn feature_save_fields(
         "test_file",
         "target_files",
         "kind",
+        "effort",
+        "model",
     ];
     if !fields.keys().all(|key| FIELDS.contains(&key.as_str())) {
         return Err(bad());
@@ -2286,6 +2292,8 @@ fn feature_save_fields(
         test_file: text("test_file")?,
         target_files: names("target_files")?,
         kind: text("kind")?,
+        effort: text("effort")?,
+        model: text("model")?,
     };
     let version = match body.get("version") {
         None | Some(Value::Null) => None,

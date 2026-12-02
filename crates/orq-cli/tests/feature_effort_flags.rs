@@ -21,7 +21,10 @@ fn config_home(tag: &str, profile: &str) -> PathBuf {
 }
 
 fn claude_home(tag: &str) -> PathBuf {
-    config_home(tag, "harness = \"claude\"\nmodel = \"opus\"\nthinking = \"medium\"\n")
+    config_home(
+        tag,
+        "harness = \"claude\"\nmodel = \"opus\"\nthinking = \"medium\"\n",
+    )
 }
 
 fn feature(repo: &Path, home: &Path, verb: &str, args: &[&str]) -> Output {
@@ -121,14 +124,24 @@ fn an_effort_or_model_claude_does_not_take_is_refused_at_add_and_edit() {
     let repo = GitFixture::new();
     let home = claude_home("refused");
 
-    let off = feature(repo.root(), &home, "add", &["--name", "a", "--effort", "off"]);
+    let off = feature(
+        repo.root(),
+        &home,
+        "add",
+        &["--name", "a", "--effort", "off"],
+    );
     assert!(!off.status.success());
     assert!(
         stderr(&off).contains("off is not a thinking level claude takes"),
         "{}",
         stderr(&off)
     );
-    let gpt = feature(repo.root(), &home, "add", &["--name", "a", "--model", "gpt-5"]);
+    let gpt = feature(
+        repo.root(),
+        &home,
+        "add",
+        &["--name", "a", "--model", "gpt-5"],
+    );
     assert!(!gpt.status.success());
     assert!(
         stderr(&gpt).contains("claude does not offer gpt-5"),
@@ -145,7 +158,12 @@ fn an_effort_or_model_claude_does_not_take_is_refused_at_add_and_edit() {
     );
     assert!(added.status.success(), "{}", stderr(&added));
     let before = std::fs::read_to_string(repo.root().join(".tdd-features.json")).unwrap();
-    let edit = feature(repo.root(), &home, "edit", &["--name", "a", "--effort", "minimal"]);
+    let edit = feature(
+        repo.root(),
+        &home,
+        "edit",
+        &["--name", "a", "--effort", "minimal"],
+    );
     assert!(!edit.status.success());
     assert!(
         stderr(&edit).contains("minimal is not a thinking level claude takes"),

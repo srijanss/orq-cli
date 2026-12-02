@@ -177,21 +177,31 @@ fn the_implementer_session_takes_the_feature_effort_and_without_one_the_profile_
 
     let (out, sessions) = orq_run(&w, &["--feature", "hard"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("high"),
+        "{sessions:?}"
+    );
 
     let (out, sessions) = orq_run(&w, &["--feature", "plain"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("medium"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("medium"),
+        "{sessions:?}"
+    );
 }
 
 #[test]
 fn the_feature_model_is_used_and_a_run_flag_beats_the_feature_fields() {
-    let hard = |name: &str| {
-        serde_json::json!({"featureName": name, "dependsOn": [], "status": "pending", "effort": "high", "model": "sonnet"})
-    };
+    let hard = |name: &str| serde_json::json!({"featureName": name, "dependsOn": [], "status": "pending", "effort": "high", "model": "sonnet"});
     let w = run_world(
         "flag",
-        serde_json::json!([hard("by-model-flag"), hard("by-profile-flag"), hard("by-feature")]),
+        serde_json::json!([
+            hard("by-model-flag"),
+            hard("by-profile-flag"),
+            hard("by-feature")
+        ]),
     );
 
     let (out, sessions) = orq_run(
@@ -200,8 +210,16 @@ fn the_feature_model_is_used_and_a_run_flag_beats_the_feature_fields() {
         &["--model", "claude-flagged"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--model"), Some("claude-flagged"), "{sessions:?}");
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("claude-flagged"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("high"),
+        "{sessions:?}"
+    );
 
     let (out, sessions) = orq_run(
         &w,
@@ -209,13 +227,29 @@ fn the_feature_model_is_used_and_a_run_flag_beats_the_feature_fields() {
         &["--implementer", "quick"],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--model"), Some("haiku"), "{sessions:?}");
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("low"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("haiku"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("low"),
+        "{sessions:?}"
+    );
 
     let (out, sessions) = orq_run(&w, &["--feature", "by-feature"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--model"), Some("sonnet"), "{sessions:?}");
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("sonnet"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("high"),
+        "{sessions:?}"
+    );
 }
 
 #[test]
@@ -234,7 +268,11 @@ fn a_group_takes_its_highest_effort_and_refuses_members_naming_different_models(
     // only the first session is looked at, not how the run ends.
     let (out, sessions) = orq_run(&w, &["--group", "medium,high"], &[]);
     assert!(!sessions.is_empty(), "{}", stderr(&out));
-    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("high"),
+        "{sessions:?}"
+    );
 
     let (out, sessions) = orq_run(&w, &["--group", "on-sonnet,on-haiku"], &[]);
     assert_ne!(out.status.code(), Some(0));

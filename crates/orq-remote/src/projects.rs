@@ -2667,6 +2667,50 @@ impl StoreProjects {
             .map_err(|error| error.to_string())
     }
 
+    /// Why a feature effort and model are refused in project `id`, as `orq feature add/edit` checks them: against
+    /// the harness of the implementer a run started now would use, the project's own or else its fallback.
+    fn implementer_choice_refusal(
+        &self,
+        id: &str,
+        effort: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        if effort.is_none_or(str::is_empty) && model.is_none_or(str::is_empty) {
+            return Ok(None);
+        }
+        let Some((git, stored)) = self.stored_settings_of(id)? else {
+            return Ok(None);
+        };
+        let harness = match stored.settings.implementer {
+            Some(agent) => Ok(agent.harness),
+            None => self.model_profiles(&git.root).and_then(|profiles| {
+                orq_features::role_fallback(
+                    &profiles,
+                    &orq_features::TddReviewerConfig::default(),
+                    orq_features::AgentRole::Implementer,
+                )
+                .map(|(fallback, _)| fallback.harness)
+                .map_err(|error| error.to_string())
+            }),
+        };
+        let harness = match harness {
+            Ok(harness) => harness,
+            Err(why) => {
+                return Ok(Some(format!(
+                    "the implementer's harness cannot be worked out: {why}"
+                )))
+            }
+        };
+        let pi_models = || {
+            let program = self.pi.clone().unwrap_or_else(|| "pi".into());
+            list_pi_models(&program, std::time::Duration::from_secs(5))
+                .map(|listing| orq_agents::pi_model_names(&listing))
+        };
+        Ok(orq_agents::implementer_choice_refusal(
+            &harness, effort, model, &pi_models,
+        ))
+    }
+
     /// Project `id` and the run store, when `run` is a run of that project; only such a run can be
     /// acted on through it. `None` when either is unknown.
     /// Where the feature ledger of project `id` is; `None` when there is no such project.
@@ -3649,6 +3693,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "test_file": entry.test_file.as_deref().map(redact),
             "target_files": entry.target_files.iter().map(|path| redact(path)).collect::<Vec<_>>(),
             "kind": entry.kind.as_str(),
+            "effort": entry.effort.as_deref().map(redact),
+            "model": entry.model.as_deref().map(redact),
         });
         Ok(Some(
             serde_json::json!({ "fields": fields, "version": version }),
@@ -3751,7 +3797,19 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 return refused("kind must be tdd, refactor, chore or investigate".to_string())
             }
         };
+        // As `orq feature add/edit`: an effort or model written is checked against the implementer a run would use.
+        let choice_refused = |effort: Option<&String>, model: Option<&String>| {
+            self.implementer_choice_refusal(
+                id,
+                effort.map(String::as_str),
+                model.map(String::as_str),
+            )
+        };
         let Some(feature) = feature else {
+            if let Some(why) = choice_refused(fields.effort.as_ref(), fields.model.as_ref())? {
+                return refused(why);
+            }
+            let nonempty = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
             let name = fields.name.clone().unwrap_or_default();
             // The web adds no feature it could not then name: never a path, and a refusal says which character.
             if let Some(problem) = orq_features::feature_name_problem(&name) {
@@ -3768,8 +3826,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     .clone()
                     .filter(|paths| !paths.is_empty()),
                 kind,
-                effort: None,
-                model: None,
+                effort: nonempty(&fields.effort),
+                model: nonempty(&fields.model),
             };
             return match loaded.append(&draft) {
                 Ok(_) => Ok(FeatureSave::Saved),
@@ -3817,9 +3875,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             target_files: list(&fields.target_files, &current.target_files)
                 .filter(|paths| *paths != current.target_files),
             kind: kind.filter(|kind| *kind != current.kind),
-            effort: None,
-            model: None,
+            effort: differs(text(&fields.effort, &current.effort), &current.effort),
+            model: differs(text(&fields.model, &current.model), &current.model),
         };
+        if let Some(why) = choice_refused(edits.effort.as_ref(), edits.model.as_ref())? {
+            return refused(why);
+        }
         // The kind says how a run works the feature, so it changes only before the feature is queued.
         if edits.kind.is_some()
             && current.status != orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Draft)
@@ -4667,6 +4728,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         );
         if let Some(answer) = resume_answer(&events, &logs_dir) {
             shown["answer"] = answer.into();
+        }
+        // The implementer the run used: its effort and model, and where each came from when the run recorded it.
+        if let Some(implementer) = record.profiles.get("implementer") {
+            shown["implementer"] = serde_json::to_value(implementer).unwrap_or_default();
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
         // The run's events are read already; only the runs it resumed are read for these.

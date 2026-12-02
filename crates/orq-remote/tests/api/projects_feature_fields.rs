@@ -103,12 +103,12 @@ fn the_fields_are_read_with_the_version_of_the_ledger_as_it_was_read() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         body["fields"],
-        json!({"name": "f-one", "description": "One thing", "depends_on": ["f-base"], "parallelizable": false, "test_file": "tests/one.rs", "target_files": ["src/one.rs", "src/two.rs"], "kind": "tdd"})
+        json!({"name": "f-one", "description": "One thing", "depends_on": ["f-base"], "parallelizable": false, "test_file": "tests/one.rs", "target_files": ["src/one.rs", "src/two.rs"], "kind": "tdd", "effort": null, "model": null})
     );
     assert_eq!(body["version"], sha256(ledger.as_bytes()));
     assert_eq!(
         fields(&s, "alpha", "f-bare").1["fields"],
-        json!({"name": "f-bare", "description": null, "depends_on": [], "parallelizable": null, "test_file": null, "target_files": [], "kind": "tdd"})
+        json!({"name": "f-bare", "description": null, "depends_on": [], "parallelizable": null, "test_file": null, "target_files": [], "kind": "tdd", "effort": null, "model": null})
     );
 
     // Any change to the file changes the version.

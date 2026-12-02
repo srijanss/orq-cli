@@ -468,7 +468,8 @@ fn an_investigate_feature_starts_a_run_on_its_own_and_is_refused_in_a_group() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(20), "{stderr}");
     assert!(
-        stderr.contains("feature probe may not start a run: an investigate feature runs on its own"),
+        stderr
+            .contains("feature probe may not start a run: an investigate feature runs on its own"),
         "{stderr}"
     );
     let out = run_check(&repo, &["--feature", "plain"]);

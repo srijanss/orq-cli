@@ -34,6 +34,7 @@ mod projects_accept_failed_tests;
 mod projects_attention;
 mod projects_audit;
 mod projects_event_stream;
+mod projects_feature_effort_model;
 mod projects_feature_fields;
 mod projects_feature_kind;
 mod projects_feature_promote;

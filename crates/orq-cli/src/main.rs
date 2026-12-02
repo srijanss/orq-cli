@@ -172,14 +172,7 @@ pub(crate) fn group_error(message: String) -> ExitCode {
 /// `provider/model` names from `pi --list-models` output: a header row, then
 /// whitespace-separated rows whose first two columns are provider and model.
 fn parse_pi_models(table: &str) -> Vec<String> {
-    table
-        .lines()
-        .skip(1)
-        .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            Some(format!("{}/{}", columns.next()?, columns.next()?))
-        })
-        .collect()
+    orq_agents::pi_model_names(table)
 }
 
 /// Reads at most `cap + 1` bytes; `None` when the read fails, so partial

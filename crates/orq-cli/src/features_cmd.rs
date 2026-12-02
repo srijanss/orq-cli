@@ -296,38 +296,6 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
     json
 }
 
-/// The model aliases claude takes besides its full `claude-` model ids.
-const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
-
-/// Why `effort` or `model` is not one the implementer `harness` takes, or `None` when both are. An empty one
-/// clears the field and is always taken. `pi_models` gives the output of `pi --list-models`, asked only for pi.
-pub(crate) fn implementer_choice_refusal(
-    harness: &str,
-    effort: Option<&str>,
-    model: Option<&str>,
-    pi_models: &dyn Fn() -> Option<String>,
-) -> Option<String> {
-    if let Some(level) = effort.filter(|level| !level.is_empty()) {
-        if !orq_agents::effort_levels(harness).contains(&level) {
-            return Some(format!("{level} is not a thinking level {harness} takes"));
-        }
-    }
-    let model = model.filter(|model| !model.is_empty())?;
-    match harness {
-        "claude" if !(CLAUDE_ALIASES.contains(&model) || model.starts_with("claude-")) => {
-            Some(format!("claude does not offer {model}"))
-        }
-        "pi" => match pi_models() {
-            None => Some("pi's models could not be listed".to_string()),
-            Some(listing) if !crate::parse_pi_models(&listing).iter().any(|m| m == model) => {
-                Some(format!("pi doesn't list {model}"))
-            }
-            Some(_) => None,
-        },
-        _ => None,
-    }
-}
-
 /// The output of `pi --list-models` from the pi on PATH; `None` when it cannot be listed.
 pub(crate) fn pi_models_on_path() -> Option<String> {
     crate::find_program("pi")
@@ -357,8 +325,14 @@ fn feature_choice_refusal(
         })
         .map(|models| models.implementer.harness);
     match harness {
-        Ok(harness) => implementer_choice_refusal(&harness, effort, model, &pi_models_on_path),
-        Err(why) => Some(format!("the implementer's harness cannot be worked out: {why}")),
+        Ok(harness) => {
+            let pi_models =
+                || pi_models_on_path().map(|listing| orq_agents::pi_model_names(&listing));
+            orq_agents::implementer_choice_refusal(&harness, effort, model, &pi_models)
+        }
+        Err(why) => Some(format!(
+            "the implementer's harness cannot be worked out: {why}"
+        )),
     }
 }
 

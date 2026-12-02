@@ -6,7 +6,10 @@ use orq_features::{parse_ledger, FeatureDraft, FieldEdits, LoadedLedger};
 #[test]
 fn a_draft_writes_effort_and_model_only_when_given_and_the_entry_reads_them() {
     let mut draft = FeatureDraft::new("hard");
-    assert_eq!(draft.to_json(), r#"{"featureName":"hard","status":"draft"}"#);
+    assert_eq!(
+        draft.to_json(),
+        r#"{"featureName":"hard","status":"draft"}"#
+    );
     draft.effort = Some("high".to_string());
     draft.model = Some("sonnet".to_string());
     let json = draft.to_json();

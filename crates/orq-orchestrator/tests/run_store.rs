@@ -113,7 +113,10 @@ fn where_a_profile_s_thinking_and_model_came_from_is_stored_and_left_out_when_un
     assert_eq!(store.load("run-1").unwrap(), original);
     let text = fs::read_to_string(root.join("runs/run-1/run.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["profiles"]["implementer"]["thinking_source"], "feature");
+    assert_eq!(
+        json["profiles"]["implementer"]["thinking_source"],
+        "feature"
+    );
     assert_eq!(json["profiles"]["implementer"]["model_source"], "flag");
     let reviewer = json["profiles"]["reviewer"].as_object().unwrap();
     assert!(!reviewer.contains_key("thinking_source"), "{text}");

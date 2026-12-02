@@ -4631,6 +4631,8 @@ function featureDraft(fields) {
     parallelizable: fields.parallelizable === true ? "yes" : fields.parallelizable === false ? "no" : "",
     depends_on: list(fields.depends_on),
     kind: ledgerKindOf(fields.kind),
+    effort: text(fields.effort),
+    model: text(fields.model),
   };
 }
 
@@ -4642,10 +4644,11 @@ function ledgerKindOf(kind) {
   return LEDGER_KINDS.includes(kind) ? kind : "tdd";
 }
 
-// The kind is sent only when it is not the default, so a feature added as tdd gets no "kind" in the ledger.
-function withoutDefaultKind(fields) {
-  const { kind, ...rest } = fields;
-  return kind === "tdd" ? rest : fields;
+// The kind is sent only when it is not the default, so a feature added as tdd gets no "kind" in the ledger; the
+// implementer effort and model only when given.
+function withoutDefaults(fields) {
+  const { kind, effort, model, ...rest } = fields;
+  return { ...rest, ...(kind === "tdd" ? {} : { kind }), ...(effort === null ? {} : { effort }), ...(model === null ? {} : { model }) };
 }
 
 // What the editor sends: a blank box is null, the target files one path per comma or line, and the
@@ -4718,6 +4721,8 @@ function featureFields(draft, features, empty = null) {
     test_file: blank(draft.test_file),
     target_files: draft.target_files.split(/[,\n]/).map((path) => path.trim()).filter((path) => path !== ""),
     kind: draft.kind,
+    effort: blank(draft.effort),
+    model: blank(draft.model),
   };
 }
 
@@ -5299,7 +5304,7 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
     let changed = false;
     try {
       const path = target !== null ? target.path : controlPath(control, adding ? "features" : "features/" + encodeURIComponent(name));
-      const response = await actionRequest(path, control.token, target !== null ? target.body(withoutDefaultKind(fields)) : adding ? { fields: withoutDefaultKind(fields) } : { fields: changedFields(draft, opened, features), version });
+      const response = await actionRequest(path, control.token, target !== null ? target.body(withoutDefaults(fields)) : adding ? { fields: withoutDefaults(fields) } : { fields: changedFields(draft, opened, features), version });
       if (response.status === 401) return;
       const body = await jsonOrNull(response);
       if (response.ok && offersFrontend && frontend) {
@@ -5362,6 +5367,14 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
                 <option value="investigate">Investigate</option>
               </select>
             </label>
+          ) : null}
+          {/* The implementer's effort and model for this feature, before a run's own flags and after the profile's;
+              chosen with the kind, on a new feature or a draft. Empty leaves the profile's. */}
+          {offersKind ? (
+            <>
+              <label className="field"><span className="field-label">Implementer effort</span><input type="text" data-field-effort value={draft.effort} autoComplete="off" spellCheck={false} placeholder="The profile's" onChange={set("effort")} /></label>
+              <label className="field"><span className="field-label">Implementer model</span><input type="text" data-field-model value={draft.model} autoComplete="off" spellCheck={false} placeholder="The profile's" onChange={set("model")} /></label>
+            </>
           ) : null}
           {others.length > 0 ? <DependsPicker others={others} chosen={draft.depends_on} onToggle={toggle} /> : null}
           {offersFrontend ? (
@@ -6653,6 +6666,19 @@ function EndingFirst({ run }) {
   const reason = endingReasonOf(run);
   if (reason === null) return null;
   return <div className="run-ending error-text" data-ending-first title={reason} style={{ maxWidth: "24rem", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{firstSentence(reason)}</div>;
+}
+
+// Where a run's implementer effort or model came from, as the run recorded it.
+const CHOICE_SOURCES = { flag: "the run's flag", setting: "the run's setting", feature: "the feature", profile: "the profile" };
+
+// The implementer a run used, under its title: harness and model, then its effort, each with where it came from
+// when the run recorded that. Nothing for a run without an implementer profile.
+function RunImplementer({ run }) {
+  const implementer = run.implementer;
+  if (implementer === null || typeof implementer !== "object" || typeof implementer.harness !== "string" || typeof implementer.model !== "string") return null;
+  const from = (source) => typeof source === "string" && Object.hasOwn(CHOICE_SOURCES, source) ? " (from " + CHOICE_SOURCES[source] + ")" : "";
+  const effort = typeof implementer.thinking === "string" ? ", effort " + implementer.thinking + from(implementer.thinking_source) : "";
+  return <p className="feature-detail-sub run-detail-sub" data-run-implementer>{"Implementer: " + implementer.harness + " " + implementer.model + from(implementer.model_source) + effort}</p>;
 }
 
 // At the top of a blocked or failed run's summary: why it ended, in the error style, with the findings an escalated
@@ -8362,6 +8388,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
             </p>
           )}
           {typeof run.ledger_kind === "string" ? <p className="feature-detail-sub run-detail-sub" data-run-ledger-kind>{"Kind: " + ledgerKindOf(run.ledger_kind)}</p> : null}
+          <RunImplementer run={run} />
         </div>
       </div>
       <InvestigateReport run={run} control={control} projectId={projectId} />

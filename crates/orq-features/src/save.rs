@@ -403,7 +403,11 @@ impl LoadedLedger {
         // An empty value is no JSON, which `set_entry_fields` takes as removing the member.
         for (key, value) in [("effort", &edits.effort), ("model", &edits.model)] {
             if let Some(v) = value {
-                let value = if v.is_empty() { String::new() } else { json(v.as_str().into()) };
+                let value = if v.is_empty() {
+                    String::new()
+                } else {
+                    json(v.as_str().into())
+                };
                 members.push((key, value));
             }
         }

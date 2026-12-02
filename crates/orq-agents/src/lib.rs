@@ -39,6 +39,52 @@ pub fn effort_levels(harness: &str) -> &'static [&'static str] {
     }
 }
 
+/// The model aliases claude takes besides its full `claude-*` names.
+const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+
+/// Why a feature's implementer `effort` and `model` are refused for an implementer on `harness`; `None` when
+/// both are taken or not given (an empty one clears the field, so it is never refused). A pi model must be one
+/// `pi_models` lists, asked only then; `None` from it means pi's models could not be listed.
+pub fn implementer_choice_refusal(
+    harness: &str,
+    effort: Option<&str>,
+    model: Option<&str>,
+    pi_models: &dyn Fn() -> Option<Vec<String>>,
+) -> Option<String> {
+    if let Some(level) = effort.filter(|level| !level.is_empty()) {
+        if !effort_levels(harness).contains(&level) {
+            return Some(format!("{level} is not a thinking level {harness} takes"));
+        }
+    }
+    let model = model.filter(|model| !model.is_empty())?;
+    match harness {
+        "claude" if !(CLAUDE_ALIASES.contains(&model) || model.starts_with("claude-")) => {
+            Some(format!("claude does not offer {model}"))
+        }
+        "pi" => match pi_models() {
+            None => Some("pi's models could not be listed".to_string()),
+            Some(models) if !models.iter().any(|listed| listed == model) => {
+                Some(format!("pi doesn't list {model}"))
+            }
+            Some(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// `provider/model` names from `pi --list-models` output: a header row, then whitespace-separated rows whose
+/// first two columns are provider and model.
+pub fn pi_model_names(table: &str) -> Vec<String> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            Some(format!("{}/{}", columns.next()?, columns.next()?))
+        })
+        .collect()
+}
+
 /// A resolved harness, model and thinking level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelSpec {
