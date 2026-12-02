@@ -521,3 +521,44 @@ fn merge_mcp_servers(source: &Path, target: &Path) -> Result<(), String> {
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A replacement that fails after its temporary file was written (here the rename, onto a directory)
+    /// leaves what was there as it was, takes its temporary file away, and does not stand in the way of a
+    /// later replacement.
+    #[test]
+    fn a_replacement_that_fails_once_written_leaves_the_target_and_no_temporary_file() {
+        let dir = std::env::temp_dir().join(format!("orq-replace-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(TDD_CONFIG);
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("kept"), "as it was").unwrap();
+        let config = "{\"adapter\":\"cargo-adapter\"}\n";
+
+        let failed = replace_whole(&target, config, 0o600);
+
+        assert!(failed.is_err(), "the rename onto a directory fails");
+        assert_eq!(
+            std::fs::read_to_string(target.join("kept")).unwrap(),
+            "as it was"
+        );
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from(TDD_CONFIG)],
+            "no temporary file is left"
+        );
+
+        std::fs::remove_dir_all(&target).unwrap();
+        replace_whole(&target, config, 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), config);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
