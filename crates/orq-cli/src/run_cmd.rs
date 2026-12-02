@@ -309,11 +309,13 @@ struct FeatureChoice {
 }
 
 /// What the run's `features` ask of an implementer on `harness`: the highest effort any of them names (in the
-/// order of the harness's levels), and the model they name. Members naming different models are refused.
+/// order of the harness's levels), and, when `with_model`, the model they name. Members naming different models
+/// are refused then; without `with_model` the run names its own model and theirs are not looked at.
 fn feature_choice(
     ledger: &[orq_features::FeatureEntry],
     features: &[String],
     harness: &str,
+    with_model: bool,
 ) -> Result<FeatureChoice, String> {
     let members: Vec<&orq_features::FeatureEntry> = features
         .iter()
@@ -331,6 +333,7 @@ fn feature_choice(
         .map(str::to_string);
     let named: Vec<(&str, &str)> = members
         .iter()
+        .filter(|_| with_model)
         .filter_map(|entry| Some((entry.feature_name.as_str(), entry.model.as_deref()?)))
         .collect();
     if named.iter().any(|(_, model)| *model != named[0].1) {
@@ -526,32 +529,6 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Ok(models) => models,
         Err(err) => return refuse(resuming, &printable(&err.to_string()), EXIT_MODEL_SELECTION),
     };
-    let choice = match feature_choice(&ledger, &features, &models.implementer.harness) {
-        Ok(choice) => choice,
-        Err(message) => return refuse(resuming, &message, EXIT_MODEL_SELECTION),
-    };
-    // A profile named on the command line is the run's own choice; otherwise the feature's fields come first.
-    // The run's `--model` or `model` setting still replaces the model later, as for any profile.
-    let source = |from_feature: bool| {
-        let source = match (parsed.implementer.is_some(), from_feature) {
-            (true, _) => "flag",
-            (false, true) => "feature",
-            (false, false) => "profile",
-        };
-        Some(source.to_string())
-    };
-    let implementer_sources = pipeline::ImplementerSources {
-        thinking: source(choice.effort.is_some()),
-        model: source(choice.model.is_some()),
-    };
-    if parsed.implementer.is_none() {
-        if let Some(effort) = choice.effort {
-            models.implementer.thinking = Some(effort);
-        }
-        if let Some(model) = choice.model {
-            models.implementer.model = model;
-        }
-    }
     // Checked before a detached launch spawns anything, so a bad settings file is an error the
     // caller sees, not a runner that exits unseen.
     let context = match parsed
@@ -587,6 +564,41 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Ok(settings) => settings,
         Err(err) => return fail(format!("run settings: {err}")),
     };
+    // A profile named on the command line is the run's own choice, and a resumed run restores its stored one:
+    // the features' fields are not used then. A model the run names (`--model` or the `model` setting)
+    // replaces the features' models, so those are neither used nor compared.
+    let choice = if parsed.implementer.is_some() || parsed.resume {
+        FeatureChoice::default()
+    } else {
+        let model_named = parsed.model.is_some() || run_settings.model.is_some();
+        match feature_choice(
+            &ledger,
+            &features,
+            &models.implementer.harness,
+            !model_named,
+        ) {
+            Ok(choice) => choice,
+            Err(message) => return refuse(resuming, &message, EXIT_MODEL_SELECTION),
+        }
+    };
+    let source = |from_feature: bool| {
+        let source = match (parsed.implementer.is_some(), from_feature) {
+            (true, _) => "flag",
+            (false, true) => "feature",
+            (false, false) => "profile",
+        };
+        Some(source.to_string())
+    };
+    let implementer_sources = pipeline::ImplementerSources {
+        thinking: source(choice.effort.is_some()),
+        model: source(choice.model.is_some()),
+    };
+    if let Some(effort) = choice.effort {
+        models.implementer.thinking = Some(effort);
+    }
+    if let Some(model) = choice.model {
+        models.implementer.model = model;
+    }
     // A frontend run whose design steps cannot run is refused before it is recorded; a resume (run again once
     // the agents are set) and a publish keep what the run itself does.
     if !parsed.resume && !parsed.publish {

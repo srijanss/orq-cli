@@ -284,6 +284,30 @@ fn a_group_takes_its_highest_effort_and_refuses_members_naming_different_models(
     assert!(sessions.is_empty(), "no session started: {sessions:?}");
 }
 
+#[test]
+fn members_naming_different_models_run_when_the_run_names_its_own() {
+    let w = run_world(
+        "overridden",
+        serde_json::json!([
+            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+        ]),
+    );
+
+    // Only the first session is looked at, as for any group here.
+    let (out, sessions) = orq_run(
+        &w,
+        &["--group", "on-sonnet,on-haiku"],
+        &["--model", "claude-flagged"],
+    );
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("claude-flagged"),
+        "{sessions:?}"
+    );
+}
+
 /// The implementer profile of every `run.json` under the world's state, in no order.
 fn implementer_profiles(w: &RunWorld) -> Vec<serde_json::Value> {
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
