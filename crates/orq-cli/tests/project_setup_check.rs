@@ -31,9 +31,15 @@ esac
 
 /// The adapter: records its call and prints the result it was given. With
 /// `FAKE_ADAPTER_ERROR` it prints that on stderr and nothing on stdout and exits 1, as an
-/// adapter does when its test runner cannot run at all.
+/// adapter does when its test runner cannot run at all. With `FAKE_ADAPTER_HANG` it hangs: it
+/// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
 printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ -n "$FAKE_ADAPTER_HANG" ]; then
+  "$FAKE_SLEEP" 60 &
+  echo $! > "$FAKE_ADAPTER_HANG"
+  "$FAKE_SLEEP" 60
+fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
   exit 1
@@ -402,6 +408,69 @@ fn an_adapter_name_that_is_a_path_is_refused_without_running_anything() {
     let out = text(&out);
     assert!(out.contains("../adapters/cargo-adapter"), "{out}");
     assert!(!out.contains("ready:"), "{out}");
+}
+
+#[test]
+fn an_adapter_that_hangs_is_stopped_at_the_projects_time_limit_with_all_it_started() {
+    let fixture = Fixture::new();
+    let repo = GitFixture::new();
+    fs::write(
+        repo.root().join("Cargo.toml"),
+        "[package]\nname = \"repo\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\": 1}\n",
+    )
+    .unwrap();
+    let root = repo.root().display().to_string();
+    let pid_file = fixture.bin.join("hung.pid");
+    let sleep = real_program("sleep").display().to_string();
+    let started = std::time::Instant::now();
+
+    let out = fixture.orq_with(
+        &["project", "setup", "--repo", root.as_str(), "--yes"],
+        &result(3, 0, serde_json::json!([])),
+        &[
+            ("FAKE_ADAPTER_HANG", pid_file.to_str().unwrap()),
+            ("FAKE_SLEEP", sleep.as_str()),
+        ],
+    );
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the check stopped at its limit, not when the adapter's sleeps ended: {:?}",
+        started.elapsed()
+    );
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
+        "{said}"
+    );
+    assert!(said.contains("maxAdapterTimeoutSeconds"), "{said}");
+    assert!(!said.contains("ready:"), "{said}");
+    assert!(
+        repo.root().join(".tdd-features.json").is_file(),
+        "the setup is kept"
+    );
+    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    let gone = (0..100).any(|_| {
+        let state = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let ended = state.is_empty()
+            || state
+                .rsplit(')')
+                .next()
+                .unwrap_or("")
+                .trim_start()
+                .starts_with('Z');
+        if !ended {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ended
+    });
+    assert!(gone, "what the adapter started is stopped too (pid {pid})");
 }
 
 #[test]

@@ -301,7 +301,8 @@ enum Proof {
 /// Runs the project's adapter once, as outside-in-tdd does: the installed outside-in-tdd-mcp's
 /// `adapters/<adapter>/run.sh <defaultTestDir> <repo>`, reading the JSON result it prints.
 fn prove_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> Result<Proof, String> {
-    let test_dir = match read_config(root)?
+    let config = read_config(root)?;
+    let test_dir = match config
         .as_ref()
         .and_then(|config| config.get("defaultTestDir"))
     {
@@ -309,13 +310,13 @@ fn prove_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> Result<Proof, Str
         _ => return Err(format!("{CONFIG} names no defaultTestDir to run")),
     };
     let script = adapter_script(mcpctl, root, adapter)?;
-    let output = Command::new(&script)
-        .arg(&test_dir)
-        .arg(root)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("the {adapter} adapter could not be started: {err}"))?;
+    let output = run_adapter(
+        &script,
+        &test_dir,
+        root,
+        adapter,
+        adapter_timeout(config.as_ref()),
+    )?;
     let result = serde_json::from_slice::<serde_json::Value>(&output.stdout)
         .ok()
         .filter(|_| output.status.success());
@@ -348,6 +349,93 @@ fn prove_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> Result<Proof, Str
         }
         _ => Err(format!("the {adapter} adapter's run failed")),
     }
+}
+
+/// How long the check gives the adapter when the project's config names no
+/// `maxAdapterTimeoutSeconds`: outside-in-tdd's own default.
+const ADAPTER_TIMEOUT_SECONDS: u64 = 600;
+
+/// The adapter's time limit: the project's `maxAdapterTimeoutSeconds`, as outside-in-tdd's own
+/// runs use it, else `ADAPTER_TIMEOUT_SECONDS`.
+fn adapter_timeout(config: Option<&ConfigObject>) -> std::time::Duration {
+    let seconds = config
+        .and_then(|config| config.get("maxAdapterTimeoutSeconds"))
+        .and_then(serde_json::Value::as_u64)
+        .filter(|seconds| *seconds > 0)
+        .unwrap_or(ADAPTER_TIMEOUT_SECONDS);
+    std::time::Duration::from_secs(seconds)
+}
+
+/// Runs `script <test_dir> <root>` in `root` within `timeout`, which covers the whole run,
+/// including a descendant that keeps the output open after the script exits. Whatever the
+/// outcome, nothing the script started is left running.
+fn run_adapter(
+    script: &Path,
+    test_dir: &str,
+    root: &Path,
+    adapter: &str,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    let mut command = Command::new(script);
+    // Its own process group, so everything the adapter started can be stopped together.
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
+        .arg(test_dir)
+        .arg(root)
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("the {adapter} adapter could not be started: {err}"))?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let deadline = std::time::Instant::now() + timeout;
+    let timed_out = || {
+        format!(
+            "the {adapter} adapter did not finish within {} seconds; set maxAdapterTimeoutSeconds \
+             in {CONFIG} for a longer limit, or pass --no-check",
+            timeout.as_secs()
+        )
+    };
+    let outcome = (|| {
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() >= deadline => return Err(timed_out()),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Err(err) => return Err(format!("the {adapter} adapter's run failed: {err}")),
+            }
+        };
+        let collected = |output: &std::sync::mpsc::Receiver<Vec<u8>>| {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            output.recv_timeout(left).map_err(|_| timed_out())
+        };
+        Ok(std::process::Output {
+            status,
+            stdout: collected(&stdout)?,
+            stderr: collected(&stderr)?,
+        })
+    })();
+    // SAFETY: killpg only signals the group this function created; its leader is not yet reaped.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
+}
+
+/// Reads `pipe` to its end on a thread of its own, which is left behind on a timeout: it ends
+/// when the pipe closes.
+fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// `what` happened, with the last line of the run's output as `shown`, else its exit status.
