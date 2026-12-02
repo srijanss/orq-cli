@@ -531,7 +531,7 @@ mod tests {
     /// later replacement.
     #[test]
     fn a_replacement_that_fails_once_written_leaves_the_target_and_no_temporary_file() {
-        let dir = std::env::temp_dir().join(format!("orq-replace-whole-{}", std::process::id()));
+        let dir = orq_test_support::process_temp_dir().join("orq-replace-whole");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join(TDD_CONFIG);
