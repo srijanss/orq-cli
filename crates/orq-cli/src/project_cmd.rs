@@ -655,11 +655,12 @@ mod tests {
         assert_ne!(first, second);
         for temp in [&first, &second] {
             let name = temp.file_name().unwrap().to_string_lossy().into_owned();
-            assert!(name.starts_with(".tdd-config.json."), "{name}");
-            assert!(
-                !name.contains(&std::process::id().to_string()),
-                "the process id is predictable: {name}"
-            );
+            // `.tdd-config.json.<random>.orq-setup`, the random part long enough not to be guessed.
+            let random = name
+                .strip_prefix(".tdd-config.json.")
+                .and_then(|rest| rest.strip_suffix(".orq-setup"))
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(random.len() >= 16, "{name}");
         }
     }
 }
