@@ -49,15 +49,26 @@ esac
 /// `uv init --package <name>` makes the package and its git repository; `uv add` writes
 /// `uv.lock` and the `.venv`. As the real uv does, `uv init` without `--no-workspace` under an
 /// enclosing `pyproject.toml` adds the new project to it as a workspace member.
+/// `FAKE_UV_SRC` makes `uv init` leave `src/` as orq cannot read a package from it: `missing`
+/// (no `src/`), `none` (no folder in it), `several` (two folders) or `invalid` (a folder named
+/// `demo-pkg`, not a Python module name).
 const FAKE_UV: &str = r#"#!/bin/sh
 printf '%s|uv %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 case "$1" in
   init)
     for arg; do name=$arg; done
     pkg=$(printf '%s' "$name" | tr 'A-Z-' 'a-z_' | tr -s '_')
-    mkdir -p "$name/src/$pkg"
+    case "$FAKE_UV_SRC" in
+      missing) mkdir -p "$name" ;;
+      none) mkdir -p "$name/src" ;;
+      several) mkdir -p "$name/src/$pkg" "$name/src/other" ;;
+      invalid) mkdir -p "$name/src/demo-pkg" ;;
+      *)
+        mkdir -p "$name/src/$pkg"
+        printf 'def main() -> None:\n    print("Hello")\n' > "$name/src/$pkg/__init__.py"
+        ;;
+    esac
     printf '[project]\nname = "%s"\n' "$name" > "$name/pyproject.toml"
-    printf 'def main() -> None:\n    print("Hello")\n' > "$name/src/$pkg/__init__.py"
     printf '.venv\n__pycache__/\n' > "$name/.gitignore"
     git init -q "$name"
     case " $* " in
@@ -705,6 +716,58 @@ fn a_failing_git_commit_names_the_step_and_leaves_the_set_up_folder() {
         String::from_utf8_lossy(&staged.stdout).contains("tests/smoke.rs"),
         "the starter stays staged"
     );
+}
+
+/// When `src/` does not hold the one package folder `uv init` makes, there is no module for the
+/// smoke test to import: it stops at that step, leaves what uv made, and runs nothing after it.
+#[test]
+fn a_src_without_one_package_folder_names_the_step_and_nothing_after_it_runs() {
+    for (layout, found) in [
+        ("missing", &[][..]),
+        ("none", &["found: none"][..]),
+        ("several", &["demo", "other"][..]),
+        ("invalid", &["found: demo-pkg"][..]),
+    ] {
+        let new = Fixture::all_tools();
+
+        let out = orq_failing(&new, "python", ("FAKE_UV_SRC", layout));
+
+        let project = new.parent().join("demo");
+        assert!(
+            out.contains("finding the package uv made failed"),
+            "{layout}: {out}"
+        );
+        assert!(
+            out.contains(&project.join("src").display().to_string()),
+            "{layout}: {out}"
+        );
+        for word in found {
+            assert!(out.contains(word), "{layout}: {out}");
+        }
+        assert!(
+            out.contains(&format!("{} is left", project.display())),
+            "{layout}: {out}"
+        );
+        assert!(
+            project.join("pyproject.toml").is_file(),
+            "{layout}: what uv made is left"
+        );
+        assert!(!project.join("tests").exists(), "{layout}: no smoke test");
+        assert!(
+            !project.join(".tdd-config.json").exists(),
+            "{layout}: no setup"
+        );
+        assert_eq!(
+            new.calls(),
+            vec![format!(
+                "{}|uv init --package --no-workspace demo",
+                new.parent().display()
+            )],
+            "{layout}"
+        );
+        let head = git(&project, &["rev-parse", "--verify", "HEAD"]);
+        assert!(!head.status.success(), "{layout}: nothing is committed");
+    }
 }
 
 #[test]
