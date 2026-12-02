@@ -23,11 +23,16 @@ mkdir -p .claude && printf '{}\n' > .claude/settings.json
 "#;
 
 /// `cargo new --lib <name>` makes the crate and its git repository (on git's own default
-/// branch); `cargo generate-lockfile` writes `Cargo.lock`.
+/// branch); `cargo generate-lockfile` writes `Cargo.lock`. `FAKE_CARGO_NEW_FAIL` makes `cargo new`
+/// fail before it makes anything.
 const FAKE_CARGO: &str = r#"#!/bin/sh
 printf '%s|cargo %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 case "$1" in
   new)
+    if [ -n "$FAKE_CARGO_NEW_FAIL" ]; then
+      echo "error: the registry index could not be read" >&2
+      exit 101
+    fi
     mkdir -p "$3/src"
     printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "$3" > "$3/Cargo.toml"
     printf 'pub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n' > "$3/src/lib.rs"
@@ -61,9 +66,14 @@ case "$1" in
 esac
 "#;
 
-/// `npm install` writes `package-lock.json` and `node_modules`.
+/// `npm install` writes `package-lock.json` and `node_modules`; with `FAKE_NPM_FAIL` it fails and
+/// writes nothing.
 const FAKE_NPM: &str = r#"#!/bin/sh
 printf '%s|npm %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ "$1" = install ] && [ -n "$FAKE_NPM_FAIL" ]; then
+  echo "npm error code ENOTFOUND" >&2
+  exit 1
+fi
 if [ "$1" = install ]; then
   printf '{"lockfileVersion": 3}\n' > package-lock.json
   mkdir -p node_modules/vitest && printf '{}\n' > node_modules/vitest/package.json
@@ -88,7 +98,7 @@ impl Fixture {
         let calls = bin.join("calls.log");
         fs::write(&calls, "").unwrap();
         // git, and what the fakes use to write their files, are the real ones.
-        for program in ["git", "mkdir", "tr"] {
+        for program in ["mkdir", "tr"] {
             write_executable(
                 &bin.join(program),
                 &format!(
@@ -97,6 +107,19 @@ impl Fixture {
                 ),
             );
         }
+        // `FAKE_GIT_FAIL_COMMIT` makes `git commit` fail; every other git call is the real one.
+        write_executable(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\n\
+                 if [ -n \"$FAKE_GIT_FAIL_COMMIT\" ] && [ \"$1\" = commit ]; then\n\
+                 \x20 echo 'fatal: unable to write new index file' >&2\n\
+                 \x20 exit 128\n\
+                 fi\n\
+                 exec '{}' \"$@\"\n",
+                real_program("git").display()
+            ),
+        );
         for tool in tools {
             let body = match *tool {
                 "mcpctl" => FAKE_MCPCTL,
@@ -552,6 +575,118 @@ fn a_failing_mcpctl_setup_names_the_step_and_leaves_the_folder_uncommitted() {
     let head = git(&project, &["rev-parse", "--verify", "HEAD"]);
     assert!(!head.status.success(), "nothing is committed");
     assert!(!out.contains("git remote add origin"), "{out}");
+}
+
+/// The arguments for a `demo` project in the fixture's parent, in `language`.
+fn demo_args(new: &Fixture, language: &'static str) -> Vec<String> {
+    [
+        "demo",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        language,
+        "--yes",
+    ]
+    .map(str::to_string)
+    .to_vec()
+}
+
+fn orq_failing(new: &Fixture, language: &'static str, env: (&str, &str)) -> String {
+    let args = demo_args(new, language);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let output = new.orq_with(&args, &[env]);
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(!out.contains("created:"), "{out}");
+    assert!(!out.contains("git remote add origin"), "{out}");
+    out
+}
+
+#[test]
+fn a_failing_cargo_new_names_the_step_and_nothing_after_it_runs() {
+    let new = Fixture::all_tools();
+
+    let out = orq_failing(&new, "rust", ("FAKE_CARGO_NEW_FAIL", "1"));
+
+    assert!(out.contains("cargo new --lib demo failed"), "{out}");
+    assert!(
+        out.contains("error: the registry index could not be read"),
+        "{out}"
+    );
+    // cargo made no folder, so none is said to be left.
+    assert!(!out.contains("is left"), "{out}");
+    assert!(!new.parent().join("demo").exists());
+    assert_eq!(
+        new.calls(),
+        vec![format!("{}|cargo new --lib demo", new.parent().display())]
+    );
+}
+
+#[test]
+fn a_failing_npm_install_names_the_step_and_leaves_the_starter() {
+    let new = Fixture::all_tools();
+
+    let out = orq_failing(&new, "js", ("FAKE_NPM_FAIL", "1"));
+
+    let project = new.parent().join("demo");
+    assert!(
+        out.contains("npm install --save-dev vitest typescript failed"),
+        "{out}"
+    );
+    assert!(out.contains("npm error code ENOTFOUND"), "{out}");
+    assert!(
+        out.contains(&format!("{} is left", project.display())),
+        "{out}"
+    );
+    for file in [
+        "package.json",
+        ".gitignore",
+        "src/index.ts",
+        "tests/smoke.test.ts",
+    ] {
+        assert!(project.join(file).is_file(), "{file} is left");
+    }
+    assert!(!project.join(".git").exists(), "no repository is made");
+    assert_eq!(
+        new.calls(),
+        vec![format!(
+            "{}|npm install --save-dev vitest typescript",
+            project.display()
+        )]
+    );
+}
+
+#[test]
+fn a_failing_git_commit_names_the_step_and_leaves_the_set_up_folder() {
+    let new = Fixture::all_tools();
+
+    let out = orq_failing(&new, "rust", ("FAKE_GIT_FAIL_COMMIT", "1"));
+
+    let project = new.parent().join("demo");
+    assert!(out.contains("git commit -q -m Start demo failed"), "{out}");
+    assert!(
+        out.contains("fatal: unable to write new index file"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{} is left", project.display())),
+        "{out}"
+    );
+    assert!(
+        project.join("tests/smoke.rs").is_file(),
+        "the starter is left"
+    );
+    assert!(
+        project.join(".tdd-config.json").is_file(),
+        "the setup is left"
+    );
+    let head = git(&project, &["rev-parse", "--verify", "HEAD"]);
+    assert!(!head.status.success(), "nothing is committed");
+    let staged = git(&project, &["diff", "--cached", "--name-only"]);
+    assert!(
+        String::from_utf8_lossy(&staged.stdout).contains("tests/smoke.rs"),
+        "the starter stays staged"
+    );
 }
 
 #[test]
