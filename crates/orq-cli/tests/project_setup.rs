@@ -555,6 +555,34 @@ fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
 }
 
 #[test]
+fn a_failed_setup_with_no_config_removes_the_config_and_lock_it_made_and_the_next_run_finishes() {
+    let setup = Setup::all_tools();
+    setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+
+    let failed = setup.orq_in(
+        setup.root(),
+        &["--yes"],
+        &[("FAKE_MCPCTL_FAIL_AFTER_LOCK", "1")],
+    );
+
+    let out = text(&failed);
+    assert!(!failed.status.success(), "{out}");
+    assert!(out.contains("error: project-mcp check failed"), "{out}");
+    for name in [".mcpctl.toml", ".mcpctl.lock", ".tdd-config.json"] {
+        assert!(
+            !setup.root().join(name).exists(),
+            "{name} is left behind: {out}"
+        );
+    }
+    assert_unchanged(&setup, &["Cargo.toml"]);
+
+    let out = succeeded(&setup.orq(&["--yes"]));
+    assert_eq!(setup.calls().len(), 2, "{:?}", setup.calls());
+    assert_eq!(setup.config()["adapter"], "cargo-adapter", "{out}");
+    assert!(out.contains("project-mcp 1.3.1"), "{out}");
+}
+
+#[test]
 fn an_existing_lock_is_put_back_byte_for_byte_when_mcpctl_overwrites_it_and_fails() {
     let lock = "version = 1\n\n[[mcp]]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.7.2\"\n";
     let setup = Setup::all_tools();
