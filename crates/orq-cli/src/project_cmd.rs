@@ -1163,21 +1163,22 @@ fn check_regular_file(root: &Path, name: &str) -> Result<(), String> {
 }
 
 /// Creates an empty file beside `path`, under an unpredictable name, with the permissions of the
-/// regular file at `path` (0600 when there is none), so nothing written to it is ever readable by
-/// anyone `path` does not let read it.
+/// regular file at `path`, so nothing written to it is ever readable by anyone `path` does not let
+/// read it. When there is none the file gets what any new file gets: 0666 less the umask.
 fn create_temp_beside(path: &Path) -> std::io::Result<(std::fs::File, PathBuf)> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mode = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => meta.permissions().mode() & 0o777,
-        _ => 0o600,
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Some(meta.permissions().mode() & 0o777),
+        _ => None,
     };
+    let mode = existing.unwrap_or(0o666);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut attempts = 0;
     loop {
         let suffix =
             orq_core::passkey_challenge::random_b64url(12).map_err(std::io::Error::other)?;
         let temp = path.with_file_name(format!("{name}.{suffix}.orq-setup"));
-        // Created this narrow: the umask can only take bits off `mode`, never add any.
+        // Created with `mode` itself: the umask can only take bits off it, never add any.
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1185,10 +1186,13 @@ fn create_temp_beside(path: &Path) -> std::io::Result<(std::fs::File, PathBuf)> 
             .open(&temp)
         {
             Ok(file) => {
-                // Put back bits the umask took off, never more than `path` itself has.
-                if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
-                    let _ = std::fs::remove_file(&temp);
-                    return Err(err);
+                // Put back bits the umask took off, never more than `path` itself has. A new
+                // file keeps the umask's default, so it is left as created.
+                if let Some(mode) = existing {
+                    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                        let _ = std::fs::remove_file(&temp);
+                        return Err(err);
+                    }
                 }
                 return Ok((file, temp));
             }
@@ -1248,9 +1252,15 @@ mod tests {
     }
 
     #[test]
-    fn the_temporary_file_has_the_original_files_permissions_before_anything_is_written() {
+    fn the_temporary_file_has_the_original_files_permissions_or_the_umask_default_before_anything_is_written(
+    ) {
         let dir = TempDir::new("orq-setup-temp");
-        for (original, expected) in [(Some(0o600), 0o600), (Some(0o640), 0o640), (None, 0o600)] {
+        // What any new file gets here: 0666 less the process umask.
+        let probe = dir.join("probe");
+        std::fs::write(&probe, "").unwrap();
+        let default = mode(&probe);
+        std::fs::remove_file(&probe).unwrap();
+        for (original, expected) in [(Some(0o600), 0o600), (Some(0o640), 0o640), (None, default)] {
             let path = dir.join(".tdd-config.json");
             let _ = std::fs::remove_file(&path);
             if let Some(original) = original {
@@ -1263,6 +1273,7 @@ mod tests {
             assert_eq!(temp.parent(), path.parent(), "{original:?}");
             assert_ne!(temp, path, "{original:?}");
             assert_eq!(mode(&temp), expected, "{original:?}");
+            assert_eq!(mode(&temp) & !0o666, 0, "{original:?}");
             assert_eq!(std::fs::metadata(&temp).unwrap().len(), 0, "{original:?}");
             std::fs::remove_file(&temp).unwrap();
         }
