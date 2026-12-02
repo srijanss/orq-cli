@@ -171,21 +171,59 @@ const RUN_MERGE_DISPATCH: &str = r#"(Some("run"), Some("merge")) => run_merge(&a
 /// The whole call, so the arguments cannot be changed and nothing but `orq run` is invoked.
 const RUN_MERGE_SET_ASIDE: &str = r#"self.carry_on(run, &["merge", run, "--set-aside"], repo)"#;
 
-/// The first merge-capable text in the source `text` of `path`, if any. Only merge-local's one
-/// fast-forward is allowed, once and only in merge_local.rs, the `orq run merge` dispatch arm,
-/// once and only in orq-cli's main.rs, and the web's `orq run merge --set-aside` call, once and
-/// only in orq-cli's remote_launch.rs; any other merge text still counts.
+/// The characters no space is kept next to by `layout_free`.
+const TIGHT: [char; 9] = ['(', ')', '[', ']', '{', '}', ',', ';', '.'];
+
+/// `text` without its layout, so the guard reads code the same however rustfmt lays it out: each
+/// run of whitespace becomes one space, no space is kept next to a bracket, comma, semicolon or
+/// dot, and a comma before a closing bracket is dropped. No merge-capable text is lost by it, as
+/// none holds whitespace but a single space between two words, or a comma.
+fn layout_free(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            space = true;
+            continue;
+        }
+        if space && !out.is_empty() && !TIGHT.contains(&c) && !out.ends_with(TIGHT) {
+            out.push(' ');
+        }
+        space = false;
+        if matches!(c, ')' | ']') && out.ends_with(',') {
+            out.pop();
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether the source `text` holds `code`, however either is laid out.
+fn holds(text: &str, code: &str) -> bool {
+    layout_free(text).contains(&layout_free(code))
+}
+
+/// The first merge-capable text in the source `text` of `path`, if any, however it is laid out.
+/// Only merge-local's one fast-forward is allowed, once and only in merge_local.rs, the
+/// `orq run merge` dispatch arm, once and only in orq-cli's main.rs, and the web's
+/// `orq run merge --set-aside` call, once and only in orq-cli's remote_launch.rs; any other merge
+/// text still counts.
 fn merge_capable_text(path: &Path, text: &str) -> Option<&'static str> {
-    let text = if path.ends_with("merge_local.rs") {
-        text.replacen(MERGE_LOCAL_FAST_FORWARD, "", 1)
+    let text = layout_free(text);
+    let allowed = if path.ends_with("merge_local.rs") {
+        Some(MERGE_LOCAL_FAST_FORWARD)
     } else if path.ends_with("orq-git/src/fetch.rs") {
-        text.replacen(PULL_TARGET_FAST_FORWARD, "", 1)
+        Some(PULL_TARGET_FAST_FORWARD)
     } else if path.ends_with("orq-cli/src/main.rs") {
-        text.replacen(RUN_MERGE_DISPATCH, "", 1)
+        Some(RUN_MERGE_DISPATCH)
     } else if path.ends_with("orq-cli/src/remote_launch.rs") {
-        text.replacen(RUN_MERGE_SET_ASIDE, "", 1)
+        Some(RUN_MERGE_SET_ASIDE)
     } else {
-        text.to_string()
+        None
+    };
+    let text = match allowed {
+        Some(allowed) => text.replacen(&layout_free(allowed), "", 1),
+        None => text,
     };
     MERGE_CAPABLE
         .into_iter()
@@ -329,6 +367,77 @@ fn only_the_webs_run_merge_set_aside_call_is_allowed_and_only_in_remote_launch()
 }
 
 #[test]
+fn an_allowlisted_form_split_over_lines_is_accepted_only_in_its_own_file() {
+    let merge_local = Path::new("crates/orq-orchestrator/src/merge_local.rs");
+    let fast_forward = "            let merged = git_raw(\n                &checkout,\n                &[\n                    \"merge\",\n                    \"--ff-only\",\n                    \"--no-overwrite-ignore\",\n                    \"--quiet\",\n                    &head_sha,\n                ],\n            )?;\n";
+    assert_eq!(
+        merge_capable_text(merge_local, fast_forward),
+        None,
+        "merge-local's fast-forward as rustfmt lays it out"
+    );
+    assert_eq!(
+        merge_capable_text(
+            Path::new("crates/orq-orchestrator/src/push_stage.rs"),
+            fast_forward
+        ),
+        Some("\"merge\""),
+        "anywhere else"
+    );
+    let fetch = Path::new("crates/orq-git/src/fetch.rs");
+    let pull = "        let merged = git(\n            repo,\n            &[\"merge\", \"--ff-only\", \"--no-overwrite-ignore\", \"--quiet\", to],\n        )\n";
+    assert_eq!(merge_capable_text(fetch, pull), None, "the target pull's");
+    let launch = Path::new("crates/orq-cli/src/remote_launch.rs");
+    let set_aside =
+        "        self.carry_on(\n            run,\n            &[\"merge\", run, \"--set-aside\"],\n            repo,\n        )\n";
+    assert_eq!(
+        merge_capable_text(launch, set_aside),
+        None,
+        "the web's set-aside call"
+    );
+    let main = Path::new("crates/orq-cli/src/main.rs");
+    let dispatch =
+        "        (Some(\"run\"), Some(\"merge\")) =>\n            run_merge(&args[2..]),\n";
+    assert_eq!(merge_capable_text(main, dispatch), None, "the dispatch arm");
+}
+
+#[test]
+fn merge_capable_text_split_over_lines_is_still_reported() {
+    let merge_local = Path::new("crates/orq-orchestrator/src/merge_local.rs");
+    let no_ff = "        git_raw(\n            &checkout,\n            &[\n                \"merge\",\n                \"--no-ff\",\n                &head_sha,\n            ],\n        )?;\n";
+    assert_eq!(
+        merge_capable_text(
+            Path::new("crates/orq-orchestrator/src/push_stage.rs"),
+            no_ff
+        ),
+        Some("\"merge\""),
+        "a merge call over several lines"
+    );
+    let fast_forward = "        git_raw(\n            &checkout,\n            &[\n                \"merge\",\n                \"--ff-only\",\n                \"--no-overwrite-ignore\",\n                \"--quiet\",\n                &head_sha,\n            ],\n        )?;\n";
+    assert_eq!(
+        merge_capable_text(merge_local, &format!("{fast_forward}{no_ff}")),
+        Some("\"merge\""),
+        "a second merge beside the allowlisted one"
+    );
+    let appended = fast_forward.replace(
+        "                &head_sha,\n",
+        "                &head_sha,\n                \"--no-ff\",\n",
+    );
+    assert_eq!(
+        merge_capable_text(merge_local, &appended),
+        Some("\"merge\""),
+        "the fast-forward with an argument appended on its own line"
+    );
+    assert_eq!(
+        merge_capable_text(
+            Path::new("crates/orq-cli/src/pipeline.rs"),
+            "let script = \"gh pr\n    merge 12\";"
+        ),
+        Some("pr merge"),
+        "merge text broken over lines"
+    );
+}
+
+#[test]
 fn no_production_code_path_can_invoke_a_merge() {
     let mut seen = 0;
     for krate in [
@@ -346,13 +455,13 @@ fn no_production_code_path_can_invoke_a_merge() {
             }
             seen += 1;
             if path.ends_with("merge_local.rs") {
-                assert!(text.contains(MERGE_LOCAL_FAST_FORWARD), "merge-local no longer has the fast-forward the allowlist names; drop the allowlist");
+                assert!(holds(&text, MERGE_LOCAL_FAST_FORWARD), "merge-local no longer has the fast-forward the allowlist names; drop the allowlist");
             }
             if path.ends_with("orq-git/src/fetch.rs") {
-                assert!(text.contains(PULL_TARGET_FAST_FORWARD), "the target pull no longer has the fast-forward the allowlist names; drop the allowlist");
+                assert!(holds(&text, PULL_TARGET_FAST_FORWARD), "the target pull no longer has the fast-forward the allowlist names; drop the allowlist");
             }
             if path.ends_with("orq-cli/src/remote_launch.rs") {
-                assert!(text.contains(RUN_MERGE_SET_ASIDE), "remote_launch no longer has the set-aside call the allowlist names; drop the allowlist");
+                assert!(holds(&text, RUN_MERGE_SET_ASIDE), "remote_launch no longer has the set-aside call the allowlist names; drop the allowlist");
             }
             if let Some(needle) = merge_capable_text(&path, &text) {
                 panic!(

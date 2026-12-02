@@ -22,14 +22,222 @@ fn core_source(name: &str) -> String {
     read(crate_dir().join("../orq-core/src").join(name))
 }
 
-/// The text of `fn name(` in `code` up to the next top-level item.
+/// What a stretch of Rust source is: code, a literal (a string, raw string or char, as written) or a comment.
+#[derive(Clone, Copy, PartialEq)]
+enum Piece {
+    Code,
+    Literal,
+    Comment,
+}
+
+/// The literal or comment that starts at byte `at` of `code`, if one does, with the byte it ends before.
+fn literal_or_comment(code: &str, at: usize) -> Option<(Piece, usize)> {
+    let rest = &code[at..];
+    let bytes = code.as_bytes();
+    let after_word =
+        |at: usize| at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+    if rest.starts_with("//") {
+        return Some((
+            Piece::Comment,
+            rest.find('\n').map_or(code.len(), |end| at + end),
+        ));
+    }
+    if rest.starts_with("/*") {
+        let end = rest[2..]
+            .find("*/")
+            .map_or(code.len(), |end| at + 2 + end + 2);
+        return Some((Piece::Comment, end));
+    }
+    if rest.starts_with('r') && (!after_word(at) || bytes[at - 1] == b'b' && !after_word(at - 1)) {
+        let hashes = rest[1..].len() - rest[1..].trim_start_matches('#').len();
+        if rest[1 + hashes..].starts_with('"') {
+            let close = format!("\"{}", "#".repeat(hashes));
+            let body = at + 2 + hashes;
+            let end = code[body..]
+                .find(&close)
+                .map_or(code.len(), |end| body + end + close.len());
+            return Some((Piece::Literal, end));
+        }
+    }
+    if rest.starts_with('"') {
+        let mut escaped = false;
+        for (offset, c) in rest.char_indices().skip(1) {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return Some((Piece::Literal, at + offset + 1)),
+                _ => {}
+            }
+        }
+        return Some((Piece::Literal, code.len()));
+    }
+    if rest.starts_with('\'') {
+        let mut chars = rest[1..].chars();
+        let first = chars.next()?;
+        if first == '\\' {
+            // An escape: `'\''`, `'\\'`, `'\n'`, `'\u{..}'`, closed by the first quote after the escaped character.
+            return rest
+                .get(3..)?
+                .find('\'')
+                .map(|end| (Piece::Literal, at + 3 + end + 1));
+        }
+        // A char literal closes right after its one character; anything else is a lifetime.
+        return (chars.next() == Some('\''))
+            .then(|| (Piece::Literal, at + 1 + first.len_utf8() + 1));
+    }
+    None
+}
+
+/// `code` split into its stretches of code, literals and comments, in order and together all of it.
+fn pieces(code: &str) -> Vec<(Piece, &str)> {
+    let mut pieces = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    while at < code.len() {
+        match literal_or_comment(code, at) {
+            Some((piece, end)) => {
+                if start < at {
+                    pieces.push((Piece::Code, &code[start..at]));
+                }
+                pieces.push((piece, &code[at..end]));
+                (start, at) = (end, end);
+            }
+            None => at += code[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    if start < code.len() {
+        pieces.push((Piece::Code, &code[start..]));
+    }
+    pieces
+}
+
+/// The characters no space is kept next to by `layout_free`.
+const TIGHT: [char; 9] = ['(', ')', '[', ']', '{', '}', ',', ';', '.'];
+
+/// Adds `token` to the layout-free `out`, with the one space a pending run of whitespace leaves, if any is kept.
+fn push_token(out: &mut String, space: &mut bool, token: &str) {
+    let first = token.chars().next().unwrap();
+    if *space && !out.is_empty() && !TIGHT.contains(&first) && !out.ends_with(TIGHT) {
+        out.push(' ');
+    }
+    *space = false;
+    if matches!(first, ')' | ']') && out.ends_with(',') {
+        out.pop(); // a trailing comma
+    }
+    out.push_str(token);
+}
+
+/// Rust source `code` without its layout, so a reader finds the same code however rustfmt lays it out: comments are
+/// dropped, each run of whitespace becomes one space, no space is kept next to a bracket, comma, semicolon or dot,
+/// and a comma before a closing bracket is dropped. Literals are kept as written.
+fn layout_free(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut space = false;
+    for (piece, text) in pieces(code) {
+        match piece {
+            Piece::Comment => space = true,
+            Piece::Literal => push_token(&mut out, &mut space, text),
+            Piece::Code => {
+                for c in text.chars() {
+                    if c.is_whitespace() {
+                        space = true;
+                    } else {
+                        push_token(&mut out, &mut space, c.encode_utf8(&mut [0; 4]));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether the layout-free `code` holds the source `needle`, however that is laid out.
+fn has(code: &str, needle: &str) -> bool {
+    code.contains(&layout_free(needle))
+}
+
+/// Each character of `code` outside its literals and comments, with its byte offset.
+fn code_chars(code: &str) -> Vec<(usize, char)> {
+    let mut chars = Vec::new();
+    let mut offset = 0;
+    for (piece, text) in pieces(code) {
+        if piece == Piece::Code {
+            chars.extend(text.char_indices().map(|(at, c)| (offset + at, c)));
+        }
+        offset += text.len();
+    }
+    chars
+}
+
+/// The contents of the string literals in `code`, in order.
+fn strings(code: &str) -> Vec<&str> {
+    pieces(code)
+        .into_iter()
+        .filter(|(piece, _)| *piece == Piece::Literal)
+        .filter_map(|(_, text)| text.strip_prefix('"')?.strip_suffix('"'))
+        .collect()
+}
+
+/// The text of `fn name(` in the layout-free `code`, through the end of its body.
 fn function<'a>(code: &'a str, name: &str) -> &'a str {
     let start = code
         .find(&format!("fn {name}("))
         .unwrap_or_else(|| panic!("fn {name} is not in the source"));
-    let body = &code[start..];
-    let end = body.find("\n}\n").map_or(body.len(), |end| end + 3);
-    &body[..end]
+    let mut depth = 0;
+    for (at, c) in code_chars(&code[start..]) {
+        match c {
+            '{' => depth += 1,
+            '}' if depth == 1 => return &code[start..=start + at],
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    panic!("fn {name} has no end")
+}
+
+/// The condition of each `if` that starts a statement of the layout-free `function`'s own body, in order.
+fn top_level_conditions(function: &str) -> Vec<&str> {
+    let chars = code_chars(function);
+    let mut conditions = Vec::new();
+    let mut depth = 0;
+    for (index, &(at, c)) in chars.iter().enumerate() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            'i' if depth == 1
+                && (function[at..].starts_with("if ") || function[at..].starts_with("if("))
+                && function[..at].ends_with(['{', '}', ';']) =>
+            {
+                // The condition runs to its body's brace: the first one outside any bracket.
+                let mut nesting = 0;
+                let (end, _) = chars[index..]
+                    .iter()
+                    .find(|&&(_, c)| {
+                        match c {
+                            '(' | '[' => nesting += 1,
+                            ')' | ']' => nesting -= 1,
+                            _ => {}
+                        }
+                        c == '{' && nesting == 0
+                    })
+                    .unwrap_or_else(|| panic!("an if with no body: {}", &function[at..]));
+                conditions.push(function[at + 2..*end].trim_start());
+            }
+            _ => {}
+        }
+    }
+    conditions
+}
+
+/// The string pattern of each match arm of the layout-free `code` that reads `"pattern" => then...`.
+fn arm_patterns<'a>(code: &'a str, then: &str) -> Vec<&'a str> {
+    code.match_indices(&layout_free(then))
+        .filter_map(|(at, _)| {
+            let pattern = code[..at].trim_end();
+            pattern
+                .ends_with('"')
+                .then(|| *strings(pattern).last().unwrap())
+        })
+        .collect()
 }
 
 /// The quoted strings in `text`, in order.
@@ -37,22 +245,19 @@ fn quoted(text: &str) -> Vec<&str> {
     text.split('"').skip(1).step_by(2).collect()
 }
 
-/// The string a `const NAME: &str = "...";` in `code` holds.
+/// The string a `const NAME: &str = "...";` in the layout-free `code` holds.
 fn constant<'a>(code: &'a str, name: &str) -> &'a str {
-    let line = code
-        .lines()
-        .find(|line| {
-            line.trim_start()
-                .starts_with(&format!("const {name}: &str = "))
-        })
+    let declared = layout_free(&format!("const {name}: &str ="));
+    let at = code
+        .find(&declared)
         .unwrap_or_else(|| panic!("const {name} is not in the source"));
-    quoted(line)[0]
+    strings(&code[at + declared.len()..])[0]
 }
 
-/// The leaf a `helper(path, LEAF)` call names, a literal or a constant of `code`.
+/// The leaf a `helper(path, LEAF)` call names, a literal or a constant of the layout-free `code`.
 fn leaf<'a>(code: &'a str, condition: &'a str, helper: &str) -> &'a str {
     let argument = condition
-        .split(&format!("{helper}(path, "))
+        .split(&format!("{helper}(path,"))
         .nth(1)
         .unwrap()
         .split(')')
@@ -68,82 +273,79 @@ fn leaf<'a>(code: &'a str, condition: &'a str, helper: &str) -> &'a str {
 /// segment and `{name...}` for one or more. Every POST branch of the router is read; one this guard does not know
 /// how to read fails it, so a new kind of route is noticed rather than missed.
 fn inbox_routes() -> BTreeSet<String> {
-    let code = core_source("remote_inbox.rs");
-    let route = function(&code, "route");
-    let writes = route
-        .split("if !matches!(request.method, \"GET\" | \"HEAD\")")
-        .next()
-        .unwrap();
+    inbox_routes_in(
+        &core_source("remote_inbox.rs"),
+        &core_source("review_inbox.rs"),
+    )
+}
+
+/// `inbox_routes` of the router source `code`, with `review` the source of its review actions.
+fn inbox_routes_in(code: &str, review: &str) -> BTreeSet<String> {
+    let code = layout_free(code);
+    let reads = layout_free(r#"!matches!(request.method, "GET" | "HEAD")"#);
     let mut routes = BTreeSet::new();
     let mut add = |path: String| routes.insert(format!("POST {path}"));
-    for condition in writes
-        .split("\n    if ")
-        .skip(1)
-        .map(|branch| branch.lines().next().unwrap())
+    for condition in top_level_conditions(function(&code, "route"))
+        .into_iter()
+        .take_while(|condition| *condition != reads)
     {
         let helper = |name: &str| function(&code, name);
         if condition.starts_with("!peer_allowed(") {
             continue; // The token check every request passes first.
-        } else if condition.contains("crate::ask_orq::target(path)") {
+        } else if has(condition, "crate::ask_orq::target(path)") {
             continue; // Ask orq's chats, read from its own router below.
-        } else if condition.contains("run_start_target(path)") {
-            assert!(condition.contains("(id, feature)"), "{condition}");
+        } else if has(condition, "run_start_target(path)") {
+            assert!(has(condition, "(id, feature)"), "{condition}");
             add(format!(
                 "/api/projects/{{project}}/features/{{feature}}/{}",
                 leaf(&code, helper("run_start_target"), "feature_target")
             ));
-        } else if condition.contains("run_control_target(path)") {
-            for line in helper("run_control_target")
-                .lines()
-                .filter(|line| line.contains("=> Some((id, run, RunControl::"))
-            {
-                add(format!(
-                    "/api/projects/{{project}}/runs/{{run}}/{}",
-                    quoted(line)[0]
-                ));
+        } else if has(condition, "run_control_target(path)") {
+            for control in arm_patterns(
+                helper("run_control_target"),
+                "=> Some((id, run, RunControl::",
+            ) {
+                add(format!("/api/projects/{{project}}/runs/{{run}}/{control}"));
             }
-        } else if condition.contains("review_action_target(path)") {
-            let review = core_source("review_inbox.rs");
-            let as_str = function(&review, "as_str")
-                .split("\n    }\n")
-                .next()
-                .unwrap(); // a method: up to its own end
-            for line in as_str
-                .lines()
-                .filter(|line| line.contains("ReviewAction::") && line.contains("=>"))
+        } else if has(condition, "review_action_target(path)") {
+            let review = layout_free(review);
+            for action in function(&review, "as_str")
+                .split("ReviewAction::")
+                .skip(1)
+                .filter_map(|arm| arm.split_once("=>"))
+                .map(|(_, value)| strings(value)[0])
             {
-                let action = quoted(line)[0];
                 add(format!("/api/reviews/{{run}}/{action}"));
                 add(format!(
                     "/api/projects/{{project}}/reviews/{{run}}/{action}"
                 ));
             }
-        } else if condition.contains("run_target(path, ") {
+        } else if has(condition, "run_target(path, ") {
             add(format!(
                 "/api/projects/{{project}}/runs/{{run}}/{}",
                 leaf(&code, condition, "run_target")
             ));
-        } else if condition.contains("feature_target(path, ") {
+        } else if has(condition, "feature_target(path, ") {
             add(format!(
                 "/api/projects/{{project}}/features/{{feature}}/{}",
                 leaf(&code, condition, "feature_target")
             ));
-        } else if condition.contains("project_target(path, ") {
+        } else if has(condition, "project_target(path, ") {
             add(format!(
                 "/api/projects/{{project}}/{}",
                 leaf(&code, condition, "project_target")
             ));
-        } else if condition.contains("feature_path(path)") {
+        } else if has(condition, "feature_path(path)") {
             add("/api/projects/{project}/features/{feature}".to_string());
         } else if condition.starts_with("path == \"") {
-            add(quoted(condition)[0].to_string());
+            add(strings(condition)[0].to_string());
         } else if condition.starts_with("path.starts_with(\"/api/storage/worktrees/\")") {
             assert!(
-                helper("worktree_target").contains("strip_suffix(\"/delete\")"),
+                has(helper("worktree_target"), "strip_suffix(\"/delete\")"),
                 "a kept worktree's delete"
             );
             add("/api/storage/worktrees/{project}/{branch...}/delete".to_string());
-        } else if condition.contains("queue_target(path)") {
+        } else if has(condition, "queue_target(path)") {
             let queue = helper("queue_target");
             add(format!(
                 "/api/projects/{{project}}/{}",
@@ -156,33 +358,31 @@ fn inbox_routes() -> BTreeSet<String> {
                 .split(']')
                 .next()
                 .unwrap();
-            for leaf in quoted(&format!("\"{leaves}")) {
+            for leaf in strings(&format!("\"{leaves}")) {
                 add(format!("/api/projects/{{project}}/queue/{leaf}"));
             }
-        } else if condition.contains("todo_plan_target(path)") {
+        } else if has(condition, "todo_plan_target(path)") {
             assert!(
-                helper("todo_plan_target").contains("strip_suffix(PLAN_LEAF)"),
+                has(helper("todo_plan_target"), "strip_suffix(PLAN_LEAF)"),
                 "a Todo item's plan"
             );
             add(format!(
                 "/api/todo/{{item}}/{}",
                 constant(&code, "PLAN_LEAF")
             ));
-        } else if condition.contains("todo_target(path)") {
+        } else if has(condition, "todo_target(path)") {
             let todo = helper("todo_target");
             assert!(
-                todo.contains("if path == \"/api/todo\"")
-                    && todo.contains("\"\" if !rest.ends_with('/') => TodoTarget::Edit"),
+                has(todo, "if path == \"/api/todo\"")
+                    && has(todo, "\"\" if !rest.ends_with('/') => TodoTarget::Edit"),
                 "{todo}"
             );
             add("/api/todo".to_string());
             add("/api/todo/{item}".to_string());
-            for line in todo.lines().filter(|line| {
-                line.trim_start().starts_with('"')
-                    && !line.trim_start().starts_with("\"\"")
-                    && line.contains("=> TodoTarget::")
-            }) {
-                add(format!("/api/todo/{{item}}/{}", quoted(line)[0]));
+            for leaf in arm_patterns(todo, "=> TodoTarget::") {
+                if !leaf.is_empty() {
+                    add(format!("/api/todo/{{item}}/{leaf}"));
+                }
             }
         } else {
             panic!("the guard does not know how to read the server's route `{condition}`: teach inbox_routes it");
@@ -193,17 +393,26 @@ fn inbox_routes() -> BTreeSet<String> {
 
 /// Ask orq's mutating routes, under a project's chats.
 fn chat_routes() -> BTreeSet<String> {
-    let code = core_source("ask_orq.rs");
+    chat_routes_in(&core_source("ask_orq.rs"))
+}
+
+/// `chat_routes` of Ask orq's source `code`: each arm `([segments], false, "METHOD")` of its `answer`.
+fn chat_routes_in(code: &str) -> BTreeSet<String> {
+    let code = layout_free(code);
     let mut routes = BTreeSet::new();
-    for line in function(&code, "answer")
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| line.starts_with("([") && line.contains("], false, \""))
-    {
-        let tail = line[2..].split(']').next().unwrap();
-        let method = quoted(line.split("], false, ").nth(1).unwrap())[0];
+    for arm in function(&code, "answer").split("([").skip(1) {
+        let Some((tail, rest)) = arm.split_once(']') else {
+            continue;
+        };
+        let Some(rest) = rest
+            .strip_prefix(",false,")
+            .filter(|rest| rest.starts_with('"'))
+        else {
+            continue;
+        };
+        let method = strings(rest)[0];
         let segments: String = tail
-            .split(", ")
+            .split(',')
             .filter(|part| !part.is_empty())
             .map(|part| match part.strip_prefix('"') {
                 Some(literal) => format!("/{}", literal.trim_end_matches('"')),
@@ -220,18 +429,26 @@ fn chat_routes() -> BTreeSet<String> {
 
 /// The passkey routes under `/auth/` that change something.
 fn auth_routes() -> BTreeSet<String> {
-    let code = core_source("passkey_routes.rs");
+    auth_routes_in(&core_source("passkey_routes.rs"))
+}
+
+/// `auth_routes` of the passkey routes' source `code`: the arms of its `handle`.
+fn auth_routes_in(code: &str) -> BTreeSet<String> {
+    let code = layout_free(code);
     let handle = function(&code, "handle");
     let mut routes = BTreeSet::new();
-    for line in handle.lines().map(str::trim_start) {
-        if line.starts_with("(true, \"") {
-            routes.insert(format!("POST /auth/passkeys/{{id}}/{}", quoted(line)[0]));
-        } else if line.starts_with("(\"POST\", \"") {
-            routes.insert(format!("POST /auth/{}", quoted(line)[1]));
-        }
+    for (at, _) in handle.match_indices(&layout_free(r#"(true, ""#)) {
+        routes.insert(format!(
+            "POST /auth/passkeys/{{id}}/{}",
+            strings(&handle[at..])[0]
+        ));
+    }
+    for (at, _) in handle.match_indices(&layout_free(r#"("POST", ""#)) {
+        routes.insert(format!("POST /auth/{}", strings(&handle[at..])[1]));
     }
     assert!(
-        handle.contains(
+        has(
+            handle,
             "route.strip_prefix(\"sessions/\").and_then(|rest| rest.strip_suffix(\"/revoke\"))"
         ),
         "a session's revoke"
@@ -242,28 +459,32 @@ fn auth_routes() -> BTreeSet<String> {
 
 /// The web push settings' routes under `/api/push/` that change something.
 fn push_routes() -> BTreeSet<String> {
-    let code = read(crate_dir().join("src/web_push.rs"));
+    push_routes_in(&read(crate_dir().join("src/web_push.rs")))
+}
+
+/// `push_routes` of the web push source `code`: each arm of its `route` that names a mutating method.
+fn push_routes_in(code: &str) -> BTreeSet<String> {
+    let code = layout_free(code);
+    let route = function(&code, "route");
     let mut routes = BTreeSet::new();
-    for line in function(&code, "route")
-        .lines()
-        .map(str::trim_start)
-        .filter(|line| {
-            line.starts_with('(') && line.contains(") => ")
-                || line.starts_with('(') && line.ends_with("=> {")
-        })
-    {
-        let head = line.split("=>").next().unwrap();
+    // An arm's pattern starts a tuple right after the match's brace or the arm before it, and runs to its `=>`.
+    let heads = code_chars(route)
+        .into_iter()
+        .filter(|&(at, c)| c == '(' && route[..at].ends_with(['{', ',', '}']))
+        .filter_map(|(at, _)| route[at..].find("=>").map(|end| &route[at..at + end]))
+        .filter(|head| !head.contains([';', '{', '}']));
+    for head in heads {
         let methods: Vec<&str> = MUTATING
             .into_iter()
-            .filter(|method| head.contains(&format!("\"{method}\"")))
+            .filter(|method| strings(head).contains(method))
             .collect();
         if methods.is_empty() {
             continue;
         }
-        let after = |call: &str| head.split(call).nth(1).map(|rest| quoted(rest)[0]);
+        let after = |call: &str| head.split(call).nth(1).map(|rest| strings(rest)[0]);
         let path = match after(".starts_with(") {
             Some(prefix) => format!("{prefix}{{id}}{}", after(".ends_with(").unwrap_or("")),
-            None => quoted(head)
+            None => strings(head)
                 .into_iter()
                 .find(|text| !MUTATING.contains(text))
                 .unwrap_or_else(|| panic!("{head}"))
@@ -328,6 +549,142 @@ fn the_declared_routes_are_the_servers_mutating_routes() {
         declared.contains("POST /api/projects/{project}/runs/{run}/pause")
             && declared.contains("DELETE /api/projects/{project}/chats/{chat}"),
         "{declared:#?}"
+    );
+}
+
+/// A router with its routes laid out over several lines, as rustfmt may write them.
+const INBOX_OVER_LINES: &str = r#"
+fn route(request: &Request, path: &str) -> Response {
+    // A comment with "quotes" and a { brace in it.
+    if !peer_allowed(request.peer) {
+        return error(401, "a valid bearer token is required");
+    }
+    if let Some((id, run)) = (request.method == "POST")
+        .then(|| run_target(path, "discard"))
+        .flatten()
+    {
+        return discard_run(id, run);
+    }
+    if path == "/api/server/restart"
+        && request.method == "POST"
+    {
+        return restart_server();
+    }
+    if !matches!(
+        request.method,
+        "GET" | "HEAD"
+    ) {
+        return error(405, "this view is read-only");
+    }
+    if path == "/api/projects" {
+        return projects();
+    }
+}
+"#;
+
+const CHAT_OVER_LINES: &str = r#"
+fn answer(tail: &[&str], read: bool, method: &str) -> Response {
+    match (tail, read, method) {
+        ([], true, _) => list(),
+        (
+            [chat, "allow"],
+            false,
+            "DELETE",
+        ) => remove_rule(chat),
+        ([chat], false, "DELETE") => {
+            delete(chat)
+        }
+        _ => error(405, "not a chat action"),
+    }
+}
+"#;
+
+const AUTH_OVER_LINES: &str = r#"
+    pub fn handle(&self, request: &AuthRequest) -> Option<AuthReply> {
+        let route = request.path.strip_prefix("/auth/")?;
+        if let Some((id, verb)) = route
+            .strip_prefix("passkeys/")
+            .and_then(|rest| rest.split_once('/'))
+        {
+            match (post, verb) {
+                (
+                    true,
+                    "label",
+                ) => return Some(self.rename(id)),
+                _ => {}
+            }
+        }
+        if let Some(handle) = route
+            .strip_prefix("sessions/")
+            .and_then(|rest| rest.strip_suffix("/revoke"))
+        {
+            return Some(self.revoke(handle));
+        }
+        Some(match (request.method, route) {
+            (
+                "POST",
+                "register/begin",
+            ) if post => begin(),
+            _ => refuse(),
+        })
+    }
+"#;
+
+const PUSH_OVER_LINES: &str = r#"
+pub fn route(method: &str, path: &str) -> (u16, Value) {
+    let rest = path.strip_prefix("/api/push/").unwrap_or("");
+    match (method, rest) {
+        ("GET", "key") => key(),
+        (
+            "POST",
+            test,
+        ) if test.starts_with("subscriptions/")
+            && test.ends_with("/test") =>
+        {
+            send_test(test)
+        }
+        ("DELETE", "mutes") => {
+            unmute()
+        }
+        _ => refuse(404, "not found"),
+    }
+}
+"#;
+
+fn route_set(routes: &[&str]) -> BTreeSet<String> {
+    routes.iter().map(|route| route.to_string()).collect()
+}
+
+#[test]
+fn a_route_written_over_several_lines_is_read() {
+    assert_eq!(
+        inbox_routes_in(INBOX_OVER_LINES, ""),
+        route_set(&[
+            "POST /api/projects/{project}/runs/{run}/discard",
+            "POST /api/server/restart",
+        ])
+    );
+    assert_eq!(
+        chat_routes_in(CHAT_OVER_LINES),
+        route_set(&[
+            "DELETE /api/projects/{project}/chats/{chat}",
+            "DELETE /api/projects/{project}/chats/{chat}/allow",
+        ])
+    );
+    assert_eq!(
+        auth_routes_in(AUTH_OVER_LINES),
+        route_set(&[
+            "POST /auth/passkeys/{id}/label",
+            "POST /auth/register/begin",
+            "POST /auth/sessions/{id}/revoke",
+        ])
+    );
+    assert_eq!(
+        push_routes_in(PUSH_OVER_LINES),
+        route_set(&[
+            "DELETE /api/push/mutes",
+            "POST /api/push/subscriptions/{id}/test",
+        ])
     );
 }
 
