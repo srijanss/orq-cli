@@ -398,7 +398,7 @@ fn a_resume_restores_the_stored_implementer_whatever_the_ledger_now_asks() {
     std::fs::write(&path, serde_json::to_string_pretty(&entries).unwrap()).unwrap();
     std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
 
-    let (out, _) = orq_args(
+    let (out, sessions) = orq_args(
         &w,
         &[
             "run",
@@ -418,6 +418,19 @@ fn a_resume_restores_the_stored_implementer_whatever_the_ledger_now_asks() {
     }
     assert!(message.contains("implement session"), "{message}");
 
+    // The implementer session the resume launched takes the stored model and effort, not the ledger's.
+    assert!(!sessions.is_empty(), "{message}");
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("claude-flagged"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("medium"),
+        "{sessions:?}"
+    );
+
     let profiles = implementer_profiles(&w);
     assert_eq!(
         profiles.len(),
@@ -427,6 +440,8 @@ fn a_resume_restores_the_stored_implementer_whatever_the_ledger_now_asks() {
     for profile in &profiles {
         assert_eq!(profile["model"], "claude-flagged", "{profiles:?}");
         assert_eq!(profile["model_source"], "flag", "{profiles:?}");
+        assert_eq!(profile["thinking"], "medium", "{profiles:?}");
+        assert_eq!(profile["thinking_source"], "profile", "{profiles:?}");
     }
 }
 
