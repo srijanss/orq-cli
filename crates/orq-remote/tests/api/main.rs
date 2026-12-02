@@ -36,6 +36,7 @@ mod projects_audit;
 mod projects_event_stream;
 mod projects_feature_effort_model;
 mod projects_feature_fields;
+mod projects_feature_implementer;
 mod projects_feature_kind;
 mod projects_feature_promote;
 mod projects_feature_save;

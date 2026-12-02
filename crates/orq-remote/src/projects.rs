@@ -2667,6 +2667,29 @@ impl StoreProjects {
             .map_err(|error| error.to_string())
     }
 
+    /// The model and effort of the implementer a run of project `id` would use when a feature names none: the
+    /// project's own implementer, else this machine's default, redacted. `None` when it cannot be worked out.
+    fn implementer_default(&self, id: &str) -> Option<serde_json::Value> {
+        let (git, stored) = self.stored_settings_of(id).ok()??;
+        let redact = |text: &str| orq_core::redact::redact(text);
+        let (model, effort) = match stored.settings.implementer {
+            Some(agent) => (agent.model, agent.effort),
+            None => {
+                let profiles = self.model_profiles(&git.root).ok()?;
+                let (fallback, _) = orq_features::role_fallback(
+                    &profiles,
+                    &orq_features::TddReviewerConfig::default(),
+                    orq_features::AgentRole::Implementer,
+                )
+                .ok()?;
+                (fallback.model, fallback.thinking)
+            }
+        };
+        Some(
+            serde_json::json!({ "model": redact(&model), "effort": effort.as_deref().map(redact) }),
+        )
+    }
+
     /// Why a feature effort and model are refused in project `id`, as `orq feature add/edit` checks them: against
     /// the harness of the implementer a run started now would use, the project's own or else its fallback.
     fn implementer_choice_refusal(
@@ -4209,12 +4232,31 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         } else {
             frontend_features_at(&self.roots.database(), &root)?
         };
+        // The implementer a feature that leaves its effort or model empty gets: the project's own, else the default.
+        let default_implementer = if entries
+            .iter()
+            .any(|entry| entry.effort.is_none() || entry.model.is_none())
+        {
+            self.implementer_default(id)
+        } else {
+            None
+        };
         let list = entries
             .into_iter()
             .map(|entry| {
                 let kind = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" };
                 let package = design_package_of(&root, &entry.feature_name, entry.description.as_deref()).map(|package| orq_core::redact::redact(&package));
                 let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "design_package": package});
+                for (key, value) in [("effort", &entry.effort), ("model", &entry.model)] {
+                    if let Some(value) = value {
+                        shown[key] = serde_json::Value::String(orq_core::redact::redact(value));
+                    }
+                }
+                if entry.effort.is_none() || entry.model.is_none() {
+                    if let Some(default) = &default_implementer {
+                        shown["implementer_default"] = default.clone();
+                    }
+                }
                 // The branch and run a feature awaiting delivery waits on; a feature held by no run has neither.
                 for (key, value) in [("held_on", &entry.held_on), ("held_by", &entry.held_by)] {
                     if let Some(value) = value {

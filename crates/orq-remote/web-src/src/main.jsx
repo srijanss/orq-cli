@@ -5341,6 +5341,8 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
   // The kind says how a run works the feature, so it is chosen on a new feature or a draft, never once queued.
   // A Todo move saves elsewhere and is left as tdd.
   const offersKind = target === null && (adding || features.some((feature) => feature.name === name && feature.status === "draft"));
+  // The implementer's effort and model change until a run works the feature: on a new feature, a draft or a pending one.
+  const offersImplementer = target === null && (adding || features.some((feature) => feature.name === name && (feature.status === "draft" || feature.status === "pending")));
   const parts = (
     <>
       {phase === "editing" ? (
@@ -5369,8 +5371,8 @@ function FeatureEditor({ name = null, features, control, embedded = false, initi
             </label>
           ) : null}
           {/* The implementer's effort and model for this feature, before a run's own flags and after the profile's;
-              chosen with the kind, on a new feature or a draft. Empty leaves the profile's. */}
-          {offersKind ? (
+              chosen on a new feature, a draft or a pending one. Empty leaves the profile's. */}
+          {offersImplementer ? (
             <>
               <label className="field"><span className="field-label">Implementer effort</span><input type="text" data-field-effort value={draft.effort} autoComplete="off" spellCheck={false} placeholder="The profile's" onChange={set("effort")} /></label>
               <label className="field"><span className="field-label">Implementer model</span><input type="text" data-field-model value={draft.model} autoComplete="off" spellCheck={false} placeholder="The profile's" onChange={set("model")} /></label>
@@ -5849,6 +5851,20 @@ function HeldBy({ feature, projectId }) {
   );
 }
 
+// The implementer a feature asks for, as one line: its own model and effort as set, else the project's default
+// (the server's `implementer_default`) marked "(project default)"; a default without an effort says so.
+function featureImplementerLine(feature) {
+  const own = (value) => (typeof value === "string" && value !== "" ? value : null);
+  const fallback = feature.implementer_default !== null && typeof feature.implementer_default === "object" ? feature.implementer_default : {};
+  const model = own(feature.model);
+  const effort = own(feature.effort);
+  const defaultModel = own(fallback.model);
+  const defaultEffort = own(fallback.effort);
+  const modelPart = model !== null ? model : defaultModel !== null ? defaultModel + " (project default)" : "model not known";
+  const effortPart = effort !== null ? "effort " + effort : defaultEffort !== null ? "effort " + defaultEffort + " (project default)" : "effort not set";
+  return "Implementer: " + modelPart + ", " + effortPart;
+}
+
 function FeatureDetail({ feature, features, runs, projectId, control }) {
   const [tab, setTab] = useState("description");
   // Whether the Improve draft popup is open.
@@ -5868,6 +5884,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             </div>
             <p className="feature-detail-sub">{[...(validTime(facts.updated) === null ? [] : [<Fragment key="u">{"Updated "}<Moment at={facts.updated} /></Fragment>]), ...(validTime(feature.recorded_at ?? null) === null ? [] : [<Fragment key="r">{"Recorded "}<Moment at={feature.recorded_at} /></Fragment>])].flatMap((part, index) => (index === 0 ? [part] : [" · ", part]))}</p>
             <p className="feature-detail-sub" data-ledger-kind>{"Kind: " + ledgerKindOf(feature.ledger_kind)}</p>
+            <p className="feature-detail-sub" data-feature-implementer>{featureImplementerLine(feature)}</p>
           </div>
         </div>
         {control !== null ? (

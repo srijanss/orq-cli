@@ -1,5 +1,5 @@
 //! A draft's editor shows the implementer effort and model the feature asks for and edits them: a changed one
-//! is sent, one emptied is sent empty so the save clears it. A queued feature's editor offers neither.
+//! is sent, one emptied is sent empty so the save clears it. A pending feature's editor offers them too.
 
 use crate::web_deps;
 
@@ -118,7 +118,7 @@ fn a_draft_s_editor_shows_and_edits_the_effort_and_model() {
 }
 
 #[test]
-fn a_queued_feature_s_editor_offers_no_effort_or_model() {
+fn a_pending_feature_s_editor_offers_the_effort_and_model() {
     let Some(out) = edit(
         "next-one",
         fields("next-one", json!(null), json!(null)),
@@ -132,6 +132,6 @@ fn a_queued_feature_s_editor_offers_no_effort_or_model() {
         1,
         "the editor is open: {out}"
     );
-    assert_eq!(last(&out)["matches"]["[data-field-effort]"], 0, "{out}");
-    assert_eq!(last(&out)["matches"]["[data-field-model]"], 0, "{out}");
+    assert_eq!(last(&out)["matches"]["[data-field-effort]"], 1, "{out}");
+    assert_eq!(last(&out)["matches"]["[data-field-model]"], 1, "{out}");
 }

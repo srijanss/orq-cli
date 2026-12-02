@@ -56,6 +56,7 @@ mod web_feature_description;
 mod web_feature_detail_design;
 mod web_feature_editor;
 mod web_feature_editor_design;
+mod web_feature_effort_and_model;
 mod web_feature_effort_model;
 mod web_feature_kind;
 mod web_feature_mobile_select;
