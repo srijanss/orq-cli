@@ -33,8 +33,9 @@ esac
 /// `FAKE_ADAPTER_ERROR` it prints that on stderr and nothing on stdout and exits 1, as an
 /// adapter does when its test runner cannot run at all. With `FAKE_ADAPTER_HANG` it hangs: it
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
-/// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open,
-/// records its own pid and that one's there, and exits at once.
+/// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open
+/// (only the one `FAKE_ADAPTER_LEAVE_ON` names, when set), records its own pid and that one's
+/// there, prints its result and exits at once.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 /// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
@@ -48,8 +49,13 @@ if [ -n "$FAKE_ADAPTER_HANG" ]; then
   "$FAKE_SLEEP" 60
 fi
 if [ -n "$FAKE_ADAPTER_LEAVE" ]; then
-  "$FAKE_SLEEP" 60 &
+  case "$FAKE_ADAPTER_LEAVE_ON" in
+    stdout) "$FAKE_SLEEP" 60 2>/dev/null & ;;
+    stderr) "$FAKE_SLEEP" 60 >/dev/null & ;;
+    *) "$FAKE_SLEEP" 60 & ;;
+  esac
   printf '%s %s\n' "$$" "$!" > "$FAKE_ADAPTER_LEAVE"
+  printf '%s\n' "$FAKE_ADAPTER_RESULT"
   exit 0
 fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
@@ -646,6 +652,69 @@ fn an_adapter_that_exits_is_kept_unreaped_until_all_it_started_is_stopped() {
         None,
         "the adapter is reaped in the end"
     );
+}
+
+#[test]
+fn an_adapter_that_exits_leaving_its_output_held_open_is_stopped_at_the_time_limit() {
+    for held in ["stdout", "stderr"] {
+        let fixture = Fixture::new();
+        let repo = GitFixture::new();
+        fs::write(
+            repo.root().join("Cargo.toml"),
+            "[package]\nname = \"repo\"\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.root().join(".tdd-config.json"),
+            "{\"maxAdapterTimeoutSeconds\": 1}\n",
+        )
+        .unwrap();
+        let root = repo.root().display().to_string();
+        let pid_file = fixture.bin.join("left.pids");
+        let sleep = real_program("sleep").display().to_string();
+        let started = std::time::Instant::now();
+
+        let out = fixture.orq_with(
+            &["project", "setup", "--repo", root.as_str(), "--yes"],
+            &result(3, 0, serde_json::json!([])),
+            &[
+                ("FAKE_ADAPTER_LEAVE", pid_file.to_str().unwrap()),
+                ("FAKE_ADAPTER_LEAVE_ON", held),
+                ("FAKE_SLEEP", sleep.as_str()),
+            ],
+        );
+
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "with its {held} held, the check stopped at its limit, not when what the adapter \
+             left ended: {:?}",
+            started.elapsed()
+        );
+        assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+        let said = text(&out);
+        assert!(
+            said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
+            "{held}: {said}"
+        );
+        assert!(!said.contains("ready:"), "{held}: {said}");
+        assert!(
+            repo.root().join(".tdd-features.json").is_file(),
+            "the setup is kept"
+        );
+        let pids = fs::read_to_string(&pid_file).unwrap();
+        let (_, left) = pids.trim().split_once(' ').unwrap();
+        let gone = (0..100).any(|_| {
+            let ended = matches!(process_state(left), None | Some('Z'));
+            if !ended {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            ended
+        });
+        assert!(
+            gone,
+            "what the adapter left holding {held} is stopped (pid {left})"
+        );
+    }
 }
 
 #[test]
