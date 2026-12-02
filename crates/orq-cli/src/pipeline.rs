@@ -3345,8 +3345,14 @@ struct Investigation<'a> {
 /// The name of the report an investigate session writes in the run's state folder.
 pub const INVESTIGATE_REPORT: &str = "report.md";
 
-/// The most of a report the run's events keep, in bytes.
+/// The most of a report orq reads and the run's events keep, in bytes.
 const MAX_REPORT_BYTES: usize = 64 * 1024;
+
+/// The most suggested drafts the run's events keep, in the report's order.
+const MAX_SUGGESTED_DRAFTS: usize = 20;
+
+/// The most of a suggested draft's description the run's events keep, in bytes.
+const MAX_DRAFT_DESCRIPTION_BYTES: usize = 2 * 1024;
 
 /// The event holding an investigate run's report and the drafts it suggests.
 pub const INVESTIGATE_REPORT_EVENT: &str = "investigate.report";
@@ -3430,7 +3436,7 @@ fn investigate(
             },
         );
     }
-    let Ok(text) = std::fs::read_to_string(&report_path) else {
+    let Some(text) = read_report(&report_path) else {
         return stopped(
             Ending::Failed,
             format!("the investigate session wrote no report to {INVESTIGATE_REPORT}"),
@@ -3450,7 +3456,7 @@ fn investigate(
         store,
         record,
         INVESTIGATE_REPORT_EVENT,
-        serde_json::json!({"report": capped(&text, MAX_REPORT_BYTES), "drafts": drafts}),
+        serde_json::json!({"report": text, "drafts": drafts}),
     );
     Ok(Report {
         run_id: String::new(),
@@ -3459,6 +3465,29 @@ fn investigate(
         review_url: None,
         ci_green: None,
     })
+}
+
+/// The first [`MAX_REPORT_BYTES`] of the report at `path`, a character cut at the end left out; `None` when
+/// there is none or it is not UTF-8.
+fn read_report(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_REPORT_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        // Only a character the cap cut in two is left out; any other bad byte makes it no report.
+        Err(err) if err.utf8_error().error_len().is_none() => {
+            let valid = err.utf8_error().valid_up_to();
+            let mut bytes = err.into_bytes();
+            bytes.truncate(valid);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// At most `max` bytes of `text`, cut at a character boundary.
@@ -3471,8 +3500,8 @@ fn capped(text: &str, max: usize) -> &str {
 }
 
 /// The drafts a report suggests: each `### <name>` heading under its suggested drafts heading, with the
-/// paragraph under it as the description, in the report's order. A heading that is not a feature name is
-/// left out.
+/// paragraph under it as the description, in the report's order: at most [`MAX_SUGGESTED_DRAFTS`], each
+/// description cut to [`MAX_DRAFT_DESCRIPTION_BYTES`]. A heading that is not a feature name is left out.
 fn suggested_drafts(report: &str) -> Vec<(String, String)> {
     let mut drafts: Vec<(String, String)> = Vec::new();
     let mut lines = report
@@ -3506,6 +3535,11 @@ fn suggested_drafts(report: &str) -> Vec<(String, String)> {
     }
     finish(current, &mut drafts);
     drafts.retain(|(_, description)| !description.is_empty());
+    drafts.truncate(MAX_SUGGESTED_DRAFTS);
+    for (_, description) in &mut drafts {
+        let kept = capped(description, MAX_DRAFT_DESCRIPTION_BYTES).len();
+        description.truncate(kept);
+    }
     drafts
 }
 

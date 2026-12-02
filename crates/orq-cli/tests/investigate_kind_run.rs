@@ -536,6 +536,58 @@ fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_ru
     );
 }
 
+/// The report and drafts the run's `investigate.report` event keeps.
+fn kept_report(ran: &Ran) -> serde_json::Value {
+    ran.events()
+        .into_iter()
+        .rfind(|event| event.kind == "investigate.report")
+        .unwrap_or_else(|| panic!("the report is kept: {}", ran.said()))
+        .payload
+}
+
+#[test]
+fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounded_descriptions() {
+    // Many short drafts: only the first twenty are kept.
+    let mut many = String::from("# Why\n\nBecause.\n\n## Suggested drafts\n\n");
+    for at in 0..50 {
+        many.push_str(&format!("### draft-{at}\nDo thing {at}.\n\n"));
+    }
+    let ran = run_with(&[entry("probe", "investigate")], Some(&many), |agent| agent);
+    assert!(ran.out.status.success(), "{}", ran.said());
+    let kept = kept_report(&ran);
+    let drafts = kept["drafts"].as_array().unwrap();
+    assert_eq!(drafts.len(), 20, "{kept}");
+    assert_eq!(drafts[0]["name"], "draft-0");
+    assert_eq!(drafts[19]["name"], "draft-19");
+
+    // Long descriptions and a report far over the cap: the report, each description and the event are
+    // bounded.
+    let mut huge = String::from("# Why\n\nBecause.\n\n## Suggested drafts\n\n");
+    for at in 0..40 {
+        huge.push_str(&format!("### big-{at}\n{}\n\n", "word ".repeat(2_000)));
+    }
+    huge.push_str(&"tail ".repeat(100_000));
+    let ran = run_with(&[entry("probe", "investigate")], Some(&huge), |agent| agent);
+    assert!(ran.out.status.success(), "{}", ran.said());
+    let kept = kept_report(&ran);
+    assert!(kept["report"].as_str().unwrap().len() <= 64 * 1024);
+    let drafts = kept["drafts"].as_array().unwrap();
+    assert!(!drafts.is_empty() && drafts.len() <= 20, "{}", drafts.len());
+    for draft in drafts {
+        let description = draft["description"].as_str().unwrap();
+        assert!(
+            !description.is_empty() && description.len() <= 2 * 1024,
+            "{}",
+            description.len()
+        );
+    }
+    assert!(
+        kept.to_string().len() <= 64 * 1024 + 20 * (2 * 1024 + 256),
+        "the event is bounded: {} bytes",
+        kept.to_string().len()
+    );
+}
+
 #[test]
 fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
     for empty in ["", "  \n\n\t\n"] {
