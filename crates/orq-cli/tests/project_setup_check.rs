@@ -35,7 +35,8 @@ esac
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
 /// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open
 /// (only the one `FAKE_ADAPTER_LEAVE_ON` names, when set), records its own pid and that one's
-/// there, prints its result and exits at once.
+/// there, prints its result and exits at once. With `FAKE_ADAPTER_ESCAPE` it records its pid
+/// there and becomes a `$FAKE_PYTHON` that moves itself into orq's process group and sleeps.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 /// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
@@ -57,6 +58,10 @@ if [ -n "$FAKE_ADAPTER_LEAVE" ]; then
   printf '%s %s\n' "$$" "$!" > "$FAKE_ADAPTER_LEAVE"
   printf '%s\n' "$FAKE_ADAPTER_RESULT"
   exit 0
+fi
+if [ -n "$FAKE_ADAPTER_ESCAPE" ]; then
+  echo $$ > "$FAKE_ADAPTER_ESCAPE"
+  exec "$FAKE_PYTHON" -c 'import os, time; os.setpgid(0, os.getpgid(os.getppid())); time.sleep(40)'
 fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
@@ -715,6 +720,53 @@ fn an_adapter_that_exits_leaving_its_output_held_open_is_stopped_at_the_time_lim
             "what the adapter left holding {held} is stopped (pid {left})"
         );
     }
+}
+
+#[test]
+fn an_adapter_that_leaves_its_process_group_is_still_stopped_at_the_time_limit() {
+    let fixture = Fixture::new();
+    let repo = GitFixture::new();
+    fs::write(
+        repo.root().join("Cargo.toml"),
+        "[package]\nname = \"repo\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"maxAdapterTimeoutSeconds\": 1}\n",
+    )
+    .unwrap();
+    let root = repo.root().display().to_string();
+    let pid_file = fixture.bin.join("escaped.pid");
+    let python = real_program("python3").display().to_string();
+    let started = std::time::Instant::now();
+
+    let out = fixture.orq_with(
+        &["project", "setup", "--repo", root.as_str(), "--yes"],
+        &result(3, 0, serde_json::json!([])),
+        &[
+            ("FAKE_ADAPTER_ESCAPE", pid_file.to_str().unwrap()),
+            ("FAKE_PYTHON", python.as_str()),
+        ],
+    );
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "the check stopped the adapter at its limit, though it left its process group: {:?}",
+        started.elapsed()
+    );
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
+        "{said}"
+    );
+    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    assert_eq!(
+        process_state(&pid),
+        None,
+        "the adapter is stopped and reaped"
+    );
 }
 
 #[test]

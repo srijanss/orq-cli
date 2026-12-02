@@ -432,6 +432,9 @@ fn run_adapter(
     // not reaped before the wait below (`exited` only observes its exit), so its pid, and with
     // it the group's id, cannot be reused by another process until then.
     unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    // The adapter itself too, should it have moved to another group: still unreaped, so its pid
+    // is still its own, and the wait below cannot outlast the deadline.
+    let _ = child.kill();
     let status = child.wait();
     let (stdout, stderr) = outcome?;
     Ok(std::process::Output {
