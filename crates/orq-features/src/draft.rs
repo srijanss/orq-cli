@@ -59,6 +59,10 @@ pub struct FeatureDraft {
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
     pub kind: Option<LedgerKind>,
+    /// The implementer's thinking level for this feature's runs.
+    pub effort: Option<String>,
+    /// The implementer's model for this feature's runs.
+    pub model: Option<String>,
 }
 
 impl FeatureDraft {
@@ -90,6 +94,12 @@ impl FeatureDraft {
         }
         if let Some(parallelizable) = self.parallelizable {
             fields.push(("parallelizable", json!(parallelizable)));
+        }
+        if let Some(effort) = &self.effort {
+            fields.push(("effort", json!(effort)));
+        }
+        if let Some(model) = &self.model {
+            fields.push(("model", json!(model)));
         }
         let body: Vec<String> = fields
             .iter()

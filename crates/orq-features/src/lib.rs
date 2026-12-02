@@ -22,6 +22,10 @@ pub struct FeatureEntry {
     pub held_by: Option<String>,
     /// How the feature's work is done (`kind`); `tdd` when the entry has none.
     pub kind: LedgerKind,
+    /// The implementer's thinking level for this feature's runs (`effort`); `None` leaves the profile's.
+    pub effort: Option<String>,
+    /// The implementer's model for this feature's runs (`model`); `None` leaves the profile's.
+    pub model: Option<String>,
 }
 
 /// A ledger status: one Orq knows, or the verbatim text of one it does not.
@@ -89,6 +93,11 @@ struct RawEntry {
     held_by: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present_value")]
     kind: Option<serde_json::Value>,
+    /// Read only when it is a string, as `heldOn` is.
+    #[serde(default, deserialize_with = "present_value")]
+    effort: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "present_value")]
+    model: Option<serde_json::Value>,
 }
 
 fn present_value<'de, D: serde::Deserializer<'de>>(
@@ -174,6 +183,12 @@ impl From<RawEntry> for FeatureEntry {
                 .held_by
                 .and_then(|value| value.as_str().map(str::to_string)),
             kind: LedgerKind::Tdd,
+            effort: raw
+                .effort
+                .and_then(|value| value.as_str().map(str::to_string)),
+            model: raw
+                .model
+                .and_then(|value| value.as_str().map(str::to_string)),
         }
     }
 }

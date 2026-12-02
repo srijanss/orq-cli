@@ -161,9 +161,17 @@ fn field_ops(
         _ => None,
     };
     let mut additions = String::new();
+    let mut removed: Vec<usize> = Vec::new();
     for (key, value) in members {
-        match captured.fields.iter().find(|(k, _)| k == key) {
-            Some((_, (start, end))) => ops.push((*start, *end, value.clone())),
+        let found = captured.fields.iter().position(|(k, _)| k == key);
+        match found {
+            // An empty value is no JSON: the member goes, and one not there stays absent.
+            Some(index) if value.is_empty() => removed.push(index),
+            None if value.is_empty() => {}
+            Some(index) => {
+                let (start, end) = captured.fields[index].1;
+                ops.push((start, end, value.clone()))
+            }
             None => match &separator {
                 Some(separator) => additions.push_str(&format!(
                     ",{separator}{}: {value}",
@@ -173,6 +181,7 @@ fn field_ops(
             },
         }
     }
+    ops.extend(removal_ops(captured, removed));
     if !additions.is_empty() {
         let insert_at = match last_end {
             Some(end) => end,
@@ -183,6 +192,31 @@ fn field_ops(
             }
         };
         ops.push((insert_at, insert_at, additions));
+    }
+    ops
+}
+
+/// The edits that remove the members at `removed` (indexes into `captured.fields`), with the separator
+/// before each run of them: or, for a run the entry starts with, the separator after it.
+fn removal_ops(captured: &Captured, mut removed: Vec<usize>) -> Vec<(usize, usize, String)> {
+    removed.sort_unstable();
+    removed.dedup();
+    let mut ops = Vec::new();
+    let mut runs = removed.iter().peekable();
+    while let Some(&first) = runs.next() {
+        let mut last = first;
+        while runs.next_if(|&&next| next == last + 1).is_some() {
+            last += 1;
+        }
+        let end_of = |index: usize| captured.fields[index].1 .1;
+        let span = match first {
+            0 => match captured.key_starts.get(last + 1) {
+                Some(next) => (captured.key_starts[0], *next),
+                None => (captured.key_starts[0], end_of(last)),
+            },
+            _ => (end_of(first - 1), end_of(last)),
+        };
+        ops.push((span.0, span.1, String::new()));
     }
     ops
 }
@@ -210,6 +244,8 @@ struct Scanner<'a> {
 /// Where the members of one entry object sit in the text.
 struct Captured {
     fields: Vec<(String, (usize, usize))>,
+    /// Where each member's key starts, in the order of `fields`.
+    key_starts: Vec<usize>,
     /// Offset of the closing `}`.
     close: usize,
 }
@@ -254,6 +290,7 @@ impl Scanner<'_> {
         let mut matches = false;
         let mut status = None;
         let mut fields: Vec<(String, (usize, usize))> = Vec::new();
+        let mut key_starts: Vec<usize> = Vec::new();
         let close;
         let (mut seen_name, mut seen_status) = (false, false);
         loop {
@@ -270,6 +307,7 @@ impl Scanner<'_> {
                 }
                 _ => {}
             }
+            key_starts.push(self.pos);
             let key = self.string()?;
             self.skip_ws();
             self.expect(b':')?;
@@ -307,7 +345,11 @@ impl Scanner<'_> {
         match (matches, status) {
             (true, None) => Err(EditError::Malformed),
             (true, found) => {
-                self.captured.push(Captured { fields, close });
+                self.captured.push(Captured {
+                    fields,
+                    key_starts,
+                    close,
+                });
                 Ok(found)
             }
             (false, _) => Ok(None),

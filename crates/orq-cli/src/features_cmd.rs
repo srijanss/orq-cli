@@ -219,6 +219,10 @@ struct FieldFlags {
     test_file: Option<String>,
     target_files: Option<Vec<String>>,
     kind: Option<orq_features::LedgerKind>,
+    /// The implementer's thinking level; empty clears it on edit.
+    effort: Option<String>,
+    /// The implementer's model; empty clears it on edit.
+    model: Option<String>,
 }
 
 /// Parses `--flag value` pairs.
@@ -241,6 +245,8 @@ fn parse_field_flags(args: &[OsString]) -> Result<FieldFlags, String> {
             "--description" => flags.description = Some(text()?),
             "--depends-on" => flags.depends_on.get_or_insert_with(Vec::new).push(text()?),
             "--test-file" => flags.test_file = Some(text()?),
+            "--effort" => flags.effort = Some(text()?),
+            "--model" => flags.model = Some(text()?),
             "--target-file" => flags
                 .target_files
                 .get_or_insert_with(Vec::new)
@@ -281,7 +287,79 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
         map.insert("targetFiles".into(), entry.target_files.clone().into());
     }
     map.insert("kind".into(), entry.kind.as_str().into());
+    if let Some(effort) = &entry.effort {
+        map.insert("effort".into(), effort.clone().into());
+    }
+    if let Some(model) = &entry.model {
+        map.insert("model".into(), model.clone().into());
+    }
     json
+}
+
+/// The model aliases claude takes besides its full `claude-` model ids.
+const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+
+/// Why `effort` or `model` is not one the implementer `harness` takes, or `None` when both are. An empty one
+/// clears the field and is always taken. `pi_models` gives the output of `pi --list-models`, asked only for pi.
+pub(crate) fn implementer_choice_refusal(
+    harness: &str,
+    effort: Option<&str>,
+    model: Option<&str>,
+    pi_models: &dyn Fn() -> Option<String>,
+) -> Option<String> {
+    if let Some(level) = effort.filter(|level| !level.is_empty()) {
+        if !orq_agents::effort_levels(harness).contains(&level) {
+            return Some(format!("{level} is not a thinking level {harness} takes"));
+        }
+    }
+    let model = model.filter(|model| !model.is_empty())?;
+    match harness {
+        "claude" if !(CLAUDE_ALIASES.contains(&model) || model.starts_with("claude-")) => {
+            Some(format!("claude does not offer {model}"))
+        }
+        "pi" => match pi_models() {
+            None => Some("pi's models could not be listed".to_string()),
+            Some(listing) if !crate::parse_pi_models(&listing).iter().any(|m| m == model) => {
+                Some(format!("pi doesn't list {model}"))
+            }
+            Some(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The output of `pi --list-models` from the pi on PATH; `None` when it cannot be listed.
+pub(crate) fn pi_models_on_path() -> Option<String> {
+    crate::find_program("pi")
+        .and_then(|program| crate::pi_model_listing(&program, std::time::Duration::from_secs(5)))
+}
+
+/// Why the effort and model given for `project` are refused: checked against the harness of the implementer a
+/// run started now would use.
+fn feature_choice_refusal(
+    project: &orq_git::Project,
+    effort: Option<&str>,
+    model: Option<&str>,
+) -> Option<String> {
+    if effort.is_none_or(str::is_empty) && model.is_none_or(str::is_empty) {
+        return None;
+    }
+    let harness = crate::load_model_config(&project.root)
+        .and_then(|(profiles, reviewers)| {
+            let agents = crate::project_agents(project)?;
+            orq_features::resolve_project_run_models(
+                &profiles,
+                &reviewers,
+                &orq_features::RunSelection::default(),
+                &agents,
+            )
+            .map_err(|err| err.to_string())
+        })
+        .map(|models| models.implementer.harness);
+    match harness {
+        Ok(harness) => implementer_choice_refusal(&harness, effort, model, &pi_models_on_path),
+        Err(why) => Some(format!("the implementer's harness cannot be worked out: {why}")),
+    }
 }
 
 /// The names of the project's archived completed features; none when the data directory cannot be located.
@@ -316,6 +394,11 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         Ok(project) => project,
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
     };
+    if let Some(why) =
+        feature_choice_refusal(&project, flags.effort.as_deref(), flags.model.as_deref())
+    {
+        return fail(why);
+    }
     let path = orq_features::ledger_path(&project);
     let loaded = match orq_features::LoadedLedger::load_or_new(&path) {
         Ok(loaded) => loaded,
@@ -333,6 +416,9 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
+        // A new draft has nothing to clear, so an empty value is left out.
+        effort: flags.effort.filter(|effort| !effort.is_empty()),
+        model: flags.model.filter(|model| !model.is_empty()),
     };
     match loaded.append(&draft) {
         Ok(entry) => {
@@ -360,6 +446,11 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         Ok(project) => project,
         Err(err) => return fail(format!("cannot resolve project: {err:?}")),
     };
+    if let Some(why) =
+        feature_choice_refusal(&project, flags.effort.as_deref(), flags.model.as_deref())
+    {
+        return fail(why);
+    }
     let loaded = match orq_features::LoadedLedger::load(&orq_features::ledger_path(&project)) {
         Ok(loaded) => loaded,
         Err(err) => return fail(ledger_error_text(&err)),
@@ -375,6 +466,8 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
+        effort: flags.effort,
+        model: flags.model,
     };
     match loaded.edit_fields(&name, &edits) {
         Ok(entry) => {

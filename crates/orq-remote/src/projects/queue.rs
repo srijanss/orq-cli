@@ -2383,6 +2383,8 @@ mod tests {
             held_on: None,
             held_by: None,
             kind: Default::default(),
+            effort: None,
+            model: None,
         }
     }
 

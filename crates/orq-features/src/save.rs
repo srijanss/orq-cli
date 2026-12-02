@@ -83,6 +83,10 @@ pub struct FieldEdits {
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
     pub kind: Option<crate::LedgerKind>,
+    /// The implementer's thinking level; an empty one removes the field.
+    pub effort: Option<String>,
+    /// The implementer's model; an empty one removes the field.
+    pub model: Option<String>,
 }
 
 /// Why fields could not be edited.
@@ -343,7 +347,9 @@ impl LoadedLedger {
             && edits.test_file.is_none()
             && edits.target_files.is_none()
             && edits.parallelizable.is_none()
-            && edits.kind.is_none();
+            && edits.kind.is_none()
+            && edits.effort.is_none()
+            && edits.model.is_none();
         if !nothing {
             self.save(&edited).map_err(EditFieldsError::Save)?;
         }
@@ -393,6 +399,13 @@ impl LoadedLedger {
         }
         if let Some(v) = edits.kind {
             members.push(("kind", json(v.as_str().into())));
+        }
+        // An empty value is no JSON, which `set_entry_fields` takes as removing the member.
+        for (key, value) in [("effort", &edits.effort), ("model", &edits.model)] {
+            if let Some(v) = value {
+                let value = if v.is_empty() { String::new() } else { json(v.as_str().into()) };
+                members.push((key, value));
+            }
         }
         let text = std::str::from_utf8(&self.bytes).map_err(|_| EditFieldsError::Malformed)?;
         if members.is_empty() {

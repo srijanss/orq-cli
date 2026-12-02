@@ -3768,6 +3768,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     .clone()
                     .filter(|paths| !paths.is_empty()),
                 kind,
+                effort: None,
+                model: None,
             };
             return match loaded.append(&draft) {
                 Ok(_) => Ok(FeatureSave::Saved),
@@ -3815,6 +3817,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             target_files: list(&fields.target_files, &current.target_files)
                 .filter(|paths| *paths != current.target_files),
             kind: kind.filter(|kind| *kind != current.kind),
+            effort: None,
+            model: None,
         };
         // The kind says how a run works the feature, so it changes only before the feature is queued.
         if edits.kind.is_some()

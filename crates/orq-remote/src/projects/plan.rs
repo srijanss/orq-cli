@@ -499,6 +499,8 @@ fn replace_draft(
         test_file: Some(marker.test_file.clone().unwrap_or_default()),
         target_files: Some(marker.target_files.clone()),
         kind: None,
+        effort: None,
+        model: None,
     };
     let after = match loaded.edited_fields(feature, &edits) {
         Ok(after) => after,
@@ -560,6 +562,8 @@ fn apply_marker(
                 test_file: marker.test_file.clone().filter(|path| !path.is_empty()),
                 target_files: Some(marker.target_files.clone()).filter(|paths| !paths.is_empty()),
                 kind: None,
+                effort: None,
+                model: None,
             };
             // A problem only in an existing entry does not refuse the draft; it is kept as the run's warning.
             let appended = loaded
