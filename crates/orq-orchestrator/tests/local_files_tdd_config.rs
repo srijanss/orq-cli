@@ -345,6 +345,54 @@ fn a_copy_that_cannot_be_carried_in_again_keeps_its_config_and_a_later_session_r
     );
 }
 
+/// A private config stays private: the copy orq carries in keeps the main checkout's permissions, and carrying
+/// it in again keeps the copy's own.
+#[test]
+fn a_private_config_stays_private_when_carried_in_and_carried_in_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("private-config");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+    fs::set_permissions(&main, fs::Permissions::from_mode(0o600)).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json");
+    assert_eq!(mode(&copy), 0o600, "the copy keeps the main checkout's");
+
+    fs::write(
+        &main,
+        CARGO_CONFIG.replace("cargo test", "cargo nextest run"),
+    )
+    .unwrap();
+    fs::set_permissions(&main, fs::Permissions::from_mode(0o644)).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    assert_eq!(config_at(&copy)["testCommand"], "cargo nextest run");
+    assert_eq!(
+        mode(&copy),
+        0o600,
+        "carried in again, the copy keeps its own"
+    );
+}
+
+/// A private config that is not a JSON object is copied as it is, and stays private.
+#[test]
+fn a_private_config_copied_as_it_is_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("private-as-is");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, "[\"not an object\"]\n").unwrap();
+    fs::set_permissions(&main, fs::Permissions::from_mode(0o600)).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "[\"not an object\"]\n");
+    assert_eq!(
+        fs::metadata(&copy).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
 /// A config the worktree had of its own is never rewritten, so a server pointed at a main checkout's config
 /// without a limit keeps its own default (600 seconds): the session is told that, not 1800, and a note says
 /// how to give sweeps longer.

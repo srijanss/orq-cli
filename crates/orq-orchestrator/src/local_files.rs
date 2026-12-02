@@ -196,27 +196,42 @@ fn copy_tdd_config(source: &Path, target: &Path) -> std::io::Result<()> {
             text.push('\n');
         }
     }
-    replace_whole(target, &text)
+    // A copy keeps the permissions it has; a new one gets the main checkout's, so a private config stays so.
+    let mode = [target, source]
+        .into_iter()
+        .find_map(|path| {
+            std::fs::symlink_metadata(path)
+                .ok()
+                .filter(|meta| meta.is_file())
+        })
+        .map_or(0o600, |meta| {
+            std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777
+        });
+    replace_whole(target, &text, mode)
 }
 
-/// Writes `text` as `target` through a temporary file beside it renamed into place, so a session reading
-/// the config sees the old one or the new one, never part of either, and a failed write leaves the old
-/// one as it was.
-fn replace_whole(target: &Path, text: &str) -> std::io::Result<()> {
+/// Writes `text` as `target`, with permissions `mode`, through a temporary file beside it renamed into
+/// place, so a session reading the config sees the old one or the new one, never part of either, and a
+/// failed write leaves the old one as it was.
+fn replace_whole(target: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = target
         .file_name()
         .map_or_else(|| TDD_CONFIG.into(), |name| name.to_string_lossy());
     let temp = target.with_file_name(format!("{name}.orq-{}-{unique}.tmp", std::process::id()));
-    // Created anew, so a file or link already at the temporary name is never written through.
+    // Created anew and private, so a file or link already at the temporary name is never written through
+    // and nobody else can read it before it has its permissions.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&temp)?;
     let written = file
         .write_all(text.as_bytes())
+        .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(mode)))
         .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::rename(&temp, target));
     if written.is_err() {
