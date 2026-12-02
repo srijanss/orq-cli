@@ -202,6 +202,160 @@ fn a_new_form_is_not_allowed_when_orq_cannot_record_it_first() {
     );
 }
 
+fn recorded(worktree: &Path) -> Vec<String> {
+    let text = fs::read_to_string(git_dir(worktree).join("orq-session-allow.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A worktree whose settings already hold its own `make dist` rule, with `npm run webpack` added and
+/// recorded by orq: the starting point of the recovery tests.
+fn worktree_holding_a_recorded_grant(tag: &str) -> (GitFixture, PathBuf, String) {
+    let repo = repo_with("");
+    let worktree = repo.add_linked_worktree(tag);
+    let base = head(&worktree);
+    fs::create_dir_all(worktree.join(".claude")).unwrap();
+    fs::write(
+        worktree.join(".claude/settings.local.json"),
+        r#"{"permissions":{"allow":["Bash(make dist)"]}}"#,
+    )
+    .unwrap();
+    refresh_run_permissions_with_session(
+        &worktree,
+        &[],
+        &["npm run webpack".to_string()],
+        &logs(tag),
+        &base,
+    )
+    .unwrap();
+    assert_eq!(recorded(&worktree), ["Bash(npm run webpack)"]);
+    (repo, worktree, base)
+}
+
+/// A record that cannot be replaced stays as it was: the form the project asked for later is not
+/// allowed, and the grant already recorded can still be taken back once the record can be written.
+#[test]
+fn a_failed_replacement_of_the_record_keeps_the_earlier_record_and_its_grant_revocable() {
+    let (_repo, worktree, base) = worktree_holding_a_recorded_grant("replace-fails");
+    let record = git_dir(&worktree).join("orq-session-allow.json");
+    let before = fs::read(&record).unwrap();
+    let blocker = record.with_extension("json.partial");
+    fs::create_dir(&blocker).unwrap();
+    let both = ["npm run webpack".to_string(), "uv lock *".to_string()];
+
+    let blocked =
+        refresh_run_permissions_with_session(&worktree, &[], &both, &logs("replace-fails"), &base);
+
+    assert_eq!(
+        fs::read(&record).unwrap(),
+        before,
+        "the earlier record is intact"
+    );
+    let allow = allowed(&worktree);
+    assert!(!allow.contains(&"Bash(uv lock:*)".to_string()), "{allow:?}");
+    assert!(
+        allow.contains(&"Bash(npm run webpack)".to_string()),
+        "{allow:?}"
+    );
+    let notes = match blocked {
+        Ok(permissions) => permissions.notes,
+        Err(why) => vec![why],
+    };
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.contains("could not be recorded")),
+        "{notes:?}"
+    );
+
+    fs::remove_dir(&blocker).unwrap();
+    refresh_run_permissions_with_session(&worktree, &[], &[], &logs("replace-fails"), &base)
+        .unwrap();
+    let allow = allowed(&worktree);
+    assert!(
+        !allow.contains(&"Bash(npm run webpack)".to_string()),
+        "the grant orq recorded is taken back: {allow:?}"
+    );
+    assert!(allow.contains(&"Bash(make dist)".to_string()), "{allow:?}");
+}
+
+/// A record that cannot be rewritten after a grant was taken back still names it: a record only ever
+/// loses a rule once the settings are known to be without it.
+#[test]
+fn a_failed_final_rewrite_of_the_record_still_names_the_grant_it_held() {
+    let (_repo, worktree, base) = worktree_holding_a_recorded_grant("final-fails");
+    let record = git_dir(&worktree).join("orq-session-allow.json");
+    let before = fs::read(&record).unwrap();
+    let blocker = record.with_extension("json.partial");
+    fs::create_dir(&blocker).unwrap();
+
+    let permissions =
+        refresh_run_permissions_with_session(&worktree, &[], &[], &logs("final-fails"), &base)
+            .unwrap();
+
+    assert_eq!(fs::read(&record).unwrap(), before);
+    assert!(
+        permissions
+            .notes
+            .iter()
+            .any(|note| note.contains("not recorded again")),
+        "{:?}",
+        permissions.notes
+    );
+    let allow = allowed(&worktree);
+    assert!(
+        !allow.contains(&"Bash(npm run webpack)".to_string()),
+        "{allow:?}"
+    );
+    assert!(allow.contains(&"Bash(make dist)".to_string()), "{allow:?}");
+}
+
+/// A refresh cut short after it recorded a new grant, before it finalised the record, leaves the
+/// record naming that grant: once the project drops the form, the next refresh takes it back, and
+/// the rules the worktree held itself stay.
+#[test]
+fn a_grant_named_by_a_pending_record_of_an_interrupted_refresh_is_revoked_on_the_next_refresh() {
+    let (_repo, worktree, base) = worktree_holding_a_recorded_grant("interrupted");
+    let record = git_dir(&worktree).join("orq-session-allow.json");
+    // The interrupted refresh wrote the record naming both forms, then the settings, and stopped.
+    fs::write(
+        &record,
+        serde_json::json!(["Bash(npm run webpack)", "Bash(uv lock:*)"]).to_string(),
+    )
+    .unwrap();
+    let settings = worktree.join(".claude/settings.local.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    json["permissions"]["allow"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("Bash(uv lock:*)"));
+    fs::write(&settings, json.to_string()).unwrap();
+
+    refresh_run_permissions_with_session(
+        &worktree,
+        &[],
+        &["npm run webpack".to_string()],
+        &logs("interrupted"),
+        &base,
+    )
+    .unwrap();
+
+    let allow = allowed(&worktree);
+    assert!(
+        !allow.contains(&"Bash(uv lock:*)".to_string()),
+        "the pending grant is revoked: {allow:?}"
+    );
+    assert!(
+        allow.contains(&"Bash(npm run webpack)".to_string()),
+        "{allow:?}"
+    );
+    assert!(
+        allow.contains(&"Bash(make dist)".to_string()),
+        "the worktree's own rule stays: {allow:?}"
+    );
+    assert_eq!(recorded(&worktree), ["Bash(npm run webpack)"]);
+}
+
 fn commit_file(worktree: &Path, path: &str, contents: &str) {
     let file = worktree.join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
