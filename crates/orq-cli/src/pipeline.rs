@@ -3436,6 +3436,12 @@ fn investigate(
             format!("the investigate session wrote no report to {INVESTIGATE_REPORT}"),
         );
     };
+    if text.trim().is_empty() {
+        return stopped(
+            Ending::Failed,
+            format!("the investigate session wrote an empty report to {INVESTIGATE_REPORT}"),
+        );
+    }
     let drafts: Vec<serde_json::Value> = suggested_drafts(&text)
         .into_iter()
         .map(|(name, description)| serde_json::json!({"name": name, "description": description}))

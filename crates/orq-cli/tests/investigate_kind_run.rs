@@ -97,6 +97,16 @@ fn run(
     entries: &[serde_json::Value],
     agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
 ) -> Ran {
+    run_with(entries, Some(REPORT), agent)
+}
+
+/// [`run`] with the session writing `report` as its report, or no report at all for `None`.
+fn run_with(
+    entries: &[serde_json::Value],
+    report: Option<&str>,
+    agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
+) -> Ran {
+    let written = report;
     let repo = GitFixture::new();
     let home = repo.root().with_extension("orq-home");
     std::fs::create_dir_all(home.join("config/orq")).unwrap();
@@ -146,17 +156,25 @@ fn run(
     let agent = agent(orq_test_support::FakeAgent::builder()).build();
     let prompt = home.join("prompt.txt");
     let report = home.join("report-fixture.md");
-    std::fs::write(&report, REPORT).unwrap();
+    let copy = match written {
+        Some(text) => {
+            std::fs::write(&report, text).unwrap();
+            format!(
+                "to=$(printf '%s' \"$*\" | grep -o '/[^ `]*/report\\.md' | head -n 1)\n\
+                 [ -n \"$to\" ] && cp '{}' \"$to\"\n",
+                report.display()
+            )
+        }
+        None => String::new(),
+    };
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = format!(
         "#!/bin/sh\n\
          printf '%s' \"$*\" > '{prompt}'\n\
-         to=$(printf '%s' \"$*\" | grep -o '/[^ `]*/report\\.md' | head -n 1)\n\
-         [ -n \"$to\" ] && cp '{report}' \"$to\"\n\
+         {copy}\
          exec '{agent}' \"$@\"\n",
         prompt = prompt.display(),
-        report = report.display(),
         agent = agent.path().display()
     );
     std::fs::write(bin.join("claude"), script).unwrap();
@@ -516,4 +534,25 @@ fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_ru
             && detail.contains("README.md"),
         "{detail}"
     );
+}
+
+#[test]
+fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
+    for empty in ["", "  \n\n\t\n"] {
+        let ran = run_with(&[entry("probe", "investigate")], Some(empty), |agent| agent);
+        assert!(!ran.out.status.success(), "{}", ran.said());
+        let (ending, detail) = ended(&ran);
+        assert_eq!(ending, "failed", "{}", ran.said());
+        assert!(
+            detail.contains("the investigate session wrote an empty report"),
+            "{detail}"
+        );
+        assert_ne!(ledger_status(&ran.repo, "probe"), "completed");
+        assert!(
+            !ran.events()
+                .iter()
+                .any(|event| event.kind == "investigate.report"),
+            "an empty report is not kept as the run's report"
+        );
+    }
 }
