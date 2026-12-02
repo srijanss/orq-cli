@@ -311,6 +311,9 @@ struct FeatureChoice {
 /// What the run's `features` ask of an implementer on `harness`: the highest effort any of them names (in the
 /// order of the harness's levels), and, when `with_model`, the model they name. Members naming different models
 /// are refused then; without `with_model` the run names its own model and theirs are not looked at.
+///
+/// Each effort, and the model used, is checked against `harness` again: the ledger can be edited by hand, and the
+/// implementer's harness can change after a feature was saved. An empty field is no choice.
 fn feature_choice(
     ledger: &[orq_features::FeatureEntry],
     features: &[String],
@@ -321,20 +324,30 @@ fn feature_choice(
         .iter()
         .filter_map(|name| ledger.iter().find(|entry| &entry.feature_name == name))
         .collect();
+    let given = |field: &Option<String>| field.clone().filter(|text| !text.is_empty());
+    let refused = |feature: &str, why: String| {
+        format!("feature {}: {}", printable(feature), printable(&why))
+    };
+    let no_listing = || None;
+    let mut efforts = Vec::new();
+    for entry in &members {
+        let Some(level) = given(&entry.effort) else {
+            continue;
+        };
+        if let Some(why) =
+            orq_agents::implementer_choice_refusal(harness, Some(&level), None, &no_listing)
+        {
+            return Err(refused(&entry.feature_name, why));
+        }
+        efforts.push(level);
+    }
     let levels = orq_agents::effort_levels(harness);
-    let rank = |level: &str| levels.iter().position(|known| *known == level);
-    let effort = members
-        .iter()
-        .filter_map(|entry| entry.effort.as_deref())
-        .fold(None::<&str>, |highest, level| match highest {
-            Some(highest) if rank(highest) >= rank(level) => Some(highest),
-            _ => Some(level),
-        })
-        .map(str::to_string);
-    let named: Vec<(&str, &str)> = members
+    let rank = |level: &String| levels.iter().position(|known| known == level);
+    let effort = efforts.into_iter().max_by_key(rank);
+    let named: Vec<(&str, String)> = members
         .iter()
         .filter(|_| with_model)
-        .filter_map(|entry| Some((entry.feature_name.as_str(), entry.model.as_deref()?)))
+        .filter_map(|entry| Some((entry.feature_name.as_str(), given(&entry.model)?)))
         .collect();
     if named.iter().any(|(_, model)| *model != named[0].1) {
         let list: Vec<String> = named
@@ -346,9 +359,21 @@ fn feature_choice(
             list.join(", ")
         ));
     }
+    if let Some((feature, model)) = named.first() {
+        let pi_models = || {
+            find_program("pi")
+                .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+                .map(|listing| orq_agents::pi_model_names(&listing))
+        };
+        if let Some(why) =
+            orq_agents::implementer_choice_refusal(harness, None, Some(model), &pi_models)
+        {
+            return Err(refused(feature, why));
+        }
+    }
     Ok(FeatureChoice {
         effort,
-        model: named.first().map(|(_, model)| model.to_string()),
+        model: named.into_iter().next().map(|(_, model)| model),
     })
 }
 

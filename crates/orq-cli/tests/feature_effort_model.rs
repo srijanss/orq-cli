@@ -308,6 +308,65 @@ fn members_naming_different_models_run_when_the_run_names_its_own() {
     );
 }
 
+#[test]
+fn a_feature_effort_or_model_the_run_s_harness_does_not_take_is_refused_at_start() {
+    // Written into the ledger by hand, or saved for another harness before the settings changed.
+    let w = run_world(
+        "unchecked",
+        serde_json::json!([
+            {"featureName": "too-little", "dependsOn": [], "status": "pending", "effort": "minimal"},
+            {"featureName": "medium", "dependsOn": [], "status": "pending", "effort": "medium"},
+            {"featureName": "elsewhere", "dependsOn": [], "status": "pending", "model": "gpt-6"},
+            {"featureName": "blank", "dependsOn": [], "status": "pending", "effort": "", "model": ""}
+        ]),
+    );
+
+    for (select, refused) in [
+        ("too-little", "minimal is not a thinking level claude takes"),
+        ("elsewhere", "claude does not offer gpt-6"),
+    ] {
+        let (out, sessions) = orq_run(&w, &["--feature", select], &[]);
+        assert_ne!(out.status.code(), Some(0));
+        let message = stderr(&out);
+        assert!(
+            message.contains(select) && message.contains(refused),
+            "{message}"
+        );
+        assert!(sessions.is_empty(), "no session started: {sessions:?}");
+    }
+
+    // A group's valid effort does not hide another member's invalid one.
+    let (out, sessions) = orq_run(&w, &["--group", "medium,too-little"], &[]);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(stderr(&out).contains("minimal"), "{}", stderr(&out));
+    assert!(sessions.is_empty(), "no session started: {sessions:?}");
+
+    // A model the run names replaces the feature's, which is not checked then; empty fields are no choice.
+    let (out, sessions) = orq_run(
+        &w,
+        &["--feature", "elsewhere"],
+        &["--model", "claude-flagged"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("claude-flagged"),
+        "{sessions:?}"
+    );
+    let (out, sessions) = orq_run(&w, &["--feature", "blank"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--effort"),
+        Some("medium"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("opus"),
+        "{sessions:?}"
+    );
+}
+
 /// The implementer profile of every `run.json` under the world's state, in no order.
 fn implementer_profiles(w: &RunWorld) -> Vec<serde_json::Value> {
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
