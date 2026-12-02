@@ -238,9 +238,21 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
         Ok(mcpctl) => mcpctl,
         Err(message) => return fail(message),
     };
-    let config_before = match read_config(&root) {
+    // The config as it is, byte for byte, so it can be put back whatever mcpctl's scaffold does.
+    let config_bytes = match read_bytes(&root.join(CONFIG)) {
+        Ok(bytes) => bytes,
+        Err(err) => return fail(format!("cannot read {CONFIG}: {err}")),
+    };
+    let config_before = match config_bytes.as_deref().map(parse_config).transpose() {
         Ok(config) => config,
         Err(message) => return fail(message),
+    };
+    let put_back_config = |message: String| match &config_bytes {
+        Some(bytes) => match std::fs::write(root.join(CONFIG), bytes) {
+            Ok(()) => fail(format!("{message}; {CONFIG} was put back as it was")),
+            Err(err) => fail(format!("{message}; {CONFIG} could not be put back: {err}")),
+        },
+        None => fail(message),
     };
     let mut report = Report::default();
 
@@ -250,7 +262,7 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
             .push(format!("{MCPCTL_CONFIG} (mcpctl setup not run)"));
     } else {
         if let Err(message) = run_mcpctl(&mcpctl, &root) {
-            return fail(message);
+            return put_back_config(message);
         }
         report
             .written
@@ -259,7 +271,7 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
 
     let adapter = match write_config(&root, language, config_before.as_ref(), &mut report) {
         Ok(adapter) => adapter,
-        Err(message) => return fail(message),
+        Err(message) => return put_back_config(message),
     };
 
     match write_ledger(&root) {
@@ -334,18 +346,30 @@ fn run_mcpctl(mcpctl: &Path, root: &Path) -> Result<(), String> {
 
 type ConfigObject = serde_json::Map<String, serde_json::Value>;
 
-/// The repository's `.tdd-config.json` as it is, `None` when there is none.
-fn read_config(root: &Path) -> Result<Option<ConfigObject>, String> {
-    let text = match std::fs::read_to_string(root.join(CONFIG)) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("cannot read {CONFIG}: {err}")),
-    };
-    match serde_json::from_str::<serde_json::Value>(&text) {
-        Ok(serde_json::Value::Object(object)) => Ok(Some(object)),
+/// A file's bytes, `None` when there is none.
+fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn parse_config(bytes: &[u8]) -> Result<ConfigObject, String> {
+    match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(serde_json::Value::Object(object)) => Ok(object),
         Ok(_) => Err(format!("{CONFIG} is not a JSON object")),
         Err(err) => Err(format!("{CONFIG} is not valid JSON: {err}")),
     }
+}
+
+/// The repository's `.tdd-config.json` as it is, `None` when there is none.
+fn read_config(root: &Path) -> Result<Option<ConfigObject>, String> {
+    read_bytes(&root.join(CONFIG))
+        .map_err(|err| format!("cannot read {CONFIG}: {err}"))?
+        .as_deref()
+        .map(parse_config)
+        .transpose()
 }
 
 /// Fills what `.tdd-config.json` is missing of the adapter and test folder, keeping every key it

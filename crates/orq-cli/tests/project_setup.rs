@@ -21,7 +21,9 @@ const GITIGNORE_LINES: [&str; 10] = [
 ];
 
 /// What `mcpctl setup --all` writes in the repository it runs in: its config, its lock, and a
-/// scaffolded `.tdd-config.json` with a key of its own and no adapter.
+/// scaffolded `.tdd-config.json` with a key of its own and no adapter. `FAKE_MCPCTL_FAIL` fails
+/// before writing anything, `FAKE_MCPCTL_FAIL_LATE` after writing its config and scaffold, and
+/// `FAKE_MCPCTL_BAD_SCAFFOLD` succeeds with a scaffold that is not JSON.
 const FAKE_MCPCTL: &str = r#"#!/bin/sh
 printf '%s|mcpctl %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 if [ -n "$FAKE_MCPCTL_FAIL" ]; then
@@ -30,8 +32,16 @@ if [ -n "$FAKE_MCPCTL_FAIL" ]; then
   exit 1
 fi
 printf '[project]\nname = "repo"\n' > .mcpctl.toml
-printf 'version = 1\n\n[[mcp]]\nname = "outside-in-tdd-mcp"\nversion = "0.9.0"\n\n[[mcp]]\nname = "project-mcp"\nversion = "1.3.1"\n' > .mcpctl.lock
+if [ -n "$FAKE_MCPCTL_BAD_SCAFFOLD" ]; then
+  printf '{scaffold' > .tdd-config.json
+  exit 0
+fi
 printf '{\n  "reviewers": {\n    "maxRounds": 2\n  }\n}\n' > .tdd-config.json
+if [ -n "$FAKE_MCPCTL_FAIL_LATE" ]; then
+  echo "error: project-mcp install failed" >&2
+  exit 1
+fi
+printf 'version = 1\n\n[[mcp]]\nname = "outside-in-tdd-mcp"\nversion = "0.9.0"\n\n[[mcp]]\nname = "project-mcp"\nversion = "1.3.1"\n' > .mcpctl.lock
 "#;
 
 /// A recording stand-in for a language tool.
@@ -454,6 +464,22 @@ fn a_failing_mcpctl_setup_stops_with_its_last_line() {
     assert!(out.contains("error: catalog unreachable"), "{out}");
     assert!(!out.contains("resolving outside-in-tdd-mcp"), "{out}");
     assert_unchanged(&setup, &["Cargo.toml"]);
+}
+
+#[test]
+fn an_existing_config_survives_mcpctl_overwriting_it_and_then_failing_or_writing_no_json() {
+    let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
+    for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
+        let setup = Setup::all_tools();
+        setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+        setup.write(".tdd-config.json", original);
+
+        let output = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
+
+        let out = text(&output);
+        assert!(!output.status.success(), "{failure}: {out}");
+        assert_eq!(setup.read(".tdd-config.json"), original, "{failure}: {out}");
+    }
 }
 
 #[test]
