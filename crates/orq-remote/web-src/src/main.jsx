@@ -5855,13 +5855,15 @@ function HeldBy({ feature, projectId }) {
 // (the server's `implementer_default`) marked "(project default)"; a default without an effort says so.
 function featureImplementerLine(feature) {
   const own = (value) => (typeof value === "string" && value !== "" ? value : null);
-  const fallback = feature.implementer_default !== null && typeof feature.implementer_default === "object" ? feature.implementer_default : {};
+  // A default the server could not work out is absent, which is not the same as one that sets no effort.
+  const known = feature.implementer_default !== null && typeof feature.implementer_default === "object";
+  const fallback = known ? feature.implementer_default : {};
   const model = own(feature.model);
   const effort = own(feature.effort);
   const defaultModel = own(fallback.model);
   const defaultEffort = own(fallback.effort);
   const modelPart = model !== null ? model : defaultModel !== null ? defaultModel + " (project default)" : "model not known";
-  const effortPart = effort !== null ? "effort " + effort : defaultEffort !== null ? "effort " + defaultEffort + " (project default)" : "effort not set";
+  const effortPart = effort !== null ? "effort " + effort : defaultEffort !== null ? "effort " + defaultEffort + " (project default)" : known ? "effort not set" : "effort not known";
   return "Implementer: " + modelPart + ", " + effortPart;
 }
 

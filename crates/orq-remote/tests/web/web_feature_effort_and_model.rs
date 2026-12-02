@@ -177,6 +177,30 @@ fn a_project_default_without_an_effort_says_effort_not_set() {
 }
 
 #[test]
+fn a_default_the_server_could_not_work_out_says_effort_not_known() {
+    let Some(out) = page(
+        ledger(
+            "sketch",
+            "pending",
+            json!(null),
+            json!("claude-sonnet-5-5"),
+            json!(null),
+        ),
+        "sketch",
+        vec![],
+        vec![],
+    ) else {
+        return;
+    };
+    assert!(
+        texts(last(&out))
+            .iter()
+            .any(|text| text == "Implementer: claude-sonnet-5-5, effort not known"),
+        "{out}"
+    );
+}
+
+#[test]
 fn a_pending_feature_s_editor_offers_both_fields_and_saves_only_a_changed_effort() {
     let saved = json!({"status": 200, "json": {"feature": "next-one"}});
     let steps = vec![
