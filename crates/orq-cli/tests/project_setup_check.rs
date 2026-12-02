@@ -33,8 +33,12 @@ esac
 /// `FAKE_ADAPTER_ERROR` it prints that on stderr and nothing on stdout and exits 1, as an
 /// adapter does when its test runner cannot run at all. With `FAKE_ADAPTER_HANG` it hangs: it
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
+/// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
 printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ -n "$FAKE_ADAPTER_FLOOD" ]; then
+  "$FAKE_HEAD" -c "$FAKE_ADAPTER_FLOOD" /dev/zero
+fi
 if [ -n "$FAKE_ADAPTER_HANG" ]; then
   "$FAKE_SLEEP" 60 &
   echo $! > "$FAKE_ADAPTER_HANG"
@@ -471,6 +475,35 @@ fn an_adapter_that_hangs_is_stopped_at_the_projects_time_limit_with_all_it_start
         ended
     });
     assert!(gone, "what the adapter started is stopped too (pid {pid})");
+}
+
+#[test]
+fn an_adapter_that_prints_more_than_the_result_limit_fails_the_setup_saying_so() {
+    let fixture = Fixture::new();
+    let head = real_program("head").display().to_string();
+    let flood = (17 * 1024 * 1024).to_string();
+
+    let (repo, out) = fixture.setup_with(
+        &[],
+        &result(3, 0, serde_json::json!([])),
+        &[
+            ("FAKE_ADAPTER_FLOOD", flood.as_str()),
+            ("FAKE_HEAD", head.as_str()),
+        ],
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let said = text(&out);
+    assert!(said.len() < 2000, "orq said {} bytes", said.len());
+    assert!(
+        said.contains("the cargo-adapter adapter printed more than 16 MiB"),
+        "{said}"
+    );
+    assert!(!said.contains("ready:"), "{said}");
+    assert!(
+        repo.root().join(".tdd-features.json").is_file(),
+        "the setup is kept"
+    );
 }
 
 #[test]

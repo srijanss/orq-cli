@@ -388,8 +388,8 @@ fn run_adapter(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| format!("the {adapter} adapter could not be started: {err}"))?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stdout = drain(child.stdout.take(), MAX_RESULT);
+    let stderr = drain(child.stderr.take(), MAX_DIAGNOSTICS);
     let deadline = std::time::Instant::now() + timeout;
     let timed_out = || {
         format!(
@@ -407,14 +407,21 @@ fn run_adapter(
                 Err(err) => return Err(format!("the {adapter} adapter's run failed: {err}")),
             }
         };
-        let collected = |output: &std::sync::mpsc::Receiver<Vec<u8>>| {
+        let collected = |output: &std::sync::mpsc::Receiver<Drained>| {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             output.recv_timeout(left).map_err(|_| timed_out())
         };
+        let stdout = collected(&stdout)?;
+        if stdout.overflowed {
+            return Err(format!(
+                "the {adapter} adapter printed more than {} MiB, where its result is one JSON object",
+                MAX_RESULT >> 20
+            ));
+        }
         Ok(std::process::Output {
             status,
-            stdout: collected(&stdout)?,
-            stderr: collected(&stderr)?,
+            stdout: stdout.bytes,
+            stderr: collected(&stderr)?.bytes,
         })
     })();
     // SAFETY: killpg only signals the group this function created; its leader is not yet reaped.
@@ -424,16 +431,53 @@ fn run_adapter(
     outcome
 }
 
-/// Reads `pipe` to its end on a thread of its own, which is left behind on a timeout: it ends
-/// when the pipe closes.
-fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+/// The most the adapter may print on stdout, where its JSON result goes.
+const MAX_RESULT: usize = 16 << 20;
+
+/// The most of the adapter's stderr kept: its end, where the line a failure quotes is.
+const MAX_DIAGNOSTICS: usize = 64 << 10;
+
+/// What was read from one of the adapter's pipes.
+struct Drained {
+    /// The last `limit` bytes read.
+    bytes: Vec<u8>,
+    /// More than `limit` bytes came.
+    overflowed: bool,
+}
+
+/// Reads `pipe` to its end on a thread of its own, keeping only its last `limit` bytes, so a
+/// flood neither fills memory nor stalls the adapter on a full pipe. The thread is left behind on
+/// a timeout: it ends when the pipe closes.
+fn drain(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    limit: usize,
+) -> std::sync::mpsc::Receiver<Drained> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
+        let mut overflowed = false;
+        let mut chunk = [0u8; 64 << 10];
         if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+                if bytes.len() > limit {
+                    overflowed = true;
+                    // Dropped in batches, so the front is not moved on every read.
+                    if bytes.len() > 2 * limit {
+                        bytes.drain(..bytes.len() - limit);
+                    }
+                }
+            }
         }
-        let _ = sender.send(bytes);
+        if bytes.len() > limit {
+            bytes.drain(..bytes.len() - limit);
+        }
+        let _ = sender.send(Drained { bytes, overflowed });
     });
     receiver
 }
