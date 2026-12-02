@@ -620,6 +620,23 @@ fn a_session_that_writes_no_readable_report_or_fails_after_writing_one_fails_the
 }
 
 #[test]
+fn a_short_report_ending_in_a_broken_character_fails_but_one_the_cap_cuts_is_kept() {
+    let ran = run_with(&[entry("probe", "investigate")], Some(b"# Why\nAnswer\n\xe2"), |agent| agent);
+    failed_without_report(&ran, "the investigate session wrote no report to report.md");
+
+    // A three-byte character that straddles the 64 KiB cap is left out, and the rest is kept.
+    let mut long = b"# Why\n".to_vec();
+    long.resize(64 * 1024 - 1, b'a');
+    long.extend_from_slice("€ and more\n".as_bytes());
+    let ran = run_with(&[entry("probe", "investigate")], Some(&long), |agent| agent);
+    assert!(ran.out.status.success(), "{}", ran.said());
+    let kept = kept_report(&ran);
+    let report = kept["report"].as_str().unwrap();
+    assert_eq!(report.len(), 64 * 1024 - 1);
+    assert!(report.ends_with('a'));
+}
+
+#[test]
 fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
     for empty in ["", "  \n\n\t\n"] {
         let ran = run_with(&[entry("probe", "investigate")], Some(empty.as_bytes()), |agent| agent);

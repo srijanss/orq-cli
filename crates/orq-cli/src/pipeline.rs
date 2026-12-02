@@ -3472,15 +3472,18 @@ fn investigate(
 fn read_report(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
+    // One byte past the cap tells a report the cap cuts from one that ends there.
     std::fs::File::open(path)
         .ok()?
-        .take(MAX_REPORT_BYTES as u64)
+        .take(MAX_REPORT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    let cut = bytes.len() > MAX_REPORT_BYTES;
+    bytes.truncate(MAX_REPORT_BYTES);
     match String::from_utf8(bytes) {
         Ok(text) => Some(text),
         // Only a character the cap cut in two is left out; any other bad byte makes it no report.
-        Err(err) if err.utf8_error().error_len().is_none() => {
+        Err(err) if cut && err.utf8_error().error_len().is_none() => {
             let valid = err.utf8_error().valid_up_to();
             let mut bytes = err.into_bytes();
             bytes.truncate(valid);
