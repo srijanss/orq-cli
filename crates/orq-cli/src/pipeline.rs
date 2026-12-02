@@ -1923,6 +1923,30 @@ fn restore_target_files(
     ledger: &Path,
     before: Option<&[(String, Vec<String>)]>,
 ) {
+    restore_target_files_with(
+        store,
+        record,
+        ledger,
+        before,
+        &|loaded, feature, edits| loaded.edit_fields(feature, edits),
+        &mut |line| eprintln!("{line}"),
+    );
+}
+
+/// [`restore_target_files`] with the ledger edit and the saying injected, so a save that fails or keeps
+/// conflicting can be tested exactly.
+fn restore_target_files_with(
+    store: &RunStore,
+    record: &RunRecord,
+    ledger: &Path,
+    before: Option<&[(String, Vec<String>)]>,
+    edit: &dyn Fn(
+        &orq_features::LoadedLedger,
+        &str,
+        &orq_features::FieldEdits,
+    ) -> Result<orq_features::FeatureEntry, orq_features::EditFieldsError>,
+    say: &mut dyn FnMut(String),
+) {
     let Some(before) = before else { return };
     // One load serves the whole check; it is repeated only after a save or a conflict made it stale.
     let mut conflicts = 0;
@@ -1932,12 +1956,12 @@ fn restore_target_files(
             Ok(loaded) => loaded,
             Err(orq_features::LedgerError::Missing { .. }) => {
                 if before.iter().any(|(_, declared)| !declared.is_empty()) {
-                    eprintln!("orq: the feature ledger is gone, so the files its features declared are not put back");
+                    say("orq: the feature ledger is gone, so the files its features declared are not put back".to_string());
                 }
                 return;
             }
             Err(err) => {
-                eprintln!("orq: cannot read the feature ledger to put back the files its features declared: {err:?}");
+                say(format!("orq: cannot read the feature ledger to put back the files its features declared: {err:?}"));
                 return;
             }
         };
@@ -1948,7 +1972,7 @@ fn restore_target_files(
             }
             let Some(entry) = loaded.entries().iter().find(|e| &e.feature_name == feature) else {
                 if !declared.is_empty() {
-                    eprintln!("orq: {feature} is no longer in the feature ledger, so the files it declared are not put back");
+                    say(format!("orq: {feature} is no longer in the feature ledger, so the files it declared are not put back"));
                 }
                 gone.push(feature);
                 continue;
@@ -1978,7 +2002,7 @@ fn restore_target_files(
             target_files: Some(files),
             ..Default::default()
         };
-        match loaded.edit_fields(feature, &edits) {
+        match edit(&loaded, feature, &edits) {
             Ok(_) => record_ledger_event(
                 store,
                 record,
@@ -1991,7 +2015,9 @@ fn restore_target_files(
                 conflicts += 1
             }
             Err(err) => {
-                eprintln!("orq: cannot put the files {feature} declared back in the ledger: {err}");
+                say(format!(
+                    "orq: cannot put the files {feature} declared back in the ledger: {err}"
+                ));
                 return;
             }
         }
@@ -6564,6 +6590,57 @@ mod tests {
         // An existing directory git cannot read as a worktree: the feature must not be reopened.
         assert!(super::has_commits(&record_in(dir.clone())));
         assert!(!super::has_commits(&record_in(dir.join("gone"))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that keeps conflicting is retried five times and then said once for the feature it was
+    /// for; the features after it are not tried, and nothing is recorded.
+    #[test]
+    fn a_save_that_keeps_conflicting_is_retried_five_times_then_said_once_and_records_nothing() {
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restore-conflicts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join(".tdd-features.json");
+        let entries: Vec<serde_json::Value> = ["COM-01", "COM-02"]
+            .iter()
+            .map(|name| {
+                serde_json::json!({
+                    "featureName": name, "status": "pending", "dependsOn": [],
+                    "testFile": "tests/t.rs", "targetFiles": [],
+                })
+            })
+            .collect();
+        std::fs::write(&ledger, serde_json::to_string_pretty(&entries).unwrap()).unwrap();
+        let store = orq_orchestrator::RunStore::new(&dir.join("state"));
+        let record = record_in(dir.clone());
+        let before = vec![
+            ("COM-01".to_string(), vec!["src/a.rs".to_string()]),
+            ("COM-02".to_string(), vec!["src/b.rs".to_string()]),
+        ];
+        let attempts = std::cell::RefCell::new(Vec::new());
+        let mut said = Vec::new();
+
+        super::restore_target_files_with(
+            &store,
+            &record,
+            &ledger,
+            Some(&before),
+            &|_, feature, _| {
+                attempts.borrow_mut().push(feature.to_string());
+                Err(orq_features::EditFieldsError::Save(
+                    orq_features::SaveError::Conflict,
+                ))
+            },
+            &mut |line| said.push(line),
+        );
+
+        assert_eq!(*attempts.borrow(), vec!["COM-01"; 6]);
+        assert_eq!(
+            said,
+            vec!["orq: cannot put the files COM-01 declared back in the ledger: the ledger changed since it was loaded; reload and review before saving".to_string()]
+        );
+        assert!(store.events(&record.run_id).map_or(true, |e| e.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

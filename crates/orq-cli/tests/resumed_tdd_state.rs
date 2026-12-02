@@ -349,6 +349,177 @@ fn a_feature_missing_from_the_ledger_after_the_session_is_said() {
     );
 }
 
+/// The ledger of a group of COM-01 (declaring src/feature.rs) and COM-02 (declaring src/other.rs).
+fn group_ledger_text() -> String {
+    let entries: Vec<serde_json::Value> =
+        [("COM-01", "src/feature.rs"), ("COM-02", "src/other.rs")]
+            .iter()
+            .map(|(name, file)| {
+                serde_json::json!({
+                    "featureName": name,
+                    "status": "pending",
+                    "dependsOn": [],
+                    "testFile": "tests/feature_test.rs",
+                    "targetFiles": [file],
+                })
+            })
+            .collect();
+    serde_json::to_string_pretty(&entries).unwrap() + "\n"
+}
+
+/// `orq run` of the group COM-01,COM-02.
+fn run_group(w: &World, path: std::ffi::OsString) -> Output {
+    orq(
+        w,
+        &path,
+        &[
+            "run",
+            "--group",
+            "COM-01,COM-02",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ],
+    )
+}
+
+/// The ledger the repository holds now.
+fn ledger_now(w: &World) -> serde_json::Value {
+    serde_json::from_str(
+        &std::fs::read_to_string(w.repo.root().join(".tdd-features.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+/// In a group, a feature the session removed from the ledger is said, and a member that dropped its file
+/// still gets it back, with its restoration recorded.
+#[test]
+fn a_group_member_missing_from_the_ledger_is_said_and_the_other_member_still_gets_its_file_back() {
+    let w = world("group-missing");
+    std::fs::write(
+        w.repo.root().join(".tdd-features.json"),
+        group_ledger_text(),
+    )
+    .unwrap();
+    let after = w.base.join("ledger-after.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&group_ledger_text()).unwrap();
+    entries.as_array_mut().unwrap().remove(0);
+    entries[0]["targetFiles"] = serde_json::json!([]);
+    std::fs::write(&after, entries.to_string()).unwrap();
+    let script = format!(
+        "cp '{}' '{}'",
+        after.display(),
+        w.repo.root().join(".tdd-features.json").display()
+    );
+    let agent = FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .write_file("src/other.rs", "done\n")
+        .commit("feat: add both")
+        .build();
+
+    let output = run_group(&w, path_with(&w, &agent, &script));
+
+    let stderr = text(&output.stderr);
+    assert!(
+        stderr.contains(
+            "COM-01 is no longer in the feature ledger, so the files it declared are not put back"
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("COM-02 is no longer"), "{stderr}");
+    assert_eq!(
+        ledger_now(&w)[0]["targetFiles"],
+        serde_json::json!(["src/other.rs"])
+    );
+    assert_eq!(
+        payloads_of(&w, "ledger.target_files_restored"),
+        vec![serde_json::json!({"feature": "COM-02", "restored": ["src/other.rs"]})]
+    );
+}
+
+/// A ledger that cannot be saved (its lock path is a directory) is said once, nothing is recorded, the
+/// entry stays as the session left it, and the run goes on.
+#[test]
+fn a_ledger_that_cannot_be_saved_says_the_files_were_not_put_back_and_the_run_goes_on() {
+    let w = world("save-fails");
+    let ledger = w.repo.root().join(".tdd-features.json");
+    let after = w.base.join("ledger-after.json");
+    let mut entries: serde_json::Value = serde_json::from_str(&ledger_text()).unwrap();
+    entries[0]["targetFiles"] = serde_json::json!([]);
+    std::fs::write(&after, entries.to_string()).unwrap();
+    let lock = w.repo.root().join(".tdd-features.json.lock");
+    let script = format!(
+        "cp '{}' '{}'\nrm -rf '{lock}'\nmkdir '{lock}'",
+        after.display(),
+        ledger.display(),
+        lock = lock.display()
+    );
+    let agent = FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .commit("feat: add the feature")
+        .build();
+
+    let output = run(&w, path_with(&w, &agent, &script));
+
+    let stderr = text(&output.stderr);
+    assert_eq!(
+        stderr
+            .matches("orq: cannot put the files COM-01 declared back in the ledger: could not write the ledger")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(ledger_now(&w)[0]["targetFiles"], serde_json::json!([]));
+    assert_eq!(
+        payloads_of(&w, "ledger.target_files_restored"),
+        Vec::<serde_json::Value>::new()
+    );
+    assert!(
+        text(&output.stdout).contains("state: review_ready"),
+        "{}\n{stderr}",
+        text(&output.stdout)
+    );
+}
+
+/// A feature that declared no files has nothing to put back, so a ledger or an entry the session removed
+/// is not said.
+#[test]
+fn a_ledger_or_feature_removed_by_the_session_is_not_said_when_no_files_were_declared() {
+    for (tag, script) in [
+        ("nothing-gone", "rm -f"),
+        ("nothing-missing", "printf '[]' >"),
+    ] {
+        let w = world(tag);
+        let mut entries: serde_json::Value = serde_json::from_str(&ledger_text()).unwrap();
+        entries[0]["targetFiles"] = serde_json::json!([]);
+        std::fs::write(
+            w.repo.root().join(".tdd-features.json"),
+            entries.to_string(),
+        )
+        .unwrap();
+        let script = format!(
+            "{script} '{}'",
+            w.repo.root().join(".tdd-features.json").display()
+        );
+        let agent = FakeAgent::builder()
+            .write_file("src/feature.rs", "done\n")
+            .commit("feat: add the feature")
+            .build();
+
+        let output = run(&w, path_with(&w, &agent, &script));
+
+        let stderr = text(&output.stderr);
+        assert!(!stderr.contains("not put back"), "{tag}: {stderr}");
+        assert_eq!(
+            payloads_of(&w, "ledger.target_files_restored"),
+            Vec::<serde_json::Value>::new(),
+            "{tag}"
+        );
+    }
+}
+
 /// A session that keeps every declared file changes nothing and records nothing.
 #[test]
 fn a_session_that_keeps_the_declared_files_records_nothing() {
