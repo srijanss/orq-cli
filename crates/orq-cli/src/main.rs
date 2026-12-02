@@ -5,6 +5,7 @@ use std::process::ExitCode;
 mod doctor;
 mod features_cmd;
 mod pipeline;
+mod process_group;
 mod progress;
 mod project_cmd;
 mod push;

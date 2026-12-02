@@ -133,10 +133,19 @@ fn add_model_summary(roots: &StorageRoots, report: &mut serde_json::Value) {
     });
 }
 
-/// Runs the one-shot session in `cwd` (not the project) and returns its stdout. The deadline covers the whole
-/// run, including a descendant that keeps stdout open after the session exits; output past the size limit is
-/// refused rather than truncated.
+/// Runs the one-shot session in `cwd` (not the project) and returns its stdout, within the session's time limit.
 fn run_summary_session(program: &Path, argv: &[String], cwd: &Path) -> Result<String, String> {
+    run_session(program, argv, cwd, summary_timeout())
+}
+
+/// Runs `program` in `cwd` and returns its stdout. The `timeout` covers the whole run, including a descendant
+/// that keeps stdout open after the session exits; output past the size limit is refused rather than truncated.
+fn run_session(
+    program: &Path,
+    argv: &[String],
+    cwd: &Path,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
     use std::io::Read;
     const MAX_OUTPUT: u64 = 64 * 1024;
     let mut command = std::process::Command::new(program);
@@ -158,35 +167,34 @@ fn run_summary_session(program: &Path, argv: &[String], cwd: &Path) -> Result<St
         let _ = stdout.by_ref().take(MAX_OUTPUT + 1).read_to_end(&mut bytes);
         let _ = sender.send(bytes);
     });
-    let deadline = std::time::Instant::now() + summary_timeout();
+    let deadline = std::time::Instant::now() + timeout;
     let outcome = (|| {
-        let status = loop {
-            match child.try_wait().map_err(|err| err.to_string())? {
-                Some(status) => break status,
-                None if std::time::Instant::now() >= deadline => {
+        // Watched without reaping it, so the group's id stays the session's until it is killed below.
+        loop {
+            match crate::process_group::exited(&child).map_err(|err| err.to_string())? {
+                true => break,
+                false if std::time::Instant::now() >= deadline => {
                     return Err("the summary session timed out".to_string())
                 }
-                None => std::thread::sleep(std::time::Duration::from_millis(25)),
+                false => std::thread::sleep(std::time::Duration::from_millis(25)),
             }
-        };
+        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let bytes = receiver
+        receiver
             .recv_timeout(left)
-            .map_err(|_| "the summary output did not finish in time".to_string())?;
-        if !status.success() {
-            return Err(format!("the summary session exited with {status}"));
-        }
-        if bytes.len() as u64 > MAX_OUTPUT {
-            return Err("the summary output is too large".to_string());
-        }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+            .map_err(|_| "the summary output did not finish in time".to_string())
     })();
-    // Whatever the outcome, nothing the session started is left running.
-    // SAFETY: killpg only signals the group this function created; the leader is not yet reaped.
-    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
-    outcome
+    // Whatever the outcome, nothing the session started is left running, and only then is it reaped.
+    let status = crate::process_group::end_and_reap(&mut child).map_err(|err| err.to_string());
+    let bytes = outcome?;
+    let status = status?;
+    if !status.success() {
+        return Err(format!("the summary session exited with {status}"));
+    }
+    if bytes.len() as u64 > MAX_OUTPUT {
+        return Err("the summary output is too large".to_string());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The session's time limit; `ORQ_REVIEW_SUMMARY_TIMEOUT_MS` shortens it for tests.
@@ -673,4 +681,47 @@ pub(crate) fn utc_now() -> String {
         rem % 3600 / 60,
         rem % 60
     )
+}
+
+#[cfg(test)]
+mod summary_session_tests {
+    use super::*;
+
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks the pid exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[test]
+    fn a_session_past_its_deadline_is_refused_and_its_whole_group_is_gone() {
+        let dir = std::env::temp_dir().join(format!("orq-summary-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = "echo $$ > pids; sleep 30 & echo $! >> pids; sleep 30".to_string();
+        let outcome = run_session(
+            Path::new("/bin/sh"),
+            &["-c".to_string(), script],
+            &dir,
+            std::time::Duration::from_millis(500),
+        );
+        assert_eq!(outcome, Err("the summary session timed out".to_string()));
+        let pids: Vec<libc::pid_t> = std::fs::read_to_string(dir.join("pids"))
+            .unwrap()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(pids.len(), 2, "{pids:?}");
+        // The leader is reaped here; its orphaned child is reaped by init once killed.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pids.iter().any(|&pid| alive(pid)) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let left: Vec<_> = pids.iter().filter(|&&pid| alive(pid)).collect();
+        for &&pid in &left {
+            // SAFETY: cleans up after a failed run; the pid was this test's own.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(left.is_empty(), "still running: {left:?}");
+    }
 }

@@ -217,6 +217,57 @@ fn a_timed_out_session_and_its_descendants_are_killed() {
 }
 
 #[test]
+fn a_session_that_exits_at_once_stays_unreaped_until_its_group_is_killed() {
+    let sandbox = Sandbox::new("exits");
+    sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
+    let states = sandbox.home.join("states.txt");
+    let child = sandbox.home.join("child.txt");
+    // The session prints its answer and exits at once. A child left in its group watches the
+    // session's own /proc entry while it keeps the output open for a while, then lets go of the
+    // output and keeps running.
+    sandbox.fake_claude(&format!(
+        "leader=$$\n\
+         (\n\
+           i=0\n\
+           while [ $i -lt 30 ]; do\n\
+             if [ -r /proc/$leader/stat ]; then cut -d' ' -f3 /proc/$leader/stat >> \"{states}\" 2>/dev/null\n\
+             else echo gone >> \"{states}\"; fi\n\
+             sleep 0.01\n\
+             i=$((i+1))\n\
+           done\n\
+           exec >/dev/null\n\
+           exec sleep 30\n\
+         ) &\n\
+         echo $! > \"{child}\"\n\
+         echo 'One file changed.'\n\
+         exit 0",
+        states = states.display(),
+        child = child.display(),
+    ));
+    let value = report(&sandbox);
+    let pid = std::fs::read_to_string(&child).unwrap().trim().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let still = alive(&pid);
+    if still {
+        let _ = Command::new("kill").arg(&pid).status();
+    }
+    assert!(!still, "the session's child {pid} survived it");
+    assert_eq!(
+        value["generated_summary"]["text"], "One file changed.",
+        "{value}"
+    );
+    let seen = std::fs::read_to_string(&states).unwrap();
+    assert!(
+        seen.lines().any(|state| state == "Z"),
+        "the session never showed as exited: {seen}"
+    );
+    assert!(
+        !seen.lines().any(|state| state == "gone"),
+        "the session was reaped while its group still ran: {seen}"
+    );
+}
+
+#[test]
 fn a_duplicate_key_error_does_not_copy_the_key_into_the_report() {
     let sandbox = Sandbox::new("dupkey");
     sandbox.config("\"SENTINEL-KEY\" = 1\n\"SENTINEL-KEY\" = 2\n");
