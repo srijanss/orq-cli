@@ -438,6 +438,14 @@ pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
                 Err(message) => return fail(message),
             },
         };
+    if let Some((manifest, kind)) = enclosing_workspace(&parent, language) {
+        return fail(format!(
+            "{} is inside a {kind} ({}): the new project would join it and change its files; \
+             pass a --dir outside it",
+            parent.display(),
+            manifest.display()
+        ));
+    }
     let mcpctl = match check_tools(language) {
         Ok(mcpctl) => mcpctl,
         Err(message) => return fail(message),
@@ -466,6 +474,44 @@ pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
             fail(format!("{step} failed: {message}{left}"))
         }
     }
+}
+
+/// The manifest of a workspace of the language's own tool that holds `parent`, and what kind it
+/// is: cargo, uv and npm would add the new project to it and change the workspace's files.
+fn enclosing_workspace(parent: &Path, language: Language) -> Option<(PathBuf, &'static str)> {
+    // The tools see the real folder, so symlinks are followed as far as the parent exists.
+    let absolute = std::path::absolute(parent).ok()?;
+    let real = absolute
+        .ancestors()
+        .find(|dir| dir.exists())?
+        .canonicalize()
+        .ok()?;
+    let (manifest, kind) = match language {
+        Language::Rust => ("Cargo.toml", "Cargo workspace"),
+        Language::Python => ("pyproject.toml", "uv workspace"),
+        Language::Js => ("package.json", "npm workspace"),
+    };
+    real.ancestors().find_map(|dir| {
+        let path = dir.join(manifest);
+        // Only a regular file is read: a FIFO there would block the read forever.
+        if !path.is_file() {
+            return None;
+        }
+        let text = std::fs::read_to_string(&path).ok()?;
+        let toml = || text.parse::<toml_edit::DocumentMut>().ok();
+        let workspace = match language {
+            Language::Rust => toml().is_some_and(|doc| doc.contains_key("workspace")),
+            Language::Python => toml().is_some_and(|doc| {
+                doc.get("tool")
+                    .and_then(|tool| tool.get("uv"))
+                    .and_then(|uv| uv.get("workspace"))
+                    .is_some()
+            }),
+            Language::Js => serde_json::from_str::<serde_json::Value>(&text)
+                .is_ok_and(|json| json.get("workspaces").is_some()),
+        };
+        workspace.then_some((path, kind))
+    })
 }
 
 /// The JS/TS starter's library and its smoke test.

@@ -545,3 +545,80 @@ fn a_missing_tool_stops_it_before_any_folder_is_made() {
         assert!(names(new.home.path()).is_empty(), "{missing}");
     }
 }
+
+#[test]
+fn a_parent_inside_a_workspace_stops_it_before_anything_changes() {
+    for (language, manifest, text_of, kind) in [
+        (
+            "rust",
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"packages/*\"]\n",
+            "Cargo workspace",
+        ),
+        (
+            "python",
+            "pyproject.toml",
+            "[project]\nname = \"ws\"\n\n[tool.uv.workspace]\nmembers = [\"packages/*\"]\n",
+            "uv workspace",
+        ),
+        (
+            "js",
+            "package.json",
+            "{\"name\": \"ws\", \"workspaces\": [\"packages/*\"]}\n",
+            "npm workspace",
+        ),
+    ] {
+        let new = Fixture::all_tools();
+        let workspace = new.parent().join("ws");
+        let packages = workspace.join("packages");
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(workspace.join(manifest), text_of).unwrap();
+
+        let output = new.orq(&[
+            "demo",
+            "--dir",
+            &packages.display().to_string(),
+            "--language",
+            language,
+            "--yes",
+        ]);
+
+        let out = text(&output);
+        assert!(!output.status.success(), "{language}: {out}");
+        assert!(out.contains(kind), "{language}: {out}");
+        assert!(
+            out.contains(&workspace.join(manifest).display().to_string()),
+            "{language}: {out}"
+        );
+        assert!(new.calls().is_empty(), "{language}: {:?}", new.calls());
+        assert_eq!(
+            fs::read_to_string(workspace.join(manifest)).unwrap(),
+            text_of,
+            "{language}"
+        );
+        let mut expected = [manifest, "packages"];
+        expected.sort();
+        assert_eq!(names(&workspace), expected, "{language}");
+        assert!(names(&packages).is_empty(), "{language}");
+    }
+}
+
+#[test]
+fn a_parent_under_a_plain_package_or_a_workspace_of_another_language_is_fine() {
+    let new = Fixture::all_tools();
+    let outer = new.parent().join("outer");
+    fs::create_dir(&outer).unwrap();
+    fs::write(outer.join("Cargo.toml"), "[package]\nname = \"outer\"\n").unwrap();
+    fs::write(outer.join("package.json"), "{\"workspaces\": [\"*\"]}\n").unwrap();
+
+    succeeded(&new.orq(&[
+        "demo",
+        "--dir",
+        &outer.display().to_string(),
+        "--language",
+        "python",
+        "--yes",
+    ]));
+
+    assert_eq!(config(&outer.join("demo"))["adapter"], "pytest-adapter");
+}
