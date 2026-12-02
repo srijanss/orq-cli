@@ -43,10 +43,23 @@ fn literal_or_comment(code: &str, at: usize) -> Option<(Piece, usize)> {
         ));
     }
     if rest.starts_with("/*") {
-        let end = rest[2..]
-            .find("*/")
-            .map_or(code.len(), |end| at + 2 + end + 2);
-        return Some((Piece::Comment, end));
+        // Block comments nest: the comment ends at the `*/` that closes its own `/*`.
+        let (mut depth, mut end) = (0, at);
+        while end < code.len() {
+            if code[end..].starts_with("/*") {
+                depth += 1;
+                end += 2;
+            } else if code[end..].starts_with("*/") {
+                depth -= 1;
+                end += 2;
+                if depth == 0 {
+                    return Some((Piece::Comment, end));
+                }
+            } else {
+                end += code[end..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        return Some((Piece::Comment, code.len()));
     }
     if rest.starts_with('r') && (!after_word(at) || bytes[at - 1] == b'b' && !after_word(at - 1)) {
         let hashes = rest[1..].len() - rest[1..].trim_start_matches('#').len();
@@ -685,6 +698,33 @@ fn a_route_written_over_several_lines_is_read() {
             "DELETE /api/push/mutes",
             "POST /api/push/subscriptions/{id}/test",
         ])
+    );
+}
+
+/// A router whose block comments nest, with a quote and brackets left inside the outer comment after the inner one.
+const CHAT_WITH_NESTED_COMMENTS: &str = r#"
+fn answer(tail: &[&str], read: bool, method: &str) -> Response {
+    /* outer /* inner */ a " and a { left open */
+    match (tail, read, method) {
+        /* a /* b */ ([chat], false, "PUT") => */
+        ([chat], false, "DELETE") => delete(chat),
+        _ => error(405, "not a chat action"),
+    }
+}
+"#;
+
+#[test]
+fn a_block_comment_ends_where_its_nesting_does() {
+    assert_eq!(layout_free("a /* x /* y */ \" { */ b"), "a b");
+    assert_eq!(layout_free("a /**/ b /* /* */ */ c"), "a b c");
+    assert_eq!(layout_free("a /* /* /* */ */ */ (b)"), "a(b)");
+}
+
+#[test]
+fn a_nested_block_comment_hides_all_it_holds() {
+    assert_eq!(
+        chat_routes_in(CHAT_WITH_NESTED_COMMENTS),
+        route_set(&["DELETE /api/projects/{project}/chats/{chat}"])
     );
 }
 
