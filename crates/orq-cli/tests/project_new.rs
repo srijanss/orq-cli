@@ -47,17 +47,32 @@ esac
 "#;
 
 /// `uv init --package <name>` makes the package and its git repository; `uv add` writes
-/// `uv.lock` and the `.venv`.
+/// `uv.lock` and the `.venv`. As the real uv does, `uv init` without `--no-workspace` under an
+/// enclosing `pyproject.toml` adds the new project to it as a workspace member.
 const FAKE_UV: &str = r#"#!/bin/sh
 printf '%s|uv %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 case "$1" in
   init)
-    pkg=$(printf '%s' "$3" | tr 'A-Z-' 'a-z_' | tr -s '_')
-    mkdir -p "$3/src/$pkg"
-    printf '[project]\nname = "%s"\n' "$3" > "$3/pyproject.toml"
-    printf 'def main() -> None:\n    print("Hello")\n' > "$3/src/$pkg/__init__.py"
-    printf '.venv\n__pycache__/\n' > "$3/.gitignore"
-    git init -q "$3"
+    for arg; do name=$arg; done
+    pkg=$(printf '%s' "$name" | tr 'A-Z-' 'a-z_' | tr -s '_')
+    mkdir -p "$name/src/$pkg"
+    printf '[project]\nname = "%s"\n' "$name" > "$name/pyproject.toml"
+    printf 'def main() -> None:\n    print("Hello")\n' > "$name/src/$pkg/__init__.py"
+    printf '.venv\n__pycache__/\n' > "$name/.gitignore"
+    git init -q "$name"
+    case " $* " in
+      *" --no-workspace "*) ;;
+      *)
+        dir=$(pwd)
+        while [ -n "$dir" ]; do
+          if [ -f "$dir/pyproject.toml" ]; then
+            printf '\n[tool.uv.workspace]\nmembers = ["%s"]\n' "$name" >> "$dir/pyproject.toml"
+            break
+          fi
+          dir=${dir%/*}
+        done
+        ;;
+    esac
     ;;
   add)
     printf 'version = 1\n' > uv.lock
@@ -332,7 +347,10 @@ fn a_python_project_is_made_with_a_smoke_test_set_up_and_committed_on_main() {
     assert_eq!(
         new.calls(),
         vec![
-            format!("{}|uv init --package demo-py", new.parent().display()),
+            format!(
+                "{}|uv init --package --no-workspace demo-py",
+                new.parent().display()
+            ),
             format!(
                 "{}|uv add --dev pytest pytest-json-report",
                 project.display()
@@ -787,5 +805,33 @@ fn a_parent_under_a_plain_package_or_a_workspace_of_another_language_is_fine() {
         "--yes",
     ]));
 
+    assert_eq!(config(&outer.join("demo"))["adapter"], "pytest-adapter");
+}
+
+/// uv would add a project made inside a plain Python project (no `[tool.uv.workspace]`) to it as
+/// a workspace member; `--no-workspace` keeps it apart, so the outer project's files stay as they
+/// were.
+#[test]
+fn a_parent_inside_a_plain_python_project_leaves_its_pyproject_byte_for_byte() {
+    let new = Fixture::all_tools();
+    let outer = new.parent().join("outer");
+    fs::create_dir(&outer).unwrap();
+    let pyproject = "[project]\nname = \"outer\"\nversion = \"0.1.0\"\n";
+    fs::write(outer.join("pyproject.toml"), pyproject).unwrap();
+
+    succeeded(&new.orq(&[
+        "demo",
+        "--dir",
+        &outer.display().to_string(),
+        "--language",
+        "python",
+        "--yes",
+    ]));
+
+    assert_eq!(
+        fs::read(outer.join("pyproject.toml")).unwrap(),
+        pyproject.as_bytes()
+    );
+    assert_eq!(names(&outer), ["demo", "pyproject.toml"]);
     assert_eq!(config(&outer.join("demo"))["adapter"], "pytest-adapter");
 }

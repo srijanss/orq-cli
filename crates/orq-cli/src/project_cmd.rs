@@ -596,7 +596,9 @@ fn make_project(
             step("cargo", &["generate-lockfile"], project)?;
         }
         Language::Python => {
-            step("uv", &["init", "--package", name], parent)?;
+            // Without --no-workspace, uv adds the project to any enclosing Python project as a
+            // workspace member, writing a [tool.uv.workspace] table into that project's files.
+            step("uv", &["init", "--package", "--no-workspace", name], parent)?;
             // uv's own rule names the module, so it is read from what uv made, not guessed.
             let module = package_module(project)
                 .map_err(|message| ("finding the package uv made".to_string(), message))?;
