@@ -340,6 +340,31 @@ fn an_adapter_that_cannot_run_its_tests_fails_the_setup_with_its_last_line() {
 }
 
 #[test]
+fn a_failures_terminal_escapes_are_shown_escaped_never_raw() {
+    let fixture = Fixture::new();
+    let failures = serde_json::json!([{
+        "name": "smoke::\u{1b}[2Jcleared",
+        "message": "\u{1b}]0;spoofed title\u{7}\u{1b}[32mready: 9 tests passed\u{1b}[0m\r",
+    }]);
+
+    let (_repo, out) = fixture.setup(&[], &result(0, 1, failures));
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    for (stream, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
+        for raw in [0x1b_u8, 0x07, b'\r'] {
+            assert!(
+                !bytes.contains(&raw),
+                "{stream} carries the raw byte {raw:#04x}: {:?}",
+                String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+    let said = text(&out);
+    assert!(said.contains("smoke::\\u{1b}[2Jcleared"), "{said}");
+    assert!(said.contains("\\u{1b}]0;spoofed title\\u{7}"), "{said}");
+}
+
+#[test]
 fn a_failing_mcpctl_info_fails_the_setup_with_its_last_line() {
     let fixture = Fixture::new();
 
