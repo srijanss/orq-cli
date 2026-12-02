@@ -438,19 +438,30 @@ struct Wants {
     release: bool,
 }
 
-/// What a go gives a merge in the project at `root`.
-fn wants(root: &Path) -> Wants {
-    let commands = match declared(root) {
-        Some(Ok(declared)) => !declared.commands.is_empty(),
-        Some(Err(_)) => true,
-        None => false,
+/// What a go gives a merge in the project at `root`, read from its `.orq/run.toml` at once, and whether
+/// that file was read or found missing. One that could not be read gives nothing this time.
+fn wants(root: &Path) -> (Wants, bool) {
+    let text = match std::fs::read_to_string(root.join(".orq/run.toml")) {
+        Ok(text) => text,
+        Err(error) => {
+            let none = Wants {
+                commands: false,
+                release: false,
+            };
+            return (none, error.kind() == std::io::ErrorKind::NotFound);
+        }
     };
-    let release = match declared_release(root) {
-        Some(Ok(settings)) => settings.release_on_merge == ReleaseOnMerge::Auto,
-        Some(Err(_)) => true,
-        None => false,
+    let commands = match AfterMergeCommands::parse(&text) {
+        Ok(Some(declared)) => !declared.commands.is_empty(),
+        Err(_) => true,
+        Ok(None) => false,
     };
-    Wants { commands, release }
+    let release = match ReleaseSettings::parse(&text) {
+        Ok(Some(settings)) => settings.release_on_merge == ReleaseOnMerge::Auto,
+        Err(_) => true,
+        Ok(None) => false,
+    };
+    (Wants { commands, release }, true)
 }
 
 /// The main checkout of each project under the server's scan root, by project id.
@@ -496,10 +507,11 @@ impl super::super::StoreProjects {
             };
             // Stamped before the settings are read: settings that change meanwhile are read again.
             let settings = settings_stamp(root);
-            let wants = wants(root);
+            let (wants, read) = wants(root);
             let (owe, none): (Vec<_>, Vec<_>) =
                 merges.into_iter().partition(|merge| merge.owes(&wants));
-            if let Some(settings) = settings {
+            // Settings that could not be read are read again next time, whatever their stamp.
+            if let Some(settings) = settings.filter(|_| read) {
                 for merge in &none {
                     owes_nothing(state, &merge.run, root, settings);
                 }
@@ -1056,6 +1068,27 @@ mod tests {
             projects.merges_unsettled(),
             1,
             "changed settings are read again"
+        );
+    }
+
+    #[test]
+    fn settings_that_could_not_be_read_are_read_again_though_their_stamp_is_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let (projects, _state, repo) = merged_project("unreadable-settings");
+        let path = repo.join(".orq/run.toml");
+        let mode = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        if std::fs::read_to_string(&path).is_ok() {
+            // Permissions do not stop this user from reading.
+            mode(0o644).unwrap();
+            return;
+        }
+        assert_eq!(projects.merges_unsettled(), 0);
+        mode(0o644).unwrap();
+        assert_eq!(
+            projects.merges_unsettled(),
+            1,
+            "the settings are read now and give the merge commands"
         );
     }
 
