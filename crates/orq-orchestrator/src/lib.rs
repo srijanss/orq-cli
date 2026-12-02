@@ -203,7 +203,8 @@ pub use review_draft::{
     DEFAULT_DRAFT_PROMPT, PLAN_ENDING, PLAN_MARKER, PLAN_STAGE, PLAN_TIMEOUT, PLAN_TOOLS,
 };
 pub use review_escalation::{
-    escalated_review, last_review, EscalatedFinding, EscalatedReview, UnreviewedCommit,
+    escalated_review, last_review, review_left_open, EscalatedFinding, EscalatedReview,
+    UnreviewedCommit,
 };
 pub use review_events::{created_reviews, local_merges, record_review_action};
 pub use review_observe::{observe_review, Observed};

@@ -782,6 +782,143 @@ fn a_marker_saying_ok_with_notes_does_not_fail_the_run() {
     );
 }
 
+#[test]
+fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open_drafts_it_and_carries_on(
+) {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world_finding(
+        "finished-round-one-medium",
+        &agent,
+        Some(1),
+        "medium",
+        "OK\\n",
+    );
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let drafted = drafted_followups(&stderr);
+    assert!(
+        matches!(&drafted[..], [one] if one.starts_with("review-followup-COM-01-leak-")),
+        "{drafted:?}\n{stdout}\n{stderr}"
+    );
+    assert_eq!(status_of(w.repo.root(), &drafted[0]), "draft");
+    assert!(
+        stderr.contains("review request"),
+        "the run went on past its session: {stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_decision_and_drafts_nothing(
+) {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world_finding("finished-round-one-high", &agent, Some(1), "high", "OK\\n");
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stderr.contains("leak (high)"), "{stderr}");
+    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
+    assert!(
+        !stderr.contains("review request"),
+        "the run stopped at its session: {stdout}\n{stderr}"
+    );
+}
+
+#[test]
+fn an_unattended_run_whose_finished_session_left_a_high_finding_open_in_its_first_round_is_blocked()
+{
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world_finding(
+        "unattended-round-one-high",
+        &agent,
+        Some(1),
+        "high",
+        "OK\\n",
+    );
+    ignore_review_ledgers(&w);
+
+    let output = orq(
+        &w,
+        &[
+            "run",
+            "--repo",
+            w.repo.root().to_str().unwrap(),
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+            "--unattended",
+        ],
+    );
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
+    assert!(stderr.contains("leak (high)"), "{stderr}");
+    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn a_failed_session_whose_first_round_left_a_medium_finding_open_drafts_nothing_and_fails() {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world_finding(
+        "failed-round-one-medium",
+        &agent,
+        Some(1),
+        "medium",
+        "PROBLEM\\nthe review is still running\\n",
+    );
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(stdout.contains("state: failed"), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("the implement session reported a problem"),
+        "{stderr}"
+    );
+    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
+}
+
+#[test]
+fn a_finished_session_whose_first_round_left_only_a_low_finding_open_drafts_nothing() {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world_finding("finished-round-one-low", &agent, Some(1), "low", "OK\\n");
+    ignore_review_ledgers(&w);
+
+    let output = run(&w);
+
+    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    assert!(drafted_followups(&stderr).is_empty(), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("review request"),
+        "the run went on past its session: {stdout}\n{stderr}"
+    );
+}
+
 /// Bring a run to `failed` after a review that did not escalate, let `then` work in its worktree, and
 /// resume it with `extra` flags. Gives back the head the review last reviewed too.
 fn resume_failed(tag: &str, then: impl Fn(&Path), extra: &[&str]) -> (World, String, Output) {

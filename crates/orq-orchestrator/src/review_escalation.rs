@@ -61,19 +61,39 @@ pub struct UnreviewedCommit {
 /// is still in the branch. Reviews of anything else are passed over, however recent.
 /// No ledger, or a latest round that did not escalate, is `None`.
 pub fn escalated_review(worktree: &Path, base: &str) -> Result<Option<EscalatedReview>, String> {
-    latest_review(worktree, base, true)
+    latest_review(worktree, base, Wanted::Escalated)
+}
+
+/// The review of this run's work in `worktree`, as [`escalated_review`] finds it, whose latest
+/// round left a blocking finding (medium or above) open, whatever its round number: what a session
+/// that finished left open. A review its own round 1 ended this way, such as the one round run on a
+/// crate sweep's fixes, counts as much as one stopped at the round limit. No such review is `None`.
+pub fn review_left_open(worktree: &Path, base: &str) -> Result<Option<EscalatedReview>, String> {
+    latest_review(worktree, base, Wanted::LeftOpen)
 }
 
 /// The last review of this run's work in `worktree`, as [`escalated_review`] finds it, whether or
 /// not it escalated: what a failed run's review again starts from. No such review is `None`.
 pub fn last_review(worktree: &Path, base: &str) -> Result<Option<EscalatedReview>, String> {
-    latest_review(worktree, base, false)
+    latest_review(worktree, base, Wanted::Any)
+}
+
+/// Which latest review [`latest_review`] gives back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// Whatever its latest round left.
+    Any,
+    /// Only one whose latest round left a blocking finding open.
+    LeftOpen,
+    /// Only one whose latest round left a blocking finding open at the round limit, or one
+    /// rejected twice.
+    Escalated,
 }
 
 fn latest_review(
     worktree: &Path,
     base: &str,
-    escalated_only: bool,
+    wanted: Wanted,
 ) -> Result<Option<EscalatedReview>, String> {
     let Some(rounds) = read_json(&worktree.join(ROUNDS_FILE))? else {
         return Ok(None);
@@ -137,12 +157,17 @@ fn latest_review(
         })
         .unwrap_or_default();
     let blocking: Vec<&Value> = open.iter().copied().filter(|f| is_blocking(f)).collect();
-    let rejected_twice = blocking
-        .iter()
-        .any(|f| f.get("rejectedCount").and_then(Value::as_u64).unwrap_or(0) >= 2);
-    if escalated_only
-        && (blocking.is_empty() || (!rejected_twice && number < round_limit(worktree)))
-    {
+    let counts = match wanted {
+        Wanted::Any => true,
+        Wanted::LeftOpen => !blocking.is_empty(),
+        Wanted::Escalated => {
+            let rejected_twice = blocking
+                .iter()
+                .any(|f| f.get("rejectedCount").and_then(Value::as_u64).unwrap_or(0) >= 2);
+            !blocking.is_empty() && (rejected_twice || number >= round_limit(worktree))
+        }
+    };
+    if !counts {
         return Ok(None);
     }
     let live = read_json(&worktree.join(FINDINGS_FILE))?;

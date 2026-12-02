@@ -1297,10 +1297,22 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     Ok(report)
 }
 
-/// The review in `worktree` that escalated, if one did. A ledger that cannot be read is said and
-/// counts as none, so the run fails as it would have.
-fn escalated(worktree: &Path, base: &str) -> Option<orq_orchestrator::EscalatedReview> {
-    orq_orchestrator::escalated_review(worktree, base)
+/// The review in `worktree` whose open findings nobody else decides: after a session that `finished`,
+/// one whose latest round left a blocking finding open, whatever its round number (a crate sweep's
+/// own round is the first of its scope and runs no second); after one that did not, only one that
+/// escalated. A ledger that cannot be read is said and counts as none, so the run fails as it would
+/// have.
+fn escalated(
+    worktree: &Path,
+    base: &str,
+    finished: bool,
+) -> Option<orq_orchestrator::EscalatedReview> {
+    let review = if finished {
+        orq_orchestrator::review_left_open(worktree, base)
+    } else {
+        orq_orchestrator::escalated_review(worktree, base)
+    };
+    review
         .inspect_err(|err| eprintln!("orq: cannot read the review ledger: {err}"))
         .ok()
         .flatten()
@@ -4162,10 +4174,11 @@ fn stages(
             // Nobody decides what a review that escalated left open, whether or not a person watches the
             // run and however its session reported: each open finding becomes a draft follow-up and the
             // run carries on, unless a finding is one a person must see first. Then an unattended run is
-            // blocked, and an attended one waits for the decision. A session that left no report crashed:
-            // whatever review it left, it has failed, and nothing is drafted from it.
+            // blocked, and an attended one waits for the decision. A session that finished leaves no more
+            // rounds, so whatever its latest round left open counts, whatever its number. A session that
+            // left no report crashed: whatever review it left, it has failed, and nothing is drafted from it.
             let drafted = (outcome.success || outcome.reported.is_some())
-                && match escalated(worktree, &record.base_sha) {
+                && match escalated(worktree, &record.base_sha, outcome.success) {
                     Some(review) => {
                         if let Err(reason) = draft_followups(
                             store,
