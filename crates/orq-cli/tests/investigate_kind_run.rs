@@ -358,13 +358,7 @@ fn an_investigate_feature_may_not_run_in_a_group() {
         .args(["run", "--repo"])
         .arg(repo.root())
         .args([
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--check",
-            "--group",
-            "plain,probe",
+            "--remote", "origin", "--target", "main", "--check", "--group", "plain,probe",
         ])
         .output()
         .unwrap();
@@ -491,7 +485,10 @@ fn the_run_page_shows_the_report_with_create_draft_buttons_and_create_stores_a_d
             "Create draft",
             "from_run",
         ] {
-            assert!(text.contains(shown), "{file}: the run page has {shown}");
+            assert!(
+                text.contains(shown),
+                "{file}: the run page has {shown}"
+            );
         }
     }
 }
@@ -504,20 +501,13 @@ fn ended(ran: &Ran) -> (String, String) {
         .rfind(|event| event.kind == "run.completed")
         .unwrap_or_else(|| panic!("the run completed: {}", ran.said()));
     (
-        completed.payload["ending"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        completed.payload["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
+        completed.payload["ending"].as_str().unwrap_or_default().to_string(),
+        completed.payload["reason"].as_str().unwrap_or_default().to_string(),
     )
 }
 
 #[test]
-fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_run_with_that_reason()
-{
+fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_run_with_that_reason() {
     let ran = run(&[entry("probe", "investigate")], |agent| {
         agent
             .write_file("src/feature.rs", "changed\n")
@@ -562,11 +552,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
     for at in 0..50 {
         many.push_str(&format!("### draft-{at}\nDo thing {at}.\n\n"));
     }
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(many.as_bytes()),
-        |agent| agent,
-    );
+    let ran = run_with(&[entry("probe", "investigate")], Some(many.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     let drafts = kept["drafts"].as_array().unwrap();
@@ -581,11 +567,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
         huge.push_str(&format!("### big-{at}\n{}\n\n", "word ".repeat(2_000)));
     }
     huge.push_str(&"tail ".repeat(100_000));
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(huge.as_bytes()),
-        |agent| agent,
-    );
+    let ran = run_with(&[entry("probe", "investigate")], Some(huge.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     assert!(kept["report"].as_str().unwrap().len() <= 64 * 1024);
@@ -628,26 +610,18 @@ fn a_session_that_writes_no_readable_report_or_fails_after_writing_one_fails_the
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
     let not_utf8: &[u8] = b"# Why\n\xff\xfe broken\n";
-    let ran = run_with(&[entry("probe", "investigate")], Some(not_utf8), |agent| {
-        agent
-    });
+    let ran = run_with(&[entry("probe", "investigate")], Some(not_utf8), |agent| agent);
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(REPORT.as_bytes()),
-        |agent| agent.exit_code(3),
-    );
+    let ran = run_with(&[entry("probe", "investigate")], Some(REPORT.as_bytes()), |agent| {
+        agent.exit_code(3)
+    });
     failed_without_report(&ran, "the investigate session failed");
 }
 
 #[test]
 fn a_short_report_ending_in_a_broken_character_fails_but_one_the_cap_cuts_is_kept() {
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(b"# Why\nAnswer\n\xe2"),
-        |agent| agent,
-    );
+    let ran = run_with(&[entry("probe", "investigate")], Some(b"# Why\nAnswer\n\xe2"), |agent| agent);
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
     // A three-byte character that straddles the 64 KiB cap is left out, and the rest is kept.
@@ -665,11 +639,7 @@ fn a_short_report_ending_in_a_broken_character_fails_but_one_the_cap_cuts_is_kep
 #[test]
 fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
     for empty in ["", "  \n\n\t\n"] {
-        let ran = run_with(
-            &[entry("probe", "investigate")],
-            Some(empty.as_bytes()),
-            |agent| agent,
-        );
+        let ran = run_with(&[entry("probe", "investigate")], Some(empty.as_bytes()), |agent| agent);
         assert!(!ran.out.status.success(), "{}", ran.said());
         let (ending, detail) = ended(&ran);
         assert_eq!(ending, "failed", "{}", ran.said());
