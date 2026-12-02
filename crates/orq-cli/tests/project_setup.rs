@@ -453,6 +453,37 @@ fn an_unreadable_config_stops_before_anything_changes() {
 }
 
 #[test]
+fn a_file_it_writes_that_is_a_symlink_stops_it_before_anything_changes() {
+    for name in [".gitignore", ".tdd-config.json", ".tdd-features.json"] {
+        let setup = Setup::all_tools();
+        setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+        let outside = TempDir::new("orq-setup-outside");
+        let target = outside.path().join("target");
+        fs::write(&target, "{}\n").unwrap();
+        std::os::unix::fs::symlink(&target, setup.root().join(name)).unwrap();
+
+        let output = setup.orq(&["--yes"]);
+
+        let out = text(&output);
+        assert!(!output.status.success(), "{name}: {out}");
+        assert!(
+            out.contains(&format!("{name} is a symlink")),
+            "{name}: {out}"
+        );
+        assert!(setup.calls().is_empty(), "{name}: {:?}", setup.calls());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{}\n", "{name}");
+        assert!(
+            fs::symlink_metadata(setup.root().join(name))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "{name}"
+        );
+        assert_unchanged(&setup, &["Cargo.toml", name]);
+    }
+}
+
+#[test]
 fn a_failing_mcpctl_setup_stops_with_its_last_line() {
     let setup = Setup::all_tools();
     setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
@@ -504,11 +535,17 @@ fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
             .iter()
             .filter(|call| call.ends_with("|mcpctl setup --all"))
             .count();
-        assert_eq!(setups, 2, "{failure}: the next run sets up the MCPs again: {out}");
+        assert_eq!(
+            setups, 2,
+            "{failure}: the next run sets up the MCPs again: {out}"
+        );
         assert!(out.contains("custom-adapter"), "{failure}: {out}");
         assert_eq!(setup.config()["adapter"], "custom-adapter", "{failure}");
         assert_eq!(setup.config()["maxAdapterTimeoutSeconds"], 900, "{failure}");
-        assert!(setup.root().join(".tdd-features.json").exists(), "{failure}");
+        assert!(
+            setup.root().join(".tdd-features.json").exists(),
+            "{failure}"
+        );
     }
 }
 

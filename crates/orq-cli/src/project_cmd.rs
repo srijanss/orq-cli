@@ -238,6 +238,9 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
         Ok(mcpctl) => mcpctl,
         Err(message) => return fail(message),
     };
+    if let Err(message) = check_regular_files(&root) {
+        return fail(message);
+    }
     // The config as it is, byte for byte, so it can be put back whatever mcpctl's scaffold does.
     let config_bytes = match read_bytes(&root.join(CONFIG)) {
         Ok(bytes) => bytes,
@@ -257,7 +260,7 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
         let mut message = message;
         let config = root.join(CONFIG);
         let put_back = match &config_bytes {
-            Some(bytes) => std::fs::write(&config, bytes),
+            Some(bytes) => write_replacing(&config, bytes),
             None if ran_mcpctl => remove_if_there(&config),
             None => Ok(()),
         };
@@ -447,7 +450,8 @@ fn write_config(
     if scaffolded.as_ref() != Some(&object) {
         let mut text = serde_json::to_string_pretty(&object).expect("a JSON value serializes");
         text.push('\n');
-        std::fs::write(&path, text).map_err(|err| format!("cannot write {CONFIG}: {err}"))?;
+        write_replacing(&path, text.as_bytes())
+            .map_err(|err| format!("cannot write {CONFIG}: {err}"))?;
     }
     if before != Some(&object) {
         report.written.push(CONFIG.to_string());
@@ -489,8 +493,63 @@ fn append_gitignore(root: &Path) -> std::io::Result<bool> {
         block.push('\n');
     }
     text.push_str(&block);
-    std::fs::write(&path, text)?;
+    write_replacing(&path, text.as_bytes())?;
     Ok(true)
+}
+
+/// The files setup writes must be regular files of the repository's own, never symlinks that
+/// would carry a write outside it.
+fn check_regular_files(root: &Path) -> Result<(), String> {
+    for name in [CONFIG, LEDGER, GITIGNORE] {
+        match std::fs::symlink_metadata(root.join(name)) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "{name} is a symlink: orq project setup writes only regular files in the \
+                     repository; replace it with a regular file"
+                ))
+            }
+            Ok(meta) if !meta.is_file() => return Err(format!("{name} is not a regular file")),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(format!("cannot read {name}: {err}")),
+        }
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to a new file beside `path` and renames it over `path`, so the write replaces
+/// what is at `path` (keeping a regular file's permissions) and never follows a symlink there.
+fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.orq-setup-{}", std::process::id()));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+    };
+    let mut file = match open() {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(&temp)?;
+            open()?
+        }
+        other => other?,
+    };
+    let written = (|| {
+        file.write_all(bytes)?;
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => file.set_permissions(meta.permissions())?,
+            _ => {}
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 /// `name version` of each MCP in `.mcpctl.lock`.
