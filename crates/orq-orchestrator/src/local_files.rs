@@ -188,16 +188,41 @@ fn with_test_time_limit(config: &mut serde_json::Map<String, serde_json::Value>)
 /// Copies the main checkout's TDD config to `target`, with the default test time limit added when the
 /// project sets none; a config that is not a JSON object is copied as it is.
 fn copy_tdd_config(source: &Path, target: &Path) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(source)?;
+    let mut text = std::fs::read_to_string(source)?;
     let mut parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
     if let Some(config) = parsed.as_mut().and_then(serde_json::Value::as_object_mut) {
         if with_test_time_limit(config) {
-            let mut text = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
+            text = serde_json::to_string_pretty(config).map_err(std::io::Error::other)?;
             text.push('\n');
-            return std::fs::write(target, text);
         }
     }
-    std::fs::copy(source, target).map(|_| ())
+    replace_whole(target, &text)
+}
+
+/// Writes `text` as `target` through a temporary file beside it renamed into place, so a session reading
+/// the config sees the old one or the new one, never part of either, and a failed write leaves the old
+/// one as it was.
+fn replace_whole(target: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = target
+        .file_name()
+        .map_or_else(|| TDD_CONFIG.into(), |name| name.to_string_lossy());
+    let temp = target.with_file_name(format!("{name}.orq-{}-{unique}.tmp", std::process::id()));
+    // Created anew, so a file or link already at the temporary name is never written through.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&temp, target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 /// The project's test time limit in seconds (`maxAdapterTimeoutSeconds`), as the TDD config the server

@@ -257,6 +257,94 @@ fn a_stale_copy_orq_carried_in_is_carried_in_again_so_the_server_keeps_the_defau
     );
 }
 
+/// Carrying a stale copy in again replaces the file whole: a session already reading the copy keeps the whole
+/// config it opened, never a truncated or half-written one, and nothing is left beside it.
+#[test]
+fn a_session_reading_the_copy_while_it_is_carried_in_again_reads_a_whole_config() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("refresh-reader");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json");
+    let before = fs::read_to_string(&copy).unwrap();
+
+    let mut reading = fs::File::open(&copy).unwrap();
+    fs::write(
+        &main,
+        CARGO_CONFIG.replace("cargo test", "cargo nextest run"),
+    )
+    .unwrap();
+    let later = carry_local_files(repo.root(), &worktree, None);
+
+    let mut seen = String::new();
+    std::io::Read::read_to_string(&mut reading, &mut seen).unwrap();
+    assert_eq!(seen, before, "the open copy is the whole config it was");
+    assert_eq!(config_at(&copy)["testCommand"], "cargo nextest run");
+    assert!(
+        later.notes.iter().all(|n| !n.contains(".tdd-config.json")),
+        "{:?}",
+        later.notes
+    );
+    assert_eq!(
+        git(
+            &worktree,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        "",
+        "no temporary file is left in the worktree"
+    );
+}
+
+/// A copy that cannot be carried in again keeps the whole config it had, so it is still orq's unchanged copy
+/// and a later session that can write carries the main checkout's in after all.
+#[test]
+fn a_copy_that_cannot_be_carried_in_again_keeps_its_config_and_a_later_session_repairs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("refresh-fails");
+    let main = repo.root().join(".tdd-config.json");
+    fs::write(&main, CARGO_CONFIG).unwrap();
+    carry_local_files(repo.root(), &worktree, None);
+    let copy = worktree.join(".tdd-config.json");
+    let before = fs::read_to_string(&copy).unwrap();
+    let edited = CARGO_CONFIG.replace("cargo test", "cargo nextest run");
+    fs::write(&main, &edited).unwrap();
+
+    // Nothing new can be made in the worktree, though the copy itself stays writable.
+    fs::set_permissions(&worktree, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(worktree.join("probe"), "").is_ok() {
+        // Permissions are not enforced here (root): this failure cannot be staged.
+        let _ = fs::remove_file(worktree.join("probe"));
+        fs::set_permissions(&worktree, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let failed = carry_local_files(repo.root(), &worktree, None);
+    fs::set_permissions(&worktree, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        before,
+        "the copy keeps the config it had"
+    );
+    assert!(
+        failed
+            .notes
+            .iter()
+            .any(|n| n.contains(".tdd-config.json could not be carried into the worktree again")),
+        "{:?}",
+        failed.notes
+    );
+    let later = carry_local_files(repo.root(), &worktree, None);
+    let mut expected: serde_json::Value = serde_json::from_str(&edited).unwrap();
+    expected["maxAdapterTimeoutSeconds"] = 1800.into();
+    assert_eq!(config_at(&copy), expected, "a later session repairs it");
+    assert_eq!(
+        env_value(&later.env, "TDD_CONFIG_PATH"),
+        Some(copy.display().to_string().as_str())
+    );
+}
+
 /// A config the worktree had of its own is never rewritten, so a server pointed at a main checkout's config
 /// without a limit keeps its own default (600 seconds): the session is told that, not 1800, and a note says
 /// how to give sweeps longer.
