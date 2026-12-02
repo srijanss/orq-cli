@@ -5,8 +5,10 @@
 
 use crate::web_deps;
 
+use std::io::Write;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +33,7 @@ impl ReleaseAgent for FakeAgent {
 }
 
 struct Setup {
+    base: PathBuf,
     scan: PathBuf,
     roots: StorageRoots,
     agent: Arc<FakeAgent>,
@@ -38,25 +41,37 @@ struct Setup {
     marks: PathBuf,
 }
 
-/// A project `alpha` on `main` at version 0.1.2, merge-local, whose `.orq/run.toml` is `run_toml` (with
-/// `{marks}` standing for where the fake commands write).
-fn setup(label: &str, run_toml: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
+/// The setup made under `base`, as another process finds it there.
+fn setup_at(base: &Path) -> Setup {
     let roots = StorageRoots {
         data: base.join("data"),
         config: base.join("config"),
         state: base.join("state"),
         cache: base.join("cache"),
     };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let scan = base.join("code");
-    let repo = scan.join("alpha");
-    std::fs::create_dir_all(&repo).unwrap();
-    let repo = std::fs::canonicalize(repo).unwrap();
-    let marks = base.join("marks");
-    std::fs::create_dir_all(&marks).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
+    Setup {
+        base: base.to_path_buf(),
+        repo: scan.join("alpha"),
+        scan,
+        roots,
+        agent: Arc::default(),
+        marks: base.join("marks"),
+    }
+}
+
+/// A project `alpha` on `main` at version 0.1.2, merge-local, whose `.orq/run.toml` is `run_toml` (with
+/// `{marks}` standing for where the fake commands write).
+fn setup(label: &str, run_toml: &str) -> Setup {
+    let base = std::fs::canonicalize(web_deps::private_temp_dir(label)).unwrap();
+    let mut s = setup_at(&base);
+    s.roots.create_all().unwrap();
+    std::fs::write(s.roots.config_file(), "remote_actions = true\n").unwrap();
+    std::fs::create_dir_all(&s.repo).unwrap();
+    std::fs::create_dir_all(&s.marks).unwrap();
+    s.repo = std::fs::canonicalize(&s.repo).unwrap();
+    let (roots, repo, marks) = (&s.roots, &s.repo, &s.marks);
+    git(repo, &["init", "-q", "-b", "main"]);
     std::fs::write(
         repo.join("Cargo.toml"),
         "[workspace.package]\nversion = \"0.1.2\"\n",
@@ -67,8 +82,8 @@ fn setup(label: &str, run_toml: &str) -> Setup {
         ".tdd-*.json\n.claude/\n.orq/\nCargo.lock\n",
     )
     .unwrap();
-    git(&repo, &["add", "Cargo.toml", ".gitignore"]);
-    git(&repo, &["commit", "-q", "-m", "start"]);
+    git(repo, &["add", "Cargo.toml", ".gitignore"]);
+    git(repo, &["commit", "-q", "-m", "start"]);
     std::fs::write(
         repo.join(".tdd-features.json"),
         json!([{"featureName": "COM-01", "dependsOn": [], "status": "pending"}]).to_string(),
@@ -86,15 +101,9 @@ fn setup(label: &str, run_toml: &str) -> Setup {
     };
     Store::open(&roots.database())
         .unwrap()
-        .save_project_settings(&repo, 0, &settings)
+        .save_project_settings(repo, 0, &settings)
         .unwrap();
-    Setup {
-        scan,
-        roots,
-        agent: Arc::default(),
-        repo,
-        marks,
-    }
+    s
 }
 
 /// Releases on merge and has one `[after_merge]` command that appends `after` to `marks/order`.
@@ -105,11 +114,14 @@ fn provider(s: &Setup) -> StoreProjects {
     StoreProjects::new(s.roots.clone(), s.scan.clone()).with_release_agent(s.agent.clone())
 }
 
+/// A queue round at noon, with no restart pending.
+const NOON: QueueRound = QueueRound {
+    minute_of_day: 12 * 60,
+    restart_pending: false,
+};
+
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
@@ -452,6 +464,197 @@ fn a_merge_in_a_project_whose_after_merge_has_no_commands_is_never_unsettled() {
     round(&s);
     settle_time();
     assert_eq!(provider(&s).merges_unsettled(), 0);
+}
+
+/// The setup a server process started by [`serve_once`] works on, and whether it stops at its release.
+const SERVER_BASE: &str = "ORQ_TEST_AFTER_MERGE_SERVER_BASE";
+const SERVER_STOPS: &str = "ORQ_TEST_AFTER_MERGE_SERVER_STOPS";
+
+/// The release agent of a server process: notes each call in `marks/asked`, and in a server that stops
+/// kills its own process there, as a crash or `kill -9` would, before any release is made.
+struct ProcessAgent {
+    marks: PathBuf,
+    stops: bool,
+}
+
+impl ReleaseAgent for ProcessAgent {
+    fn ask(&self, _harness: &str, _argv: &[String]) -> Result<String, String> {
+        let mut asked = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.marks.join("asked"))
+            .unwrap();
+        writeln!(asked, "{}", if self.stops { "stopped" } else { "asked" }).unwrap();
+        drop(asked);
+        if self.stops {
+            // Safety: a plain system call that ends this process.
+            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+            loop {
+                std::thread::park();
+            }
+        }
+        Ok(json!({"level": "patch", "reason": "because patch"}).to_string())
+    }
+}
+
+/// One `orq serve` process over the setup at [`SERVER_BASE`]: a queue round, then it waits for every
+/// merge it found to settle. Started in a process of its own by [`serve_once`]; it does nothing else.
+#[test]
+#[ignore = "a server process the restart tests start"]
+fn server_process() {
+    let Some(base) = std::env::var_os(SERVER_BASE) else {
+        return;
+    };
+    let s = setup_at(Path::new(&base));
+    let stops = std::env::var_os(SERVER_STOPS).is_some();
+    let agent = Arc::new(ProcessAgent {
+        marks: s.marks.clone(),
+        stops,
+    });
+    let projects = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_release_agent(agent);
+    projects.queue_round(&NOON);
+    let until = Instant::now() + Duration::from_secs(30);
+    while projects.merges_unsettled() != 0 {
+        assert!(Instant::now() < until, "the merges never settled");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!stops, "the server never reached the release it stops at");
+}
+
+/// Runs a server process over `s` to its end: killed at its release when `stops`.
+fn serve_once(s: &Setup, stops: bool) -> Output {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "after_merge_release::server_process",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(SERVER_BASE, &s.base)
+        .env_remove(SERVER_STOPS)
+        .stdin(Stdio::null());
+    if stops {
+        command.env(SERVER_STOPS, "1");
+    }
+    command.output().unwrap()
+}
+
+fn told(out: &Output) -> String {
+    format!(
+        "{}\n{}\n{}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// The server process was killed where it stops.
+fn assert_killed(out: &Output) {
+    assert_eq!(out.status.signal(), Some(libc::SIGKILL), "{}", told(out));
+}
+
+/// The server process ran its round and saw every merge settle.
+fn assert_served(out: &Output) {
+    assert!(out.status.success(), "{}", told(out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+        "{}",
+        told(out)
+    );
+}
+
+/// The calls the server processes made to their release agent.
+fn asked(s: &Setup) -> Vec<String> {
+    std::fs::read_to_string(s.marks.join("asked"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Releases on merge, next to an `[after_merge]` whose commands are shell text, which is wrong.
+const WRONG_AFTER_MERGE: &str = "[release]\nrelease_on_merge = \"auto\"\ncommands = [[\"sh\", \"-c\", \"true\"]]\n\n[after_merge]\ncommands = \"echo after >> {marks}/order\"\n";
+
+#[test]
+fn a_server_killed_after_it_recorded_a_wrong_after_merge_leaves_the_release_to_the_next_server_process(
+) {
+    let s = setup("killed-wrong-after-merge", WRONG_AFTER_MERGE);
+    let run = "run-1-COM-01";
+    let merged = merged_unseen(&s, run, "feat: the thing");
+    assert_killed(&serve_once(&s, true));
+    let recorded = events_of(&s, run, "after_merge.commands");
+    assert_eq!(recorded.len(), 1, "the error was written before the stop");
+    assert!(
+        recorded[0].payload["error"].is_string(),
+        "{}",
+        recorded[0].payload
+    );
+    assert!(events_of(&s, run, "release.created").is_empty());
+    assert_eq!(asked(&s), ["stopped"]);
+
+    assert_served(&serve_once(&s, false));
+    let created = events_of(&s, run, "release.created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].payload["version"], "0.1.3");
+    assert_eq!(created[0].payload["merged"], merged.as_str());
+    assert_eq!(
+        git(&s.repo, &["show", "-s", "--format=%s", "HEAD"]),
+        "chore(release): alpha 0.1.3"
+    );
+    assert_eq!(events_of(&s, run, "after_merge.commands").len(), 1);
+
+    // Another restart: nothing is done again.
+    assert_served(&serve_once(&s, false));
+    assert_eq!(asked(&s), ["stopped", "asked"]);
+    assert_eq!(events_of(&s, run, "release.created").len(), 1);
+    assert_eq!(events_of(&s, run, "after_merge.commands").len(), 1);
+    assert!(order(&s).is_empty());
+}
+
+#[test]
+fn a_go_its_server_was_killed_in_is_closed_as_interrupted_and_released_by_the_next_server_process()
+{
+    let s = setup("killed-go", RELEASING);
+    let run = "run-1-COM-01";
+    let merged = merged_unseen(&s, run, "feat: the thing");
+    assert_killed(&serve_once(&s, true));
+    assert_eq!(
+        events_of(&s, run, "after_merge.started").len(),
+        1,
+        "the go had started"
+    );
+    assert!(events_of(&s, run, "after_merge.commands").is_empty());
+    assert!(events_of(&s, run, "release.created").is_empty());
+    assert_eq!(asked(&s), ["stopped"]);
+
+    assert_served(&serve_once(&s, false));
+    let closed = events_of(&s, run, "after_merge.commands");
+    assert_eq!(closed.len(), 1);
+    assert_eq!(
+        closed[0].payload["interrupted"], true,
+        "{}",
+        closed[0].payload
+    );
+    assert_eq!(closed[0].payload["merged"], merged.as_str());
+    let created = events_of(&s, run, "release.created");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].payload["version"], "0.1.3");
+    assert_eq!(created[0].payload["merged"], merged.as_str());
+    assert_eq!(
+        git(&s.repo, &["show", "-s", "--format=%s", "HEAD"]),
+        "chore(release): alpha 0.1.3"
+    );
+    assert!(order(&s).is_empty(), "the commands are not run again");
+
+    // Another restart: nothing is done again.
+    assert_served(&serve_once(&s, false));
+    assert_eq!(asked(&s), ["stopped", "asked"]);
+    assert_eq!(events_of(&s, run, "release.created").len(), 1);
+    assert_eq!(events_of(&s, run, "after_merge.commands").len(), 1);
+    assert_eq!(events_of(&s, run, "after_merge.started").len(), 1);
+    assert!(order(&s).is_empty());
 }
 
 #[test]
