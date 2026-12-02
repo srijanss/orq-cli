@@ -338,6 +338,129 @@ fn a_save_whose_private_settings_cannot_be_locked_writes_nothing_and_is_answered
     assert!(!format!("{audit:?}").contains("/home/someone"), "{audit:?}");
 }
 
+/// Project alpha's save stalls, for its private settings lock held elsewhere or in a slow orq.db, until
+/// the test frees it.
+struct Stalled {
+    alpha_waits: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    alpha_freed: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    in_orq_db: bool,
+}
+
+impl Stalled {
+    fn stall(&self, id: &str) {
+        if id == "alpha" {
+            self.alpha_waits.lock().unwrap().send(()).unwrap();
+            self.alpha_freed.lock().unwrap().recv().unwrap();
+        }
+    }
+}
+
+impl ProjectsProvider for Stalled {
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+
+    fn design_agents(
+        &self,
+        _id: &str,
+    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
+        Ok(Some([None, None, None]))
+    }
+
+    fn lock_private_settings(&self, id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {
+        if !self.in_orq_db {
+            self.stall(id);
+        }
+        Ok(None)
+    }
+
+    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn save_test_time_limit(&self, _id: &str, _seconds: u64) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn restore_test_time_limit(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn save_project_settings(
+        &self,
+        id: &str,
+        _revision: u64,
+        _settings: &ProjectSettings,
+    ) -> Result<ProjectSettingsSave, String> {
+        if self.in_orq_db {
+            self.stall(id);
+        }
+        Ok(ProjectSettingsSave::Saved(json!({"revision": 1})))
+    }
+}
+
+fn save_to(roots: &StorageRoots, provider: &dyn ProjectsProvider, path: &str, body: Value) -> u16 {
+    let request = Request {
+        method: "POST",
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    handle_with_body(
+        roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        "p",
+        "p",
+        &request,
+        body.to_string().as_bytes(),
+        provider,
+    )
+    .status
+}
+
+#[test]
+fn a_save_waiting_for_one_projects_private_settings_lock_never_holds_up_another_projects_save() {
+    a_stalled_alpha_save_never_holds_up_beta("other-project", false);
+}
+
+#[test]
+fn a_save_waiting_for_one_projects_orq_db_never_holds_up_another_projects_save() {
+    a_stalled_alpha_save_never_holds_up_beta("other-project-orq-db", true);
+}
+
+fn a_stalled_alpha_save_never_holds_up_beta(tag: &str, in_orq_db: bool) {
+    let roots = roots(tag);
+    let (alpha_waits, alpha_waiting) = std::sync::mpsc::channel();
+    let (free_alpha, alpha_freed) = std::sync::mpsc::channel();
+    let stalled = Stalled {
+        alpha_waits: alpha_waits.into(),
+        alpha_freed: alpha_freed.into(),
+        in_orq_db,
+    };
+    let (beta_saved, beta_answered) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let alpha = scope.spawn(|| {
+            save_to(&roots, &stalled, "/api/projects/alpha/settings", json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "revision": 0}))
+        });
+        alpha_waiting.recv().unwrap();
+        let beta = scope.spawn(|| {
+            let status = save_to(&roots, &stalled, "/api/projects/beta/settings", json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "test_time_limit_minutes": 30, "revision": 0}));
+            beta_saved.send(status).unwrap();
+        });
+        let beta_status = beta_answered.recv_timeout(std::time::Duration::from_secs(10));
+        free_alpha.send(()).unwrap();
+        assert_eq!(
+            beta_status,
+            Ok(200),
+            "project beta's save waited for project alpha's lock"
+        );
+        assert_eq!(alpha.join().unwrap(), 200);
+        beta.join().unwrap();
+    });
+}
+
 #[test]
 fn a_review_that_cannot_be_put_back_after_orq_db_refuses_is_answered_500_naming_no_path_and_audited(
 ) {

@@ -222,10 +222,9 @@ pub use run_list::{
 };
 pub use run_settings::{
     load_run_settings, lock_private_settings, model as checked_model, private_settings_waiters,
-    restore_private_settings,
-    save_design_review_setting, save_mcp_servers_setting, save_session_allow_setting,
-    session_allow_refusal, session_allow_rule, DesignMode, DesignReviewBy, DesignSettings,
-    PrivateSettingsLock, RunSettings, SettingsError, Viewport,
+    restore_private_settings, save_design_review_setting, save_mcp_servers_setting,
+    save_session_allow_setting, session_allow_refusal, session_allow_rule, DesignMode,
+    DesignReviewBy, DesignSettings, PrivateSettingsLock, RunSettings, SettingsError, Viewport,
 };
 pub use run_status::{
     record_capability_skipped, record_mcp_setup, record_model_switched, record_run_completed,

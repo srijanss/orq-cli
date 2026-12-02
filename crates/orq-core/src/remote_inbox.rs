@@ -5105,17 +5105,28 @@ fn save_project_settings(
     };
     // The design review is written first, so one that cannot be leaves orq.db, and its revision, as they were;
     // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.
-    // Saves with a review are made one at a time, so a put back never overwrites another save's review.
-    static REVIEW_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A project's saves with a review are made one at a time, so a put back never overwrites another save's
+    // review; another project's saves never wait for them.
+    type ProjectSaves = std::collections::BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>;
+    static REVIEW_SAVES: std::sync::Mutex<ProjectSaves> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
     // The test time limit's .tdd-config.json is written the same way, after the review and put back first.
     // The session's commands are written to the same private settings, after the review and put back before it.
-    let _one_at_a_time =
+    let project_saves =
         (design_review.is_some() || session_allow.is_some() || test_time_limit_minutes.is_some())
             .then(|| {
                 REVIEW_SAVES
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .entry(id.to_string())
+                    .or_default()
+                    .clone()
             });
+    let _one_at_a_time = project_saves.as_deref().map(|saves| {
+        saves
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     // Every writer of the private settings, in this process or another, waits from the first private write
     // until the last put back, so a put back never erases what another writer saved meanwhile.
     let _private_settings_held =
