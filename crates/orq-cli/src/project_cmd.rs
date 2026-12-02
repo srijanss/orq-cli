@@ -238,37 +238,62 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
         Ok(mcpctl) => mcpctl,
         Err(message) => return fail(message),
     };
-    if let Err(message) = check_regular_files(&root) {
-        return fail(message);
+    match set_up(&root, language, &mcpctl) {
+        Ok(done) => {
+            print_setup(language, &done, &root);
+            if done.report.written.iter().any(|name| name == GITIGNORE) {
+                println!("orq commits nothing: commit {GITIGNORE} yourself");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(message) => fail(message),
     }
+}
+
+/// What a finished setup ends with, for its summary.
+struct SetupDone {
+    adapter: String,
+    report: Report,
+}
+
+fn print_setup(language: Language, done: &SetupDone, root: &Path) {
+    let none = |list: &[String]| {
+        if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.join(", ")
+        }
+    };
+    println!("language: {}", language.name());
+    println!("adapter: {}", printable(&done.adapter));
+    println!("MCP versions locked: {}", none(&locked_versions(root)));
+    println!("written: {}", none(&done.report.written));
+    println!("kept: {}", none(&done.report.kept));
+}
+
+/// The setup steps for a repository whose language and tools are settled: its MCPs, config,
+/// ledger and `.gitignore` lines. A failed mcpctl run or config write is undone.
+fn set_up(root: &Path, language: Language, mcpctl: &Path) -> Result<SetupDone, String> {
+    check_regular_files(root)?;
     // The config as it is, byte for byte, so it can be put back whatever mcpctl's scaffold does.
-    let config_bytes = match read_bytes(&root.join(CONFIG)) {
-        Ok(bytes) => bytes,
-        Err(err) => return fail(format!("cannot read {CONFIG}: {err}")),
-    };
-    let config_before = match config_bytes.as_deref().map(parse_config).transpose() {
-        Ok(config) => config,
-        Err(message) => return fail(message),
-    };
+    let config_bytes =
+        read_bytes(&root.join(CONFIG)).map_err(|err| format!("cannot read {CONFIG}: {err}"))?;
+    let config_before = config_bytes.as_deref().map(parse_config).transpose()?;
     let mut report = Report::default();
 
     let ran_mcpctl = !root.join(MCPCTL_CONFIG).exists();
     // The lock as it is, so a failed mcpctl run that rewrote it leaves its pins as they were. It
     // is read only when it is a regular file: a FIFO there would block the read forever.
     let lock_before = if ran_mcpctl {
-        if let Err(message) = check_regular_file(&root, MCPCTL_LOCK) {
-            return fail(message);
-        }
-        match read_bytes(&root.join(MCPCTL_LOCK)) {
-            Ok(bytes) => bytes,
-            Err(err) => return fail(format!("cannot read {MCPCTL_LOCK}: {err}")),
-        }
+        check_regular_file(root, MCPCTL_LOCK)?;
+        read_bytes(&root.join(MCPCTL_LOCK))
+            .map_err(|err| format!("cannot read {MCPCTL_LOCK}: {err}"))?
     } else {
         None
     };
     // A failed setup puts the config and lock back and takes away what this run's mcpctl made,
     // so the next run sets the MCPs up again instead of keeping a half-made `.mcpctl.toml`.
-    let undo = |message: String| {
+    let undo = |message: String| -> String {
         let mut message = message;
         let config = root.join(CONFIG);
         let put_back = match &config_bytes {
@@ -301,12 +326,12 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
                 }
             }
         }
-        fail(message)
+        message
     };
 
     if ran_mcpctl {
-        if let Err(message) = run_mcpctl(&mcpctl, &root) {
-            return undo(message);
+        if let Err(message) = run_mcpctl(mcpctl, root) {
+            return Err(undo(message));
         }
         report
             .written
@@ -317,41 +342,261 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
             .push(format!("{MCPCTL_CONFIG} (mcpctl setup not run)"));
     }
 
-    let adapter = match write_config(&root, language, config_before.as_ref(), &mut report) {
-        Ok(adapter) => adapter,
-        Err(message) => return undo(message),
-    };
+    let adapter =
+        write_config(root, language, config_before.as_ref(), &mut report).map_err(undo)?;
 
-    match write_ledger(&root) {
+    match write_ledger(root) {
         Ok(true) => report.written.push(LEDGER.to_string()),
         Ok(false) => report.kept.push(LEDGER.to_string()),
-        Err(err) => return fail(format!("cannot write {LEDGER}: {err}")),
+        Err(err) => return Err(format!("cannot write {LEDGER}: {err}")),
     }
 
-    match append_gitignore(&root) {
+    match append_gitignore(root) {
         Ok(true) => report.written.push(GITIGNORE.to_string()),
         Ok(false) => report
             .kept
             .push(format!("{GITIGNORE} (its lines were there)")),
-        Err(err) => return fail(format!("cannot write {GITIGNORE}: {err}")),
+        Err(err) => return Err(format!("cannot write {GITIGNORE}: {err}")),
     }
+    Ok(SetupDone { adapter, report })
+}
 
-    let none = |list: &[String]| {
-        if list.is_empty() {
-            "none".to_string()
-        } else {
-            list.join(", ")
+/// A project name: letters, digits, `-` and `_`, not starting with `-` (a tool would read it as
+/// an option).
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// `orq project new <name> [--dir <parent>] [--language rust|python|js] [--yes]`: makes
+/// `<parent>/<name>` with a language starter and one passing test, sets it up as `orq project
+/// setup` does and commits it on `main`. No remote is made.
+pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
+    let mut name: Option<String> = None;
+    let mut dir: Option<PathBuf> = None;
+    let mut chosen: Option<Language> = None;
+    let mut yes = false;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--dir") => match rest.next() {
+                Some(path) => dir = Some(PathBuf::from(path)),
+                None => return usage_error(),
+            },
+            Some("--language") => match rest
+                .next()
+                .and_then(|v| v.to_str())
+                .and_then(Language::parse)
+            {
+                Some(language) => chosen = Some(language),
+                None => return usage_error(),
+            },
+            Some("--yes") => yes = true,
+            Some(other) if name.is_none() && !other.starts_with("--") => {
+                name = Some(other.to_string())
+            }
+            _ => return usage_error(),
         }
-    };
-    println!("language: {}", language.name());
-    println!("adapter: {}", printable(&adapter));
-    println!("MCP versions locked: {}", none(&locked_versions(&root)));
-    println!("written: {}", none(&report.written));
-    println!("kept: {}", none(&report.kept));
-    if report.written.iter().any(|name| name == GITIGNORE) {
-        println!("orq commits nothing: commit {GITIGNORE} yourself");
     }
-    ExitCode::SUCCESS
+    let Some(name) = name else {
+        return usage_error();
+    };
+    if !valid_name(&name) {
+        return fail(format!(
+            "{name} is not a project name: use letters, digits, - and _ only, not starting with -"
+        ));
+    }
+    // `~/code` is the web's scan root, so a project made there shows up on it.
+    let parent = match dir {
+        Some(dir) => dir,
+        None => match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            Some(home) => PathBuf::from(home).join("code"),
+            None => return fail("HOME is not set: pass --dir <parent>"),
+        },
+    };
+    let project = parent.join(&name);
+    // A symlink there counts too, even one pointing nowhere.
+    if std::fs::symlink_metadata(&project).is_ok() {
+        return fail(format!(
+            "{} already exists: orq project new makes a new folder and changes nothing in one \
+             that is there",
+            project.display()
+        ));
+    }
+    // A new folder has nothing to detect the language from, so nothing is guessed.
+    let language =
+        match chosen {
+            Some(language) => language,
+            None if yes => return fail(
+                "--yes needs --language rust|python|js: a new project's language is not guessed",
+            ),
+            None => match ask_language(None) {
+                Ok(language) => language,
+                Err(message) => return fail(message),
+            },
+        };
+    let mcpctl = match check_tools(language) {
+        Ok(mcpctl) => mcpctl,
+        Err(message) => return fail(message),
+    };
+    if let Err(err) = std::fs::create_dir_all(&parent) {
+        return fail(format!("cannot make {}: {err}", parent.display()));
+    }
+    match make_project(&parent, &project, &name, language, &mcpctl) {
+        Ok(done) => {
+            println!("created: {}", printable(&project.display().to_string()));
+            print_setup(language, &done, &project);
+            println!("committed: the starter, on main");
+            println!("no remote: add one with git remote add origin <url>");
+            ExitCode::SUCCESS
+        }
+        Err((step, message)) => {
+            // What was made stays for the person to look at; nothing is deleted.
+            let left = if std::fs::symlink_metadata(&project).is_ok() {
+                format!(
+                    "; {} is left as it is for you to look at",
+                    project.display()
+                )
+            } else {
+                String::new()
+            };
+            fail(format!("{step} failed: {message}{left}"))
+        }
+    }
+}
+
+/// The JS/TS starter's library and its smoke test.
+const JS_INDEX: &str = "export function add(a: number, b: number): number {
+  return a + b;
+}
+";
+const JS_SMOKE_TEST: &str = r#"import { expect, test } from "vitest";
+import { add } from "../src/index";
+
+test("the library adds", () => {
+  expect(add(2, 2)).toBe(4);
+});
+"#;
+
+/// Makes the starter, the repository and the setup, then the first commit; on failure, the step
+/// that failed and why.
+fn make_project(
+    parent: &Path,
+    project: &Path,
+    name: &str,
+    language: Language,
+    mcpctl: &Path,
+) -> Result<SetupDone, (String, String)> {
+    let tool = |program: &str| find_program(program).ok_or_else(|| missing_tool(program));
+    let step = |program: &str, args: &[&str], dir: &Path| -> Result<(), (String, String)> {
+        let label = format!("{program} {}", args.join(" "));
+        let path = tool(program).map_err(|message| (label.clone(), message))?;
+        run_tool(&path, args, dir).map_err(|message| (label, message))
+    };
+    let write = |relative: &str, text: &str| -> Result<(), (String, String)> {
+        let path = project.join(relative);
+        let label = format!("writing {relative}");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|err| (label.clone(), err.to_string()))?;
+        }
+        std::fs::write(&path, text).map_err(|err| (label, err.to_string()))
+    };
+    match language {
+        Language::Rust => {
+            step("cargo", &["new", "--lib", name], parent)?;
+            let krate = name.replace('-', "_");
+            write(
+                "tests/smoke.rs",
+                &format!(
+                    "use {krate}::add;\n\n#[test]\nfn the_library_adds() {{\n    assert_eq!(add(2, 2), 4);\n}}\n"
+                ),
+            )?;
+            step("cargo", &["generate-lockfile"], project)?;
+        }
+        Language::Python => {
+            step("uv", &["init", "--package", name], parent)?;
+            // uv names the package's module after the project, lowercased, `-` made `_`.
+            let module = name.to_ascii_lowercase().replace('-', "_");
+            write(
+                "tests/test_smoke.py",
+                &format!(
+                    "import {module}\n\n\ndef test_the_package_imports():\n    assert {module}.__name__ == \"{module}\"\n"
+                ),
+            )?;
+            step(
+                "uv",
+                &["add", "--dev", "pytest", "pytest-json-report"],
+                project,
+            )?;
+        }
+        Language::Js => {
+            std::fs::create_dir(project)
+                .map_err(|err| ("making the folder".to_string(), err.to_string()))?;
+            let manifest = serde_json::json!({
+                // npm takes only lowercase package names.
+                "name": name.to_ascii_lowercase(),
+                "version": "0.1.0",
+                "private": true,
+                "type": "module",
+                "scripts": { "test": "vitest run" },
+            });
+            let mut manifest =
+                serde_json::to_string_pretty(&manifest).expect("a JSON value serializes");
+            manifest.push('\n');
+            write("package.json", &manifest)?;
+            write(GITIGNORE, "node_modules/\ndist/\n")?;
+            write("src/index.ts", JS_INDEX)?;
+            write("tests/smoke.test.ts", JS_SMOKE_TEST)?;
+            step(
+                "npm",
+                &["install", "--save-dev", "vitest", "typescript"],
+                project,
+            )?;
+        }
+    }
+    if project.join(".git").exists() {
+        step("git", &["symbolic-ref", "HEAD", "refs/heads/main"], project)?;
+    } else {
+        step("git", &["init", "-b", "main"], project)?;
+    }
+    let done = set_up(project, language, mcpctl)
+        .map_err(|message| ("orq project setup".to_string(), message))?;
+    step("git", &["add", "-A"], project)?;
+    step(
+        "git",
+        &["commit", "-q", "-m", &format!("Start {name}")],
+        project,
+    )?;
+    Ok(done)
+}
+
+/// Runs a tool in `dir` with no input; on failure, the error carries its last line of output.
+fn run_tool(program: &Path, args: &[&str], dir: &Path) -> Result<(), String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("could not be started: {err}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    match last_line(&output.stderr).or_else(|| last_line(&output.stdout)) {
+        Some(line) => Err(line),
+        None => Err(format!("{}", output.status)),
+    }
+}
+
+/// The last non-empty line of a tool's output, cut to `MAX_LINE` characters.
+fn last_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(|line| line.chars().take(MAX_LINE).collect::<String>())
 }
 
 /// Writes `.tdd-features.json` as an empty ledger when there is none; `false` when one was kept.
@@ -379,13 +624,6 @@ fn run_mcpctl(mcpctl: &Path, root: &Path) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
-    let last_line = |bytes: &[u8]| {
-        String::from_utf8_lossy(bytes)
-            .lines()
-            .map(str::trim)
-            .rfind(|line| !line.is_empty())
-            .map(|line| line.chars().take(MAX_LINE).collect::<String>())
-    };
     match last_line(&output.stderr).or_else(|| last_line(&output.stdout)) {
         Some(line) => Err(format!("mcpctl setup --all failed: {line}")),
         None => Err(format!("mcpctl setup --all failed ({})", output.status)),

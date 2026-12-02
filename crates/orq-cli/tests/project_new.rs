@@ -1,0 +1,547 @@
+//! `orq project new <name>`: makes a new project folder with a language starter and one passing
+//! test, sets it up for orq and commits it on `main`, with fake `mcpctl`, `cargo`, `uv`, `node`
+//! and `npm` on PATH that record their calls and write what the real ones would.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use orq_test_support::{write_executable, TempDir};
+
+/// `mcpctl setup --all`: its config, its lock and a scaffolded `.tdd-config.json`.
+/// `FAKE_MCPCTL_FAIL` fails before writing anything.
+const FAKE_MCPCTL: &str = r#"#!/bin/sh
+printf '%s|mcpctl %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ -n "$FAKE_MCPCTL_FAIL" ]; then
+  echo "error: catalog unreachable" >&2
+  exit 1
+fi
+printf '[project]\nname = "repo"\n' > .mcpctl.toml
+printf '{\n  "reviewers": {\n    "maxRounds": 2\n  }\n}\n' > .tdd-config.json
+printf 'version = 1\n\n[[mcp]]\nname = "project-mcp"\nversion = "1.3.1"\n' > .mcpctl.lock
+mkdir -p .claude && printf '{}\n' > .claude/settings.json
+"#;
+
+/// `cargo new --lib <name>` makes the crate and its git repository (on git's own default
+/// branch); `cargo generate-lockfile` writes `Cargo.lock`.
+const FAKE_CARGO: &str = r#"#!/bin/sh
+printf '%s|cargo %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+case "$1" in
+  new)
+    mkdir -p "$3/src"
+    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "$3" > "$3/Cargo.toml"
+    printf 'pub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n' > "$3/src/lib.rs"
+    printf '/target\n' > "$3/.gitignore"
+    git init -q "$3"
+    ;;
+  generate-lockfile)
+    printf 'version = 4\n' > Cargo.lock
+    mkdir -p target/debug && printf 'x' > target/debug/build-output
+    ;;
+esac
+"#;
+
+/// `uv init --package <name>` makes the package and its git repository; `uv add` writes
+/// `uv.lock` and the `.venv`.
+const FAKE_UV: &str = r#"#!/bin/sh
+printf '%s|uv %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+case "$1" in
+  init)
+    pkg=$(printf '%s' "$3" | tr 'A-Z-' 'a-z_')
+    mkdir -p "$3/src/$pkg"
+    printf '[project]\nname = "%s"\n' "$3" > "$3/pyproject.toml"
+    printf 'def main() -> None:\n    print("Hello")\n' > "$3/src/$pkg/__init__.py"
+    printf '.venv\n__pycache__/\n' > "$3/.gitignore"
+    git init -q "$3"
+    ;;
+  add)
+    printf 'version = 1\n' > uv.lock
+    mkdir -p .venv && printf 'home = /usr\n' > .venv/pyvenv.cfg
+    ;;
+esac
+"#;
+
+/// `npm install` writes `package-lock.json` and `node_modules`.
+const FAKE_NPM: &str = r#"#!/bin/sh
+printf '%s|npm %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ "$1" = install ]; then
+  printf '{"lockfileVersion": 3}\n' > package-lock.json
+  mkdir -p node_modules/vitest && printf '{}\n' > node_modules/vitest/package.json
+fi
+"#;
+
+const FAKE_NODE: &str = "#!/bin/sh\nprintf '%s|node %s\\n' \"$(pwd)\" \"$*\" >> \"$FAKE_CALLS\"\n";
+
+/// A parent folder, a HOME, and a PATH holding only the given fake tools (and git).
+struct Fixture {
+    parent: TempDir,
+    home: TempDir,
+    bin: TempDir,
+    calls: PathBuf,
+}
+
+impl Fixture {
+    fn new(tools: &[&str]) -> Self {
+        let parent = TempDir::new("orq-new-parent");
+        let home = TempDir::new("orq-new-home");
+        let bin = TempDir::new("orq-new-bin");
+        let calls = bin.join("calls.log");
+        fs::write(&calls, "").unwrap();
+        // git, and what the fakes use to write their files, are the real ones.
+        for program in ["git", "mkdir", "tr"] {
+            write_executable(
+                &bin.join(program),
+                &format!(
+                    "#!/bin/sh\nexec '{}' \"$@\"\n",
+                    real_program(program).display()
+                ),
+            );
+        }
+        for tool in tools {
+            let body = match *tool {
+                "mcpctl" => FAKE_MCPCTL,
+                "cargo" => FAKE_CARGO,
+                "uv" => FAKE_UV,
+                "npm" => FAKE_NPM,
+                "node" => FAKE_NODE,
+                other => panic!("no fake {other}"),
+            };
+            write_executable(&bin.join(tool), body);
+        }
+        Fixture {
+            parent,
+            home,
+            bin,
+            calls,
+        }
+    }
+
+    fn all_tools() -> Self {
+        Self::new(&["mcpctl", "cargo", "uv", "node", "npm"])
+    }
+
+    /// The parent folder, as the tools see it from inside.
+    fn parent(&self) -> PathBuf {
+        self.parent.path().canonicalize().unwrap()
+    }
+
+    fn parent_arg(&self) -> String {
+        self.parent().display().to_string()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        fs::read_to_string(&self.calls)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn orq(&self, args: &[&str]) -> Output {
+        self.orq_with(args, &[])
+    }
+
+    /// Runs it with `answer` typed on its standard input.
+    fn orq_answering(&self, args: &[&str], answer: &str) -> Output {
+        use std::io::Write;
+        let mut command = self.command(args);
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(answer.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+        command
+            .args(["project", "new"])
+            .args(args)
+            .env("PATH", self.bin.path())
+            .env("HOME", self.home.path())
+            .env("FAKE_CALLS", &self.calls)
+            .stdin(std::process::Stdio::null());
+        git_env(&mut command);
+        command
+    }
+
+    fn orq_with(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = self.command(args);
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    }
+}
+
+/// Keeps git away from the developer's config and gives commits an author.
+fn git_env(command: &mut std::process::Command) {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+}
+
+fn git(dir: &Path, args: &[&str]) -> Output {
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    git_env(&mut command);
+    command.output().unwrap()
+}
+
+fn real_program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+}
+
+fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn succeeded(output: &Output) -> String {
+    assert!(output.status.success(), "orq failed: {}", text(output));
+    text(output)
+}
+
+fn config(project: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(project.join(".tdd-config.json")).unwrap()).unwrap()
+}
+
+/// The project has exactly one commit, on `main`, holding exactly `files`: no tool files.
+fn assert_one_commit_on_main(project: &Path, files: &[&str]) {
+    let branch = git(project, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    assert_eq!(String::from_utf8_lossy(&branch.stdout).trim(), "main");
+    let count = git(project, &["rev-list", "--count", "HEAD"]);
+    assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "1");
+    let tree = git(project, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    let committed: Vec<String> = String::from_utf8_lossy(&tree.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for name in &committed {
+        assert!(
+            !name.starts_with(".mcpctl.") && !name.starts_with(".tdd-"),
+            "{name} was committed: {committed:?}"
+        );
+    }
+    let mut expected: Vec<String> = files.iter().map(|name| name.to_string()).collect();
+    expected.sort();
+    let mut committed = committed;
+    committed.sort();
+    assert_eq!(committed, expected);
+    let status = git(project, &["status", "--porcelain"]);
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "",
+        "everything the starter made is committed or ignored"
+    );
+}
+
+#[test]
+fn a_rust_project_is_made_with_a_smoke_test_set_up_and_committed_on_main() {
+    let new = Fixture::all_tools();
+
+    let out = succeeded(&new.orq(&[
+        "demo-lib",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        "rust",
+        "--yes",
+    ]));
+
+    let project = new.parent().join("demo-lib");
+    assert_eq!(
+        new.calls(),
+        vec![
+            format!("{}|cargo new --lib demo-lib", new.parent().display()),
+            format!("{}|cargo generate-lockfile", project.display()),
+            format!("{}|mcpctl setup --all", project.display()),
+        ]
+    );
+    let smoke = fs::read_to_string(project.join("tests/smoke.rs")).unwrap();
+    assert!(smoke.contains("demo_lib::add"), "{smoke}");
+    assert_eq!(config(&project)["adapter"], "cargo-adapter");
+    assert_one_commit_on_main(
+        &project,
+        &[
+            ".gitignore",
+            "Cargo.lock",
+            "Cargo.toml",
+            "src/lib.rs",
+            "tests/smoke.rs",
+        ],
+    );
+    assert!(out.contains("git remote add origin <url>"), "{out}");
+}
+
+#[test]
+fn a_python_project_is_made_with_a_smoke_test_set_up_and_committed_on_main() {
+    let new = Fixture::all_tools();
+
+    succeeded(&new.orq(&[
+        "demo-py",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        "python",
+        "--yes",
+    ]));
+
+    let project = new.parent().join("demo-py");
+    assert_eq!(
+        new.calls(),
+        vec![
+            format!("{}|uv init --package demo-py", new.parent().display()),
+            format!(
+                "{}|uv add --dev pytest pytest-json-report",
+                project.display()
+            ),
+            format!("{}|mcpctl setup --all", project.display()),
+        ]
+    );
+    let smoke = fs::read_to_string(project.join("tests/test_smoke.py")).unwrap();
+    assert!(smoke.contains("import demo_py"), "{smoke}");
+    assert_eq!(config(&project)["adapter"], "pytest-adapter");
+    assert_one_commit_on_main(
+        &project,
+        &[
+            ".gitignore",
+            "pyproject.toml",
+            "src/demo_py/__init__.py",
+            "tests/test_smoke.py",
+            "uv.lock",
+        ],
+    );
+}
+
+#[test]
+fn a_js_project_is_made_with_a_smoke_test_set_up_and_committed_on_main() {
+    let new = Fixture::all_tools();
+
+    succeeded(&new.orq(&[
+        "demo-js",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        "js",
+        "--yes",
+    ]));
+
+    let project = new.parent().join("demo-js");
+    assert_eq!(
+        new.calls(),
+        vec![
+            format!(
+                "{}|npm install --save-dev vitest typescript",
+                project.display()
+            ),
+            format!("{}|mcpctl setup --all", project.display()),
+        ]
+    );
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(project.join("package.json")).unwrap()).unwrap();
+    assert_eq!(manifest["name"], "demo-js");
+    assert_eq!(manifest["type"], "module");
+    assert_eq!(manifest["scripts"]["test"], "vitest run");
+    let smoke = fs::read_to_string(project.join("tests/smoke.test.ts")).unwrap();
+    assert!(smoke.contains("../src/index"), "{smoke}");
+    assert!(smoke.contains("vitest"), "{smoke}");
+    assert_eq!(config(&project)["adapter"], "vitest-adapter");
+    assert_one_commit_on_main(
+        &project,
+        &[
+            ".gitignore",
+            "package-lock.json",
+            "package.json",
+            "src/index.ts",
+            "tests/smoke.test.ts",
+        ],
+    );
+}
+
+#[test]
+fn without_dir_the_project_is_made_under_home_code() {
+    let new = Fixture::all_tools();
+
+    let out = succeeded(&new.orq(&["demo", "--language", "rust", "--yes"]));
+
+    let project = new.home.path().join("code").join("demo");
+    assert!(project.join("tests/smoke.rs").is_file(), "{out}");
+    assert_eq!(config(&project)["adapter"], "cargo-adapter");
+    assert!(
+        fs::read_dir(new.parent.path()).unwrap().next().is_none(),
+        "nothing is made in another folder"
+    );
+}
+
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn an_existing_folder_stops_it_before_anything_changes() {
+    let new = Fixture::all_tools();
+    let existing = new.parent().join("demo");
+    fs::create_dir(&existing).unwrap();
+    fs::write(existing.join("notes.txt"), "mine\n").unwrap();
+
+    let output = new.orq(&[
+        "demo",
+        "--dir",
+        &new.parent_arg(),
+        "--language",
+        "rust",
+        "--yes",
+    ]);
+
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains("already exists"), "{out}");
+    assert!(new.calls().is_empty(), "{:?}", new.calls());
+    assert_eq!(names(&new.parent()), ["demo"]);
+    assert_eq!(names(&existing), ["notes.txt"]);
+    assert_eq!(
+        fs::read_to_string(existing.join("notes.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
+fn a_name_with_other_characters_stops_it_before_anything_is_made() {
+    for name in ["my app", "demo.lib", "../escape", "-rf", "dé", "a/b"] {
+        let new = Fixture::all_tools();
+        let inner = new.parent().join("inner");
+        fs::create_dir(&inner).unwrap();
+
+        let output = new.orq(&[
+            name,
+            "--dir",
+            &inner.display().to_string(),
+            "--language",
+            "rust",
+            "--yes",
+        ]);
+
+        let out = text(&output);
+        assert!(!output.status.success(), "{name}: {out}");
+        assert!(out.contains("letters, digits, - and _"), "{name}: {out}");
+        assert!(new.calls().is_empty(), "{name}: {:?}", new.calls());
+        assert_eq!(names(&new.parent()), ["inner"], "{name}");
+        assert!(names(&inner).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn yes_without_a_language_stops_it_before_anything_is_made() {
+    let new = Fixture::all_tools();
+
+    let output = new.orq(&["demo", "--dir", &new.parent_arg(), "--yes"]);
+
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains("--yes needs --language"), "{out}");
+    assert!(new.calls().is_empty(), "{:?}", new.calls());
+    assert!(names(&new.parent()).is_empty());
+}
+
+#[test]
+fn without_yes_or_a_language_flag_the_language_is_asked() {
+    let new = Fixture::all_tools();
+    let output = new.orq_answering(&["demo", "--dir", &new.parent_arg()], "Python\n");
+    let out = succeeded(&output);
+    assert!(out.contains("Rust, Python, JS/TS"), "{out}");
+    assert_eq!(
+        config(&new.parent().join("demo"))["adapter"],
+        "pytest-adapter"
+    );
+
+    // An empty answer chooses nothing, and nothing is made.
+    let new = Fixture::all_tools();
+    let output = new.orq_answering(&["demo", "--dir", &new.parent_arg()], "\n");
+    assert!(!output.status.success(), "{}", text(&output));
+    assert!(new.calls().is_empty(), "{:?}", new.calls());
+    assert!(names(&new.parent()).is_empty());
+}
+
+#[test]
+fn a_failing_mcpctl_setup_names_the_step_and_leaves_the_folder_uncommitted() {
+    let new = Fixture::all_tools();
+
+    let output = new.orq_with(
+        &[
+            "demo",
+            "--dir",
+            &new.parent_arg(),
+            "--language",
+            "rust",
+            "--yes",
+        ],
+        &[("FAKE_MCPCTL_FAIL", "1")],
+    );
+
+    let out = text(&output);
+    let project = new.parent().join("demo");
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains("mcpctl setup --all failed"), "{out}");
+    assert!(out.contains("error: catalog unreachable"), "{out}");
+    assert!(
+        out.contains(&format!("{} is left", project.display())),
+        "{out}"
+    );
+    assert!(project.join("Cargo.toml").is_file(), "the folder is left");
+    assert!(
+        project.join("tests/smoke.rs").is_file(),
+        "the folder is left"
+    );
+    let head = git(&project, &["rev-parse", "--verify", "HEAD"]);
+    assert!(!head.status.success(), "nothing is committed");
+    assert!(!out.contains("git remote add origin"), "{out}");
+}
+
+#[test]
+fn a_missing_tool_stops_it_before_any_folder_is_made() {
+    for (missing, present, language) in [
+        ("mcpctl", &["cargo", "uv", "node", "npm"][..], "rust"),
+        ("cargo", &["mcpctl", "uv", "node", "npm"][..], "rust"),
+        ("uv", &["mcpctl", "cargo", "node", "npm"][..], "python"),
+        ("npm", &["mcpctl", "uv", "cargo", "node"][..], "js"),
+    ] {
+        let new = Fixture::new(present);
+
+        // No --dir: not even `~/code` is made.
+        let output = new.orq(&["demo", "--language", language, "--yes"]);
+
+        let out = text(&output);
+        assert!(!output.status.success(), "{missing}: {out}");
+        assert!(
+            out.contains(&format!("{missing} is not on PATH")),
+            "{missing}: {out}"
+        );
+        assert!(new.calls().is_empty(), "{missing}: {:?}", new.calls());
+        assert!(names(new.home.path()).is_empty(), "{missing}");
+    }
+}
