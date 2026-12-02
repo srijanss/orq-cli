@@ -1865,9 +1865,10 @@ pub fn action_label(action: &QueueAction) -> String {
 }
 
 /// Whether a run that needs review, `record`, may be reviewed again: its worktree has an escalated
-/// review. A ledger that cannot be read says no.
+/// review, or one its finished session left with a blocking finding open. An escalated review is
+/// always left open too, so one read answers both. A ledger that cannot be read says no.
 pub(super) fn review_again_possible(record: &orq_orchestrator::RunRecord) -> bool {
-    orq_orchestrator::escalated_review(&record.worktree, &record.base_sha)
+    orq_orchestrator::review_left_open(&record.worktree, &record.base_sha)
         .ok()
         .flatten()
         .is_some()
@@ -2432,6 +2433,76 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(order, (0..3000).map(name).collect::<Vec<_>>());
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A run in a repository with a base commit and one commit of its work, its worktree's review
+    /// ledger, when `round` is given, holding one review whose round `round` left a high finding open.
+    fn needs_review_run(tag: &str, round: Option<u64>) -> orq_orchestrator::RunRecord {
+        let dir = orq_test_support::process_temp_dir().join(format!(
+            "orq-queue-review-again-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        if let Some(number) = round {
+            let scope = format!("review:{base}");
+            let finding = serde_json::json!({
+                "id": "leak", "severity": "high", "file": "src/lib.rs", "line": 7, "category": "bugs",
+                "claim": "a leak", "status": "open", "reviewer": "pi", "model": "m",
+            });
+            let round = serde_json::json!({
+                "start": base, "head": head, "reviewer": "pi", "model": "m",
+                "findings": [finding.clone()], "round": number, "recordedAt": "2026-12-03T10:00:00+00:00",
+            });
+            let rounds = serde_json::json!({ &scope: [round] });
+            std::fs::write(dir.join(".tdd-review-rounds.json"), rounds.to_string()).unwrap();
+            let live = serde_json::json!({ &scope: [finding] });
+            std::fs::write(dir.join(".tdd-review-findings.json"), live.to_string()).unwrap();
+        }
+        orq_orchestrator::RunRecord {
+            delivery: Default::default(),
+            run_id: format!("run-{tag}"),
+            project_id: "p".into(),
+            feature_id: "F".into(),
+            remote: "origin".into(),
+            provider: "github".into(),
+            target_branch: "main".into(),
+            base_sha: base,
+            branch: "main".into(),
+            worktree: dir,
+            repository: "https://github.example/o/r".into(),
+            profiles: Default::default(),
+        }
+    }
+
+    #[test]
+    fn review_again_is_possible_for_a_run_whose_round_one_left_a_high_finding_open_and_not_for_one_with_no_review(
+    ) {
+        assert!(super::review_again_possible(&needs_review_run(
+            "left-open",
+            Some(1)
+        )));
+        assert!(!super::review_again_possible(&needs_review_run(
+            "no-review",
+            None
+        )));
     }
 
     #[test]

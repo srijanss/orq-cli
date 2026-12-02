@@ -414,7 +414,8 @@ pub fn plan_group_resume_with(
     plan(store, repo, project_id, members, alive, false, false, false)
 }
 
-/// Why a run that needs review, with `events`, cannot be reviewed again without an escalated review:
+/// Why a run that needs review, with `events`, cannot be reviewed again without an escalated review
+/// or one left open:
 /// one its design review stopped goes on only with a person's design issues.
 fn no_review_again(run_id: &str, events: &[Event]) -> String {
     if design_review_stopped(events) {
@@ -599,13 +600,15 @@ fn plan(
         ));
     }
     // A run waiting on a review decision continues only as another review of the one that
-    // escalated; without it, nothing says what to review, so it is not resumed as new work.
+    // escalated or, with none, of the one its finished session left with a blocking finding open
+    // (an escalated review is always left open too, and both are the latest review, so it wins);
+    // without either, nothing says what to review, so it is not resumed as new work.
     // A design run given a person's issues goes on with its design review step instead.
     let design_round = design_issues || crate::design_loop::design_grant_waiting(&events);
     let review_again = match summarize_run(&events).phase {
         RunPhase::NeedsReview if design_round => None,
         RunPhase::NeedsReview => Some(
-            crate::review_escalation::escalated_review(&from.worktree, &from.base_sha)
+            crate::review_escalation::review_left_open(&from.worktree, &from.base_sha)
                 .map_err(|e| format!("{}: cannot read the review ledger: {e}", from.run_id))?
                 .ok_or_else(|| no_review_again(&from.run_id, &events))?,
         ),
