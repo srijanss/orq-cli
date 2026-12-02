@@ -247,31 +247,57 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
         Ok(config) => config,
         Err(message) => return fail(message),
     };
-    let put_back_config = |message: String| match &config_bytes {
-        Some(bytes) => match std::fs::write(root.join(CONFIG), bytes) {
-            Ok(()) => fail(format!("{message}; {CONFIG} was put back as it was")),
-            Err(err) => fail(format!("{message}; {CONFIG} could not be put back: {err}")),
-        },
-        None => fail(message),
-    };
     let mut report = Report::default();
 
-    if root.join(MCPCTL_CONFIG).exists() {
-        report
-            .kept
-            .push(format!("{MCPCTL_CONFIG} (mcpctl setup not run)"));
-    } else {
+    let ran_mcpctl = !root.join(MCPCTL_CONFIG).exists();
+    let lock_before = root.join(MCPCTL_LOCK).exists();
+    // A failed setup puts the config back and takes away what this run's mcpctl made, so the
+    // next run sets the MCPs up again instead of keeping a half-made `.mcpctl.toml`.
+    let undo = |message: String| {
+        let mut message = message;
+        let config = root.join(CONFIG);
+        let put_back = match &config_bytes {
+            Some(bytes) => std::fs::write(&config, bytes),
+            None if ran_mcpctl => remove_if_there(&config),
+            None => Ok(()),
+        };
+        match put_back {
+            Ok(()) if config_bytes.is_some() => {
+                message.push_str(&format!("; {CONFIG} was put back as it was"))
+            }
+            Ok(()) => {}
+            Err(err) => message.push_str(&format!("; {CONFIG} could not be put back: {err}")),
+        }
+        if ran_mcpctl {
+            let mut made = vec![MCPCTL_CONFIG];
+            if !lock_before {
+                made.push(MCPCTL_LOCK);
+            }
+            for name in made {
+                if let Err(err) = remove_if_there(&root.join(name)) {
+                    message.push_str(&format!("; {name} could not be removed: {err}"));
+                }
+            }
+        }
+        fail(message)
+    };
+
+    if ran_mcpctl {
         if let Err(message) = run_mcpctl(&mcpctl, &root) {
-            return put_back_config(message);
+            return undo(message);
         }
         report
             .written
             .push(format!("{MCPCTL_CONFIG} (mcpctl setup --all)"));
+    } else {
+        report
+            .kept
+            .push(format!("{MCPCTL_CONFIG} (mcpctl setup not run)"));
     }
 
     let adapter = match write_config(&root, language, config_before.as_ref(), &mut report) {
         Ok(adapter) => adapter,
-        Err(message) => return put_back_config(message),
+        Err(message) => return undo(message),
     };
 
     match write_ledger(&root) {
@@ -345,6 +371,13 @@ fn run_mcpctl(mcpctl: &Path, root: &Path) -> Result<(), String> {
 }
 
 type ConfigObject = serde_json::Map<String, serde_json::Value>;
+
+fn remove_if_there(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
 
 /// A file's bytes, `None` when there is none.
 fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {

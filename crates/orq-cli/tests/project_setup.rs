@@ -483,6 +483,36 @@ fn an_existing_config_survives_mcpctl_overwriting_it_and_then_failing_or_writing
 }
 
 #[test]
+fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
+    let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
+    for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
+        let setup = Setup::all_tools();
+        setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+        setup.write(".tdd-config.json", original);
+
+        let failed = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
+        assert!(!failed.status.success(), "{failure}: {}", text(&failed));
+        assert!(
+            !setup.root().join(".mcpctl.toml").exists(),
+            "{failure}: the half-made .mcpctl.toml is taken away: {}",
+            text(&failed)
+        );
+
+        let out = succeeded(&setup.orq(&["--yes"]));
+        let setups = setup
+            .calls()
+            .iter()
+            .filter(|call| call.ends_with("|mcpctl setup --all"))
+            .count();
+        assert_eq!(setups, 2, "{failure}: the next run sets up the MCPs again: {out}");
+        assert!(out.contains("custom-adapter"), "{failure}: {out}");
+        assert_eq!(setup.config()["adapter"], "custom-adapter", "{failure}");
+        assert_eq!(setup.config()["maxAdapterTimeoutSeconds"], 900, "{failure}");
+        assert!(setup.root().join(".tdd-features.json").exists(), "{failure}");
+    }
+}
+
+#[test]
 fn without_yes_the_language_is_asked_with_the_detected_one_as_default() {
     // The answer picks the language over the detected one.
     let setup = Setup::all_tools();
