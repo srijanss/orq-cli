@@ -253,9 +253,13 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
     let mut report = Report::default();
 
     let ran_mcpctl = !root.join(MCPCTL_CONFIG).exists();
-    let lock_before = root.join(MCPCTL_LOCK).exists();
-    // A failed setup puts the config back and takes away what this run's mcpctl made, so the
-    // next run sets the MCPs up again instead of keeping a half-made `.mcpctl.toml`.
+    // The lock as it is, so a failed mcpctl run that rewrote it leaves its pins as they were.
+    let lock_before = match read_bytes(&root.join(MCPCTL_LOCK)) {
+        Ok(bytes) => bytes,
+        Err(err) => return fail(format!("cannot read {MCPCTL_LOCK}: {err}")),
+    };
+    // A failed setup puts the config and lock back and takes away what this run's mcpctl made,
+    // so the next run sets the MCPs up again instead of keeping a half-made `.mcpctl.toml`.
     let undo = |message: String| {
         let mut message = message;
         let config = root.join(CONFIG);
@@ -272,13 +276,20 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
             Err(err) => message.push_str(&format!("; {CONFIG} could not be put back: {err}")),
         }
         if ran_mcpctl {
-            let mut made = vec![MCPCTL_CONFIG];
-            if !lock_before {
-                made.push(MCPCTL_LOCK);
+            if let Err(err) = remove_if_there(&root.join(MCPCTL_CONFIG)) {
+                message.push_str(&format!("; {MCPCTL_CONFIG} could not be removed: {err}"));
             }
-            for name in made {
-                if let Err(err) = remove_if_there(&root.join(name)) {
-                    message.push_str(&format!("; {name} could not be removed: {err}"));
+            let lock = root.join(MCPCTL_LOCK);
+            match &lock_before {
+                Some(bytes) => {
+                    if let Err(err) = write_replacing(&lock, bytes) {
+                        message.push_str(&format!("; {MCPCTL_LOCK} could not be put back: {err}"));
+                    }
+                }
+                None => {
+                    if let Err(err) = remove_if_there(&lock) {
+                        message.push_str(&format!("; {MCPCTL_LOCK} could not be removed: {err}"));
+                    }
                 }
             }
         }

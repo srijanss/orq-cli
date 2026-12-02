@@ -22,8 +22,9 @@ const GITIGNORE_LINES: [&str; 10] = [
 
 /// What `mcpctl setup --all` writes in the repository it runs in: its config, its lock, and a
 /// scaffolded `.tdd-config.json` with a key of its own and no adapter. `FAKE_MCPCTL_FAIL` fails
-/// before writing anything, `FAKE_MCPCTL_FAIL_LATE` after writing its config and scaffold, and
-/// `FAKE_MCPCTL_BAD_SCAFFOLD` succeeds with a scaffold that is not JSON.
+/// before writing anything, `FAKE_MCPCTL_FAIL_LATE` after writing its config and scaffold,
+/// `FAKE_MCPCTL_FAIL_AFTER_LOCK` after writing its lock too, and `FAKE_MCPCTL_BAD_SCAFFOLD`
+/// succeeds with a scaffold that is not JSON.
 const FAKE_MCPCTL: &str = r#"#!/bin/sh
 printf '%s|mcpctl %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
 if [ -n "$FAKE_MCPCTL_FAIL" ]; then
@@ -42,6 +43,10 @@ if [ -n "$FAKE_MCPCTL_FAIL_LATE" ]; then
   exit 1
 fi
 printf 'version = 1\n\n[[mcp]]\nname = "outside-in-tdd-mcp"\nversion = "0.9.0"\n\n[[mcp]]\nname = "project-mcp"\nversion = "1.3.1"\n' > .mcpctl.lock
+if [ -n "$FAKE_MCPCTL_FAIL_AFTER_LOCK" ]; then
+  echo "error: project-mcp check failed" >&2
+  exit 1
+fi
 "#;
 
 /// A recording stand-in for a language tool.
@@ -547,6 +552,26 @@ fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
             "{failure}"
         );
     }
+}
+
+#[test]
+fn an_existing_lock_is_put_back_byte_for_byte_when_mcpctl_overwrites_it_and_fails() {
+    let lock = "version = 1\n\n[[mcp]]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.7.2\"\n";
+    let setup = Setup::all_tools();
+    setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
+    setup.write(".mcpctl.lock", lock);
+
+    let output = setup.orq_in(
+        setup.root(),
+        &["--yes"],
+        &[("FAKE_MCPCTL_FAIL_AFTER_LOCK", "1")],
+    );
+
+    let out = text(&output);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains("error: project-mcp check failed"), "{out}");
+    assert_eq!(setup.read(".mcpctl.lock"), lock, "{out}");
+    assert_unchanged(&setup, &["Cargo.toml", ".mcpctl.lock"]);
 }
 
 #[test]
