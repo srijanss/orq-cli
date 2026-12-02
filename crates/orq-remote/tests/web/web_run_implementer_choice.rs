@@ -133,6 +133,37 @@ fn a_run_s_detail_gives_its_implementer_s_effort_and_model_and_where_they_came_f
     assert!(none["run"].get("implementer").is_none(), "{none}");
 }
 
+#[test]
+fn a_run_s_implementer_is_redacted_before_the_api_gives_it() {
+    let f = fixture("implementer-redacted");
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut profiles = BTreeMap::new();
+    profiles.insert(
+        "implementer".to_string(),
+        RoleProfile {
+            harness: format!("claude {secret}"),
+            model: format!("opus {secret}"),
+            thinking: Some(format!("high {secret}")),
+            thinking_source: Some(format!("feature {secret}")),
+            model_source: Some(format!("flag {secret}")),
+        },
+    );
+    f.run("r-secret", profiles);
+
+    let detail = f.get("/api/projects/alpha/runs/r-secret");
+    let implementer = &detail["run"]["implementer"];
+    assert!(!implementer.to_string().contains(secret), "{implementer}");
+    for key in [
+        "harness",
+        "model",
+        "thinking",
+        "thinking_source",
+        "model_source",
+    ] {
+        assert!(implementer[key].is_string(), "{key}: {implementer}");
+    }
+}
+
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTOR: &str = "[data-run-implementer]";
 

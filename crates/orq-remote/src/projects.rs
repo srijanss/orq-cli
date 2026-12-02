@@ -4729,9 +4729,18 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if let Some(answer) = resume_answer(&events, &logs_dir) {
             shown["answer"] = answer.into();
         }
-        // The implementer the run used: its effort and model, and where each came from when the run recorded it.
+        // The implementer the run used: its effort and model, and where each came from when the run recorded it,
+        // redacted: the model and effort can come from a flag, a setting or ledger text.
         if let Some(implementer) = record.profiles.get("implementer") {
-            shown["implementer"] = serde_json::to_value(implementer).unwrap_or_default();
+            let mut value = serde_json::to_value(implementer).unwrap_or_default();
+            if let Some(fields) = value.as_object_mut() {
+                for field in fields.values_mut() {
+                    if let Some(text) = field.as_str() {
+                        *field = orq_core::redact::redact(text).into();
+                    }
+                }
+            }
+            shown["implementer"] = value;
         }
         add_dirty_files(&mut shown, dirty_files(&events, summary.phase).as_deref());
         // The run's events are read already; only the runs it resumed are read for these.
