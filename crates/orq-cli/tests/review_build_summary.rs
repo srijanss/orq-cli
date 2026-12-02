@@ -189,12 +189,17 @@ fn a_config_parse_error_does_not_copy_config_text_into_the_report() {
     );
 }
 
+/// Still running. A killed orphan left as a zombie (state Z), waiting on a reaper outside the
+/// test's control, is not.
 fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The command name is in parentheses and may hold spaces; the state follows it.
+    let state = stat
+        .rfind(')')
+        .and_then(|end| stat[end + 1..].split_whitespace().next());
+    state != Some("Z")
 }
 
 #[test]

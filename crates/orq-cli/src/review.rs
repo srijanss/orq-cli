@@ -687,9 +687,18 @@ pub(crate) fn utc_now() -> String {
 mod summary_session_tests {
     use super::*;
 
-    fn alive(pid: libc::pid_t) -> bool {
-        // SAFETY: signal 0 only checks the pid exists.
-        unsafe { libc::kill(pid, 0) == 0 }
+    /// The state letter in /proc/<pid>/stat, or None once the pid is gone.
+    fn state(pid: libc::pid_t) -> Option<String> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The command name is in parentheses and may hold spaces; the state follows it.
+        let after = &stat[stat.rfind(')')? + 1..];
+        after.split_whitespace().next().map(str::to_string)
+    }
+
+    /// Still running: a killed orphan left as a zombie, waiting on a reaper outside this test's
+    /// control, is not.
+    fn running(pid: libc::pid_t) -> bool {
+        state(pid).is_some_and(|state| state != "Z")
     }
 
     #[test]
@@ -711,17 +720,20 @@ mod summary_session_tests {
             .map(|pid| pid.parse().unwrap())
             .collect();
         assert_eq!(pids.len(), 2, "{pids:?}");
-        // The leader is reaped here; its orphaned child is reaped by init once killed.
+        // The session itself is reaped before run_session returns.
+        let leader = state(pids[0]);
+        // Its orphaned child is killed; whoever reaps orphans may not have done so yet.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while pids.iter().any(|&pid| alive(pid)) && std::time::Instant::now() < deadline {
+        while running(pids[1]) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        let left: Vec<_> = pids.iter().filter(|&&pid| alive(pid)).collect();
+        let left: Vec<_> = pids.iter().filter(|&&pid| running(pid)).collect();
         for &&pid in &left {
             // SAFETY: cleans up after a failed run; the pid was this test's own.
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(leader, None, "the session was not reaped");
         assert!(left.is_empty(), "still running: {left:?}");
     }
 }
