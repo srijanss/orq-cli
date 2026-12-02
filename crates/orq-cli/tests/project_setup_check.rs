@@ -567,6 +567,45 @@ fn an_adapter_that_hangs_is_stopped_at_the_projects_time_limit_with_all_it_start
 }
 
 #[test]
+fn a_time_limit_too_large_to_keep_is_refused_without_running_the_adapter() {
+    let fixture = Fixture::new();
+    let repo = GitFixture::new();
+    fs::write(
+        repo.root().join("Cargo.toml"),
+        "[package]\nname = \"repo\"\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.root().join(".tdd-config.json"),
+        format!("{{\"maxAdapterTimeoutSeconds\": {}}}\n", u64::MAX),
+    )
+    .unwrap();
+    let root = repo.root().display().to_string();
+
+    let out = fixture.orq(
+        &["project", "setup", "--repo", root.as_str(), "--yes"],
+        &result(3, 0, serde_json::json!([])),
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    let said = text(&out);
+    assert!(!said.contains("panicked"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "maxAdapterTimeoutSeconds {} in .tdd-config.json is too large",
+            u64::MAX
+        )),
+        "{said}"
+    );
+    assert!(!said.contains("ready:"), "{said}");
+    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
+    assert!(
+        repo.root().join(".tdd-features.json").is_file(),
+        "the setup is kept"
+    );
+}
+
+#[test]
 fn an_adapter_that_prints_more_than_the_result_limit_fails_the_setup_saying_so() {
     let fixture = Fixture::new();
     let head = real_program("head").display().to_string();

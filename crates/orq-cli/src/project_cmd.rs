@@ -376,6 +376,15 @@ fn run_adapter(
     adapter: &str,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
+    // Before the adapter starts, so a limit too large to keep never leaves it running.
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| {
+            format!(
+                "maxAdapterTimeoutSeconds {} in {CONFIG} is too large; set a smaller limit",
+                timeout.as_secs()
+            )
+        })?;
     let mut command = Command::new(script);
     // Its own process group, so everything the adapter started can be stopped together.
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -390,7 +399,6 @@ fn run_adapter(
         .map_err(|err| format!("the {adapter} adapter could not be started: {err}"))?;
     let stdout = drain(child.stdout.take(), MAX_RESULT);
     let stderr = drain(child.stderr.take(), MAX_DIAGNOSTICS);
-    let deadline = std::time::Instant::now() + timeout;
     let timed_out = || {
         format!(
             "the {adapter} adapter did not finish within {} seconds; set maxAdapterTimeoutSeconds \
