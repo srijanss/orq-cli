@@ -97,13 +97,13 @@ fn run(
     entries: &[serde_json::Value],
     agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
 ) -> Ran {
-    run_with(entries, Some(REPORT), agent)
+    run_with(entries, Some(REPORT.as_bytes()), agent)
 }
 
 /// [`run`] with the session writing `report` as its report, or no report at all for `None`.
 fn run_with(
     entries: &[serde_json::Value],
-    report: Option<&str>,
+    report: Option<&[u8]>,
     agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
 ) -> Ran {
     let written = report;
@@ -552,7 +552,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
     for at in 0..50 {
         many.push_str(&format!("### draft-{at}\nDo thing {at}.\n\n"));
     }
-    let ran = run_with(&[entry("probe", "investigate")], Some(&many), |agent| agent);
+    let ran = run_with(&[entry("probe", "investigate")], Some(many.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     let drafts = kept["drafts"].as_array().unwrap();
@@ -567,7 +567,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
         huge.push_str(&format!("### big-{at}\n{}\n\n", "word ".repeat(2_000)));
     }
     huge.push_str(&"tail ".repeat(100_000));
-    let ran = run_with(&[entry("probe", "investigate")], Some(&huge), |agent| agent);
+    let ran = run_with(&[entry("probe", "investigate")], Some(huge.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     assert!(kept["report"].as_str().unwrap().len() <= 64 * 1024);
@@ -588,10 +588,41 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
     );
 }
 
+/// Asserts `ran` failed with a reason saying `why`, kept no report and left the feature uncompleted.
+fn failed_without_report(ran: &Ran, why: &str) {
+    assert!(!ran.out.status.success(), "{}", ran.said());
+    let (ending, detail) = ended(ran);
+    assert_eq!(ending, "failed", "{}", ran.said());
+    assert!(detail.contains(why), "{why:?} not in {detail:?}");
+    assert_ne!(ledger_status(&ran.repo, "probe"), "completed");
+    assert!(
+        !ran.events()
+            .iter()
+            .any(|event| event.kind == "investigate.report"),
+        "no report is kept: {}",
+        ran.said()
+    );
+}
+
+#[test]
+fn a_session_that_writes_no_readable_report_or_fails_after_writing_one_fails_the_run() {
+    let ran = run_with(&[entry("probe", "investigate")], None, |agent| agent);
+    failed_without_report(&ran, "the investigate session wrote no report to report.md");
+
+    let not_utf8: &[u8] = b"# Why\n\xff\xfe broken\n";
+    let ran = run_with(&[entry("probe", "investigate")], Some(not_utf8), |agent| agent);
+    failed_without_report(&ran, "the investigate session wrote no report to report.md");
+
+    let ran = run_with(&[entry("probe", "investigate")], Some(REPORT.as_bytes()), |agent| {
+        agent.exit_code(3)
+    });
+    failed_without_report(&ran, "the investigate session failed");
+}
+
 #[test]
 fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
     for empty in ["", "  \n\n\t\n"] {
-        let ran = run_with(&[entry("probe", "investigate")], Some(empty), |agent| agent);
+        let ran = run_with(&[entry("probe", "investigate")], Some(empty.as_bytes()), |agent| agent);
         assert!(!ran.out.status.success(), "{}", ran.said());
         let (ending, detail) = ended(&ran);
         assert_eq!(ending, "failed", "{}", ran.said());
