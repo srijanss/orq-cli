@@ -569,3 +569,174 @@ fn add_writes_the_effort_and_model_given() {
     assert_eq!(printed["effort"], "high");
     assert_eq!(printed["model"], "sonnet");
 }
+
+/// What a fake `pi --list-models` prints: a header row, then one row per model.
+const PI_LISTING: &str = "provider model context\\nopenai gpt-5 400K\\nkimi k2 128K\\n";
+
+/// Makes the world's implementer a pi profile and puts a `pi` in the runs' path: its listing does `listing`
+/// (a `sh` snippet that ends the script), and any session it is asked for is the world's fake agent. It
+/// records each listing it is asked for in `pi-listed`.
+fn pi_implementer(w: &RunWorld, listing: &str) {
+    std::fs::write(
+        w.home.join("orq/config.toml"),
+        "[models.pi-impl]\nharness = \"pi\"\nmodel = \"openai/gpt-5\"\nthinking = \"medium\"\n\n\
+         [roles]\nimplementer = \"pi-impl\"\n",
+    )
+    .unwrap();
+    let pi = w.base.join("bin/pi");
+    std::fs::write(
+        &pi,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --list-models ]; then\necho asked >> '{}'\n{listing}\nfi\n\
+             exec '{}' \"$@\"\n",
+            w.base.join("pi-listed").display(),
+            w.base.join("bin/claude").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn pi_listing_asked(w: &RunWorld) -> bool {
+    w.base.join("pi-listed").exists()
+}
+
+#[test]
+fn with_a_pi_implementer_a_listed_feature_model_runs_and_an_unlisted_one_is_refused_before_any_session(
+) {
+    let w = run_world(
+        "pi-listed",
+        serde_json::json!([
+            {"featureName": "listed", "dependsOn": [], "status": "pending", "model": "kimi/k2", "effort": "minimal"},
+            {"featureName": "unlisted", "dependsOn": [], "status": "pending", "model": "kimi/k3"}
+        ]),
+    );
+    pi_implementer(&w, &format!("printf '{PI_LISTING}'\nexit 0"));
+
+    let (out, sessions) = orq_run(&w, &["--feature", "unlisted"], &[]);
+    assert_ne!(out.status.code(), Some(0));
+    let message = stderr(&out);
+    assert!(
+        message.contains("unlisted") && message.contains("pi doesn't list kimi/k3"),
+        "{message}"
+    );
+    assert!(sessions.is_empty(), "no session started: {sessions:?}");
+    assert!(pi_listing_asked(&w), "pi was asked for its models");
+
+    let (out, sessions) = orq_run(&w, &["--feature", "listed"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("kimi/k2"),
+        "{sessions:?}"
+    );
+    assert_eq!(
+        arg_after(&sessions[0], "--thinking"),
+        Some("minimal"),
+        "{sessions:?}"
+    );
+}
+
+#[test]
+fn with_a_pi_implementer_a_run_is_refused_before_any_session_when_pi_cannot_list_its_models() {
+    // pi failing, pi taking longer than the listing may, and pi listing nothing at all.
+    for (tag, listing, expected) in [
+        (
+            "fails",
+            "echo broken >&2\nexit 1",
+            "pi's models could not be listed",
+        ),
+        ("hangs", "exec sleep 30", "pi's models could not be listed"),
+        ("empty", "exit 0", "pi doesn't list openai/gpt-5"),
+    ] {
+        let w = run_world(
+            &format!("pi-{tag}"),
+            serde_json::json!([
+                {"featureName": "named", "dependsOn": [], "status": "pending", "model": "openai/gpt-5"}
+            ]),
+        );
+        pi_implementer(&w, listing);
+
+        let begun = std::time::Instant::now();
+        let (out, sessions) = orq_run(&w, &["--feature", "named"], &[]);
+
+        assert_ne!(out.status.code(), Some(0), "{tag}");
+        let message = stderr(&out);
+        assert!(
+            message.contains("named") && message.contains(expected),
+            "{tag}: {message}"
+        );
+        assert!(
+            sessions.is_empty(),
+            "{tag}: no session started: {sessions:?}"
+        );
+        assert!(pi_listing_asked(&w), "{tag}: pi was asked for its models");
+        assert!(
+            begun.elapsed() < std::time::Duration::from_secs(25),
+            "{tag}: refused after {:?}",
+            begun.elapsed()
+        );
+    }
+}
+
+#[test]
+fn with_a_pi_implementer_a_model_the_run_names_replaces_the_feature_model_without_listing() {
+    let w = run_world(
+        "pi-run-model",
+        serde_json::json!([
+            {"featureName": "first", "dependsOn": [], "status": "pending", "model": "kimi/k3"},
+            {"featureName": "second", "dependsOn": [], "status": "pending", "model": "kimi/k3"}
+        ]),
+    );
+    // Listing would fail, and refuse the features' model if it did not.
+    pi_implementer(&w, "echo broken >&2\nexit 1");
+
+    let (out, sessions) = orq_run(&w, &["--feature", "first"], &["--model", "run/named"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("run/named"),
+        "{sessions:?}"
+    );
+    assert!(!pi_listing_asked(&w), "pi was asked for its models");
+
+    // The run settings name a model too.
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"true\"]\nmodel = \"settings/named\"\n",
+    )
+    .unwrap();
+    let (out, sessions) = orq_run(&w, &["--feature", "second"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("settings/named"),
+        "{sessions:?}"
+    );
+    assert!(!pi_listing_asked(&w), "pi was asked for its models");
+}
+
+#[test]
+fn with_a_pi_implementer_a_feature_effort_alone_does_not_ask_pi_for_its_models_at_run_start() {
+    let w = run_world(
+        "pi-effort",
+        serde_json::json!([
+            {"featureName": "hard", "dependsOn": [], "status": "pending", "effort": "high"}
+        ]),
+    );
+    pi_implementer(&w, "exit 1");
+
+    let (out, sessions) = orq_run(&w, &["--feature", "hard"], &[]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--thinking"),
+        Some("high"),
+        "{sessions:?}"
+    );
+    assert!(!pi_listing_asked(&w), "pi was asked for its models");
+}
