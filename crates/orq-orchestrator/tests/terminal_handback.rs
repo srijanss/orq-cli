@@ -89,6 +89,8 @@ fn store_with_run(root: &Path) -> RunStore {
             harness: "claude".to_string(),
             model: "opus".to_string(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     store

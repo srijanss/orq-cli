@@ -21,6 +21,8 @@ fn setup(tag: &str) -> (RunStore, PathBuf) {
             harness: "claude".to_string(),
             model: "opus".to_string(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     store

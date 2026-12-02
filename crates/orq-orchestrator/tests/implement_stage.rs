@@ -22,6 +22,8 @@ fn record(run_id: &str) -> RunRecord {
             harness: "claude".to_string(),
             model: "opus".to_string(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     RunRecord {

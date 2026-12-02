@@ -21,6 +21,13 @@ use orq_orchestrator::{
 const GATE_FIX_ATTEMPTS: u32 = 2;
 const CI_FIX_ATTEMPTS: u32 = 2;
 
+/// Where an implementer's thinking level and model came from: `flag`, `setting`, `feature` or `profile`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImplementerSources {
+    pub thinking: Option<String>,
+    pub model: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct Options<'a> {
     pub project: &'a orq_git::Project,
@@ -29,6 +36,9 @@ pub struct Options<'a> {
     pub remote: &'a str,
     pub target: &'a str,
     pub implementer: ResolvedModel,
+    /// Where the implementer's thinking level and model came from, before the run's `--model` or `model`
+    /// setting replaces the model.
+    pub implementer_sources: ImplementerSources,
     pub reviewer: ResolvedModel,
     /// The model of the implement session, its fix sessions and the review draft; the run setting fills in
     /// when it is not named, and either one replaces the implementer profile's own model.
@@ -316,6 +326,27 @@ fn profile(model: &ResolvedModel) -> RoleProfile {
         harness: model.harness.clone(),
         model: model.model.clone(),
         thinking: model.thinking.clone(),
+        thinking_source: None,
+        model_source: None,
+    }
+}
+
+/// The implementer profile the run records: the one it uses, with where its thinking level and model came from.
+fn implementer_profile(
+    options: &Options<'_>,
+    settings: &orq_orchestrator::RunSettings,
+) -> RoleProfile {
+    let sources = &options.implementer_sources;
+    // A resumed run's model is already the effective one, with its stored source.
+    let model_source = match (options.resume, options.model, &settings.model) {
+        (false, Some(_), _) => Some("flag".to_string()),
+        (false, None, Some(_)) => Some("setting".to_string()),
+        _ => sources.model.clone(),
+    };
+    RoleProfile {
+        thinking_source: sources.thinking.clone(),
+        model_source,
+        ..profile(&with_run_model(&options.implementer, options, settings))
     }
 }
 
@@ -379,6 +410,12 @@ pub fn execute(options: &Options<'_>) -> Result<Report, StartError> {
             };
             if !options.switch_implementer {
                 adjusted.implementer = stored("implementer", &options.implementer);
+                if let Some(p) = plan.from.profiles.get("implementer") {
+                    adjusted.implementer_sources = ImplementerSources {
+                        thinking: p.thinking_source.clone(),
+                        model: p.model_source.clone(),
+                    };
+                }
             }
             if !options.switch_reviewer {
                 adjusted.reviewer = stored("reviewer", &options.reviewer);
@@ -907,7 +944,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         profiles: [
             (
                 "implementer".to_string(),
-                profile(&with_run_model(&options.implementer, options, &settings)),
+                implementer_profile(options, &settings),
             ),
             ("reviewer".to_string(), profile(&options.reviewer)),
         ]

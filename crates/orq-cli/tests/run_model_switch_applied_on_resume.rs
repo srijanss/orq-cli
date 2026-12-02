@@ -506,6 +506,8 @@ fn chain_record(id: &str, model: &str) -> RunRecord {
             harness: "claude".into(),
             model: model.into(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     RunRecord {

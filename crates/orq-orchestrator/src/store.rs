@@ -16,6 +16,12 @@ pub struct RoleProfile {
     pub harness: String,
     pub model: String,
     pub thinking: Option<String>,
+    /// Where `thinking` came from (`flag`, `feature` or `profile`); left out when not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_source: Option<String>,
+    /// Where `model` came from (`flag`, `setting`, `feature` or `profile`); left out when not recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_source: Option<String>,
 }
 
 /// The inputs a run is created with. Never rewritten afterwards.

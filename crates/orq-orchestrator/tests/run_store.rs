@@ -20,6 +20,8 @@ fn record(run_id: &str) -> RunRecord {
             harness: "claude".to_string(),
             model: "sonnet-5-5".to_string(),
             thinking: Some("medium".to_string()),
+            thinking_source: None,
+            model_source: None,
         },
     );
     profiles.insert(
@@ -28,6 +30,8 @@ fn record(run_id: &str) -> RunRecord {
             harness: "pi".to_string(),
             model: "gpt-6-astra".to_string(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     RunRecord {
@@ -93,6 +97,27 @@ fn a_run_record_is_stored_under_runs_and_read_back_unchanged() {
         Err(StoreError::AlreadyExists(_))
     ));
     assert_eq!(store.load("run-1").unwrap(), original);
+}
+
+#[test]
+fn where_a_profile_s_thinking_and_model_came_from_is_stored_and_left_out_when_unknown() {
+    let root = root("sources");
+    let store = RunStore::new(&root);
+    let mut original = record("run-1");
+    let implementer = original.profiles.get_mut("implementer").unwrap();
+    implementer.thinking_source = Some("feature".to_string());
+    implementer.model_source = Some("flag".to_string());
+
+    store.create(&original).unwrap();
+
+    assert_eq!(store.load("run-1").unwrap(), original);
+    let text = fs::read_to_string(root.join("runs/run-1/run.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["profiles"]["implementer"]["thinking_source"], "feature");
+    assert_eq!(json["profiles"]["implementer"]["model_source"], "flag");
+    let reviewer = json["profiles"]["reviewer"].as_object().unwrap();
+    assert!(!reviewer.contains_key("thinking_source"), "{text}");
+    assert!(!reviewer.contains_key("model_source"), "{text}");
 }
 
 #[test]

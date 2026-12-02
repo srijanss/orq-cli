@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_test_support::GitFixture;
 
 /// A config home whose implementer profile is claude's opus at thinking medium.
 fn config_home(tag: &str) -> PathBuf {
@@ -14,7 +14,9 @@ fn config_home(tag: &str) -> PathBuf {
     std::fs::create_dir_all(home.join("orq")).unwrap();
     std::fs::write(
         home.join("orq/config.toml"),
-        "[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\nthinking = \"medium\"\n\n[roles]\nimplementer = \"opus\"\n",
+        "[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\nthinking = \"medium\"\n\n\
+         [models.quick]\nharness = \"claude\"\nmodel = \"haiku\"\nthinking = \"low\"\n\n\
+         [roles]\nimplementer = \"opus\"\n",
     )
     .unwrap();
     home
@@ -39,6 +41,254 @@ fn ledger(repo: &Path) -> serde_json::Value {
 
 fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+const PR_URL: &str = "https://github.example/o/r/pull/7";
+
+/// A repository with a pushed `main`, a ledger of `entries` (JSON objects) and a gate that passes.
+struct RunWorld {
+    repo: GitFixture,
+    home: PathBuf,
+    base: PathBuf,
+}
+
+fn run_world(tag: &str, entries: serde_json::Value) -> RunWorld {
+    let repo = GitFixture::new();
+    let remote = repo.add_bare_remote();
+    git(repo.root(), &["branch", "-M", "main"]);
+    git(repo.root(), &["push", "--quiet", "origin", "main"]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let home = config_home(&format!("run-{tag}"));
+    let base = home.join("run");
+    std::fs::create_dir_all(base.join("state")).unwrap();
+    std::fs::create_dir_all(base.join("bin")).unwrap();
+    let ssh = base.join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(
+        repo.root().join(".tdd-features.json"),
+        format!("{}\n", serde_json::to_string_pretty(&entries).unwrap()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
+    std::fs::write(repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
+    RunWorld { repo, home, base }
+}
+
+/// Runs `orq run` with `select` (`--feature x` or `--group a,b`) and `extra`, with a `claude` that logs each
+/// session's arguments, one line per session, before doing the work.
+fn orq_run(w: &RunWorld, select: &[&str], extra: &[&str]) -> (Output, Vec<String>) {
+    let agent = orq_test_support::FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let provider = orq_test_support::FakeProvider::builder()
+        .reply(&["pr", "list"], "[]\n")
+        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
+        )
+        .build();
+    let log = w.base.join("sessions.log");
+    let _ = std::fs::remove_file(&log);
+    let claude = w.base.join("bin/claude");
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\necho \"$*\" | tr '\\n' ' ' >> '{}'\necho >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            log.display(),
+            agent.path().display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut dirs = vec![w.base.join("bin"), provider.bin_dir()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let out = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+        .args(["run", "--repo"])
+        .arg(w.repo.root())
+        .args(select)
+        .args(["--remote", "origin", "--target", "main", "--no-ci-check"])
+        .args(extra)
+        .env("XDG_CONFIG_HOME", &w.home)
+        .env("XDG_STATE_HOME", w.base.join("state"))
+        .env("ORQ_FORGE", "gh")
+        .env("GIT_SSH_COMMAND", w.base.join("ssh"))
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env_remove("HERDR_ACTIVE_PANE_CWD")
+        .env_remove("ORQ_MODEL")
+        .env_remove("TDD_FEATURES_PATH")
+        .output()
+        .unwrap();
+    let sessions = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (out, sessions)
+}
+
+/// The value given after `flag` in a session's arguments.
+fn arg_after<'a>(session: &'a str, flag: &str) -> Option<&'a str> {
+    let mut words = session.split_whitespace();
+    words.find(|word| *word == flag)?;
+    words.next()
+}
+
+#[test]
+fn the_implementer_session_takes_the_feature_effort_and_without_one_the_profile_level() {
+    let w = run_world(
+        "effort",
+        serde_json::json!([
+            {"featureName": "hard", "dependsOn": [], "status": "pending", "effort": "high"},
+            {"featureName": "plain", "dependsOn": [], "status": "pending"}
+        ]),
+    );
+
+    let (out, sessions) = orq_run(&w, &["--feature", "hard"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+
+    let (out, sessions) = orq_run(&w, &["--feature", "plain"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("medium"), "{sessions:?}");
+}
+
+#[test]
+fn the_feature_model_is_used_and_a_run_flag_beats_the_feature_fields() {
+    let hard = |name: &str| {
+        serde_json::json!({"featureName": name, "dependsOn": [], "status": "pending", "effort": "high", "model": "sonnet"})
+    };
+    let w = run_world(
+        "flag",
+        serde_json::json!([hard("by-model-flag"), hard("by-profile-flag"), hard("by-feature")]),
+    );
+
+    let (out, sessions) = orq_run(
+        &w,
+        &["--feature", "by-model-flag"],
+        &["--model", "claude-flagged"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--model"), Some("claude-flagged"), "{sessions:?}");
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+
+    let (out, sessions) = orq_run(
+        &w,
+        &["--feature", "by-profile-flag"],
+        &["--implementer", "quick"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--model"), Some("haiku"), "{sessions:?}");
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("low"), "{sessions:?}");
+
+    let (out, sessions) = orq_run(&w, &["--feature", "by-feature"], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--model"), Some("sonnet"), "{sessions:?}");
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+}
+
+#[test]
+fn a_group_takes_its_highest_effort_and_refuses_members_naming_different_models() {
+    let w = run_world(
+        "group",
+        serde_json::json!([
+            {"featureName": "high", "dependsOn": [], "status": "pending", "effort": "high"},
+            {"featureName": "medium", "dependsOn": [], "status": "pending", "effort": "medium"},
+            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+        ]),
+    );
+
+    // Each member has a session of its own; the fake agent's second one has nothing left to commit, so
+    // only the first session is looked at, not how the run ends.
+    let (out, sessions) = orq_run(&w, &["--group", "medium,high"], &[]);
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(arg_after(&sessions[0], "--effort"), Some("high"), "{sessions:?}");
+
+    let (out, sessions) = orq_run(&w, &["--group", "on-sonnet,on-haiku"], &[]);
+    assert_ne!(out.status.code(), Some(0));
+    let message = stderr(&out);
+    assert!(
+        message.contains("sonnet") && message.contains("haiku"),
+        "{message}"
+    );
+    assert!(sessions.is_empty(), "no session started: {sessions:?}");
+}
+
+/// The implementer profile of every `run.json` under the world's state, in no order.
+fn implementer_profiles(w: &RunWorld) -> Vec<serde_json::Value> {
+    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, found);
+            } else if path.file_name().is_some_and(|name| name == "run.json") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(&w.base.join("state"), &mut found);
+    found
+        .iter()
+        .map(|path| {
+            let record: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            record["profiles"]["implementer"].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn run_json_records_where_the_effort_and_model_came_from() {
+    let w = run_world(
+        "source",
+        serde_json::json!([
+            {"featureName": "hard", "dependsOn": [], "status": "pending", "effort": "high", "model": "sonnet"}
+        ]),
+    );
+
+    let (out, _) = orq_run(&w, &["--feature", "hard"], &["--model", "claude-flagged"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let profiles = implementer_profiles(&w);
+    assert_eq!(profiles.len(), 1, "{profiles:?}");
+    let profile = &profiles[0];
+    assert_eq!(profile["thinking"], "high");
+    assert_eq!(profile["thinking_source"], "feature");
+    assert_eq!(profile["model"], "claude-flagged");
+    assert_eq!(profile["model_source"], "flag");
 }
 
 #[test]

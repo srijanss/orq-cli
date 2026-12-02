@@ -52,6 +52,8 @@ fn seed(
         harness: "claude".into(),
         model: model.into(),
         thinking: None,
+        thinking_source: None,
+        model_source: None,
     };
     let mut profiles = BTreeMap::new();
     profiles.insert("implementer".to_string(), profile("gpt-6"));

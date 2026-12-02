@@ -310,8 +310,19 @@ fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
         harness: harness.into(),
         model: model.into(),
         thinking: Some(thinking.into()),
+        thinking_source: None,
+        model_source: None,
     };
-    assert_eq!(profiles["implementer"], expected("claude", "sonnet", "low"));
+    // The project's own implementer is the profile the run falls back to.
+    let from_profile = Some("profile".to_string());
+    assert_eq!(
+        profiles["implementer"],
+        RoleProfile {
+            thinking_source: from_profile.clone(),
+            model_source: from_profile,
+            ..expected("claude", "sonnet", "low")
+        }
+    );
     assert_eq!(
         profiles["reviewer"],
         expected("pi", "vendor/project", "high")

@@ -12,6 +12,8 @@ fn record(id: &str, harness: &str, model: &str) -> RunRecord {
             harness: harness.into(),
             model: model.into(),
             thinking: None,
+            thinking_source: None,
+            model_source: None,
         },
     );
     RunRecord {

@@ -17,6 +17,8 @@ fn profile(model: &str) -> RoleProfile {
         harness: "pi".to_string(),
         model: model.to_string(),
         thinking: None,
+        thinking_source: None,
+        model_source: None,
     }
 }
 

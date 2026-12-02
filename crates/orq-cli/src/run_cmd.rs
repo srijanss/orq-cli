@@ -301,6 +301,54 @@ pub(crate) fn checked_design_agents(
     )
 }
 
+/// The implementer effort and model the features of a run ask for.
+#[derive(Debug, Default)]
+struct FeatureChoice {
+    effort: Option<String>,
+    model: Option<String>,
+}
+
+/// What the run's `features` ask of an implementer on `harness`: the highest effort any of them names (in the
+/// order of the harness's levels), and the model they name. Members naming different models are refused.
+fn feature_choice(
+    ledger: &[orq_features::FeatureEntry],
+    features: &[String],
+    harness: &str,
+) -> Result<FeatureChoice, String> {
+    let members: Vec<&orq_features::FeatureEntry> = features
+        .iter()
+        .filter_map(|name| ledger.iter().find(|entry| &entry.feature_name == name))
+        .collect();
+    let levels = orq_agents::effort_levels(harness);
+    let rank = |level: &str| levels.iter().position(|known| *known == level);
+    let effort = members
+        .iter()
+        .filter_map(|entry| entry.effort.as_deref())
+        .fold(None::<&str>, |highest, level| match highest {
+            Some(highest) if rank(highest) >= rank(level) => Some(highest),
+            _ => Some(level),
+        })
+        .map(str::to_string);
+    let named: Vec<(&str, &str)> = members
+        .iter()
+        .filter_map(|entry| Some((entry.feature_name.as_str(), entry.model.as_deref()?)))
+        .collect();
+    if named.iter().any(|(_, model)| *model != named[0].1) {
+        let list: Vec<String> = named
+            .iter()
+            .map(|(feature, model)| format!("{} names {}", printable(feature), printable(model)))
+            .collect();
+        return Err(format!(
+            "the group's features name different implementer models: {}",
+            list.join(", ")
+        ));
+    }
+    Ok(FeatureChoice {
+        effort,
+        model: named.first().map(|(_, model)| model.to_string()),
+    })
+}
+
 /// [`run`], for the run that resumes `resuming` when given.
 fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     let Some(parsed) = parse_run_args(args) else {
@@ -469,7 +517,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         implementer: parsed.implementer.as_deref(),
         reviewer: parsed.reviewer.as_deref(),
     };
-    let models = match orq_features::resolve_project_run_models(
+    let mut models = match orq_features::resolve_project_run_models(
         &profiles,
         &reviewers,
         &selection,
@@ -478,6 +526,32 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Ok(models) => models,
         Err(err) => return refuse(resuming, &printable(&err.to_string()), EXIT_MODEL_SELECTION),
     };
+    let choice = match feature_choice(&ledger, &features, &models.implementer.harness) {
+        Ok(choice) => choice,
+        Err(message) => return refuse(resuming, &message, EXIT_MODEL_SELECTION),
+    };
+    // A profile named on the command line is the run's own choice; otherwise the feature's fields come first.
+    // The run's `--model` or `model` setting still replaces the model later, as for any profile.
+    let source = |from_feature: bool| {
+        let source = match (parsed.implementer.is_some(), from_feature) {
+            (true, _) => "flag",
+            (false, true) => "feature",
+            (false, false) => "profile",
+        };
+        Some(source.to_string())
+    };
+    let implementer_sources = pipeline::ImplementerSources {
+        thinking: source(choice.effort.is_some()),
+        model: source(choice.model.is_some()),
+    };
+    if parsed.implementer.is_none() {
+        if let Some(effort) = choice.effort {
+            models.implementer.thinking = Some(effort);
+        }
+        if let Some(model) = choice.model {
+            models.implementer.model = model;
+        }
+    }
     // Checked before a detached launch spawns anything, so a bad settings file is an error the
     // caller sees, not a runner that exits unseen.
     let context = match parsed
@@ -559,6 +633,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         remote,
         target,
         implementer: models.implementer,
+        implementer_sources,
         reviewer: models.reviewer,
         model: parsed.model.as_deref(),
         rebase: !parsed.no_rebase,
