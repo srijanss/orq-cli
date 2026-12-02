@@ -221,8 +221,10 @@ fn enqueue(root: &Path, jobs: Vec<Job>) {
 }
 
 /// A merge-local run that ended merged and whose merge's commands or release no go has settled yet.
+#[derive(Clone)]
 struct Unsettled {
     run: String,
+    project: String,
     branch: String,
     merged: String,
     /// When its merge landed, to put several in the order they landed.
@@ -241,72 +243,189 @@ impl Unsettled {
     }
 }
 
-/// The merges under `state` that ended merged with their commands or their release not settled and that
-/// no go holds now, by project id.
-fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
-    let runs = RunStore::new(state);
-    let mut found: HashMap<String, Vec<Unsettled>> = HashMap::new();
-    let Ok(ids) = runs.run_ids() else {
-        return found;
+/// An event log's size and last change: a log only ever grows, so one with the same stamp says what it
+/// said before.
+type Stamp = (u64, std::time::SystemTime);
+
+/// What each run's log was last found to say, by (state root, run id), so a check reads again only the
+/// logs that grew since.
+static KNOWN: LazyLock<Mutex<HashMap<(PathBuf, String), Known>>> = LazyLock::new(Mutex::default);
+
+#[cfg(test)]
+thread_local! {
+    /// How many run histories this thread read in full.
+    static HISTORIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread looked for the projects under the scan root.
+    static DISCOVERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone)]
+enum Known {
+    /// Never unsettled again: it is not merge-local, or both its commands and its release are settled,
+    /// which no later event undoes.
+    Settled,
+    /// What the log said when it had the stamp `log`: the unsettled merge, if the run is one.
+    At {
+        log: Stamp,
+        merge: Option<Unsettled>,
+        /// The project's main checkout and the stamp its `.orq/run.toml` had (`None`: it had none) when
+        /// the merge was found to owe nothing there; while both hold, it still owes nothing.
+        owes_nothing: Option<(PathBuf, Option<Stamp>)>,
+    },
+}
+
+/// The stamp of the file at `path`: `Some(None)` when there is none, `None` when it cannot be told.
+fn file_stamp(path: &Path) -> Option<Option<Stamp>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Some(Some((meta.len(), meta.modified().ok()?))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// The stamp of `run`'s event log under `state`; `None` when it has none or it cannot be read.
+fn log_stamp(state: &Path, run: &str) -> Option<Stamp> {
+    file_stamp(&state.join("runs").join(run).join("events.jsonl")).flatten()
+}
+
+/// The stamp of the `.orq/run.toml` of the project at `root`, as [`file_stamp`] tells it.
+fn settings_stamp(root: &Path) -> Option<Option<Stamp>> {
+    file_stamp(&root.join(".orq/run.toml"))
+}
+
+/// Remembers that `run`'s merge owes nothing in the project at `root` while its `.orq/run.toml` has
+/// `settings`, unless its log changed since it was read.
+fn owes_nothing(state: &Path, run: &str, root: &Path, settings: Option<Stamp>) {
+    if let Some(Known::At { owes_nothing, .. }) =
+        locked(&KNOWN).get_mut(&(state.to_path_buf(), run.to_string()))
+    {
+        *owes_nothing = Some((root.to_path_buf(), settings));
+    }
+}
+
+/// What a run's record and log say.
+enum Read {
+    /// Never unsettled again.
+    Settled,
+    /// Not settled for good: the unsettled merge, if the run ended merged.
+    Open(Option<Unsettled>),
+}
+
+/// What `run`'s record and log say; `None` when either cannot be read.
+fn read_run(runs: &RunStore, run: &str) -> Option<Read> {
+    #[cfg(test)]
+    HISTORIES_READ.with(|read| read.set(read.get() + 1));
+    let (Ok(record), Ok(events)) = (runs.load(run), runs.events(run)) else {
+        return None;
     };
-    for run in ids {
-        if locked(&IN_FLIGHT).contains(&(state.to_path_buf(), run.clone())) {
-            continue;
-        }
-        let (Ok(record), Ok(events)) = (runs.load(&run), runs.events(&run)) else {
-            continue;
-        };
-        if record.delivery != Delivery::MergeLocal {
-            continue;
-        }
-        let ended_merged = events
+    if record.delivery != Delivery::MergeLocal {
+        return Some(Read::Settled);
+    }
+    let had = |kinds: &[&str]| {
+        events
             .iter()
-            .rev()
-            .find(|event| event.kind == "run.completed")
-            .is_some_and(|event| event.payload["ending"] == "merged");
-        if !ended_merged {
-            continue;
-        }
-        let had = |kinds: &[&str]| {
-            events
-                .iter()
-                .any(|event| kinds.contains(&event.kind.as_str()))
-        };
-        let commands_done = had(&[STARTED, COMMANDS]);
-        // A go that ended normally ran its release first. A wrong [after_merge] is recorded before the
-        // release runs, and an interrupted go stopped before it may have, so neither settles it.
-        let ended_normally = events.iter().any(|event| {
-            event.kind == COMMANDS
-                && event.payload["interrupted"] != true
-                && event.payload.get("error").is_none()
-        });
-        let release_done =
-            had(&[RELEASE_CREATED, RELEASE_REFUSED, RELEASE_SKIPPED]) || ended_normally;
-        if commands_done && release_done {
-            continue;
-        }
-        let Some((merged, at)) = events
-            .iter()
-            .rev()
-            .filter(|event| event.kind == "merge.completed")
-            .find_map(|event| {
-                Some((
-                    event.payload["head_sha"].as_str()?.to_string(),
-                    event.occurred_at.clone(),
-                ))
-            })
-        else {
-            continue;
-        };
-        found.entry(record.project_id).or_default().push(Unsettled {
-            run,
+            .any(|event| kinds.contains(&event.kind.as_str()))
+    };
+    let commands_done = had(&[STARTED, COMMANDS]);
+    // A go that ended normally ran its release first. A wrong [after_merge] is recorded before the
+    // release runs, and an interrupted go stopped before it may have, so neither settles it.
+    let ended_normally = events.iter().any(|event| {
+        event.kind == COMMANDS
+            && event.payload["interrupted"] != true
+            && event.payload.get("error").is_none()
+    });
+    let release_done = had(&[RELEASE_CREATED, RELEASE_REFUSED, RELEASE_SKIPPED]) || ended_normally;
+    if commands_done && release_done {
+        return Some(Read::Settled);
+    }
+    let ended_merged = events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "run.completed")
+        .is_some_and(|event| event.payload["ending"] == "merged");
+    if !ended_merged {
+        return Some(Read::Open(None));
+    }
+    let merge = events
+        .iter()
+        .rev()
+        .filter(|event| event.kind == "merge.completed")
+        .find_map(|event| {
+            Some((
+                event.payload["head_sha"].as_str()?.to_string(),
+                event.occurred_at.clone(),
+            ))
+        })
+        .map(|(merged, at)| Unsettled {
+            run: run.to_string(),
+            project: record.project_id,
             branch: record.target_branch,
             merged,
             at,
             commands_done,
             release_done,
         });
+    Some(Read::Open(merge))
+}
+
+/// The merges under `state` that ended merged with their commands or their release not settled and that
+/// no go holds now, by project id. A run's log is read again only when it grew since the last check.
+fn unsettled_runs(state: &Path) -> HashMap<String, Vec<Unsettled>> {
+    let runs = RunStore::new(state);
+    let mut found: HashMap<String, Vec<Unsettled>> = HashMap::new();
+    let Ok(ids) = runs.run_ids() else {
+        return found;
+    };
+    for run in &ids {
+        let key = (state.to_path_buf(), run.clone());
+        if locked(&IN_FLIGHT).contains(&key) {
+            continue;
+        }
+        // Stamped before the log is read: a log that grows meanwhile is read again next time.
+        let stamp = log_stamp(state, run);
+        let cached = locked(&KNOWN).get(&key).cloned();
+        let merge = match (cached, stamp) {
+            (Some(Known::Settled), _) => continue,
+            (
+                Some(Known::At {
+                    log,
+                    merge,
+                    owes_nothing,
+                }),
+                Some(now),
+            ) if log == now => match owes_nothing {
+                Some((root, settings)) if settings_stamp(&root) == Some(settings) => continue,
+                _ => merge,
+            },
+            _ => match (read_run(&runs, run), stamp) {
+                (None, _) => {
+                    locked(&KNOWN).remove(&key);
+                    continue;
+                }
+                (Some(Read::Settled), _) => {
+                    locked(&KNOWN).insert(key, Known::Settled);
+                    continue;
+                }
+                (Some(Read::Open(merge)), Some(log)) => {
+                    let known = Known::At {
+                        log,
+                        merge: merge.clone(),
+                        owes_nothing: None,
+                    };
+                    locked(&KNOWN).insert(key, known);
+                    merge
+                }
+                (Some(Read::Open(merge)), None) => {
+                    locked(&KNOWN).remove(&key);
+                    merge
+                }
+            },
+        };
+        if let Some(merge) = merge {
+            found.entry(merge.project.clone()).or_default().push(merge);
+        }
     }
+    locked(&KNOWN).retain(|(root, run), _| root != state || ids.binary_search(run).is_ok());
     found
 }
 
@@ -336,6 +455,8 @@ fn wants(root: &Path) -> Wants {
 
 /// The main checkout of each project under the server's scan root, by project id.
 fn project_roots(projects: &super::super::StoreProjects) -> HashMap<String, PathBuf> {
+    #[cfg(test)]
+    DISCOVERIES.with(|discoveries| discoveries.set(discoveries.get() + 1));
     let mut roots = HashMap::new();
     for project in super::super::discover(&projects.scan_root) {
         let Ok(git) = orq_git::resolve_project(&project.path) else {
@@ -358,6 +479,38 @@ fn released_by(root: &Path, branch: &str, merged: &str) -> Option<String> {
 }
 
 impl super::super::StoreProjects {
+    /// The unsettled merges that still owe what their project gives a merge, with the project's main
+    /// checkout. One found to owe nothing is not looked at again until its log or its project's
+    /// `.orq/run.toml` changes.
+    fn owing(&self) -> Vec<(PathBuf, Vec<Unsettled>)> {
+        let state = &self.roots.state;
+        let unsettled = unsettled_runs(state);
+        if unsettled.is_empty() {
+            return Vec::new();
+        }
+        let roots = project_roots(self);
+        let mut owing = Vec::new();
+        for (project, merges) in unsettled {
+            let Some(root) = roots.get(&project) else {
+                continue;
+            };
+            // Stamped before the settings are read: settings that change meanwhile are read again.
+            let settings = settings_stamp(root);
+            let wants = wants(root);
+            let (owe, none): (Vec<_>, Vec<_>) =
+                merges.into_iter().partition(|merge| merge.owes(&wants));
+            if let Some(settings) = settings {
+                for merge in &none {
+                    owes_nothing(state, &merge.run, root, settings);
+                }
+            }
+            if !owe.is_empty() {
+                owing.push((root.clone(), owe));
+            }
+        }
+        owing
+    }
+
     /// How many merges an idle restart still waits for: the ones a go holds, and the ones that ended merged
     /// in a project that gives a merge a go and that no go has looked at yet.
     pub fn merges_unsettled(&self) -> usize {
@@ -365,20 +518,7 @@ impl super::super::StoreProjects {
         // The runs first, then what is held: a go is held before its run shows it started and let go of
         // only after it recorded the run, so a merge that moves on in between is counted once or twice,
         // never missed.
-        let unsettled = unsettled_runs(state);
-        let waiting: usize = if unsettled.is_empty() {
-            0
-        } else {
-            let roots = project_roots(self);
-            let owing = |(project, merges): (&String, &Vec<Unsettled>)| {
-                let Some(root) = roots.get(project) else {
-                    return 0;
-                };
-                let wants = wants(root);
-                merges.iter().filter(|merge| merge.owes(&wants)).count()
-            };
-            unsettled.iter().map(owing).sum()
-        };
+        let waiting: usize = self.owing().iter().map(|(_, merges)| merges.len()).sum();
         let held = locked(&IN_FLIGHT)
             .iter()
             .filter(|(root, _)| root == state)
@@ -392,21 +532,9 @@ impl super::super::StoreProjects {
     /// when its commands had their go) with the reason.
     pub(super) fn settle_unsettled(&self) {
         let state = &self.roots.state;
-        let unsettled = unsettled_runs(state);
-        if unsettled.is_empty() {
-            return;
-        }
-        let roots = project_roots(self);
         let runs = RunStore::new(state);
-        for (project, mut merges) in unsettled {
-            let Some(root) = roots.get(&project) else {
-                continue;
-            };
-            let wants = wants(root);
-            merges.retain(|merge| merge.owes(&wants));
-            if merges.is_empty() {
-                continue;
-            }
+        for (root, mut merges) in self.owing() {
+            let root = &root;
             merges.sort_by(|a, b| a.at.cmp(&b.at));
             let mut kept = Vec::new();
             for merge in merges {
@@ -881,6 +1009,53 @@ mod tests {
             projects.merges_unsettled(),
             1,
             "the go is made and the merge started, but nothing holds it yet"
+        );
+    }
+
+    #[test]
+    fn a_settled_merge_is_not_read_again_until_its_log_grows() {
+        let (projects, state, _repo) = merged_project("settled-cached");
+        let runs = RunStore::new(&state);
+        let reads = || HISTORIES_READ.with(std::cell::Cell::get);
+        assert_eq!(projects.merges_unsettled(), 1);
+        let before = reads();
+        assert_eq!(projects.merges_unsettled(), 1);
+        assert_eq!(reads(), before, "an unchanged log is not read again");
+        event(
+            &runs,
+            "run-1",
+            COMMANDS,
+            json!({"ran": true, "ok": true, "merged": "abc", "commands": []}),
+        );
+        assert_eq!(projects.merges_unsettled(), 0);
+        assert_eq!(reads(), before + 1, "a grown log is read again");
+        assert_eq!(projects.merges_unsettled(), 0);
+        assert_eq!(reads(), before + 1, "a settled merge is never read again");
+    }
+
+    #[test]
+    fn a_merge_its_project_gives_nothing_needs_no_discovery_until_the_project_settings_change() {
+        let (projects, _state, repo) = merged_project("owes-nothing");
+        std::fs::write(repo.join(".orq/run.toml"), "").unwrap();
+        let discoveries = || DISCOVERIES.with(std::cell::Cell::get);
+        assert_eq!(projects.merges_unsettled(), 0);
+        let before = discoveries();
+        assert_eq!(projects.merges_unsettled(), 0);
+        projects.settle_unsettled();
+        assert_eq!(
+            discoveries(),
+            before,
+            "a merge that owes nothing is not looked at again"
+        );
+        std::fs::write(
+            repo.join(".orq/run.toml"),
+            "[after_merge]\ncommands = [[\"true\"]]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            projects.merges_unsettled(),
+            1,
+            "changed settings are read again"
         );
     }
 
