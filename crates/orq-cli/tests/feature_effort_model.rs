@@ -106,6 +106,16 @@ fn run_world(tag: &str, entries: serde_json::Value) -> RunWorld {
 /// Runs `orq run` with `select` (`--feature x` or `--group a,b`) and `extra`, with a `claude` that logs each
 /// session's arguments, one line per session, before doing the work.
 fn orq_run(w: &RunWorld, select: &[&str], extra: &[&str]) -> (Output, Vec<String>) {
+    let mut args = vec!["run", "--repo", w.repo.root().to_str().unwrap()];
+    args.extend(select);
+    args.extend(["--remote", "origin", "--target", "main", "--no-ci-check"]);
+    args.extend(extra);
+    orq_args(w, &args)
+}
+
+/// Runs `orq` with `args`, with a `claude` that logs each session's arguments, one line per session, before
+/// doing the work.
+fn orq_args(w: &RunWorld, args: &[&str]) -> (Output, Vec<String>) {
     let agent = orq_test_support::FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -135,11 +145,7 @@ fn orq_run(w: &RunWorld, select: &[&str], extra: &[&str]) -> (Output, Vec<String
     let mut dirs = vec![w.base.join("bin"), provider.bin_dir()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let out = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(w.repo.root())
-        .args(select)
-        .args(["--remote", "origin", "--target", "main", "--no-ci-check"])
-        .args(extra)
+        .args(args)
         .env("XDG_CONFIG_HOME", &w.home)
         .env("XDG_STATE_HOME", w.base.join("state"))
         .env("ORQ_FORGE", "gh")
@@ -306,6 +312,122 @@ fn members_naming_different_models_run_when_the_run_names_its_own() {
         Some("claude-flagged"),
         "{sessions:?}"
     );
+}
+
+#[test]
+fn members_naming_different_models_run_when_the_run_names_its_implementer_profile() {
+    let w = run_world(
+        "overridden-profile",
+        serde_json::json!([
+            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+        ]),
+    );
+
+    // Only the first session is looked at, as for any group here.
+    let (out, sessions) = orq_run(
+        &w,
+        &["--group", "on-sonnet,on-haiku"],
+        &["--implementer", "opus"],
+    );
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("opus"),
+        "{sessions:?}"
+    );
+}
+
+#[test]
+fn members_naming_different_models_run_when_the_run_settings_name_a_model() {
+    let w = run_world(
+        "overridden-settings",
+        serde_json::json!([
+            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+        ]),
+    );
+    std::fs::write(
+        w.repo.root().join(".orq/run.toml"),
+        "gate = [\"true\"]\nmodel = \"claude-configured\"\n",
+    )
+    .unwrap();
+
+    // Only the first session is looked at, as for any group here.
+    let (out, sessions) = orq_run(&w, &["--group", "on-sonnet,on-haiku"], &[]);
+    assert!(!sessions.is_empty(), "{}", stderr(&out));
+    assert_eq!(
+        arg_after(&sessions[0], "--model"),
+        Some("claude-configured"),
+        "{sessions:?}"
+    );
+}
+
+#[test]
+fn a_resume_restores_the_stored_implementer_whatever_the_ledger_now_asks() {
+    let w = run_world(
+        "resumed",
+        serde_json::json!([
+            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+        ]),
+    );
+    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"false\"]\n").unwrap();
+    let (out, _) = orq_run(
+        &w,
+        &["--group", "on-sonnet,on-haiku"],
+        &["--model", "claude-flagged"],
+    );
+    // The fake agent does not complete the feature its member session is for, so the run fails, and can be resumed.
+    assert_ne!(out.status.code(), Some(0), "{}", stderr(&out));
+    let run_id = std::fs::read_dir(w.base.join("state/orq/runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .into_owned();
+
+    // The ledger now has members naming different models, and an effort the harness does not take.
+    let path = w.repo.root().join(".tdd-features.json");
+    let mut entries: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    entries[0]["effort"] = "minimal".into();
+    entries[1]["model"] = "gpt-6".into();
+    std::fs::write(&path, serde_json::to_string_pretty(&entries).unwrap()).unwrap();
+    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
+
+    let (out, _) = orq_args(
+        &w,
+        &[
+            "run",
+            "resume",
+            &run_id,
+            "--yes",
+            "--no-ci-check",
+            "--repo",
+            w.repo.root().to_str().unwrap(),
+        ],
+    );
+    // The resumed run starts, and fails in its session as the first did, rather than being refused for what
+    // the ledger now names.
+    let message = stderr(&out);
+    for refusal in ["different implementer models", "minimal is not", "gpt-6"] {
+        assert!(!message.contains(refusal), "{message}");
+    }
+    assert!(message.contains("implement session"), "{message}");
+
+    let profiles = implementer_profiles(&w);
+    assert_eq!(
+        profiles.len(),
+        2,
+        "the resumed run was recorded: {profiles:?}"
+    );
+    for profile in &profiles {
+        assert_eq!(profile["model"], "claude-flagged", "{profiles:?}");
+        assert_eq!(profile["model_source"], "flag", "{profiles:?}");
+    }
 }
 
 #[test]
