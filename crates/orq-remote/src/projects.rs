@@ -493,6 +493,29 @@ fn add_failed_tests(shown: &mut serde_json::Value, payload: &serde_json::Value) 
     shown["failed_tests_more"] = serde_json::json!(more);
 }
 
+/// An investigate run's report and the drafts it suggests, from its last `investigate.report` event, redacted:
+/// `{report, drafts: [{name, description}]}`. A draft without a name is left out.
+fn investigate_shown(events: &[orq_orchestrator::Event]) -> Option<serde_json::Value> {
+    let event = events
+        .iter()
+        .rfind(|event| event.kind == "investigate.report")?;
+    let report = event.payload["report"].as_str()?;
+    let drafts: Vec<serde_json::Value> = event.payload["drafts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|draft| {
+            let name = draft["name"].as_str()?;
+            let description = draft["description"].as_str().unwrap_or_default();
+            Some(serde_json::json!({
+                "name": orq_core::redact::redact(name),
+                "description": orq_core::redact::redact(description),
+            }))
+        })
+        .collect();
+    Some(serde_json::json!({"report": orq_core::redact::redact(report), "drafts": drafts}))
+}
+
 /// Adds `missing_report` (why it could not be built) to a run's JSON when the run ended without its report.
 fn add_missing_report(
     row: &mut serde_json::Value,
@@ -4666,6 +4689,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             shown["merge_pending"] = serde_json::json!(true);
         }
         add_missing_report(&mut shown, &self.roots, run);
+        // An investigate run's report, and the drafts it suggests (the page's Create draft buttons).
+        if let Some(investigate) = investigate_shown(&events) {
+            shown["investigate"] = investigate;
+        }
         // Read once, for the run's first page: a followed run asks for its later pages every second.
         if after.is_none() {
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.

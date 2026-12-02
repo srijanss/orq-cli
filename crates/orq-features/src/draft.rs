@@ -33,12 +33,14 @@ impl LedgerKind {
         .find(|kind| kind.as_str() == text)
     }
 
-    /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: `tdd`,
-    /// `refactor` and `chore` have a session; `investigate` waits for its own draft.
+    /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: every kind
+    /// has a session now (an `investigate` feature runs on its own, never in a group).
     pub fn not_runnable_yet(self) -> Option<String> {
         match self {
-            LedgerKind::Tdd | LedgerKind::Refactor | LedgerKind::Chore => None,
-            LedgerKind::Investigate => Some(format!("its kind {} is not supported yet: only tdd, refactor and chore features can start a run", self.as_str())),
+            LedgerKind::Tdd
+            | LedgerKind::Refactor
+            | LedgerKind::Chore
+            | LedgerKind::Investigate => None,
         }
     }
 }

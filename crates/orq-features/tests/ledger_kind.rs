@@ -41,13 +41,13 @@ fn an_entry_reads_its_kind_and_one_without_reads_as_tdd() {
     );
 }
 
-/// Only `tdd` and `refactor` features have a session that can run them yet.
+/// Every kind has a session that can run it now.
 #[test]
-fn only_an_investigate_kind_cannot_start_a_run_yet() {
+fn every_kind_may_start_a_run() {
     assert_eq!(LedgerKind::Tdd.not_runnable_yet(), None);
     assert_eq!(LedgerKind::Refactor.not_runnable_yet(), None);
     assert_eq!(LedgerKind::Chore.not_runnable_yet(), None);
-    assert_eq!(LedgerKind::Investigate.not_runnable_yet().as_deref(), Some("its kind investigate is not supported yet: only tdd, refactor and chore features can start a run"));
+    assert_eq!(LedgerKind::Investigate.not_runnable_yet(), None);
 }
 
 /// A draft writes `kind` only when one is given; an edit sets it, and only it, in place.

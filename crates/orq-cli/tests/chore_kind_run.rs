@@ -52,7 +52,7 @@ fn run_check(repo: &GitFixture, args: &[&str]) -> Output {
 }
 
 #[test]
-fn a_chore_feature_may_start_a_run_and_an_investigate_feature_still_may_not() {
+fn a_chore_feature_may_start_a_run_and_an_investigate_feature_only_on_its_own() {
     let repo = GitFixture::new();
     write_ledger(
         repo.root(),
@@ -80,9 +80,20 @@ fn a_chore_feature_may_start_a_run_and_an_investigate_feature_still_may_not() {
         );
     }
     let out = run_check(&repo, &["--feature", "probe"]);
+    assert!(
+        out.status.success(),
+        "an investigate feature starts on its own: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = run_check(&repo, &["--group", "plain,probe"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(20), "{stderr}");
-    assert!(stderr.contains("feature probe may not start a run: its kind investigate is not supported yet: only tdd, refactor and chore features can start a run"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "feature probe may not start a run: an investigate feature runs on its own, never in a group"
+        ),
+        "{stderr}"
+    );
 }
 
 fn git(dir: &Path, args: &[&str]) {

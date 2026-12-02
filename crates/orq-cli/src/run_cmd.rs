@@ -411,13 +411,20 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
             vec![feature.to_string()]
         }
     };
-    // Only the kinds a session can do start a run: chore and investigate wait for their own drafts.
+    // Only the kinds a session can do start a run; an investigate feature's session answers one question, so
+    // it runs on its own, never in a group.
     for name in &features {
-        if let Some(why) = ledger
+        let kind = ledger
             .iter()
             .find(|entry| &entry.feature_name == name)
-            .and_then(|entry| entry.kind.not_runnable_yet())
-        {
+            .map(|entry| entry.kind);
+        let why = kind
+            .and_then(orq_features::LedgerKind::not_runnable_yet)
+            .or_else(|| {
+                (features.len() > 1 && kind == Some(orq_features::LedgerKind::Investigate))
+                    .then(|| "an investigate feature runs on its own, never in a group".to_string())
+            });
+        if let Some(why) = why {
             return refuse(
                 resuming,
                 &format!("feature {} may not start a run: {why}", printable(name)),
@@ -678,7 +685,8 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
             ExitCode::from(match report.ending {
                 pipeline::Ending::ReviewReady
                 | pipeline::Ending::Paused
-                | pipeline::Ending::Merged => 0,
+                | pipeline::Ending::Merged
+                | pipeline::Ending::Completed => 0,
                 pipeline::Ending::Blocked
                 | pipeline::Ending::NeedsReview
                 | pipeline::Ending::DesignFilesNeeded => EXIT_BLOCKED,

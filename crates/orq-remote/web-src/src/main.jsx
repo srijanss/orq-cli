@@ -6448,6 +6448,69 @@ function FollowupsDrafted({ run, projectId }) {
   );
 }
 
+// The report an investigate run left, as its session wrote it, then each draft it suggested with a "Create draft"
+// button that adds it to the ledger as a draft, the way `orq feature add` does. The add names the run, so a passkey
+// session steps up for it. Without remote actions the drafts show without buttons.
+function InvestigateReport({ run, control, projectId }) {
+  const investigate = run.investigate;
+  if (investigate === null || typeof investigate !== "object" || typeof investigate.report !== "string") return null;
+  const drafts = listOf(investigate.drafts).filter((draft) => draft !== null && typeof draft === "object" && typeof draft.name === "string" && draft.name !== "" && typeof draft.description === "string");
+  return (
+    <div className="investigate-report" data-run-investigate>
+      <h3>Report</h3>
+      <pre className="investigate-report-text" data-run-investigate-report>{investigate.report}</pre>
+      {drafts.length === 0 ? null : (
+        <>
+          <h3>Suggested drafts</h3>
+          <ul className="investigate-drafts">
+            {drafts.map((draft) => (
+              <li key={draft.name} data-suggested-draft={draft.name}>
+                <strong>{draft.name}</strong>
+                <p>{draft.description}</p>
+                {control === null ? null : <CreateDraft draft={draft} runId={run.run_id} control={control} projectId={projectId} />}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+// "Create draft" for one suggested draft: it posts the name and description as a new draft feature, with the run it
+// came from (`from_run`), and says what came of it.
+function CreateDraft({ draft, runId, control, projectId }) {
+  const [phase, setPhase] = useState("idle");
+  const [note, setNote] = useState("");
+  const create = async () => {
+    setPhase("sending");
+    setNote("");
+    try {
+      const response = await actionRequest(controlPath(control, "features"), control.token, { fields: { name: draft.name, description: draft.description }, from_run: runId });
+      if (response.status === 401) return;
+      const body = await jsonOrNull(response);
+      if (response.ok) {
+        setPhase("created");
+        return;
+      }
+      setNote(response.status === 403 ? (body !== null && typeof body.error === "string" ? body.error : "Not allowed.") : body !== null && typeof body.error === "string" ? body.error : "The draft could not be created.");
+    } catch (unreachable) {
+      setNote("The server could not be reached.");
+    }
+    setPhase("idle");
+  };
+  if (phase === "created") {
+    return <p role="status" data-draft-created>{projectId !== null ? <>Created draft <FeatureLink projectId={projectId} name={draft.name}>{draft.name}</FeatureLink>.</> : "Created draft " + draft.name + "."}</p>;
+  }
+  return (
+    <div className="run-action">
+      <button type="button" className="secondary-button" data-create-draft={draft.name} disabled={phase === "sending"} onClick={create}><Icon name="doc" size={16} />Create draft</button>
+      {phase === "sending" ? <span role="status">Sending…</span> : null}
+      {note !== "" ? <p role="status" className="run-action-note error-text">{note}</p> : null}
+    </div>
+  );
+}
+
 const SET_ASIDE_QUESTION ="Your changes to these files are stashed, the run is merged, and your changes are put back. If they conflict, they stay in the stash and orq tells you where.";
 const DIRTY_SHOWN = 10;
 
@@ -8301,6 +8364,7 @@ function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null
           {typeof run.ledger_kind === "string" ? <p className="feature-detail-sub run-detail-sub" data-run-ledger-kind>{"Kind: " + ledgerKindOf(run.ledger_kind)}</p> : null}
         </div>
       </div>
+      <InvestigateReport run={run} control={control} projectId={projectId} />
       {run.design_files_needed !== null && typeof run.design_files_needed === "object" ? <DesignFilesNeeded run={run} control={control} /> : null}
       {group !== null ? <DesignGroup group={group} source={designSource} /> : run.design_files_needed !== null && typeof run.design_files_needed === "object" ? null : design === null ? null : <DesignReview design={design} source={designSource} />}
       <div className="feature-tabs" role="tablist" aria-label="Run details">

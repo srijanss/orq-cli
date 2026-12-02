@@ -191,6 +191,28 @@ pub struct FixRequest<'a> {
     pub frontend: bool,
 }
 
+/// What a stage asks an adapter to start for an `investigate` feature: one session that answers the question
+/// in its spec, writes its report to a file orq names, and changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvestigateRequest<'a> {
+    pub feature: &'a str,
+    /// The feature's spec (its ledger description): the question to answer.
+    pub spec: Option<&'a str>,
+    pub implementer: ModelSpec,
+    /// The absolute path the session writes its report to.
+    pub report: &'a str,
+    /// A file the session creates when it is finished, so orq can close it; `None` asks for nothing.
+    pub exit_marker: Option<&'a str>,
+    /// Someone is watching this session in a terminal and can answer it.
+    pub attended: bool,
+    /// Nobody watches this session: it runs headless and is told never to ask.
+    pub unattended: bool,
+    /// The run's permission rules, told to a session nobody watches.
+    pub allowed_commands: &'a [String],
+    /// Extra context the run was started with.
+    pub context: Option<&'a str>,
+}
+
 /// The permission rule a gate-fix session is given, and no other session: it re-runs the tests the gate
 /// log names as failing, one crate at a time. The project's hook refuses the forms the gate runs itself.
 pub const GATE_FIX_RERUN_RULE: &str = "Bash(cargo nextest run -p:*)";
@@ -286,6 +308,12 @@ pub trait HarnessAdapter {
 
     /// Arguments (after the program) that start a session repairing a red check.
     fn fix_argv(&self, request: &FixRequest<'_>) -> Result<Vec<String>, AdapterError>;
+
+    /// Arguments (after the program) that start an investigate feature's session.
+    fn investigate_argv(
+        &self,
+        request: &InvestigateRequest<'_>,
+    ) -> Result<Vec<String>, AdapterError>;
 }
 
 /// The skills of the frontend design workflow orq ships, by name.
@@ -760,6 +788,25 @@ impl HarnessAdapter for Claude {
             request.implementer.model.clone(),
             prompt,
         ]);
+        Ok(argv)
+    }
+
+    fn investigate_argv(
+        &self,
+        request: &InvestigateRequest<'_>,
+    ) -> Result<Vec<String>, AdapterError> {
+        let prompt = investigate_prompt("claude", request)?;
+        let mut argv = vec!["--model".to_string(), request.implementer.model.clone()];
+        if let Some(thinking) = &request.implementer.thinking {
+            plain("implementer thinking", thinking)?;
+            argv.extend(["--effort".to_string(), thinking.clone()]);
+        }
+        if request.unattended {
+            argv.insert(0, "-p".to_string());
+            argv.extend(STREAM_JSON.map(String::from));
+        }
+        let mode = if request.attended { "auto" } else { "dontAsk" };
+        argv.extend(["--permission-mode".to_string(), mode.to_string(), prompt]);
         Ok(argv)
     }
 }
@@ -1319,6 +1366,54 @@ fn implement_prompt(
     Ok(prompt)
 }
 
+/// The heading of the report's suggested drafts, each under a `### <name>` heading of its own.
+pub const SUGGESTED_DRAFTS_HEADING: &str = "## Suggested drafts";
+
+/// The one prompt argument of an investigate session on `harness`, after checking everything the request
+/// puts into it. The session answers a question and changes nothing, so it opens no TDD feature, and it is
+/// never told of a review, a gate or a delivery.
+fn investigate_prompt(
+    harness: &'static str,
+    request: &InvestigateRequest<'_>,
+) -> Result<String, AdapterError> {
+    if request.implementer.harness != harness {
+        return Err(AdapterError::WrongHarness {
+            adapter: harness,
+            requested: request.implementer.harness.clone(),
+        });
+    }
+    plain("feature", request.feature)?;
+    plain("implementer model", &request.implementer.model)?;
+    let report = marker_for_prompt(request.report)?;
+    let mut prompt = format!(
+        "Investigate feature: {feature}. Answer the question in its spec; this run changes no code.\n\nYour report: answer the question in the spec. Show the evidence: files and lines, command output, test results. Say what is known and what is guessed. End with suggested next steps under a `{SUGGESTED_DRAFTS_HEADING}` heading, each a draft-sized change: a `### <name>` heading (a feature name: lowercase letters, digits and dashes) and a one-paragraph description under it.\n\nYou may read, search, run the allowed read-only commands, and run tests through run_tests with no feature open (a check, with a regressionScope naming them). Open no TDD feature and do not write code. Make no commits and leave the worktree as you found it: a commit, or a changed tracked file, at the end makes the run fail. There is no review, no gate and no delivery.\n\nWrite the report, in Markdown, to the file {report}.",
+        feature = request.feature,
+    );
+    if let Some(spec) = request.spec {
+        prompt.push_str(&feature_specs_wording(&[(request.feature, spec)])?);
+    }
+    if let Some(context) = request.context.map(checked_context).transpose()?.flatten() {
+        prompt.push_str("\n\nExtra context:\n");
+        prompt.push_str(context);
+    }
+    if request.attended {
+        prompt.push_str("\n\nA person is watching this session and can answer you. When you need a decision you cannot make yourself, ask and wait for the answer.");
+    } else {
+        if request.unattended {
+            prompt.push_str("\n\nNobody is watching this session: never ask a question and never wait for an answer. Decide what you can, and say in the report what you could not settle.");
+        }
+        prompt.push_str(&allowed_commands_wording(request.allowed_commands));
+    }
+    if let Some(marker) = request.exit_marker {
+        prompt.push_str(
+            "\n\nAs your very last step, once the report is written, create the empty file ",
+        );
+        prompt.push_str(&marker_for_prompt(marker)?);
+        prompt.push_str(" and then stop. Its first line says how it went: leave it empty, or write OK, when the report is written; write PROBLEM on the first line, and why after it, only when you could not write the report.");
+    }
+    Ok(prompt)
+}
+
 struct Pi;
 
 impl HarnessAdapter for Pi {
@@ -1360,6 +1455,23 @@ impl HarnessAdapter for Pi {
             request.implementer.model.clone(),
             prompt,
         ]);
+        Ok(argv)
+    }
+
+    fn investigate_argv(
+        &self,
+        request: &InvestigateRequest<'_>,
+    ) -> Result<Vec<String>, AdapterError> {
+        let prompt = investigate_prompt("pi", request)?;
+        let mut argv = vec!["--model".to_string(), request.implementer.model.clone()];
+        if let Some(thinking) = &request.implementer.thinking {
+            plain("implementer thinking", thinking)?;
+            argv.extend(["--thinking".to_string(), thinking.clone()]);
+        }
+        if request.unattended {
+            argv.insert(0, "-p".to_string());
+        }
+        argv.push(prompt);
         Ok(argv)
     }
 }

@@ -1159,6 +1159,10 @@ pub fn step_up_action(
     if path == "/api/server/restart" {
         return Some("server.restart");
     }
+    // A draft created from an investigate run's suggestion is added by a person who signs again.
+    if project_target(path, "features").is_some() && fields().get("from_run").is_some() {
+        return Some("feature.add_from_run");
+    }
     if let Some(id) = project_target(path, "settings") {
         let fields = fields();
         let current = || {
@@ -2217,12 +2221,20 @@ fn feature_save_body(
     body: &[u8],
     feature: Option<&str>,
 ) -> Result<(FeatureInput, Option<String>), Response> {
-    if let Some(refusal) = body_refusal(body, &["fields", "version"]) {
+    // An add may say which investigate run suggested it (`from_run`), which makes it ask for a step-up.
+    let allowed: &[&str] = match feature {
+        None => &["fields", "version", "from_run"],
+        Some(_) => &["fields", "version"],
+    };
+    if let Some(refusal) = body_refusal(body, allowed) {
         return Err(refusal);
     }
     let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(body) else {
         return Err(error(400, "the request body is not one this action takes"));
     };
+    if body.get("from_run").is_some_and(|run| !run.is_string()) {
+        return Err(error(400, "the request body is not one this action takes"));
+    }
     feature_save_fields(&body, feature)
 }
 

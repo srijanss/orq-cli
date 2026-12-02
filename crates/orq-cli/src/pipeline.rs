@@ -183,6 +183,8 @@ pub enum Ending {
     Merged,
     /// A frontend run waits for the design files its events list; resumed once they are there.
     DesignFilesNeeded,
+    /// An investigate run left its report: there is nothing to review, gate or deliver.
+    Completed,
 }
 
 impl Ending {
@@ -195,6 +197,7 @@ impl Ending {
             Ending::Paused => "paused",
             Ending::Merged => "merged",
             Ending::DesignFilesNeeded => "design_files_needed",
+            Ending::Completed => "completed",
         }
     }
 }
@@ -1212,9 +1215,12 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     if let Some(note) = design_review_note(options, &settings, &report.ending) {
         add_note(&mut report, note);
     }
-    // Delivered, the run's features, and those its sessions started, are finished. Completed while the run
-    // still holds the locks, like the reopening below.
-    if matches!(report.ending, Ending::Merged | Ending::ReviewReady) {
+    // Delivered, the run's features, and those its sessions started, are finished, as is an investigate
+    // feature whose report is in. Completed while the run still holds the locks, like the reopening below.
+    if matches!(
+        report.ending,
+        Ending::Merged | Ending::ReviewReady | Ending::Completed
+    ) {
         complete_delivered_features(
             &store,
             &record,
@@ -3308,6 +3314,195 @@ fn stopped(ending: Ending, detail: impl Into<String>) -> Result<Report, StoreErr
     })
 }
 
+/// The investigate feature a run of `features` is, with its spec: `Some` only for a run of one feature whose
+/// ledger kind is `investigate`. An unreadable ledger is none here; the implement session says it is.
+fn investigate_feature(ledger: &Path, features: &[String]) -> Option<(String, Option<String>)> {
+    let [feature] = features else {
+        return None;
+    };
+    let entries = orq_features::load_ledger(ledger).ok()?;
+    let entry = entries
+        .into_iter()
+        .find(|entry| &entry.feature_name == feature)?;
+    (entry.kind == orq_features::LedgerKind::Investigate)
+        .then(|| (entry.feature_name, entry.description))
+}
+
+/// What an investigate feature's session is started with.
+struct Investigation<'a> {
+    feature: &'a str,
+    spec: Option<&'a str>,
+    implementer: ModelSpec,
+    program: &'a str,
+    allowed_commands: &'a [String],
+    env: &'a [(String, String)],
+    /// The finish marker, when the session is closed once it writes it.
+    marker: Option<PathBuf>,
+    /// The run's state folder, where the report goes.
+    logs: &'a Path,
+}
+
+/// The name of the report an investigate session writes in the run's state folder.
+pub const INVESTIGATE_REPORT: &str = "report.md";
+
+/// The most of a report the run's events keep, in bytes.
+const MAX_REPORT_BYTES: usize = 64 * 1024;
+
+/// The event holding an investigate run's report and the drafts it suggests.
+pub const INVESTIGATE_REPORT_EVENT: &str = "investigate.report";
+
+/// Runs an investigate feature's one session and ends the run: `completed` with the report it wrote, or
+/// failed when it committed, left the worktree dirty, failed or wrote no report.
+fn investigate(
+    store: &RunStore,
+    record: &RunRecord,
+    options: &Options<'_>,
+    run: &Investigation<'_>,
+) -> Result<Report, StoreError> {
+    let report_path = run.logs.join(INVESTIGATE_REPORT);
+    // A resumed run's session writes its own report, never finds the one before.
+    let _ = std::fs::remove_file(&report_path);
+    let Some(report) = report_path.to_str() else {
+        return stopped(Ending::Failed, "the run's state folder is not valid UTF-8");
+    };
+    let marker = run.marker.as_deref().and_then(Path::to_str);
+    let args = adapter_for(&options.implementer.harness)
+        .and_then(|adapter| {
+            adapter.investigate_argv(&orq_agents::InvestigateRequest {
+                feature: run.feature,
+                spec: run.spec,
+                implementer: run.implementer.clone(),
+                report,
+                exit_marker: marker,
+                attended: options.interactive,
+                unattended: options.unattended,
+                allowed_commands: run.allowed_commands,
+                context: options.context,
+            })
+        })
+        .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
+    let session = ImplementSession {
+        program: run.program,
+        args: &args,
+        env: run.env,
+        cwd: &record.worktree,
+        session_id: None,
+        log: &run.logs.join("implement.log"),
+        terminal: options.interactive,
+        exit_marker: marker.map(Path::new),
+    };
+    let outcome = run_implement_stage(store, &record.run_id, &session)?;
+    if has_commits(record) {
+        return stopped(
+            Ending::Failed,
+            "the investigate session made a commit: an investigate run makes no commits",
+        );
+    }
+    let dirty = Command::new("git")
+        .arg("-C")
+        .arg(&record.worktree)
+        .args(["status", "--porcelain", "--untracked-files=no"])
+        .output();
+    match dirty {
+        Ok(out) if out.status.success() && out.stdout.is_empty() => {}
+        Ok(out) if out.status.success() => {
+            return stopped(
+                Ending::Failed,
+                format!(
+                    "the investigate session left the worktree dirty: an investigate run changes no file ({})",
+                    String::from_utf8_lossy(&out.stdout).trim().replace('\n', ", ")
+                ),
+            )
+        }
+        _ => {
+            return stopped(
+                Ending::Failed,
+                "cannot tell whether the investigate session left the worktree clean",
+            )
+        }
+    }
+    if !outcome.success {
+        return stopped(
+            Ending::Failed,
+            match outcome.reported {
+                Some(problem) => format!("the investigate session reported a problem: {problem}"),
+                None => "the investigate session failed".to_string(),
+            },
+        );
+    }
+    let Ok(text) = std::fs::read_to_string(&report_path) else {
+        return stopped(
+            Ending::Failed,
+            format!("the investigate session wrote no report to {INVESTIGATE_REPORT}"),
+        );
+    };
+    let drafts: Vec<serde_json::Value> = suggested_drafts(&text)
+        .into_iter()
+        .map(|(name, description)| serde_json::json!({"name": name, "description": description}))
+        .collect();
+    record_ledger_event(
+        store,
+        record,
+        INVESTIGATE_REPORT_EVENT,
+        serde_json::json!({"report": capped(&text, MAX_REPORT_BYTES), "drafts": drafts}),
+    );
+    Ok(Report {
+        run_id: String::new(),
+        ending: Ending::Completed,
+        detail: None,
+        review_url: None,
+        ci_green: None,
+    })
+}
+
+/// At most `max` bytes of `text`, cut at a character boundary.
+fn capped(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The drafts a report suggests: each `### <name>` heading under its suggested drafts heading, with the
+/// paragraph under it as the description, in the report's order. A heading that is not a feature name is
+/// left out.
+fn suggested_drafts(report: &str) -> Vec<(String, String)> {
+    let mut drafts: Vec<(String, String)> = Vec::new();
+    let mut lines = report
+        .lines()
+        .skip_while(|line| line.trim() != orq_agents::SUGGESTED_DRAFTS_HEADING);
+    let mut current: Option<(String, Vec<&str>)> = None;
+    let finish = |current: Option<(String, Vec<&str>)>, drafts: &mut Vec<(String, String)>| {
+        if let Some((name, words)) = current {
+            drafts.push((name, words.join(" ")));
+        }
+    };
+    lines.next();
+    for line in lines {
+        let line = line.trim();
+        if let Some(heading) = line.strip_prefix("### ") {
+            finish(current.take(), &mut drafts);
+            let name = heading.trim().trim_matches('`');
+            current = orq_features::feature_name_problem(name)
+                .is_none()
+                .then(|| (name.to_string(), Vec::new()));
+        } else if line.starts_with('#') {
+            // The next section of the report ends the suggested drafts.
+            if !line.starts_with("####") {
+                break;
+            }
+        } else if !line.is_empty() {
+            if let Some((_, words)) = current.as_mut() {
+                words.push(line);
+            }
+        }
+    }
+    finish(current, &mut drafts);
+    drafts.retain(|(_, description)| !description.is_empty());
+    drafts
+}
+
 /// Why a group's implement session is not done: the first member, in group order, that the ledger
 /// shows neither completed nor `awaiting_delivery` on the run's `branch` (built by a session of the
 /// run, or of one it resumes). One the session set `abandoned` (it was not `abandoned` in `before`, the
@@ -3971,6 +4166,30 @@ fn stages(
         }
         Ok(None)
     };
+    // An investigate feature's run is its one session and the report it leaves: no review, gate or delivery.
+    if !options.publish {
+        if let Some((feature, question)) = investigate_feature(
+            &orq_features::ledger_path(options.project),
+            options.features,
+        ) {
+            return investigate(
+                store,
+                record,
+                options,
+                &Investigation {
+                    feature: &feature,
+                    spec: question.as_deref(),
+                    implementer: spec(&implementer),
+                    program: claude_program,
+                    allowed_commands: &allowed_commands,
+                    env: database_env,
+                    marker: (settings.auto_exit != Some(false))
+                        .then(|| logs.join("implement.done")),
+                    logs,
+                },
+            );
+        }
+    }
     // A resumed run whose agent session already finished goes on from the next stage. A design group's members
     // have sessions of their own.
     if !options.publish && implement_inherited_from.is_none() && !design_group {
