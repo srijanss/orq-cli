@@ -485,38 +485,73 @@ struct HeldPrivateSettings {
     file: Option<std::fs::File>,
 }
 
-static HELD_PRIVATE_SETTINGS: std::sync::Mutex<BTreeMap<std::path::PathBuf, HeldPrivateSettings>> =
-    std::sync::Mutex::new(BTreeMap::new());
+/// This process's private settings locks: those held, and how many threads wait for each.
+struct PrivateSettingsLocks {
+    held: BTreeMap<std::path::PathBuf, HeldPrivateSettings>,
+    waiting: BTreeMap<std::path::PathBuf, usize>,
+}
+
+static HELD_PRIVATE_SETTINGS: std::sync::Mutex<PrivateSettingsLocks> =
+    std::sync::Mutex::new(PrivateSettingsLocks {
+        held: BTreeMap::new(),
+        waiting: BTreeMap::new(),
+    });
 static PRIVATE_SETTINGS_FREED: std::sync::Condvar = std::sync::Condvar::new();
 
-fn held_private_settings(
-) -> std::sync::MutexGuard<'static, BTreeMap<std::path::PathBuf, HeldPrivateSettings>> {
+fn held_private_settings() -> std::sync::MutexGuard<'static, PrivateSettingsLocks> {
     HELD_PRIVATE_SETTINGS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn private_settings_fail(err: std::io::Error) -> String {
+    format!("{PRIVATE_LABEL}: {:?}", err.kind())
+}
+
+/// The lock file of the repository at `repo`, its directory made: one path however the repository
+/// was named, so its own thread never waits on itself.
+fn private_settings_lock_path(repo: &Path) -> Result<std::path::PathBuf, String> {
+    let dir = private_settings_dir(repo)?;
+    std::fs::create_dir_all(&dir).map_err(private_settings_fail)?;
+    Ok(dir
+        .canonicalize()
+        .map_err(private_settings_fail)?
+        .join("run.toml.lock"))
+}
+
+/// How many threads of this process wait for the private settings lock of the repository at `repo`.
+pub fn private_settings_waiters(repo: &Path) -> Result<usize, String> {
+    let path = private_settings_lock_path(repo)?;
+    Ok(held_private_settings()
+        .waiting
+        .get(&path)
+        .copied()
+        .unwrap_or(0))
+}
+
 /// Takes the private settings lock of the repository at `repo`, waiting while another thread or
 /// process holds it.
 pub fn lock_private_settings(repo: &Path) -> Result<PrivateSettingsLock, String> {
-    let dir = private_settings_dir(repo)?;
-    let fail = |err: std::io::Error| format!("{PRIVATE_LABEL}: {:?}", err.kind());
-    std::fs::create_dir_all(&dir).map_err(fail)?;
-    // One key per directory however the repository was named, so its own thread never waits on itself.
-    let path = dir.canonicalize().map_err(fail)?.join("run.toml.lock");
+    let fail = private_settings_fail;
+    let path = private_settings_lock_path(repo)?;
     let lock = |path: &Path| PrivateSettingsLock {
         path: path.to_path_buf(),
         _not_send: std::marker::PhantomData,
     };
     let me = std::thread::current().id();
     let mut held = held_private_settings();
+    let mut waited = false;
     loop {
-        match held.get_mut(&path) {
+        match held.held.get_mut(&path) {
             Some(entry) if entry.owner == me => {
                 entry.depth += 1;
                 return Ok(lock(&path));
             }
             Some(_) => {
+                if !waited {
+                    waited = true;
+                    *held.waiting.entry(path.clone()).or_default() += 1;
+                }
                 held = PRIVATE_SETTINGS_FREED
                     .wait(held)
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -524,7 +559,15 @@ pub fn lock_private_settings(repo: &Path) -> Result<PrivateSettingsLock, String>
             None => break,
         }
     }
-    held.insert(
+    if waited {
+        if let Some(count) = held.waiting.get_mut(&path) {
+            *count -= 1;
+            if *count == 0 {
+                held.waiting.remove(&path);
+            }
+        }
+    }
+    held.held.insert(
         path.clone(),
         HeldPrivateSettings {
             owner: me,
@@ -538,13 +581,13 @@ pub fn lock_private_settings(repo: &Path) -> Result<PrivateSettingsLock, String>
     let mut held = held_private_settings();
     match locked {
         Ok(file) => {
-            if let Some(entry) = held.get_mut(&path) {
+            if let Some(entry) = held.held.get_mut(&path) {
                 entry.file = Some(file);
             }
             Ok(lock(&path))
         }
         Err(err) => {
-            held.remove(&path);
+            held.held.remove(&path);
             PRIVATE_SETTINGS_FREED.notify_all();
             Err(fail(err))
         }
@@ -567,13 +610,13 @@ fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 impl Drop for PrivateSettingsLock {
     fn drop(&mut self) {
         let mut held = held_private_settings();
-        let Some(entry) = held.get_mut(&self.path) else {
+        let Some(entry) = held.held.get_mut(&self.path) else {
             return;
         };
         entry.depth -= 1;
         if entry.depth == 0 {
             // Closing the file ends the flock.
-            held.remove(&self.path);
+            held.held.remove(&self.path);
             PRIVATE_SETTINGS_FREED.notify_all();
         }
     }

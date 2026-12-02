@@ -7,8 +7,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    lock_private_settings, restore_private_settings, save_design_review_setting,
-    save_mcp_servers_setting, DesignReviewBy,
+    lock_private_settings, private_settings_waiters, restore_private_settings,
+    save_design_review_setting, save_mcp_servers_setting, DesignReviewBy,
 };
 use orq_test_support::GitFixture;
 
@@ -28,8 +28,10 @@ fn an_mcp_save_made_while_a_review_save_is_open_waits_for_its_put_back_and_survi
             saved.send(()).unwrap();
         }
     });
+    // The MCP save has reached the lock, and waits there, before the review is put back.
+    wait_until_one_waits(&root);
     assert!(
-        mcp_saved.recv_timeout(Duration::from_millis(300)).is_err(),
+        mcp_saved.try_recv().is_err(),
         "the MCP save did not wait for the open review save"
     );
     // orq.db refused the review save, so it is put back while the MCP save still waits.
@@ -40,6 +42,47 @@ fn an_mcp_save_made_while_a_review_save_is_open_waits_for_its_put_back_and_survi
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("playwright"), "{text}");
     assert!(!text.contains("review"), "{text}");
+}
+
+#[test]
+fn a_thread_waiting_for_the_lock_is_counted_as_waiting_until_it_holds_it() {
+    let repo = GitFixture::new();
+    let root = repo.root().to_path_buf();
+    assert_eq!(private_settings_waiters(&root).unwrap(), 0);
+
+    let lock = lock_private_settings(&root).unwrap();
+    // The thread holding it never waits on itself.
+    drop(lock_private_settings(&root).unwrap());
+    assert_eq!(private_settings_waiters(&root).unwrap(), 0);
+    let (held, other_held) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let other = std::thread::spawn({
+        let root = root.clone();
+        move || {
+            let _lock = lock_private_settings(&root).unwrap();
+            held.send(()).unwrap();
+            released.recv().unwrap();
+        }
+    });
+    wait_until_one_waits(&root);
+    assert_eq!(private_settings_waiters(&root).unwrap(), 1);
+    drop(lock);
+    other_held.recv().unwrap();
+    assert_eq!(private_settings_waiters(&root).unwrap(), 0);
+    release.send(()).unwrap();
+    other.join().unwrap();
+}
+
+/// Waits until a thread of this process waits for the private settings lock of `root`.
+fn wait_until_one_waits(root: &std::path::Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while private_settings_waiters(root).unwrap() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no writer ever waited for the lock"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// A project whose settings handler writes the real private settings of `root`; while orq.db is asked,
@@ -83,7 +126,8 @@ impl orq_core::remote_inbox::ProjectsProvider for RefusingProject {
         *self.mcp.borrow_mut() = Some(std::thread::spawn(move || {
             save_mcp_servers_setting(&root, &["playwright".to_string()])
         }));
-        std::thread::sleep(Duration::from_millis(300));
+        // The other writer has reached the lock, and waits there, before orq.db refuses.
+        wait_until_one_waits(&self.root);
         Ok(orq_core::remote_inbox::ProjectSettingsSave::Conflict)
     }
 }
