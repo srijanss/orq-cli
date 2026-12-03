@@ -1981,82 +1981,28 @@ fn refused_turn() -> Vec<Value> {
     ]
 }
 
-// The allow route's 401 refuses the passkey answer it carries, not the sign-in: the page says why and stays
-// signed in (signing out would read who is signed in once more), as with any other refusal.
+// A chat's tools are the `orq` server's alone, so nothing allows a refused call: an old chat's refused items,
+// which still name a rule, show the refusal's words and no way to allow it, and the rules an older orq kept for
+// the chat are not listed.
 #[test]
-fn a_passkey_answer_the_allow_route_refuses_is_said_and_does_not_sign_out() {
+fn a_refused_call_shows_its_refusal_text_and_no_allow_or_try_again_buttons() {
     let at = format!("/projects/alpha/reviews?ask={CHAT}");
-    let allowing = |answer: Value| {
-        let routes = vec![
-            route(
-                "GET",
-                CHAT_PATH,
-                vec![reply(conversation(refused_turn(), vec![], false))],
-            ),
-            route("POST", &format!("{CHAT_PATH}/allow"), vec![answer]),
-        ];
-        let note = "var n = document.querySelector('[data-ask-refused] [role=alert]'); return n ? n.textContent : null;";
-        open(
-            1440,
-            &at,
-            routes,
-            true,
-            vec![
-                json!({"click": "[data-ask-refused] [data-ask-allow=chat]"}),
-                json!({"wait": "[data-ask-refused] [role=alert]"}),
-                json!({"eval": "note", "js": note}),
-            ],
-        )
-    };
-    let Some(failed) =
-        allowing(json!({"status": 500, "body": {"error": "the rule could not be saved"}}))
-    else {
-        return;
-    };
-    let Some(refused) =
-        allowing(json!({"status": 401, "body": {"error": "the passkey check did not go through"}}))
-    else {
-        return;
-    };
-    assert_eq!(
-        eval(&refused, "note"),
-        "the passkey check did not go through",
-        "{refused}"
-    );
-    let asked = |result: &Value| sent(result, "GET", "/auth/status").len();
-    assert_eq!(asked(&refused), asked(&failed), "not signed out: {refused}");
-}
-
-#[test]
-fn a_refused_call_offers_allow_buttons_that_ask_for_the_passkey_and_then_offers_try_again() {
-    let at = format!("/projects/alpha/reviews?ask={CHAT}");
-    let routes = vec![
-        route(
-            "GET",
-            CHAT_PATH,
-            vec![reply(conversation(refused_turn(), vec![], false))],
-        ),
-        route(
-            "POST",
-            &format!("{CHAT_PATH}/allow"),
-            vec![reply(json!({"rule": PYTHON_RULE, "scope": "chat"}))],
-        ),
-        route(
-            "POST",
-            &format!("{CHAT_PATH}/messages"),
-            vec![json!({"status": 202, "body": {"turn": 2}})],
-        ),
-    ];
-    let buttons = "return Array.from(document.querySelectorAll('[data-ask-refused]')).map(function (r) { return {text: r.textContent, allow: Array.from(r.querySelectorAll('[data-ask-allow]')).map(function (b) { return b.getAttribute('data-ask-allow'); })}; });";
+    let old_rules = vec![json!({"rule": PYTHON_RULE, "scope": "chat"})];
+    let routes = vec![route(
+        "GET",
+        CHAT_PATH,
+        vec![reply(conversation(refused_turn(), old_rules, false))],
+    )];
+    let refused = "return Array.from(document.querySelectorAll('[data-ask-refused]')).map(function (r) { return {text: r.textContent, buttons: r.querySelectorAll('button').length}; });";
     let Some(shown) = open(
         1440,
         &at,
-        routes.clone(),
+        routes,
         true,
         vec![
             json!({"wait": "[data-ask-refused]"}),
-            json!({"eval": "refused", "js": buttons}),
-            json!({"eval": "retry", "js": "return document.querySelectorAll('[data-ask-retry]').length;"}),
+            json!({"eval": "refused", "js": refused}),
+            json!({"eval": "controls", "js": "return document.querySelectorAll('[data-ask-allow], [data-ask-retry], [data-ask-rules], [data-ask-rule], [data-ask-remove-rule]').length;"}),
         ],
     ) else {
         return;
@@ -2067,56 +2013,24 @@ fn a_refused_call_offers_allow_buttons_that_ask_for_the_passkey_and_then_offers_
         2,
         "each refused call is a highlighted line: {shown}"
     );
+    let line = |at: usize| refused[at]["text"].as_str().unwrap().to_string();
+    assert!(line(0).contains("python3 tools/check.py"), "{shown}");
     assert!(
-        refused[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("python3 tools/check.py"),
+        line(0).contains("This command is not allowed in Ask orq"),
+        "the refusal's words: {shown}"
+    );
+    assert!(
+        line(1).contains("This edit is not allowed in Ask orq"),
         "{shown}"
     );
-    assert_eq!(refused[0]["allow"], json!(["once", "chat"]), "{shown}");
+    assert!(!line(0).contains(PYTHON_RULE), "no rule named: {shown}");
     assert_eq!(
-        refused[1]["allow"],
-        json!(["once", "chat", "ledger"]),
-        "the ledger's edits can be allowed too: {shown}"
+        (&refused[0]["buttons"], &refused[1]["buttons"]),
+        (&json!(0), &json!(0)),
+        "nothing to allow: {shown}"
     );
-    assert_eq!(
-        eval(&shown, "retry"),
-        0,
-        "Try again only after allowing: {shown}"
-    );
-
-    let steps = vec![
-        json!({"click": "[data-ask-refused] [data-ask-allow=chat]"}),
-        json!({"wait": "[data-ask-retry]"}),
-        json!({"click": "[data-ask-retry]"}),
-        json!({"wait": "[data-ask-composer]"}),
-    ];
-    let Some(allowed) = open(1440, &at, routes, true, steps) else {
-        return;
-    };
-    let begun = sent(&allowed, "POST", "/auth/confirm/begin");
-    assert_eq!(
-        begun,
-        vec![json!({"purpose": "chat.allow"})],
-        "allowing asks for the passkey: {allowed}"
-    );
-    let allow = sent(&allowed, "POST", &format!("{CHAT_PATH}/allow"));
-    assert_eq!(allow.len(), 1, "{allowed}");
-    assert_eq!(
-        (&allow[0]["rule"], &allow[0]["scope"]),
-        (&json!(PYTHON_RULE), &json!("chat")),
-        "{allowed}"
-    );
-    assert!(
-        allow[0]["assertion"]["signature"].is_string(),
-        "with the passkey's answer: {allowed}"
-    );
-    assert_eq!(
-        sent(&allowed, "POST", &format!("{CHAT_PATH}/messages")),
-        vec![json!({"text": format!("Allowed: {PYTHON_RULE}. Try again.")})],
-        "{allowed}"
-    );
+    assert_eq!(eval(&shown, "controls"), 0, "{shown}");
+    assert!(!text(&shown).contains("Allowed in this chat"), "{shown}");
 }
 
 #[test]
@@ -2185,87 +2099,5 @@ fn deleting_a_chat_asks_first_says_why_when_refused_and_otherwise_goes_back_to_t
         eval(&gone, "address"),
         "/projects/alpha/reviews?ask=",
         "back to the list, the panel still open: {gone}"
-    );
-}
-
-#[test]
-fn the_rules_allowed_in_a_chat_are_listed_and_removing_one_asks_first_then_reads_the_chat_again() {
-    let at = format!("/projects/alpha/reviews?ask={CHAT}");
-    let rules = vec![
-        json!({"rule": PYTHON_RULE, "scope": "chat"}),
-        json!({"rule": LEDGER_RULE, "scope": "ledger"}),
-    ];
-    let read = route(
-        "GET",
-        CHAT_PATH,
-        vec![
-            reply(conversation(finished_turn(), rules.clone(), false)),
-            reply(conversation(finished_turn(), vec![rules[1].clone()], false)),
-        ],
-    );
-    let listed = "return Array.from(document.querySelectorAll('[data-ask-rule]')).map(function (r) { return r.getAttribute('data-ask-rule'); });";
-    let steps = vec![
-        json!({"wait": "[data-ask-rule]"}),
-        json!({"eval": "rules", "js": listed}),
-        json!({"click": "[data-ask-remove-rule]"}),
-        json!({"wait": "[data-ask-panel] [data-confirm]"}),
-    ];
-    let Some(asking) = open(1440, &at, vec![read.clone()], true, steps) else {
-        return;
-    };
-    assert_eq!(
-        eval(&asking, "rules"),
-        &json!([PYTHON_RULE, LEDGER_RULE]),
-        "{asking}"
-    );
-    assert!(text(&asking).contains("Allowed in this chat"), "{asking}");
-    assert!(
-        sent(&asking, "DELETE", &format!("{CHAT_PATH}/allow")).is_empty(),
-        "nothing is removed before the answer: {asking}"
-    );
-
-    let refused = route(
-        "DELETE",
-        &format!("{CHAT_PATH}/allow"),
-        vec![json!({"status": 404, "body": {"error": "that rule is not allowed in this chat"}})],
-    );
-    let steps = vec![
-        json!({"click": "[data-ask-remove-rule]"}),
-        json!({"click": "[data-ask-panel] [data-confirm]"}),
-        json!({"wait": "[data-ask-panel] [role=alert]"}),
-        json!({"eval": "alert", "js": "return document.querySelector('[data-ask-panel] [role=alert]').textContent;"}),
-    ];
-    let Some(kept) = open(1440, &at, vec![read.clone(), refused], true, steps) else {
-        return;
-    };
-    assert_eq!(
-        eval(&kept, "alert"),
-        "that rule is not allowed in this chat",
-        "{kept}"
-    );
-
-    let removed = route(
-        "DELETE",
-        &format!("{CHAT_PATH}/allow"),
-        vec![reply(json!({"removed": PYTHON_RULE}))],
-    );
-    let steps = vec![
-        json!({"click": "[data-ask-remove-rule]"}),
-        json!({"click": "[data-ask-panel] [data-confirm]"}),
-        json!({"wait": format!("[data-ask-rules]:not(:has([data-ask-rule='{PYTHON_RULE}']))")}),
-        json!({"eval": "rules", "js": listed}),
-    ];
-    let Some(gone) = open(1440, &at, vec![read, removed], true, steps) else {
-        return;
-    };
-    assert_eq!(
-        sent(&gone, "DELETE", &format!("{CHAT_PATH}/allow")),
-        vec![json!({"rule": PYTHON_RULE})],
-        "{gone}"
-    );
-    assert_eq!(
-        eval(&gone, "rules"),
-        &json!([LEDGER_RULE]),
-        "the chat is read again without the rule: {gone}"
     );
 }

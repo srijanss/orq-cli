@@ -51,7 +51,6 @@ export const ROUTES = {
     // Ask orq's chats.
     "/api/projects/{project}/chats",
     "/api/projects/{project}/chats/{chat}/messages",
-    "/api/projects/{project}/chats/{chat}/allow",
     "/api/projects/{project}/chats/{chat}/stop",
     "/api/projects/{project}/chats/{chat}/proposals/{proposal}/confirm",
     "/api/projects/{project}/chats/{chat}/proposals/{proposal}/dismiss",
@@ -93,7 +92,6 @@ export const ROUTES = {
   ],
   delete: [
     "/api/projects/{project}/chats/{chat}",
-    "/api/projects/{project}/chats/{chat}/allow",
     "/api/push/subscriptions/{id}",
     "/api/push/mutes/{id}",
   ],
@@ -218,7 +216,7 @@ export async function actionRequest(path, token, body, answered = false) {
   return sendAction("POST", path, token, body, answered);
 }
 
-// Ask orq's two deletes (a chat, a rule allowed in it), sent like an action.
+// Ask orq's chat delete, sent like an action.
 export async function deleteRequest(path, token, body) {
   return sendAction("DELETE", path, token, body);
 }

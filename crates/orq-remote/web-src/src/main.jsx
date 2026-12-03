@@ -11,7 +11,7 @@ import { Icon } from "./icons.jsx";
 import { Markdown } from "./markdown.jsx";
 import { ThemeChoice, ThemeToggle } from "./theme.jsx";
 import { readPins, writePins } from "./pins.js";
-import { UNREACHABLE, authStatus, confirmWithPasskey, endAllSessions, listPasskeys, passkeyBlocker, passkeysAvailable, registerPasskey, removePasskey, renamePasskey, listSessions, revokeSession, rotateToken, signInWithPasskey, signOutOfSession, stepUpWithPasskey } from "./passkey.js";
+import { UNREACHABLE, authStatus, endAllSessions, listPasskeys, passkeyBlocker, passkeysAvailable, registerPasskey, removePasskey, renamePasskey, listSessions, revokeSession, rotateToken, signInWithPasskey, signOutOfSession, stepUpWithPasskey } from "./passkey.js";
 import { API_SERVER_RESTART, SESSION, actionRequest, blobPart, controlPath, deleteRequest, get, jsonOrNull, passkeyAnswer, pushRequest, pushTargetPath, runPath, todoSend, uploadRequest, whenSignedOut } from "./api.js";
 import { applyUpdate, startWorker } from "./worker.js";
 import { currentPath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
@@ -9921,17 +9921,6 @@ function toolLabel(item) {
   return name + ": " + input;
 }
 
-// The rule that allows editing a project's ledger, which a refused ledger edit names.
-const LEDGER_RULE = /^Edit\(.*\/\.tdd-features\.json\)$/;
-
-// The passkey's answer for allowing a rule, or { reason } when there is none.
-async function chatAllowAssertion() {
-  const assertion = await confirmWithPasskey("chat.allow");
-  if (assertion === null) return { reason: "The passkey check was cancelled." };
-  if (typeof assertion.status === "number") return { reason: assertion.status === 401 ? "Sign in with your passkey again." : "The passkey check could not start." };
-  return { assertion };
-}
-
 // Each server-sent event of `body` as { event, data }, comments left out.
 async function* serverEvents(body) {
   const reader = body.getReader();
@@ -10068,8 +10057,6 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
   const path = chatsPath(projectId, "/" + encodeURIComponent(chatId));
   const [reads, setReads] = useState(0);
   const { data, failure } = useAskRead(path, token, reads);
-  const [allowed, setAllowed] = useState([]);
-  const [notes, setNotes] = useState({});
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState("");
   const [items, setItems] = useState([]);
@@ -10081,10 +10068,6 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
   const [streamNote, setStreamNote] = useState("");
   const [deleting, setDeleting] = useState("idle");
   const [deleteNote, setDeleteNote] = useState("");
-  // The rule being removed: { rule, sending } while its question is open, else null; ruleNote is why one wasn't.
-  const [removing, setRemoving] = useState(null);
-  const [ruleNote, setRuleNote] = useState("");
-  const rules = data !== null && Array.isArray(data.rules) ? data.rules.filter((r) => r !== null && typeof r.rule === "string") : [];
   const chat = data !== null && isChat(data.chat) ? data.chat : null;
   const working = (next) => {
     setRunning((was) => {
@@ -10153,39 +10136,6 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
     }
     setDeleting("idle");
   };
-  const disallow = async (rule) => {
-    setRemoving({ rule, sending: true });
-    setRuleNote("");
-    try {
-      const response = await deleteRequest(path + "/allow", token, { rule });
-      if (response.status === 401) return;
-      if (!response.ok) setRuleNote(await reasonOf(response, "The rule could not be removed."));
-      else setReads((n) => n + 1);
-    } catch (unreachable) {
-      setRuleNote("The server could not be reached.");
-    }
-    setRemoving(null);
-  };
-  const allow = async (rule, scope) => {
-    setNotes((all) => ({ ...all, [rule]: "" }));
-    try {
-      const confirmed = await chatAllowAssertion();
-      if (confirmed.reason !== undefined) {
-        setNotes((all) => ({ ...all, [rule]: confirmed.reason }));
-        return;
-      }
-      // A 401 here is a passkey check the server did not accept, said in its words, not a sign-out.
-      const response = await actionRequest(path + "/allow", token, { rule, scope, assertion: confirmed.assertion }, true);
-      if (!response.ok) {
-        const reason = await reasonOf(response, "The rule could not be allowed.");
-        setNotes((all) => ({ ...all, [rule]: reason }));
-        return;
-      }
-      setAllowed((all) => (all.includes(rule) ? all : [...all, rule]));
-    } catch (unreachable) {
-      setNotes((all) => ({ ...all, [rule]: "The server could not be reached." }));
-    }
-  };
   // Sends a message; true when the server took it.
   const send = async (text) => {
     setSending(true);
@@ -10219,7 +10169,7 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
       return "The server could not be reached.";
     }
   };
-  const actions = { allow, allowed, notes, retry: (rule) => send("Allowed: " + rule + ". Try again."), sending, decide, projectId };
+  const actions = { decide, projectId };
   const conversation = usePinnedToEnd([items, running]);
   return (
     <>
@@ -10241,27 +10191,9 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
         {streamNote !== "" ? <p role="status" className="ask-reason" data-ask-stream-note>{"Live updates stopped: " + streamNote}</p> : null}
         {chat !== null ? (
           <div className="ask-chat-actions">
-            {rules.length > 0 ? (
-              <div className="ask-rules" data-ask-rules>
-                <h3>Allowed in this chat</h3>
-                <ul>
-                  {rules.map(({ rule, scope }) => (
-                    <li key={rule} data-ask-rule={rule}>
-                      <code>{rule}</code>
-                      {scope === "ledger" ? <span className="ask-chat-meta"> · ledger edits</span> : null}
-                      {removing === null ? <button type="button" className="secondary-button" data-ask-remove-rule onClick={() => setRemoving({ rule, sending: false })}>Remove</button> : null}
-                      {removing !== null && removing.rule === rule ? (
-                        <Confirm question={"Remove " + rule + "?"} detail="orq will be refused it again in this chat." answer="Yes, remove" tone="danger" busy={removing.sending} onConfirm={() => disallow(rule)} onCancel={() => setRemoving(null)} />
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-                {ruleNote !== "" ? <p role="alert" className="ask-reason">{ruleNote}</p> : null}
-              </div>
-            ) : null}
             {deleting === "idle" ? <button type="button" className="danger-button" data-ask-delete onClick={() => setDeleting("asking")}>Delete chat</button> : null}
             {deleting !== "idle" ? (
-              <Confirm question="Delete this chat?" detail="Its messages and the rules allowed in it go too." answer="Yes, delete" tone="danger" busy={deleting === "sending"} onConfirm={remove} onCancel={() => setDeleting("idle")} />
+              <Confirm question="Delete this chat?" detail="Its messages go too." answer="Yes, delete" tone="danger" busy={deleting === "sending"} onConfirm={remove} onCancel={() => setDeleting("idle")} />
             ) : null}
             {deleteNote !== "" ? <p role="alert" className="ask-reason">{deleteNote}</p> : null}
           </div>
@@ -10311,31 +10243,16 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "" }) {
   );
 }
 
-// A call orq was not allowed to make: highlighted, with its rule and the ways to allow it.
-function AskRefused({ item, actions }) {
-  const rule = typeof item.rule === "string" ? item.rule : null;
-  const note = rule !== null ? actions.notes[rule] || "" : "";
-  const done = rule !== null && actions.allowed.includes(rule);
+// A call orq was not allowed to make: highlighted, with the refusal's own words. Nothing allows it: a chat's
+// tools are the `orq` server's alone.
+function AskRefused({ item }) {
+  const result = typeof item.result === "string" ? item.result : "";
   return (
     <div className="ask-refused" data-ask-refused>
       <p className="ask-refused-what">
         <strong>Refused:</strong> {toolLabel(item)}
-        {rule !== null ? <> (<code>{rule}</code>)</> : null}
       </p>
-      {rule !== null ? (
-        <div className="ask-refused-actions">
-          {done ? (
-            <button type="button" className="primary-button" data-ask-retry disabled={actions.sending} onClick={() => actions.retry(rule)}>Try again</button>
-          ) : (
-            <>
-              <button type="button" data-ask-allow="once" onClick={() => actions.allow(rule, "once")}>Allow once</button>
-              <button type="button" data-ask-allow="chat" onClick={() => actions.allow(rule, "chat")}>Allow for this chat</button>
-              {LEDGER_RULE.test(rule) ? <button type="button" data-ask-allow="ledger" onClick={() => actions.allow(rule, "chat")}>Allow ledger edits</button> : null}
-            </>
-          )}
-        </div>
-      ) : null}
-      {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
+      {result !== "" ? <p className="ask-reason" data-ask-refusal>{result}</p> : null}
     </div>
   );
 }
@@ -10402,7 +10319,7 @@ function AskProposalCard({ item, actions }) {
 
 function AskItem({ item, place, actions }) {
   if (item === null || typeof item !== "object") return null;
-  if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} actions={actions} />;
+  if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} />;
   if (item.type === "proposal") return <AskProposalCard item={item} actions={actions} />;
   if (item.type === "turn-end") {
     return (

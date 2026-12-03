@@ -21,7 +21,6 @@ mod after_merge_commands;
 mod after_merge_release;
 mod api_responses_redacted;
 mod ask_orq_api;
-mod ask_orq_permissions;
 mod authorization;
 mod design_package_upload;
 mod draft_with_claude;
