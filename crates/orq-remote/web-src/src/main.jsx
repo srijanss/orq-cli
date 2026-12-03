@@ -10327,6 +10327,17 @@ function AskRefused({ item, actions }) {
   );
 }
 
+// The Todo item a chat's call created or edited, as a small card that opens the Todo page.
+function AskTodoCard({ todo }) {
+  if (todo === null || typeof todo !== "object" || !Number.isInteger(todo.id) || typeof todo.name !== "string") return null;
+  return (
+    <a className="ask-todo-card" href="/todos" data-ask-todo-card={todo.id} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate("/todos"); } }}>
+      <Icon name="listChecks" size={16} />
+      <span>{todo.name}</span>
+    </a>
+  );
+}
+
 function AskItem({ item, place, actions }) {
   if (item === null || typeof item !== "object") return null;
   if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} actions={actions} />;
@@ -10356,6 +10367,7 @@ function AskItem({ item, place, actions }) {
             {(typeof item.input === "string" ? item.input : "") + (typeof item.result === "string" && item.result !== "" ? "\n\n" + item.result : "")}
           </pre>
         </StepDetail>
+        <AskTodoCard todo={item.todo} />
       </div>
     );
   }

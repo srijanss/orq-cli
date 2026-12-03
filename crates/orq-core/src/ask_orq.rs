@@ -913,6 +913,11 @@ pub fn turn_items(raw: &str, root: &Path) -> Vec<Value> {
                     };
                     items[at]["status"] = json!(status);
                     items[at]["result"] = json!(cut(&crate::redact::redact(&result), MAX_RESULT));
+                    if status == "ok" {
+                        if let Some(todo) = todo_card(&items[at]["name"], &result) {
+                            items[at]["todo"] = todo;
+                        }
+                    }
                 }
             }
             Some("result") => {
@@ -945,6 +950,22 @@ pub fn turn_items(raw: &str, root: &Path) -> Vec<Value> {
         }
     }
     items
+}
+
+/// The Todo item a call of the `orq` server's `create_todo` or `edit_todo` (`name`) answered with in `result`, as
+/// its id and name, for the chat to show as a card; none for any other call.
+fn todo_card(name: &Value, result: &str) -> Option<Value> {
+    if !matches!(
+        name.as_str(),
+        Some("mcp__orq__create_todo" | "mcp__orq__edit_todo")
+    ) {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(result).ok()?;
+    let todo = &answer["todo"];
+    let id = todo["id"].as_i64()?;
+    let name = todo["name"].as_str()?;
+    Some(json!({ "id": id, "name": crate::redact::redact(name) }))
 }
 
 /// Characters that make a command more than one simple command, or a rule mean more than it says.

@@ -13,8 +13,8 @@ use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-/// The seven tools of the `orq` server.
-const TOOLS: [&str; 7] = [
+/// The tools of the `orq` server: its reads, then its Todo writes.
+const TOOLS: [&str; 10] = [
     "list_runs",
     "get_run",
     "queue_list",
@@ -22,6 +22,9 @@ const TOOLS: [&str; 7] = [
     "get_feature",
     "reviews_waiting",
     "list_todos",
+    "create_todo",
+    "edit_todo",
+    "draft_from_todo",
 ];
 
 const AGENT: &str =
@@ -314,7 +317,7 @@ fn session(s: &Setup, chat: &str, calls: &[(&str, Value)]) -> Vec<Value> {
 }
 
 #[test]
-fn ask_tools_over_stdio_lists_exactly_the_seven_tools() {
+fn ask_tools_over_stdio_lists_exactly_its_tools() {
     let s = setup("tools-list");
     git_repo(&s.scan, "alpha");
     let chat = create_chat(&s, "alpha");

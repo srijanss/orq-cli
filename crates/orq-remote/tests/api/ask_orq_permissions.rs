@@ -25,8 +25,8 @@ struct Setup {
 const AGENT: &str =
     "remote_actions = true\n\n[ask_orq_agent]\nharness = \"claude\"\nmodel = \"opus\"\n";
 
-/// The tools a chat may use by itself: the `orq` server's read tools, and nothing else.
-const DEFAULTS: [&str; 7] = [
+/// The tools a chat may use by itself: the `orq` server's read tools and its Todo writes, and nothing else.
+const DEFAULTS: [&str; 10] = [
     "mcp__orq__list_runs",
     "mcp__orq__get_run",
     "mcp__orq__queue_list",
@@ -34,6 +34,9 @@ const DEFAULTS: [&str; 7] = [
     "mcp__orq__get_feature",
     "mcp__orq__reviews_waiting",
     "mcp__orq__list_todos",
+    "mcp__orq__create_todo",
+    "mcp__orq__edit_todo",
+    "mcp__orq__draft_from_todo",
 ];
 
 /// A reply that only says something.

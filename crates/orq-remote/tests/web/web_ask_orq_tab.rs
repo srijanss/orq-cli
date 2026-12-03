@@ -580,6 +580,82 @@ fn the_panel_lists_the_chats_and_shows_one_with_its_reply_as_markdown_and_its_to
     );
 }
 
+#[test]
+fn a_created_or_edited_todo_shows_as_a_small_card_that_opens_the_todo_page() {
+    let items = vec![
+        json!({"type": "user", "turn": 1, "text": "Note the login bug", "state": "done", "reason": null}),
+        json!({"type": "tool", "name": "mcp__orq__create_todo", "input": "fix the login page", "status": "ok", "result": "{}", "todo": {"id": 4, "name": "fix the login page"}}),
+        json!({"type": "tool", "name": "mcp__orq__edit_todo", "input": "4", "status": "ok", "result": "{}", "todo": {"id": 4, "name": "fix the login loop"}}),
+        json!({"type": "tool", "name": "mcp__orq__list_todos", "input": "", "status": "ok", "result": "{}"}),
+        json!({"type": "assistant", "text": "Noted."}),
+        json!({"type": "result", "cost": 0.01, "duration_ms": 3000, "error": null}),
+    ];
+    let chats =
+        json!({"chats": [chat(CHAT, "Note the login bug", json!({"kind": "project"}), false)]});
+    let routes = vec![
+        route("GET", "/api/projects/alpha/chats", vec![reply(chats)]),
+        route(
+            "GET",
+            CHAT_PATH,
+            vec![reply(conversation(items, vec![], false))],
+        ),
+        route(
+            "GET",
+            "/api/todo",
+            vec![reply(
+                json!({"todos": [{"id": 4, "name": "fix the login loop", "description": "", "created_at": 1, "updated_at": 2, "version": 2}], "remote_actions": true}),
+            )],
+        ),
+    ];
+    let cards = "return Array.from(document.querySelectorAll('[data-ask-todo-card]')).map(function (c) { return {id: c.getAttribute('data-ask-todo-card'), text: c.textContent, href: c.getAttribute('href'), tag: c.tagName}; });";
+    let into = vec![
+        json!({"click": ASK}),
+        json!({"click": format!("[data-ask-chat={CHAT}]")}),
+        json!({"wait": "[data-ask-todo-card]"}),
+    ];
+    let mut steps = into.clone();
+    steps.push(json!({"eval": "cards", "js": cards}));
+    let Some(shown) = open(1440, "/projects/alpha/reviews", routes.clone(), true, steps) else {
+        return;
+    };
+    let mut steps = into;
+    steps.extend([
+        json!({"click": "[data-ask-todo-card]"}),
+        json!({"wait": "[data-todo-item='4']"}),
+    ]);
+    let Some(followed) = open(1440, "/projects/alpha/reviews", routes, true, steps) else {
+        return;
+    };
+
+    let cards = eval(&shown, "cards").as_array().unwrap().clone();
+    assert_eq!(
+        cards.len(),
+        2,
+        "one card per created or edited todo: {shown}"
+    );
+    for card in &cards {
+        assert_eq!(card["id"], "4", "{card}");
+        assert_eq!(card["tag"], "A", "{card}");
+        assert_eq!(card["href"], "/todos", "{card}");
+    }
+    assert!(
+        cards[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fix the login page"),
+        "{shown}"
+    );
+    assert!(
+        cards[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fix the login loop"),
+        "{shown}"
+    );
+    let address = eval(&followed, "address").as_str().unwrap();
+    assert!(address.starts_with("/todos"), "{address}");
+}
+
 /// One server-sent event of the chat's stream.
 fn event(text: &str, after: u64) -> Value {
     json!({"after": after, "text": text})

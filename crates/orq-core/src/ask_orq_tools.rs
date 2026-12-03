@@ -9,12 +9,13 @@ use serde_json::{json, Value};
 
 use crate::remote_inbox::ProjectsProvider;
 use crate::storage::StorageRoots;
+use crate::store::todo::{TodoChange, TodoItem};
 
 /// The server's name: a turn knows its tools as `mcp__orq__<tool>`.
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 7] = [
+pub const TOOLS: [&str; 10] = [
     "list_runs",
     "get_run",
     "queue_list",
@@ -22,6 +23,9 @@ pub const TOOLS: [&str; 7] = [
     "get_feature",
     "reviews_waiting",
     "list_todos",
+    "create_todo",
+    "edit_todo",
+    "draft_from_todo",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -125,6 +129,9 @@ fn call(
     }
     let base = format!("/api/projects/{project}");
     match tool {
+        "create_todo" | "edit_todo" | "draft_from_todo" => {
+            write_todo(roots, provider, &project, chat, tool, arguments)
+        }
         "list_runs" => {
             let limit = match &arguments["limit"] {
                 Value::Null => 10,
@@ -202,6 +209,239 @@ fn call(
             Ok(json!({ "reviews": reviews }))
         }
     }
+}
+
+/// What a Todo write answers when the list cannot be read or changed.
+const TODO_FAILED: &str = "the Todo list could not be changed";
+/// What a Todo write answers when the item it names is not on the list.
+const TODO_GONE: &str = "there is no Todo item with that id";
+
+/// Who a chat's Todo writes are audited as; the line's run names the chat.
+const AUDIT_IDENTITY: &str = "ask-orq";
+
+/// Todo write `tool` (create_todo, edit_todo or draft_from_todo) called with `arguments` from chat `chat` of
+/// project `project`, with the web's own limits and versions. Like the web's own writes, each attempt leaves an
+/// audit line (todo.add, todo.edit or todo.move) saying what it was done to and, when refused, why; its run is the
+/// chat.
+fn write_todo(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    project: &str,
+    chat: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    use crate::remote_audit::{record, Attempt, Outcome};
+    let action = match tool {
+        "create_todo" => "todo.add",
+        "edit_todo" => "todo.edit",
+        _ => "todo.move",
+    };
+    // What it was done to: the item's name as read, or the name an add sent.
+    let mut label = arguments["name"]
+        .as_str()
+        .filter(|_| tool == "create_todo")
+        .map(str::to_string);
+    let outcome = change_todo(roots, provider, project, tool, arguments, &mut label);
+    let named = |what: &str| match &label {
+        Some(label) => format!("{label}: {what}"),
+        None => what.to_string(),
+    };
+    let (allowed, reason) = match &outcome {
+        Ok(value) => match value["feature"].as_str() {
+            Some(feature) => (Outcome::Allowed, named(feature)),
+            None => (
+                Outcome::Allowed,
+                value["todo"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+        },
+        Err(why) => {
+            // A stale read's refusal carries the item for the agent; the line keeps only its words.
+            let refusal: Option<Value> = serde_json::from_str(why).ok();
+            let words = refusal
+                .as_ref()
+                .and_then(|refusal| refusal["error"].as_str())
+                .unwrap_or(why);
+            (Outcome::Refused, named(words))
+        }
+    };
+    let _ = record(
+        roots,
+        &Attempt {
+            identity: AUDIT_IDENTITY,
+            action,
+            project,
+            run: Some(chat),
+            outcome: allowed,
+            reason: Some(&reason),
+        },
+        now() as u64,
+    );
+    outcome
+}
+
+/// [`write_todo`]'s change itself; `label` becomes the item's name once it is read.
+fn change_todo(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    project: &str,
+    tool: &str,
+    arguments: &Value,
+    label: &mut Option<String>,
+) -> Result<Value, String> {
+    // Behind the same switch as the Todo page's own writes, checked before the store is even opened.
+    if !crate::remote_inbox::remote_actions_on(roots) {
+        return Err(
+            "Remote actions are off on this machine, so the Todo list cannot be changed from a chat; they are turned on in the web's Settings"
+                .to_string(),
+        );
+    }
+    let failed = |_| TODO_FAILED.to_string();
+    let store = crate::store::Store::open(&roots.database()).map_err(failed)?;
+    if tool == "create_todo" {
+        let name = arguments["name"]
+            .as_str()
+            .ok_or_else(|| "name must be the item's name".to_string())?;
+        let description = text(arguments, "description")?.unwrap_or_default();
+        return match store.todo_add(name, &description, now()).map_err(failed)? {
+            TodoChange::Done(item) => Ok(json!({ "todo": todo_json(&item) })),
+            TodoChange::Invalid(why) => Err(why),
+            _ => Err(TODO_FAILED.to_string()),
+        };
+    }
+    let (id, version) = item_read(arguments)?;
+    let item = store
+        .todo(id)
+        .map_err(failed)?
+        .ok_or_else(|| TODO_GONE.to_string())?;
+    *label = Some(item.name.clone());
+    if tool == "edit_todo" {
+        let name = text(arguments, "name")?.unwrap_or(item.name);
+        let description = text(arguments, "description")?.unwrap_or(item.description);
+        return match store
+            .todo_edit(id, &name, &description, version, now())
+            .map_err(failed)?
+        {
+            TodoChange::Done(item) => Ok(json!({ "todo": todo_json(&item) })),
+            TodoChange::Invalid(why) => Err(why),
+            TodoChange::Conflict => match store.todo(id).map_err(failed)? {
+                Some(current) => Err(changed_since_read(&current)),
+                None => Err(TODO_GONE.to_string()),
+            },
+            TodoChange::Unknown => Err(TODO_GONE.to_string()),
+        };
+    }
+    if item.version != version {
+        return Err(changed_since_read(&item));
+    }
+    draft(&store, provider, project, &item)
+}
+
+/// Moves Todo `item`, as read, into project `project` as a draft feature named after it, as the web's move does:
+/// the item goes only once the draft is saved, and only if it was not changed meanwhile. Nothing is queued.
+fn draft(
+    store: &crate::store::Store,
+    provider: &dyn ProjectsProvider,
+    project: &str,
+    item: &TodoItem,
+) -> Result<Value, String> {
+    use crate::remote_inbox::{FeatureInput, FeatureSave};
+    let feature = feature_name(&item.name);
+    if feature.is_empty() {
+        return Err("the item's name has no letters or digits to name a feature by".to_string());
+    }
+    let description = if item.description.trim().is_empty() {
+        &item.name
+    } else {
+        &item.description
+    };
+    let input = FeatureInput {
+        name: Some(feature.clone()),
+        description: Some(description.clone()),
+        ..FeatureInput::default()
+    };
+    match provider.save_feature(project, None, &input, None) {
+        Ok(FeatureSave::Saved) => match store.todo_delete_at(item.id, item.version) {
+            Ok(true) => Ok(json!({ "feature": feature, "project": project })),
+            Ok(false) => Err(
+                "The draft was saved, but the Todo item changed meanwhile and was kept".to_string(),
+            ),
+            Err(_) => Err("the draft was saved but the Todo item could not be removed".to_string()),
+        },
+        Ok(FeatureSave::Invalid(why) | FeatureSave::Conflict(why)) => Err(why),
+        // The reason can name a path on this machine, so the agent is only told it failed.
+        Err(_) => Err("the feature could not be saved".to_string()),
+        Ok(_) => Err("this chat's project is not there any more".to_string()),
+    }
+}
+
+/// The id and the version as read of the Todo item a write names.
+fn item_read(arguments: &Value) -> Result<(i64, i64), String> {
+    let id = arguments["id"]
+        .as_i64()
+        .ok_or_else(|| "id must be the item's id".to_string())?;
+    let version = arguments["version"]
+        .as_i64()
+        .ok_or_else(|| "version must be the item's version as read".to_string())?;
+    Ok((id, version))
+}
+
+/// Text argument `key`: `None` when not given, refused when it is not text.
+fn text(arguments: &Value, key: &str) -> Result<Option<String>, String> {
+    match &arguments[key] {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text.clone())),
+        _ => Err(format!("{key} must be text")),
+    }
+}
+
+/// The refusal of a write made from a stale read: the web's words and the item as it is now, to retry from.
+fn changed_since_read(current: &TodoItem) -> String {
+    json!({
+        "error": "The item changed since you opened it; nothing was written",
+        "todo": todo_json(current),
+    })
+    .to_string()
+}
+
+/// Seconds since the epoch.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// Most characters of a feature name made from a Todo item's name.
+const MAX_FEATURE_NAME: usize = 60;
+
+/// A feature name made from a Todo item's `name`: its letters and digits in lower case, every other run of
+/// characters one `-`, cut to [`MAX_FEATURE_NAME`]; empty when it has no letter or digit.
+fn feature_name(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.truncate(MAX_FEATURE_NAME);
+    slug.trim_end_matches('-').to_string()
+}
+
+/// A Todo item as the web's `/api/todo` gives it.
+fn todo_json(item: &TodoItem) -> Value {
+    json!({
+        "id": item.id,
+        "name": item.name,
+        "description": item.description,
+        "created_at": item.created_at,
+        "updated_at": item.updated_at,
+        "version": item.version,
+    })
 }
 
 /// The items of a JSON array, none when it is not one.
@@ -302,6 +542,18 @@ fn tool_list() -> Vec<Value> {
                 "reviews_waiting" => (
                     "The project's reviews waiting for a person.",
                     none.clone(),
+                ),
+                "create_todo" => (
+                    "Adds an item to the Todo list, with the web's limits on the name and description; answers with the item.",
+                    json!({ "type": "object", "properties": { "name": { "type": "string", "maxLength": crate::store::todo::MAX_NAME_CHARS, "description": "The item's name." }, "description": { "type": "string", "maxLength": crate::store::todo::MAX_DESCRIPTION_CHARS, "description": "What the item is about; empty when not given." } }, "required": ["name"], "additionalProperties": false }),
+                ),
+                "edit_todo" => (
+                    "Changes a Todo item's name or description, if it still has the version read; a stale version is refused with the item as it is now, to retry from.",
+                    json!({ "type": "object", "properties": { "id": { "type": "integer", "description": "The item's id." }, "version": { "type": "integer", "description": "The item's version as read." }, "name": { "type": "string", "maxLength": crate::store::todo::MAX_NAME_CHARS, "description": "The new name; kept when not given." }, "description": { "type": "string", "maxLength": crate::store::todo::MAX_DESCRIPTION_CHARS, "description": "The new description; kept when not given." } }, "required": ["id", "version"], "additionalProperties": false }),
+                ),
+                "draft_from_todo" => (
+                    "Moves a Todo item into this chat's project as a draft feature, if it still has the version read, and answers with the draft's name. The draft is not approved or queued.",
+                    json!({ "type": "object", "properties": { "id": { "type": "integer", "description": "The item's id." }, "version": { "type": "integer", "description": "The item's version as read." } }, "required": ["id", "version"], "additionalProperties": false }),
                 ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };
