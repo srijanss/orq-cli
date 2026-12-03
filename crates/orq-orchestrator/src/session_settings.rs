@@ -1170,6 +1170,18 @@ pub fn record_session_settings(
     record: &crate::RunRecord,
     session_allow: &[String],
 ) -> Result<(), crate::StoreError> {
+    append_settings_event(
+        store,
+        record,
+        serde_json::json!({ "session_allow": session_allow }),
+    )
+}
+
+fn append_settings_event(
+    store: &crate::RunStore,
+    record: &crate::RunRecord,
+    payload: serde_json::Value,
+) -> Result<(), crate::StoreError> {
     store.append_event(&crate::Event {
         schema_version: 1,
         event_id: crate::implement::next_event_id(&record.run_id),
@@ -1180,8 +1192,20 @@ pub fn record_session_settings(
         stage: None,
         attempt: 1,
         occurred_at: crate::implement::now_rfc3339(),
-        payload: serde_json::json!({ "session_allow": session_allow }),
+        payload,
     })
+}
+
+/// Records the run's settings event for the project's `[env]` table: the names of the variables the
+/// run's sessions and gate started with (`env_names`), never their values, so the run's log shows
+/// which build settings it ran with.
+pub fn record_env_settings(
+    store: &crate::RunStore,
+    record: &crate::RunRecord,
+    env: &[(String, String)],
+) -> Result<(), crate::StoreError> {
+    let names: Vec<&str> = env.iter().map(|(name, _)| name.as_str()).collect();
+    append_settings_event(store, record, serde_json::json!({ "env_names": names }))
 }
 
 /// Takes out of `entries` the commands `write_needs_input_hook` wrote and nothing beside them: an

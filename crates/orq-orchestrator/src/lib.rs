@@ -239,9 +239,9 @@ pub use session_references::{
 };
 pub use session_settings::{
     allows_command, exclude_worktrees_dir, prepare_mcp_servers, prepare_project_mcp,
-    record_session_settings, refresh_run_permissions, refresh_run_permissions_with_session,
-    remove_needs_input_hook, setup_mcp_servers, write_needs_input_hook, write_run_permissions,
-    write_session_settings, RunPermissions,
+    record_env_settings, record_session_settings, refresh_run_permissions,
+    refresh_run_permissions_with_session, remove_needs_input_hook, setup_mcp_servers,
+    write_needs_input_hook, write_run_permissions, write_session_settings, RunPermissions,
 };
 pub use session_usage::{remember_transcript, usage_from_result, ModelUsage, SessionUsage};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};

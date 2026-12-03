@@ -3891,7 +3891,10 @@ fn stages(
             settings.db_name_template.as_deref(),
         )
     };
-    let mut run_vars = databases.env.clone();
+    // The project's `[env]` variables come first, so every variable orq sets itself comes after them
+    // and wins.
+    let mut run_vars = settings.env.clone();
+    run_vars.extend(databases.env.clone());
     // Every session of the run, and its settings file, is told where to auto-compact: where the
     // settings say, else where the orchestrate script does.
     let tokens = settings.compact_window.unwrap_or(DEFAULT_COMPACT_WINDOW);
@@ -3937,6 +3940,14 @@ fn stages(
             {
                 notes.push(format!(
                     "the run's events do not record the commands its project allows: {err}"
+                ));
+            }
+        }
+        // The run's log shows which build settings it ran with: the names, never the values.
+        if !settings.env.is_empty() {
+            if let Err(err) = orq_orchestrator::record_env_settings(store, record, &settings.env) {
+                notes.push(format!(
+                    "the run's events do not record the variables its project sets: {err}"
                 ));
             }
         }

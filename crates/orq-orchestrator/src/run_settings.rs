@@ -86,6 +86,9 @@ pub struct RunSettings {
     /// `[session] allow`: the exact command forms a run's session may run beside orq's own, each
     /// added to its allow list as [`session_allow_rule`] spells it. Empty when no file sets it.
     pub session_allow: Vec<String>,
+    /// `[env]`: variables every session, the gate and the accept and crate-sweep commands of a run
+    /// start with, in the order the file lists them. Empty when no file sets it.
+    pub env: Vec<(String, String)>,
 }
 
 /// The permission rule a `[session] allow` form is added as: `Bash(<form>)`, or `Bash(<form>:*)`
@@ -287,6 +290,7 @@ struct Layer {
     rebase_generated: Option<Vec<String>>,
     rebase_rebuild: Option<Vec<String>>,
     session_allow: Option<Vec<String>>,
+    env: Option<Vec<(String, String)>>,
     design: DesignLayer,
 }
 
@@ -323,6 +327,7 @@ impl Layer {
             rebase_generated: self.rebase_generated.or(lower.rebase_generated),
             rebase_rebuild: self.rebase_rebuild.or(lower.rebase_rebuild),
             session_allow: self.session_allow.or(lower.session_allow),
+            env: self.env.or(lower.env),
             design: self.design.over(lower.design),
         }
     }
@@ -381,6 +386,7 @@ pub fn load_run_settings(
         rebase_rebuild: merged.rebase_rebuild,
         design: merged.design.settings(),
         session_allow: merged.session_allow.unwrap_or_default(),
+        env: merged.env.unwrap_or_default(),
     })
 }
 
@@ -799,6 +805,10 @@ fn read_layer(path: &Path, label: &str) -> Result<Layer, SettingsError> {
             read_session_table(item, label, &mut layer)?;
             continue;
         }
+        if key == "env" {
+            read_env_table(item, label, &mut layer)?;
+            continue;
+        }
         if key == "release" || key == "after_merge" {
             // Read by the project's merge steps; checked here with their parsers so every reader of the
             // file agrees, and a bad value names the same key everywhere.
@@ -1022,6 +1032,51 @@ fn read_session_table(
         }
     }
     Ok(())
+}
+
+/// The `[env]` table: variable names and their string values.
+fn read_env_table(
+    item: &toml_edit::Item,
+    label: &str,
+    layer: &mut Layer,
+) -> Result<(), SettingsError> {
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| invalid(label, "env must be a table".to_string()))?;
+    let mut env = Vec::new();
+    for (key, item) in table.iter() {
+        if let Some(reason) = env_name_refusal(key) {
+            return Err(invalid(label, format!("env.{key} {reason}")));
+        }
+        let value = item
+            .as_value()
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| invalid(label, format!("env.{key} must be a string")))?;
+        env.push((key.to_string(), value.to_string()));
+    }
+    layer.env = Some(env);
+    Ok(())
+}
+
+/// Variables orq sets for a run itself; an `[env]` table cannot change them.
+const ORQ_ENV_NAMES: [&str; 4] = ["PATH", "HOME", "TERM", "GATE_BASE"];
+
+/// Why `name` cannot be an `[env]` variable, `None` when it can.
+fn env_name_refusal(name: &str) -> Option<&'static str> {
+    let mut chars = name.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Some(
+            "is not a valid variable name (letters, digits and _, not starting with a digit)",
+        );
+    }
+    if ORQ_ENV_NAMES.contains(&name) || name.starts_with("ORQ_") {
+        return Some("is one of orq's own variables, which a run's environment cannot change");
+    }
+    None
 }
 
 /// Characters that chain, substitute or redirect commands: a form is one command, as written.
