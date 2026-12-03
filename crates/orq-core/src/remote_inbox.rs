@@ -1118,11 +1118,15 @@ pub fn handle_with_body(
 pub type StepUp<'a> = &'a dyn Fn(&Value) -> bool;
 
 /// The purpose a step-up assertion for a request on `path` must have been issued for: allowing a rule in
-/// an Ask orq chat has its own, so neither challenge can be spent on the other change.
+/// an Ask orq chat and confirming a chat's proposal have their own, so no challenge can be spent on another
+/// change.
 pub fn step_up_purpose(path: &str) -> &'static str {
     let path = path.split_once('?').map_or(path, |(path, _)| path);
     match crate::ask_orq::target(path) {
         Some((_, tail)) if matches!(tail.as_slice(), [_, "allow"]) => "chat.allow",
+        Some((_, tail)) if matches!(tail.as_slice(), [_, "proposals", _, "confirm"]) => {
+            "chat.proposal"
+        }
         _ => "remote_actions.on",
     }
 }
@@ -1149,6 +1153,10 @@ pub fn step_up_action(
             .unwrap_or(Value::Null)
     };
     if let Some((_, tail)) = crate::ask_orq::target(path) {
+        // Confirming an Ask orq proposal takes the action it names, which a person must step up for.
+        if matches!(tail.as_slice(), [_, "proposals", _, "confirm"]) {
+            return Some("chat.proposal_confirm");
+        }
         return (matches!(tail.as_slice(), [_, "allow"]) && fields().get("assertion").is_none())
             .then_some("chat.allow");
     }

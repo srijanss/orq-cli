@@ -610,10 +610,13 @@ fn reply_as_web(
         }
     }
     let purpose = remote_inbox::step_up_purpose(path);
-    // Allowing a chat rule takes either its own fresh assertion or the session's recent step-up.
+    // Allowing a chat rule or confirming a chat's proposal takes either its own fresh assertion or the session's
+    // recent step-up.
     let confirm = |assertion: &serde_json::Value| {
         shared.auth.as_ref().is_some_and(|auth| {
-            (purpose == "chat.allow" && assertion.is_null() && auth.stepped_up(cookie))
+            (matches!(purpose, "chat.allow" | "chat.proposal")
+                && assertion.is_null()
+                && auth.stepped_up(cookie))
                 || auth.confirm(&state.roots, cookie, purpose, assertion)
         })
     };

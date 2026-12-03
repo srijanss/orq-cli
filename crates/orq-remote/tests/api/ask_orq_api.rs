@@ -294,7 +294,9 @@ fn a_turn_has_only_the_chat_tools_whatever_settings_and_servers_it_would_inherit
         Some(
             "mcp__orq__list_runs,mcp__orq__get_run,mcp__orq__queue_list,mcp__orq__list_features,\
              mcp__orq__get_feature,mcp__orq__reviews_waiting,mcp__orq__list_todos,\
-             mcp__orq__create_todo,mcp__orq__edit_todo,mcp__orq__draft_from_todo"
+             mcp__orq__create_todo,mcp__orq__edit_todo,mcp__orq__draft_from_todo,\
+             mcp__orq__propose_run_resume,mcp__orq__propose_queue_add,mcp__orq__propose_run_stop,\
+             mcp__orq__propose_queue_remove,mcp__orq__propose_queue_pause,mcp__orq__propose_queue_resume"
         ),
         "{args:?}"
     );

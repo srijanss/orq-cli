@@ -10206,7 +10206,20 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
       setSending(false);
     }
   };
-  const actions = { allow, allowed, notes, retry: (rule) => send("Allowed: " + rule + ". Try again."), sending };
+  // Posts to the chat's route `tail` (a proposal's confirm or dismiss): null when the server took it,
+  // otherwise what to say. A confirm takes the action as this person, with the passkey step-up it needs.
+  const decide = async (tail, fallback) => {
+    try {
+      const response = await actionRequest(path + tail, token, {});
+      if (response.status === 401) return null;
+      const reason = response.ok ? null : await reasonOf(response, fallback);
+      setReads((n) => n + 1);
+      return reason;
+    } catch (unreachable) {
+      return "The server could not be reached.";
+    }
+  };
+  const actions = { allow, allowed, notes, retry: (rule) => send("Allowed: " + rule + ". Try again."), sending, decide, projectId };
   const conversation = usePinnedToEnd([items, running]);
   return (
     <>
@@ -10338,9 +10351,59 @@ function AskTodoCard({ todo }) {
   );
 }
 
+const PROPOSAL_STATES = {
+  waiting: "Waiting for you to confirm",
+  confirming: "Confirming…",
+  done: "Done",
+  refused: "Refused",
+  dismissed: "Dismissed",
+};
+
+// An action orq proposed (a queue or run change), in plain words, for the person to confirm or dismiss.
+// A resume shows the full answer the run will get. Only a waiting card offers Confirm and Dismiss; a done
+// one shows the outcome (a resume's new run as a link), a refused one the endpoint's reason.
+function AskProposalCard({ item, actions }) {
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState("");
+  const outcome = item.outcome !== null && typeof item.outcome === "object" ? item.outcome : {};
+  const features = Array.isArray(item.features) ? item.features.filter((name) => typeof name === "string") : [];
+  const decide = async (tail, fallback) => {
+    setBusy(tail);
+    setNote("");
+    const reason = await actions.decide("/proposals/" + encodeURIComponent(item.id) + tail, fallback);
+    if (reason !== null) setNote(reason);
+    setBusy(null);
+  };
+  return (
+    <div className="ask-refused ask-proposal" data-ask-proposal={item.id} data-ask-proposal-state={item.state}>
+      <p className="ask-refused-what">
+        <strong>orq proposes:</strong> {typeof item.summary === "string" ? item.summary : ""}
+      </p>
+      {features.length > 0 ? <p className="ask-chat-meta">{features.join(", ")}</p> : null}
+      {typeof item.answer === "string" ? <pre className="ask-tool-body" data-ask-proposal-answer>{item.answer}</pre> : null}
+      <p className="ask-chat-meta" data-ask-proposal-status>{PROPOSAL_STATES[item.state] || item.state}</p>
+      {item.state === "done" && typeof outcome.run === "string" ? (
+        <p>
+          New run:{" "}
+          <a href={runHref(actions.projectId, outcome.run)} data-ask-proposal-run onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(runHref(actions.projectId, outcome.run)); } }}>{outcome.run}</a>
+        </p>
+      ) : null}
+      {item.state === "refused" && typeof outcome.error === "string" ? <p role="alert" className="ask-reason">{outcome.error}</p> : null}
+      {item.state === "waiting" ? (
+        <div className="ask-refused-actions">
+          <button type="button" className="primary-button" data-ask-proposal-confirm disabled={busy !== null} onClick={() => decide("/confirm", "The proposal could not be confirmed.")}>Confirm</button>
+          <button type="button" data-ask-proposal-dismiss disabled={busy !== null} onClick={() => decide("/dismiss", "The proposal could not be dismissed.")}>Dismiss</button>
+        </div>
+      ) : null}
+      {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
+    </div>
+  );
+}
+
 function AskItem({ item, place, actions }) {
   if (item === null || typeof item !== "object") return null;
   if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} actions={actions} />;
+  if (item.type === "proposal") return <AskProposalCard item={item} actions={actions} />;
   if (item.type === "turn-end") {
     return (
       <p className="ask-item ask-turn-end" data-ask-turn-end>

@@ -82,6 +82,139 @@ pub fn chat_project(roots: &StorageRoots, chat: &str) -> Result<Option<String>, 
     .map_err(|_| "the chats could not be read".to_string())
 }
 
+/// Stores a proposal of chat `chat`'s `orq` server: action `kind` with `args`, said in plain words by `summary`,
+/// waiting for the person to confirm or dismiss it. Its id.
+pub fn propose(
+    roots: &StorageRoots,
+    chat: &str,
+    kind: &str,
+    args: &Value,
+    summary: &str,
+) -> Result<String, String> {
+    let failed = |_| "the proposal could not be stored".to_string();
+    let conn = open(roots)?;
+    let id = format!("prop-{}", &uuid()[..18]);
+    let stamp = now();
+    // Shown after the turn that made it: the chat's latest.
+    let stored = conn
+        .execute(
+            "INSERT INTO ask_orq_proposals (id, chat_id, turn, kind, args, summary, state, created_at, updated_at)
+             SELECT ?1, ?2, (SELECT COALESCE(MAX(n), 0) FROM ask_orq_turns WHERE chat_id = ?2), ?3, ?4, ?5, 'waiting', ?6, ?6
+             WHERE EXISTS (SELECT 1 FROM ask_orq_chats WHERE id = ?2)",
+            params![id, chat, kind, args.to_string(), summary, stamp],
+        )
+        .map_err(failed)?;
+    if stored != 1 {
+        return Err("this chat is not there any more".to_string());
+    }
+    Ok(id)
+}
+
+/// One proposal of a chat as its row holds it.
+struct Proposal {
+    id: String,
+    turn: i64,
+    kind: String,
+    args: Value,
+    summary: String,
+    state: String,
+    outcome: Value,
+    /// Whether the agent has been told how it ended.
+    told: bool,
+}
+
+/// The proposals of chat `chat`, oldest first.
+fn proposals(conn: &Connection, chat: &str) -> Result<Vec<Proposal>, Response> {
+    conn.prepare(
+        "SELECT id, turn, kind, args, summary, state, outcome, told FROM ask_orq_proposals WHERE chat_id = ?1 ORDER BY created_at, rowid",
+    )
+    .and_then(|mut statement| {
+        statement
+            .query_map(params![chat], |row| {
+                let json = |text: Option<String>| {
+                    text.and_then(|text| serde_json::from_str(&text).ok())
+                        .unwrap_or(Value::Null)
+                };
+                Ok(Proposal {
+                    id: row.get(0)?,
+                    turn: row.get(1)?,
+                    kind: row.get(2)?,
+                    args: json(row.get(3)?),
+                    summary: row.get(4)?,
+                    state: row.get(5)?,
+                    outcome: json(row.get(6)?),
+                    told: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .map_err(|_| error(500, "the chat could not be read"))
+}
+
+impl Proposal {
+    /// The proposal as a chat item: what it will do, its arguments (an answer redacted) and how it stands.
+    fn item(&self) -> Value {
+        let mut item = json!({
+            "type": "proposal",
+            "id": self.id,
+            "kind": self.kind,
+            "summary": crate::redact::redact(&self.summary),
+            "state": self.state,
+            "outcome": self.outcome,
+        });
+        if let Value::Object(args) = &self.args {
+            for (key, value) in args {
+                item[key] = match value {
+                    Value::String(text) => json!(crate::redact::redact(text)),
+                    other => other.clone(),
+                };
+            }
+        }
+        item
+    }
+}
+
+/// What the agent of chat `chat` has not been told yet of its proposals that ended (done, refused or
+/// dismissed), as the lines its next turn starts with, and their ids; no lines when there is nothing new.
+fn proposal_news(conn: &Connection, chat: &str) -> (String, Vec<String>) {
+    let ended: Vec<Proposal> = proposals(conn, chat)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|proposal| {
+            !proposal.told && matches!(proposal.state.as_str(), "done" | "refused" | "dismissed")
+        })
+        .collect();
+    if ended.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut news =
+        "[Ask orq] What the person did with your proposals since your last reply:\n".to_string();
+    for proposal in &ended {
+        let item = proposal.item();
+        let detail = match (proposal.state.as_str(), &item["outcome"]) {
+            ("done", outcome) if outcome["run"].is_string() => {
+                format!(", new run {}", outcome["run"].as_str().unwrap_or_default())
+            }
+            ("refused", outcome) => format!(
+                " ({})",
+                crate::redact::redact(outcome["error"].as_str().unwrap_or("refused"))
+            ),
+            _ => String::new(),
+        };
+        news.push_str(&format!(
+            "- {}: {}: {}{detail}\n",
+            proposal.id,
+            item["summary"].as_str().unwrap_or_default(),
+            proposal.state
+        ));
+    }
+    news.push('\n');
+    (
+        news,
+        ended.into_iter().map(|proposal| proposal.id).collect(),
+    )
+}
+
 /// Opens orq.db with the chat tables in it.
 fn open(roots: &StorageRoots) -> Result<Connection, String> {
     // The store's own migrations run first, so the chat tables never land in a database it would refuse.
@@ -121,6 +254,19 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             scope TEXT NOT NULL,
             created_at INTEGER NOT NULL,
             PRIMARY KEY (chat_id, rule)
+        );
+        CREATE TABLE IF NOT EXISTS ask_orq_proposals (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            turn INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            args TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            state TEXT NOT NULL,
+            outcome TEXT,
+            told INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
         );",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
@@ -275,6 +421,8 @@ pub fn route(
         ([chat], "DELETE") => Some(("chat.delete", *chat)),
         ([chat, "allow"], "POST") => Some(("chat.allow", *chat)),
         ([chat, "allow"], "DELETE") => Some(("chat.disallow", *chat)),
+        ([chat, "proposals", _, "confirm"], "POST") => Some(("chat.proposal_confirm", *chat)),
+        ([chat, "proposals", _, "dismiss"], "POST") => Some(("chat.proposal_dismiss", *chat)),
         _ => None,
     };
     let Some((action, chat)) = audited else {
@@ -294,6 +442,19 @@ pub fn route(
             format!("{rule} ({scope})")
         }),
         "chat.disallow" => field("rule"),
+        // The proposal's plain words, so the log says what was confirmed.
+        "chat.proposal_confirm" | "chat.proposal_dismiss" => open(roots).ok().and_then(|conn| {
+            let [_, _, proposal, _] = tail else {
+                return None;
+            };
+            conn.query_row(
+                "SELECT summary FROM ask_orq_proposals WHERE id = ?1 AND chat_id = ?2",
+                params![proposal, chat],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .map(|summary| preview(&summary))
+        }),
         _ => open(roots)
             .ok()
             .and_then(|conn| load_chat(&conn, id, chat).ok().flatten())
@@ -387,7 +548,192 @@ fn answer(
         ([chat, "allow"], false, "DELETE") => remove_rule(&conn, id, chat, body),
         ([chat, "stop"], false, "POST") => stop(roots, &conn, id, chat, body),
         ([chat], false, "DELETE") => delete(roots, &conn, id, chat, body),
+        ([chat, "proposals", proposal, "confirm"], false, "POST") => {
+            confirm_proposal(roots, provider, &conn, id, chat, proposal, body, confirm)
+        }
+        ([chat, "proposals", proposal, "dismiss"], false, "POST") => {
+            dismiss_proposal(&conn, id, chat, proposal, body)
+        }
         _ => error(405, "this action is not one a chat takes"),
+    }
+}
+
+/// The token of the requests a confirmed proposal makes to the web's own endpoint in this process; it never
+/// leaves it.
+const IN_PROCESS_TOKEN: &str = "ask-orq-proposal-in-process-request";
+
+/// The web endpoint (path and body) that takes proposal `proposal` of a chat of project `project`.
+fn proposal_endpoint(project: &str, proposal: &Proposal) -> Option<(String, Value)> {
+    let base = format!("/api/projects/{project}");
+    let args = &proposal.args;
+    let run = || args["run"].as_str();
+    Some(match proposal.kind.as_str() {
+        "run_resume" => (
+            format!("{base}/runs/{}/resume", run()?),
+            json!({ "answer": args["answer"] }),
+        ),
+        "run_stop" => (format!("{base}/runs/{}/stop", run()?), Value::Null),
+        "queue_add" => (
+            format!("{base}/queue"),
+            json!({ "features": args["features"] }),
+        ),
+        "queue_remove" => (
+            format!("{base}/queue/remove"),
+            json!({ "feature": args["feature"] }),
+        ),
+        "queue_pause" => (format!("{base}/queue/pause"), Value::Null),
+        "queue_resume" => (format!("{base}/queue/resume"), Value::Null),
+        _ => return None,
+    })
+}
+
+/// Confirms proposal `proposal` of chat `chat`, with the person's step-up (the passkey confirmation in
+/// `{assertion}`, or the session's recent one): takes the action through the web's own endpoint for it, in this
+/// process, and records what came of it. Only a waiting proposal can be confirmed, and only once.
+#[allow(clippy::too_many_arguments)]
+fn confirm_proposal(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    proposal: &str,
+    body: &[u8],
+    confirm: Option<StepUp>,
+) -> Response {
+    let fields = match body_fields(body, &["assertion"]) {
+        Ok(fields) => fields,
+        Err(refusal) => return refusal,
+    };
+    if !confirm.is_some_and(|confirm| confirm(&fields["assertion"])) {
+        return error(401, "step_up_required");
+    }
+    let stored = match take_waiting(conn, project, chat, proposal, "confirming", "confirmed") {
+        Ok(stored) => stored,
+        Err(refusal) => return refusal,
+    };
+    let Some((path, action)) = proposal_endpoint(project, &stored) else {
+        return settle_proposal(
+            conn,
+            stored,
+            "refused",
+            json!({ "error": "this proposal is not one orq can take" }),
+        );
+    };
+    let authorization = format!("Bearer {IN_PROCESS_TOKEN}");
+    let response = crate::remote_inbox::handle_with_confirm(
+        roots,
+        &crate::remote_inbox::RemoteConfig {
+            token: IN_PROCESS_TOKEN.to_string(),
+        },
+        "",
+        "",
+        &crate::remote_inbox::Request {
+            method: "POST",
+            path: &path,
+            peer: std::net::Ipv4Addr::LOCALHOST.into(),
+            authorization: Some(&authorization),
+        },
+        // An action that takes no body is sent none.
+        if action.is_null() {
+            Vec::new()
+        } else {
+            action.to_string().into_bytes()
+        }
+        .as_slice(),
+        provider,
+        confirm,
+    );
+    if (200..300).contains(&response.status) {
+        let outcome = match response.body.get("run") {
+            Some(run) => json!({ "run": run }),
+            None => json!({}),
+        };
+        return settle_proposal(conn, stored, "done", outcome);
+    }
+    let why = response.body["error"].as_str().map_or_else(
+        || format!("the action failed ({})", response.status),
+        str::to_string,
+    );
+    settle_proposal(conn, stored, "refused", json!({ "error": why }))
+}
+
+/// Dismisses waiting proposal `proposal` of chat `chat`: it is never taken, and cannot be confirmed after.
+fn dismiss_proposal(
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    proposal: &str,
+    body: &[u8],
+) -> Response {
+    if let Err(refusal) = body_fields(body, &[]) {
+        return refusal;
+    }
+    match take_waiting(conn, project, chat, proposal, "dismissed", "dismissed") {
+        Ok(stored) => reply(200, json!({ "proposal": stored.item() })),
+        Err(refusal) => refusal,
+    }
+}
+
+/// Moves waiting proposal `proposal` of chat `chat` to state `to` and gives it back as it now stands; a
+/// proposal no longer waiting is refused (409, it cannot be `verb`). One statement, so two requests at once
+/// cannot both take it.
+fn take_waiting(
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    proposal: &str,
+    to: &str,
+    verb: &str,
+) -> Result<Proposal, Response> {
+    let chat = found(conn, project, chat)?;
+    let taken = conn
+        .execute(
+            "UPDATE ask_orq_proposals SET state = ?3, updated_at = ?4 WHERE id = ?1 AND chat_id = ?2 AND state = 'waiting'",
+            params![proposal, chat.id, to, now()],
+        )
+        .map_err(|_| error(500, "the proposal could not be read"))?;
+    let stored = proposals(conn, &chat.id)?
+        .into_iter()
+        .find(|stored| stored.id == proposal)
+        .ok_or_else(|| error(404, "not found"))?;
+    if taken != 1 {
+        return Err(error(
+            409,
+            &format!(
+                "this proposal is {}; only a waiting one can be {verb}",
+                stored.state
+            ),
+        ));
+    }
+    Ok(stored)
+}
+
+/// Records how confirmed proposal `stored` ended (`state` done or refused, with `outcome`) and answers with it:
+/// 200 when done, else 409 with the endpoint's reason.
+fn settle_proposal(
+    conn: &Connection,
+    mut stored: Proposal,
+    state: &str,
+    outcome: Value,
+) -> Response {
+    let saved = conn.execute(
+        "UPDATE ask_orq_proposals SET state = ?2, outcome = ?3, updated_at = ?4 WHERE id = ?1",
+        params![stored.id, state, outcome.to_string(), now()],
+    );
+    if saved.is_err() {
+        return error(500, "the proposal's outcome could not be recorded");
+    }
+    stored.state = state.to_string();
+    stored.outcome = outcome;
+    let item = stored.item();
+    if state == "done" {
+        reply(200, json!({ "proposal": item }))
+    } else {
+        reply(
+            409,
+            json!({ "error": item["outcome"]["error"], "proposal": item }),
+        )
     }
 }
 
@@ -828,12 +1174,29 @@ fn read_chat(
     let Ok(turns) = turns else {
         return error(500, "the chat could not be read");
     };
+    let proposals = match proposals(conn, &chat.id) {
+        Ok(proposals) => proposals,
+        Err(refusal) => return refusal,
+    };
     let mut items = Vec::new();
     for (n, text, state, reason) in &turns {
         items.push(json!({ "type": "user", "turn": n, "text": crate::redact::redact(text), "state": state, "reason": reason }));
         let raw = std::fs::read_to_string(turn_file(roots, &chat.id, *n)).unwrap_or_default();
         items.extend(turn_items(&raw, root));
+        // Each proposal after the turn that made it.
+        items.extend(
+            proposals
+                .iter()
+                .filter(|proposal| proposal.turn == *n)
+                .map(Proposal::item),
+        );
     }
+    items.extend(
+        proposals
+            .iter()
+            .filter(|proposal| !turns.iter().any(|(n, ..)| *n == proposal.turn))
+            .map(Proposal::item),
+    );
     let rules = match chat_rules(conn, &chat.id) {
         Ok(rules) => rules,
         Err(refusal) => return refusal,
@@ -1360,10 +1723,14 @@ fn send(
     };
     let title = preview(text);
     let _ = conn.execute("UPDATE ask_orq_chats SET last_message_at = ?2, title = CASE WHEN title = '' THEN ?3 ELSE title END WHERE id = ?1", params![chat.id, stamp, title]);
+    let (news, told) = proposal_news(conn, &chat.id);
     let stdin = if n == 1 {
-        format!("{}{text}", context_prefix(roots, provider, project, &chat))
+        format!(
+            "{news}{}{text}",
+            context_prefix(roots, provider, project, &chat)
+        )
     } else {
-        text.to_string()
+        format!("{news}{text}")
     };
     let Ok(once) = settle_turn_settings(roots, conn, &chat.id) else {
         end_turn(
@@ -1381,6 +1748,12 @@ fn send(
                 "UPDATE ask_orq_turns SET pid = ?3 WHERE chat_id = ?1 AND n = ?2",
                 params![chat.id, n, pid],
             );
+            for id in &told {
+                let _ = conn.execute(
+                    "UPDATE ask_orq_proposals SET told = 1 WHERE id = ?1 AND chat_id = ?2",
+                    params![id, chat.id],
+                );
+            }
             reply(202, json!({ "turn": n }))
         }
         Err(_) => {
@@ -1433,7 +1806,8 @@ fn stop(
     }
 }
 
-/// Deletes a chat with no reply being written: its row, its turns and its folder of turn files. The Claude
+/// Deletes a chat with no reply being written: its row, its turns, rules and proposals, and its folder of turn
+/// files. The Claude
 /// transcript under ~/.claude is left alone.
 fn delete(
     roots: &StorageRoots,
@@ -1462,6 +1836,10 @@ fn delete(
             );
             let _ = conn.execute(
                 "DELETE FROM ask_orq_rules WHERE chat_id = ?1",
+                params![chat.id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM ask_orq_proposals WHERE chat_id = ?1",
                 params![chat.id],
             );
             match std::fs::remove_dir_all(chat_dir(roots, &chat.id)) {

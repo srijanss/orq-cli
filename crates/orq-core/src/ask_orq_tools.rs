@@ -16,7 +16,7 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 10] = [
+pub const TOOLS: [&str; 16] = [
     "list_runs",
     "get_run",
     "queue_list",
@@ -27,6 +27,12 @@ pub const TOOLS: [&str; 10] = [
     "create_todo",
     "edit_todo",
     "draft_from_todo",
+    "propose_run_resume",
+    "propose_queue_add",
+    "propose_run_stop",
+    "propose_queue_remove",
+    "propose_queue_pause",
+    "propose_queue_resume",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -135,6 +141,98 @@ fn call(
         "create_todo" | "edit_todo" | "draft_from_todo" => {
             write_todo(roots, provider, &project, chat, tool, arguments)
         }
+        "propose_run_resume" => {
+            let run = run_arg(arguments)?;
+            let answer = arguments["answer"]
+                .as_str()
+                .ok_or_else(|| "answer must be the text the resumed run is given".to_string())?;
+            let answer = crate::store::run_queue::checked_answer(answer)?
+                .ok_or_else(|| "answer must not be empty".to_string())?;
+            let state = run_state(&web, &base, run)?;
+            if !matches!(state.as_str(), "failed" | "blocked") {
+                return Err(format!(
+                    "{run} is {state}; only a failed or blocked run can be resumed"
+                ));
+            }
+            propose(
+                roots,
+                chat,
+                "run_resume",
+                json!({ "run": run, "answer": answer }),
+                &format!("Resume run {run} with this answer"),
+            )
+        }
+        "propose_run_stop" => {
+            let run = run_arg(arguments)?;
+            let state = run_state(&web, &base, run)?;
+            if state != "running" {
+                return Err(format!(
+                    "{run} is {state}; only a running run can be stopped"
+                ));
+            }
+            propose(
+                roots,
+                chat,
+                "run_stop",
+                json!({ "run": run }),
+                &format!("Stop run {run}"),
+            )
+        }
+        "propose_queue_add" => {
+            let features: Vec<&str> = arguments["features"]
+                .as_array()
+                .filter(|features| !features.is_empty())
+                .and_then(|features| features.iter().map(Value::as_str).collect())
+                .ok_or_else(|| "features must be a list of feature names".to_string())?;
+            let body = web(&format!("{base}/features"))?;
+            for name in &features {
+                let feature = rows(&body["features"])
+                    .find(|feature| feature["name"] == *name)
+                    .ok_or_else(|| format!("this project has no feature named {name:?}"))?;
+                let status = feature["status"].as_str().unwrap_or("unknown");
+                if status != "pending" {
+                    return Err(format!(
+                        "{name} is {status}: only an approved (pending) feature can be queued"
+                    ));
+                }
+            }
+            propose(
+                roots,
+                chat,
+                "queue_add",
+                json!({ "features": features }),
+                &format!("Add {} to the queue", features.join(", ")),
+            )
+        }
+        "propose_queue_remove" => {
+            let feature = arguments["feature"]
+                .as_str()
+                .ok_or_else(|| "feature must be a feature's name".to_string())?;
+            let queue = web(&format!("{base}/queue"))?;
+            if !rows(&queue["queue"]["entries"]).any(|entry| entry["feature"] == feature) {
+                return Err(format!("{feature} is not in the queue"));
+            }
+            propose(
+                roots,
+                chat,
+                "queue_remove",
+                json!({ "feature": feature }),
+                &format!("Remove {feature} from the queue"),
+            )
+        }
+        "propose_queue_pause" | "propose_queue_resume" => {
+            let queue = web(&format!("{base}/queue"))?;
+            let paused = !queue["queue"]["paused"].is_null();
+            let (kind, summary) = match (tool, paused) {
+                ("propose_queue_pause", false) => ("queue_pause", "Pause the queue"),
+                ("propose_queue_resume", true) => ("queue_resume", "Resume the queue"),
+                ("propose_queue_pause", true) => {
+                    return Err("the queue is already paused".to_string())
+                }
+                _ => return Err("the queue is not paused".to_string()),
+            };
+            propose(roots, chat, kind, json!({}), summary)
+        }
         "list_runs" => {
             let limit = match &arguments["limit"] {
                 Value::Null => 10,
@@ -158,10 +256,7 @@ fn call(
             Ok(json!({ "runs": runs }))
         }
         "get_run" => {
-            let run = arguments["run"]
-                .as_str()
-                .filter(|run| segment(run))
-                .ok_or_else(|| "run must be a run's id".to_string())?;
+            let run = run_arg(arguments)?;
             Ok(json!({ "run": web(&format!("{base}/runs/{run}"))?["run"] }))
         }
         "queue_list" => Ok(json!({ "queue": web(&format!("{base}/queue"))?["queue"] })),
@@ -212,6 +307,42 @@ fn call(
             Ok(json!({ "reviews": reviews }))
         }
     }
+}
+
+/// The run a call's `run` argument names, if it is a run's id.
+fn run_arg(arguments: &Value) -> Result<&str, String> {
+    arguments["run"]
+        .as_str()
+        .filter(|run| segment(run))
+        .ok_or_else(|| "run must be a run's id".to_string())
+}
+
+/// Run `run`'s state as the web's run page (`web`, under project path `base`) gives it now.
+fn run_state(
+    web: &dyn Fn(&str) -> Result<Value, String>,
+    base: &str,
+    run: &str,
+) -> Result<String, String> {
+    let shown = web(&format!("{base}/runs/{run}"))?;
+    Ok(shown["run"]["state"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string())
+}
+
+/// Stores chat `chat`'s proposal of action `kind` with `args`, said in plain words by `summary`, and answers with
+/// its id: nothing is done until the person confirms it.
+fn propose(
+    roots: &StorageRoots,
+    chat: &str,
+    kind: &str,
+    args: Value,
+    summary: &str,
+) -> Result<Value, String> {
+    let id = crate::ask_orq::propose(roots, chat, kind, &args, summary)?;
+    Ok(
+        json!({ "proposal": id, "state": "waiting", "message": "waiting for the person to confirm" }),
+    )
 }
 
 /// What a Todo write answers when the list cannot be read or changed.
@@ -569,6 +700,30 @@ fn tool_list() -> Vec<Value> {
                 "draft_from_todo" => (
                     "Moves a Todo item into this chat's project as a draft feature, if it still has the version read, and answers with the draft's name. The draft is not approved or queued.",
                     json!({ "type": "object", "properties": { "id": { "type": "integer", "description": "The item's id." }, "version": { "type": "integer", "description": "The item's version as read." } }, "required": ["id", "version"], "additionalProperties": false }),
+                ),
+                "propose_run_resume" => (
+                    "Proposes resuming a failed or blocked run of the project with an answer for its session. Nothing is resumed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." }, "answer": { "type": "string", "maxLength": crate::store::run_queue::MAX_ANSWER_CHARS, "description": "The answer the resumed session is given, in full." } }, "required": ["run", "answer"], "additionalProperties": false }),
+                ),
+                "propose_queue_add" => (
+                    "Proposes adding approved (pending) features to the end of the project's queue. Nothing is queued: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "features": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The features' names, in the order they are queued." } }, "required": ["features"], "additionalProperties": false }),
+                ),
+                "propose_run_stop" => (
+                    "Proposes stopping a running run of the project. Nothing is stopped: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." } }, "required": ["run"], "additionalProperties": false }),
+                ),
+                "propose_queue_remove" => (
+                    "Proposes taking a feature off the project's queue. Nothing is removed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "feature": { "type": "string", "description": "The queued feature's name." } }, "required": ["feature"], "additionalProperties": false }),
+                ),
+                "propose_queue_pause" => (
+                    "Proposes pausing the project's queue, so it starts no more runs. Nothing is paused: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    none.clone(),
+                ),
+                "propose_queue_resume" => (
+                    "Proposes resuming the project's paused queue. Nothing is resumed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    none.clone(),
                 ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };
