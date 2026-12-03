@@ -989,28 +989,49 @@ fn last_line(bytes: &[u8]) -> Option<String> {
 const TAIL_BYTES: usize = 64 * 1024;
 
 /// The end of a stream: at most `TAIL_BYTES` bytes, cut at a line start where there is one.
+///
+/// Older bytes are skipped by moving `start`, and dropped from memory in one go once there are
+/// `TAIL_BYTES` of them, so many small reads cost no more than a few big ones.
 #[derive(Default)]
 struct Tail {
     buffer: Vec<u8>,
+    start: usize,
+    /// Bytes were dropped and the first one kept is not at a line start.
+    cut_mid_line: bool,
 }
 
 impl Tail {
     fn push(&mut self, chunk: &[u8]) {
         self.buffer.extend_from_slice(chunk);
-        let Some(excess) = self.buffer.len().checked_sub(TAIL_BYTES).filter(|&n| n > 0) else {
+        let Some(excess) = self.len().checked_sub(TAIL_BYTES).filter(|&n| n > 0) else {
             return;
         };
-        let at_line_start = self.buffer[excess - 1] == b'\n';
-        self.buffer.drain(..excess);
-        if !at_line_start {
-            if let Some(newline) = self.buffer.iter().position(|&byte| byte == b'\n') {
-                self.buffer.drain(..=newline);
-            }
+        self.start += excess;
+        self.cut_mid_line = self.buffer[self.start - 1] != b'\n';
+        if self.start >= TAIL_BYTES {
+            self.buffer.drain(..self.start);
+            self.start = 0;
         }
     }
 
+    /// How many bytes are held: never more than `TAIL_BYTES`.
+    fn len(&self) -> usize {
+        self.buffer.len() - self.start
+    }
+
+    /// The kept end of the stream, from a line start when the cut fell inside a line, unless that
+    /// would leave nothing but blanks: a last line longer than the buffer keeps its end.
     fn bytes(&self) -> &[u8] {
-        &self.buffer
+        let held = &self.buffer[self.start..];
+        if !self.cut_mid_line {
+            return held;
+        }
+        match held.iter().position(|&byte| byte == b'\n') {
+            Some(newline) if held[newline + 1..].iter().any(|b| !b.is_ascii_whitespace()) => {
+                &held[newline + 1..]
+            }
+            _ => held,
+        }
     }
 }
 
@@ -1346,7 +1367,7 @@ mod tests {
             // Chunks that do not line up with lines, one longer than the whole buffer.
             for chunk in line.as_bytes().chunks(7) {
                 tail.push(chunk);
-                assert!(tail.bytes().len() <= TAIL_BYTES, "{}", tail.bytes().len());
+                assert!(tail.len() <= TAIL_BYTES, "{}", tail.len());
             }
         }
         tail.push(&vec![b'y'; 3 * TAIL_BYTES]);
@@ -1355,12 +1376,28 @@ mod tests {
         let mut tail = Tail::default();
         for chunk in sent.chunks(4096) {
             tail.push(chunk);
-            assert!(tail.bytes().len() <= TAIL_BYTES);
+            assert!(tail.len() <= TAIL_BYTES);
         }
         assert!(sent.ends_with(tail.bytes()));
         assert!(tail.bytes().starts_with(b"line "), "starts at a line start");
         assert!(tail.bytes().ends_with(b"line 19999: some output\n"));
         assert!(tail.bytes().len() > TAIL_BYTES - 64);
+    }
+
+    #[test]
+    fn a_final_line_longer_than_the_buffer_keeps_its_end_however_the_reads_split_it() {
+        let mut line = vec![b'z'; 3 * TAIL_BYTES];
+        line.push(b'\n');
+        for size in [1usize, 7, 4096, TAIL_BYTES, TAIL_BYTES + 1, line.len()] {
+            let mut tail = Tail::default();
+            for chunk in line.chunks(size) {
+                tail.push(chunk);
+            }
+
+            assert!(!tail.bytes().is_empty(), "chunks of {size}");
+            assert!(tail.bytes().len() <= TAIL_BYTES, "chunks of {size}");
+            assert!(line.ends_with(tail.bytes()), "chunks of {size}");
+        }
     }
 
     #[test]
