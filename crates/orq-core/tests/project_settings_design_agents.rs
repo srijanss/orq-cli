@@ -245,6 +245,9 @@ fn database_before_design_roles(db: &Path, root: &Path) {
             .unwrap();
         }
     }
+    // Migration 18's table didn't exist at version 16 either.
+    conn.execute_batch("DROP TABLE review_stale_changes;")
+        .unwrap();
     conn.execute_batch("UPDATE schema_compat SET version = 16;")
         .unwrap();
     conn.pragma_update(None, "user_version", 16).unwrap();
