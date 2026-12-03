@@ -89,7 +89,7 @@ impl Setup {
         for (name, value) in env {
             command.env(name, value);
         }
-        let output = command.output().unwrap();
+        let output = output_within(&mut command, &self.scratch, DEADLINE);
         let kb = fs::read_to_string(&hwm)
             .unwrap_or_default()
             .split_whitespace()
@@ -101,6 +101,43 @@ impl Setup {
             text(&output)
         );
         (output, kb)
+    }
+}
+
+/// Long enough for setup and a fake mcpctl printing 100 MiB, short enough that a setup that stops
+/// draining a pipe fails the test instead of hanging it.
+const DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs `command` to its end, or kills it and fails the test when it takes longer than `deadline`.
+/// Its output goes to files in `scratch`, so nothing here can stall on a full pipe.
+fn output_within(
+    command: &mut std::process::Command,
+    scratch: &TempDir,
+    deadline: std::time::Duration,
+) -> Output {
+    let stdout_path = scratch.join("orq-stdout");
+    let stderr_path = scratch.join("orq-stderr");
+    let mut child = command
+        .stdout(fs::File::create(&stdout_path).unwrap())
+        .stderr(fs::File::create(&stderr_path).unwrap())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("orq project setup did not finish within {deadline:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: fs::read(&stdout_path).unwrap(),
+        stderr: fs::read(&stderr_path).unwrap(),
     }
 }
 
