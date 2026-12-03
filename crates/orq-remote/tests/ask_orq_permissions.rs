@@ -178,9 +178,10 @@ fn the_allow_rule_and_remove_rule_endpoints_answer_404_and_store_nothing() {
 
 /// The tools a chat may use by itself: the `orq` server's read tools, its Todo writes and its proposals (which
 /// change nothing until a person confirms them), and nothing else.
-const DEFAULTS: [&str; 16] = [
+const DEFAULTS: [&str; 17] = [
     "mcp__orq__list_runs",
     "mcp__orq__get_run",
+    "mcp__orq__explain_run",
     "mcp__orq__queue_list",
     "mcp__orq__list_features",
     "mcp__orq__get_feature",

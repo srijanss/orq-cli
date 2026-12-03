@@ -16,9 +16,10 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 16] = [
+pub const TOOLS: [&str; 17] = [
     "list_runs",
     "get_run",
+    "explain_run",
     "queue_list",
     "list_features",
     "get_feature",
@@ -258,6 +259,10 @@ fn call(
         "get_run" => {
             let run = run_arg(arguments)?;
             Ok(json!({ "run": web(&format!("{base}/runs/{run}"))?["run"] }))
+        }
+        "explain_run" => {
+            let run = run_arg(arguments)?;
+            explain::explain_run(roots, &web, &base, run)
         }
         "queue_list" => Ok(json!({ "queue": web(&format!("{base}/queue"))?["queue"] })),
         "list_features" => {
@@ -673,6 +678,10 @@ fn tool_list() -> Vec<Value> {
                     "One run of the project: its state, step, full reason, merge request link and the run it was resumed as.",
                     json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." } }, "required": ["run"], "additionalProperties": false }),
                 ),
+                "explain_run" => (
+                    "Why a run of the project failed or is blocked: its state, step, full reason and the runs it was resumed from or as; its steps in order with their outcome and setup notes; its implement and fix sessions' run_tests calls (newest 20) with their counts; its review rounds and findings; and, for a failed gate, the failing tests and the end of the gate log. Redacted and capped; a note says what was cut.",
+                    json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." } }, "required": ["run"], "additionalProperties": false }),
+                ),
                 "queue_list" => (
                     "The project's queue: each entry's state, and whether the queue is paused and why.",
                     none.clone(),
@@ -730,4 +739,604 @@ fn tool_list() -> Vec<Value> {
             json!({ "name": name, "description": description, "inputSchema": schema })
         })
         .collect()
+}
+
+/// Most bytes of `explain_run`'s answer as JSON text.
+pub use explain::MAX_ANSWER_BYTES as EXPLAIN_RUN_MAX_BYTES;
+
+/// `explain_run`: why a run failed or is blocked, put together from what orq recorded for it.
+mod explain {
+    use std::collections::{HashMap, HashSet};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{json, Value};
+
+    use super::{rows, segment};
+    use crate::storage::StorageRoots;
+
+    /// Most bytes of `explain_run`'s answer as JSON text.
+    pub const MAX_ANSWER_BYTES: usize = 32 * 1024;
+    /// Most steps given, the newest.
+    const MOST_STEPS: usize = 60;
+    /// Most setup notes given, the newest.
+    const MOST_SETUP_NOTES: usize = 10;
+    /// Most `run_tests` calls given, the newest.
+    const MOST_CALLS: usize = 20;
+    /// Most review rounds given, the newest.
+    const MOST_ROUNDS: usize = 5;
+    /// Most findings given of one round.
+    const MOST_FINDINGS: usize = 20;
+    /// Most failing tests named.
+    const MOST_FAILING_TESTS: usize = 20;
+    /// How many of the gate log's last lines are given.
+    const GATE_TAIL_LINES: usize = 40;
+    /// Most characters of one gate log line.
+    const LINE_CHARS: usize = 1000;
+    /// Most characters of a step's reason, a note, a finding's title or a call's error.
+    const TEXT_CHARS: usize = 300;
+    /// Most characters of the run's reason: in full, short of a runaway one.
+    const REASON_CHARS: usize = 8000;
+    /// Most runs followed each way along the chain of resumes.
+    const MOST_CHAIN: usize = 10;
+    /// Most bytes read of a transcript or session log, from its end.
+    const TRANSCRIPT_BYTES: u64 = 32 * 1024 * 1024;
+    /// Most bytes read of a review ledger.
+    const LEDGER_BYTES: u64 = 4 * 1024 * 1024;
+    /// Most bytes read of the gate log, from its end.
+    const GATE_TAIL_BYTES: u64 = 256 * 1024;
+    /// The steps that run an implement or fix session.
+    const SESSION_STEPS: [&str; 5] = [
+        "implement_and_review",
+        "gate_fix",
+        "ci_fix",
+        "rebase_fix",
+        "design_fix",
+    ];
+    /// The gate's step.
+    const GATE_STEP: &str = "verify";
+
+    /// Run `run` of the project at web path `base`, explained: a run the web does not show for the project is
+    /// not found.
+    pub fn explain_run(
+        roots: &StorageRoots,
+        web: &dyn Fn(&str) -> Result<Value, String>,
+        base: &str,
+        run: &str,
+    ) -> Result<Value, String> {
+        let shown = web(&format!("{base}/runs/{run}"))?["run"].clone();
+        let mut cut = Vec::new();
+        let dir = roots.state.join("runs").join(run);
+        let events = read_events(&dir.join("events.jsonl"));
+        let record: Option<Value> = read_file(&dir.join("run.json"), LEDGER_BYTES, false)
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let worktree = record
+            .as_ref()
+            .and_then(|record| record["worktree"].as_str())
+            .map(PathBuf::from);
+        let logs = roots.state.join("logs").join(run);
+        let reason = shown["ending_reason"]
+            .as_str()
+            .map(|reason| clip(reason, REASON_CHARS));
+        let mut answer = json!({
+            "run": {
+                "run_id": run,
+                "feature": shown["feature"],
+                "state": shown["state"],
+                "step": shown["stage"],
+                "reason": reason,
+                "chain": chain(web, base, run, &shown),
+            },
+            "steps": steps(&events, &mut cut),
+            "run_tests": calls(&events, worktree.as_deref(), &logs, &mut cut),
+            "reviews": reviews(worktree.as_deref(), &mut cut),
+            "gate": gate(&events, &logs, &mut cut),
+        });
+        redact_all(&mut answer);
+        fit(&mut answer, cut);
+        Ok(answer)
+    }
+
+    /// The runs `run` was resumed from, oldest first, then `run`, then the runs it was resumed as: each its id and
+    /// state.
+    fn chain(
+        web: &dyn Fn(&str) -> Result<Value, String>,
+        base: &str,
+        run: &str,
+        shown: &Value,
+    ) -> Vec<Value> {
+        let mut seen = HashSet::from([run.to_string()]);
+        let mut follow = |key: &str| {
+            let mut found = Vec::new();
+            let mut next = shown[key].as_str().map(str::to_string);
+            while let Some(id) = next.take() {
+                if found.len() >= MOST_CHAIN || !segment(&id) || !seen.insert(id.clone()) {
+                    break;
+                }
+                match web(&format!("{base}/runs/{id}")) {
+                    Ok(body) => {
+                        found.push(json!({ "run_id": id, "state": body["run"]["state"] }));
+                        next = body["run"][key].as_str().map(str::to_string);
+                    }
+                    Err(_) => found.push(json!({ "run_id": id, "state": "unknown" })),
+                }
+            }
+            found
+        };
+        let mut before = follow("resumed_from");
+        let after = follow("resumed_as");
+        before.reverse();
+        before.push(json!({ "run_id": run, "state": shown["state"], "this_run": true }));
+        before.extend(after);
+        before
+    }
+
+    /// The run's steps in order, each with its outcome, and the notes its setup left.
+    fn steps(events: &[Value], cut: &mut Vec<String>) -> Value {
+        let mut steps: Vec<Value> = Vec::new();
+        let mut notes: Vec<Value> = Vec::new();
+        for event in events {
+            let kind = event["kind"].as_str().unwrap_or("");
+            if kind == "mcp.setup" {
+                notes.extend(
+                    rows(&event["payload"]["notes"])
+                        .filter_map(Value::as_str)
+                        .map(|note| json!(clip(note, TEXT_CHARS))),
+                );
+                continue;
+            }
+            let Some(outcome) = kind.strip_prefix("stage.") else {
+                continue;
+            };
+            let step = &event["stage"];
+            let attempt = &event["attempt"];
+            if outcome == "started" {
+                steps.push(json!({ "step": step, "attempt": attempt, "outcome": "running", "at": event["occurred_at"] }));
+                continue;
+            }
+            if !matches!(outcome, "completed" | "failed" | "skipped") {
+                continue;
+            }
+            let at = steps.iter().rposition(|shown| {
+                shown["step"] == *step
+                    && shown["attempt"] == *attempt
+                    && shown["outcome"] == "running"
+            });
+            let at = at.unwrap_or_else(|| {
+                steps.push(json!({ "step": step, "attempt": attempt, "at": event["occurred_at"] }));
+                steps.len() - 1
+            });
+            steps[at]["outcome"] = json!(outcome);
+            if let Some(reason) = event["payload"]["reason"].as_str() {
+                steps[at]["reason"] = json!(clip(reason, TEXT_CHARS));
+            }
+        }
+        keep_newest(&mut steps, MOST_STEPS, "steps", cut);
+        keep_newest(&mut notes, MOST_SETUP_NOTES, "setup notes", cut);
+        json!({ "steps": steps, "setup_notes": notes })
+    }
+
+    /// The `run_tests` calls of the run's implement and fix sessions, newest last, read from each session's
+    /// Claude session file or its session log; a session whose transcript cannot be read is named as missing.
+    fn calls(
+        events: &[Value],
+        worktree: Option<&Path>,
+        logs: &Path,
+        cut: &mut Vec<String>,
+    ) -> Value {
+        let claude = claude_dir();
+        let mut calls = Vec::new();
+        let mut missing = Vec::new();
+        let mut read = HashSet::new();
+        let sessions = events.iter().filter(|event| {
+            event["kind"] == "stage.started"
+                && event["stage"]
+                    .as_str()
+                    .is_some_and(|step| SESSION_STEPS.contains(&step))
+        });
+        for event in sessions {
+            let session = event["payload"]["session_id"]
+                .as_str()
+                .filter(|id| segment(id));
+            let mut sources = Vec::new();
+            if let (Some(id), Some(claude), Some(worktree)) = (session, &claude, worktree) {
+                sources.push(
+                    claude
+                        .join("projects")
+                        .join(project_folder(worktree))
+                        .join(format!("{id}.jsonl")),
+                );
+            }
+            if let Some(log) = event["payload"]["log"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|log| log.parent() == Some(logs))
+            {
+                sources.push(log);
+            }
+            let label =
+                json!({ "step": event["stage"], "attempt": event["attempt"], "session": session });
+            let found = sources
+                .into_iter()
+                .find_map(|path| read_file(&path, TRANSCRIPT_BYTES, true).map(|text| (path, text)));
+            match found {
+                Some((path, text)) => {
+                    if read.insert(path) {
+                        calls.extend(run_tests_calls(&text, &label));
+                    }
+                }
+                None => {
+                    let mut gone = label;
+                    gone["transcript"] =
+                        json!("missing: no session file or log of this session could be read");
+                    missing.push(gone);
+                }
+            }
+        }
+        keep_newest(&mut calls, MOST_CALLS, "run_tests calls", cut);
+        json!({ "calls": calls, "missing": missing })
+    }
+
+    /// The `run_tests` calls in transcript `text` (Claude's or pi's JSON lines), each with the test file the
+    /// feature or drill-down it ran under named, its regression scope and its reply's counts or error.
+    fn run_tests_calls(text: &str, label: &Value) -> Vec<Value> {
+        let mut calls: Vec<Value> = Vec::new();
+        let mut by_id: HashMap<String, usize> = HashMap::new();
+        let mut test_files: Vec<Value> = Vec::new();
+        for line in text.lines() {
+            let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let message = &entry["message"];
+            // pi's reply to a tool call is a message of its own.
+            if message["role"] == "toolResult" {
+                if let Some(&at) = message["toolCallId"].as_str().and_then(|id| by_id.get(id)) {
+                    answered(
+                        &mut calls[at],
+                        &message["content"],
+                        message["isError"] == true,
+                    );
+                }
+                continue;
+            }
+            for item in rows(&message["content"]) {
+                match item["type"].as_str() {
+                    Some(kind @ ("tool_use" | "toolCall")) => {
+                        let input = if kind == "tool_use" {
+                            &item["input"]
+                        } else {
+                            &item["arguments"]
+                        };
+                        let name = item["name"].as_str().unwrap_or("");
+                        match name.rsplit("__").next().unwrap_or(name) {
+                            "init_feature" => test_files = vec![input["testFile"].clone()],
+                            "drill_down" => test_files.push(input["testFile"].clone()),
+                            "return_to_parent" | "abandon_drill_down" => {
+                                if test_files.len() > 1 {
+                                    test_files.pop();
+                                }
+                            }
+                            "run_tests" => {
+                                let mut call = label.clone();
+                                call["testFile"] =
+                                    test_files.last().cloned().unwrap_or(Value::Null);
+                                call["regressionScope"] = match &input["regressionScope"] {
+                                    Value::String(scope) => json!(clip(scope, TEXT_CHARS)),
+                                    scope => scope.clone(),
+                                };
+                                if let Some(id) = item["id"].as_str() {
+                                    by_id.insert(id.to_string(), calls.len());
+                                }
+                                calls.push(call);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some("tool_result") => {
+                        if let Some(&at) = item["tool_use_id"].as_str().and_then(|id| by_id.get(id))
+                        {
+                            answered(&mut calls[at], &item["content"], item["is_error"] == true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        calls
+    }
+
+    /// Fills `call` with its reply `content`: the counts and duration it gave, or its error.
+    fn answered(call: &mut Value, content: &Value, is_error: bool) {
+        let text = match content {
+            Value::String(text) => text.clone(),
+            content => rows(content)
+                .filter_map(|item| item["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        if is_error {
+            call["error"] = json!(clip(&text, TEXT_CHARS));
+            return;
+        }
+        let Ok(reply) = serde_json::from_str::<Value>(&text) else {
+            return;
+        };
+        let result = reply.get("testResult").unwrap_or(&reply);
+        for key in ["passed", "failed", "durationMs"] {
+            call[key] = result[key].clone();
+        }
+        if let Some(error) = reply["error"].as_str() {
+            call["error"] = json!(clip(error, TEXT_CHARS));
+        }
+    }
+
+    /// The review rounds of the review ledger left in the run's worktree, newest last.
+    fn reviews(worktree: Option<&Path>, cut: &mut Vec<String>) -> Value {
+        let Some(ledger) = worktree
+            .and_then(|worktree| {
+                read_file(
+                    &worktree.join(".tdd-review-rounds.json"),
+                    LEDGER_BYTES,
+                    false,
+                )
+            })
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        else {
+            return json!({ "rounds": [], "note": "no review rounds could be read from the run's worktree" });
+        };
+        let mut all: Vec<&Value> = ledger
+            .as_object()
+            .into_iter()
+            .flat_map(|scopes| scopes.values())
+            .flat_map(rows)
+            .collect();
+        all.sort_by(|a, b| a["recordedAt"].as_str().cmp(&b["recordedAt"].as_str()));
+        let mut rounds: Vec<Value> = all
+            .into_iter()
+            .map(|round| {
+                let sha = |key: &str| {
+                    round[key]
+                        .as_str()
+                        .map_or("", |sha| &sha[..sha.len().min(12)])
+                        .to_string()
+                };
+                let findings: Vec<Value> = rows(&round["findings"])
+                    .take(MOST_FINDINGS)
+                    .map(|finding| {
+                        let title = finding["title"]
+                            .as_str()
+                            .or(finding["claim"].as_str())
+                            .unwrap_or("");
+                        json!({
+                            "id": finding["id"],
+                            "severity": finding["severity"],
+                            "state": finding["status"],
+                            "title": clip(super::first_line(title), TEXT_CHARS),
+                        })
+                    })
+                    .collect();
+                let mut shown = json!({
+                    "round": round["round"],
+                    "reviewer": round["reviewer"],
+                    "model": round["model"],
+                    "range": format!("{}..{}", sha("start"), sha("head")),
+                    "decision": round["decision"],
+                    "recorded_at": round["recordedAt"],
+                    "findings": findings,
+                });
+                let more = rows(&round["findings"])
+                    .count()
+                    .saturating_sub(MOST_FINDINGS);
+                if more > 0 {
+                    shown["findings_more"] = json!(more);
+                }
+                shown
+            })
+            .collect();
+        keep_newest(&mut rounds, MOST_ROUNDS, "review rounds", cut);
+        json!({ "rounds": rounds })
+    }
+
+    /// The run's last gate, when it failed: its reason, failing tests and the end of its log; `null` otherwise.
+    fn gate(events: &[Value], logs: &Path, cut: &mut Vec<String>) -> Value {
+        let last = events.iter().rev().find(|event| {
+            event["stage"] == GATE_STEP
+                && matches!(
+                    event["kind"].as_str(),
+                    Some("stage.completed" | "stage.failed" | "stage.skipped")
+                )
+        });
+        let Some(failed) = last.filter(|event| event["kind"] == "stage.failed") else {
+            return Value::Null;
+        };
+        let payload = &failed["payload"];
+        let named: Vec<&str> = rows(&payload["failed_tests"])
+            .filter_map(|test| test["name"].as_str())
+            .collect();
+        let more = named.len().saturating_sub(MOST_FAILING_TESTS)
+            + payload["failed_tests_more"].as_u64().unwrap_or(0) as usize;
+        let failing: Vec<Value> = named
+            .iter()
+            .take(MOST_FAILING_TESTS)
+            .map(|name| json!(clip(name, TEXT_CHARS)))
+            .collect();
+        let mut shown = json!({
+            "reason": payload["reason"].as_str().map(|reason| clip(reason, TEXT_CHARS)),
+            "failing_tests": failing,
+            "failing_tests_more": more,
+            "log_tail": [],
+        });
+        let log = payload["log"]
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|log| log.parent() == Some(logs));
+        match log.and_then(|log| read_file(&log, GATE_TAIL_BYTES, true)) {
+            Some(text) => {
+                let text = crate::redact::redact(&text);
+                let lines: Vec<&str> = text.lines().collect();
+                let tail = &lines[lines.len().saturating_sub(GATE_TAIL_LINES)..];
+                let long = tail.iter().any(|line| line.chars().count() > LINE_CHARS);
+                shown["log_tail"] = json!(tail
+                    .iter()
+                    .map(|line| clip(line, LINE_CHARS))
+                    .collect::<Vec<_>>());
+                if long {
+                    cut.push(format!(
+                        "gate log lines longer than {LINE_CHARS} characters were shortened"
+                    ));
+                }
+            }
+            None => shown["log"] = json!("the gate log could not be read"),
+        }
+        shown
+    }
+
+    /// Cuts `answer` to [`MAX_ANSWER_BYTES`] as JSON text, the oldest parts first, and says in its `cut` what was
+    /// cut, after the notes `cut` already holds.
+    fn fit(answer: &mut Value, mut cut: Vec<String>) {
+        // The oldest parts first: the run's steps, the calls, the review rounds, then the gate log's lines.
+        const PARTS: [(&str, &str); 7] = [
+            ("/steps/steps", "steps"),
+            ("/steps/setup_notes", "setup notes"),
+            ("/run_tests/calls", "run_tests calls"),
+            ("/reviews/rounds", "review rounds"),
+            ("/gate/log_tail", "gate log lines"),
+            ("/gate/failing_tests", "failing test names"),
+            ("/run_tests/missing", "missing transcript notes"),
+        ];
+        let mut dropped = [0usize; PARTS.len()];
+        loop {
+            let mut notes = cut.clone();
+            for ((_, what), count) in PARTS.iter().zip(dropped) {
+                if count > 0 {
+                    notes.push(format!(
+                        "the {count} oldest {what} were cut to keep the answer under {MAX_ANSWER_BYTES} bytes"
+                    ));
+                }
+            }
+            answer["cut"] = json!(notes);
+            if answer.to_string().len() <= MAX_ANSWER_BYTES {
+                return;
+            }
+            let next = PARTS.iter().position(|(pointer, _)| {
+                answer
+                    .pointer(pointer)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+            });
+            match next {
+                Some(n) => {
+                    if let Some(items) =
+                        answer.pointer_mut(PARTS[n].0).and_then(Value::as_array_mut)
+                    {
+                        items.remove(0);
+                    }
+                    dropped[n] += 1;
+                }
+                None => {
+                    // Only the reason is left to make it too long.
+                    if let Some(reason) = answer["run"]["reason"].as_str() {
+                        answer["run"]["reason"] = json!(clip(reason, TEXT_CHARS));
+                        cut.push("the run's reason was shortened".to_string());
+                    }
+                    answer["cut"] = json!(cut);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Keeps the newest `most` of `items` (the last), noting in `cut` how many older `what` were left out.
+    fn keep_newest(items: &mut Vec<Value>, most: usize, what: &str, cut: &mut Vec<String>) {
+        if items.len() > most {
+            let older = items.len() - most;
+            items.drain(..older);
+            cut.push(format!(
+                "only the newest {most} {what} are given; {older} older were left out"
+            ));
+        }
+    }
+
+    /// Every text in `value`, redacted as the web redacts.
+    fn redact_all(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = crate::redact::redact(text),
+            Value::Array(items) => items.iter_mut().for_each(redact_all),
+            Value::Object(fields) => fields.values_mut().for_each(redact_all),
+            _ => {}
+        }
+    }
+
+    /// `text` cut to `most` characters, with `…` when it was cut.
+    fn clip(text: &str, most: usize) -> String {
+        match text.char_indices().nth(most) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_string(),
+        }
+    }
+
+    /// The run's events, each line of its `events.jsonl` that reads as JSON, its `type` given as `kind`; none when
+    /// it cannot be read.
+    fn read_events(path: &Path) -> Vec<Value> {
+        read_file(path, TRANSCRIPT_BYTES, true)
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .map(|mut event| {
+                        event["kind"] = event["type"].take();
+                        event
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Where Claude keeps its session files: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    fn claude_dir() -> Option<PathBuf> {
+        std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))
+    }
+
+    /// The folder Claude keeps the session files of `worktree` in: its path with every character but a letter or
+    /// digit made `-`.
+    fn project_folder(worktree: &Path) -> String {
+        worktree
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect()
+    }
+
+    /// The text of the plain file at `path`, never a link, a FIFO or a device: at most `most` bytes, from its end
+    /// when `from_end` (starting at a whole line). `None` when it cannot be read.
+    fn read_file(path: &Path, most: u64, from_end: bool) -> Option<String> {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let start = if from_end {
+            meta.len().saturating_sub(most)
+        } else {
+            0
+        };
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(most).read_to_end(&mut bytes).ok()?;
+        if start > 0 {
+            let first = bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |at| at + 1);
+            bytes.drain(..first);
+        }
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
 }
