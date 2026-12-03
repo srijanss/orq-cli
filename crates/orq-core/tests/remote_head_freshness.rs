@@ -1,7 +1,8 @@
 //! Every report carries a freshness the server decides: `current` only when the provider head was
 //! checked and equals the reviewed commit, `stale` on a mismatch, `unverified` when the check
-//! failed or never ran. A provider link is allowed for a recorded review that is `current` or
-//! `unverified`; a `stale` one, one never recorded, or a run merged locally offers none.
+//! failed or never ran. A provider link is allowed for a recorded review that is `current`,
+//! `unverified` or `stale` (the MR is still real; the page says what changed); one never recorded,
+//! or a run merged locally, offers none.
 
 use orq_core::remote_inbox::{handle, RemoteConfig, Request};
 use orq_core::review_lifecycle::{Observation, ObservationError, ProviderState, ReviewLifecycle};
@@ -99,13 +100,13 @@ fn a_head_checked_and_equal_to_the_reviewed_commit_is_current_and_allows_the_lin
 }
 
 #[test]
-fn a_verified_mismatch_is_stale_names_both_commits_and_hides_the_link() {
+fn a_verified_mismatch_is_stale_names_both_commits_and_keeps_the_link() {
     let r = roots("stale", Some(associated(URL).apply(seen(OTHER))));
     let (d, l) = both(&r);
     for body in [&d, &l] {
         assert_eq!(
             (&body["freshness"], &body["link_allowed"], &body["link"]),
-            (&json!("stale"), &json!(false), &Value::Null),
+            (&json!("stale"), &json!(true), &json!(URL)),
             "{body}"
         );
     }
@@ -115,6 +116,63 @@ fn a_verified_mismatch_is_stale_names_both_commits_and_hides_the_link() {
         "{d}"
     );
     assert!(d["checked_at"].is_string(), "{d}");
+}
+
+#[test]
+fn a_stale_review_says_what_changed_as_kept_for_the_head_the_provider_shows() {
+    const THIRD: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    let change = json!({"kind": "merge", "summary": "Updated with main (merge)", "files": []});
+    let r = roots("stale-change", Some(associated(URL).apply(seen(OTHER))));
+    let store = Store::open(&r.database()).unwrap();
+    store
+        .save_stale_change("run-1", HEAD, THIRD, &json!({"kind": "rewritten"}))
+        .unwrap();
+    let (d, l) = both(&r);
+    for body in [&d, &l] {
+        assert_eq!(
+            body["change_since_review"],
+            Value::Null,
+            "a comparison kept for another head is not this one: {body}"
+        );
+    }
+    store
+        .save_stale_change("run-1", HEAD, OTHER, &change)
+        .unwrap();
+    let (d, l) = both(&r);
+    for body in [&d, &l] {
+        assert_eq!(body["change_since_review"], change, "{body}");
+    }
+    let current = roots("current-change", Some(associated(URL).apply(seen(HEAD))));
+    Store::open(&current.database())
+        .unwrap()
+        .save_stale_change("run-1", HEAD, OTHER, &change)
+        .unwrap();
+    let (d, l) = both(&current);
+    for body in [&d, &l] {
+        assert_eq!(
+            body["change_since_review"],
+            Value::Null,
+            "a current review has nothing changed: {body}"
+        );
+    }
+}
+
+#[test]
+fn forgetting_a_run_forgets_what_changed_since_its_review() {
+    let r = roots("forget-change", Some(associated(URL).apply(seen(OTHER))));
+    let store = Store::open(&r.database()).unwrap();
+    store
+        .save_stale_change("run-1", HEAD, OTHER, &json!({"kind": "rewritten"}))
+        .unwrap();
+    store.remove_run_metadata("run-1").unwrap();
+    assert_eq!(store.stale_change("run-1", HEAD, OTHER).unwrap(), None);
+    store
+        .save_stale_change("run-1", HEAD, OTHER, &json!({"kind": "rewritten"}))
+        .unwrap();
+    assert!(
+        store.has_run_metadata("run-1").unwrap(),
+        "a kept comparison is the run's metadata too"
+    );
 }
 
 #[test]
@@ -171,7 +229,7 @@ fn a_failed_check_after_a_mismatch_stays_stale() {
     let (d, l) = both(&r);
     assert_eq!(
         (&d["freshness"], &l["freshness"], &d["link"]),
-        (&json!("stale"), &json!("stale"), &Value::Null),
+        (&json!("stale"), &json!("stale"), &json!(URL)),
         "{d}"
     );
 }

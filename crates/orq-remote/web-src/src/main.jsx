@@ -122,7 +122,7 @@ function parseDetail(data) {
 }
 
 // A provider link is offered only when it is a plain https address without
-// credentials, and never for a stale report.
+// credentials.
 function safeHttpsLink(value) {
   if (typeof value !== "string" || !value.startsWith("https://")) {
     return null;
@@ -277,6 +277,7 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
         {open ? <code>{run.run_id}</code> : null}
         {showProject && typeof run.project === "string" ? <span>{run.project}</span> : null}
         <Generated at={run.generated_at} />
+        {freshness === "stale" && changeSummary(run.change_since_review) !== null ? <span className="review-row-change" data-change-since-review>{changeSummary(run.change_since_review)}</span> : null}
       </span>
       <span className="review-tags">
         <ReviewStatus status={run.status} />
@@ -296,7 +297,7 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
       )}
       {href !== null ? (
         <a className="review-row-link" data-row-link href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-          {rowLinkLabel(href)}
+          {rowLinkLabel(href) + (freshness === "stale" ? CHANGED_SINCE_REVIEW : "")}
           <Icon name="external" size={14} />
         </a>
       ) : null}
@@ -440,7 +441,39 @@ function shortHash(value) {
   return typeof value === "string" && /^[0-9a-f]{4,64}$/i.test(value) ? value : "none";
 }
 
-// Stale names both commits; unverified names only the reviewed one, since the head is not known.
+// What a stale review's link says after its usual words: the MR is still the one to open, but it holds
+// more than orq reviewed.
+const CHANGED_SINCE_REVIEW = " (changed since review)";
+
+// The one-line kind of change the server worked out since the review, or null when it gave none.
+function changeSummary(change) {
+  return change !== null && typeof change === "object" && typeof change.summary === "string" && change.summary !== "" ? change.summary : null;
+}
+
+// The whole of what changed since the review, as text: a merge's conflict-resolution files or that there
+// were none, the new commits' subjects and how many files they changed, or the two heads when nothing
+// more is known.
+function changeText(change) {
+  const summary = changeSummary(change);
+  if (summary === null) return null;
+  const count = (value) => (Number.isInteger(value) ? String(value) : "?");
+  if (change.kind === "merge") {
+    const files = Array.isArray(change.files) ? change.files.filter((f) => f !== null && typeof f === "object" && typeof f.path === "string") : [];
+    return summary + ": " + (files.length === 0 ? "no conflict changes" : files.map((f) => f.path + " (+" + count(f.added) + " -" + count(f.removed) + ")").join(", "));
+  }
+  if (change.kind === "commits") {
+    const subjects = Array.isArray(change.commits) ? change.commits.filter((s) => typeof s === "string") : [];
+    const files = Number.isInteger(change.files_changed) ? "; " + change.files_changed + (change.files_changed === 1 ? " file changed" : " files changed") : "";
+    return summary + (subjects.length === 0 ? "" : ": " + subjects.join("; ")) + files;
+  }
+  if (change.kind === "unknown") {
+    return summary + " (reviewed: " + shortHash(change.reviewed) + ", now: " + shortHash(change.head) + ")";
+  }
+  return summary;
+}
+
+// Stale names both commits and what changed between them; unverified names only the reviewed one, since
+// the head is not known.
 function FreshnessBanner({ report, freshness }) {
   if (freshness !== "stale" && freshness !== "unverified") {
     return null;
@@ -455,6 +488,7 @@ function FreshnessBanner({ report, freshness }) {
       <div>
         <strong>{freshness === "stale" ? "STALE: this review may be out of date" : "UNVERIFIED: this review could not be checked"}</strong>
         <p>{text}</p>
+        {freshness === "stale" && changeText(report.change_since_review) !== null ? <p data-change-since-review>{changeText(report.change_since_review)}</p> : null}
       </div>
     </div>
   );
@@ -527,9 +561,9 @@ function RiskCard({ item }) {
 function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
   const freshness = freshnessOf(report);
   const merged = shortHash(report.merged_locally);
-  // An unverified review keeps the link it was opened with; a stale one, or one merged here, does not.
-  // A report from a server that names no freshness gets none.
-  const linkable = freshness === "current" || (freshness === "unverified" && report.freshness === "unverified");
+  // A current, unverified or stale review keeps the link the server allows (a stale one says it changed
+  // since the review); one merged here does not. A report from a server that names no freshness gets none.
+  const linkable = freshness === "current" || freshness === "stale" || (freshness === "unverified" && report.freshness === "unverified");
   const href = merged === "none" && linkable && report.link_allowed === true ? safeHttpsLink(report.link) : null;
   const commit = shortHash(report.reviewed_head_sha);
   const status = typeof report.status === "string" ? report.status : row !== null ? String(row.status) : "";
@@ -548,7 +582,7 @@ function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
         </span>
         {href !== null && (
           <a className="review-provider" href={href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-            {reviewLinkLabel(href)}
+            {freshness === "stale" ? rowLinkLabel(href) + CHANGED_SINCE_REVIEW : reviewLinkLabel(href)}
             <Icon name="external" size={16} />
           </a>
         )}

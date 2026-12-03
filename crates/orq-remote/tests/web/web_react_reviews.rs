@@ -317,6 +317,106 @@ fn a_row_with_a_github_link_says_open_pr_and_a_row_without_a_usable_link_shows_n
     }
 }
 
+/// A stale run's row and its detail, both allowed `href` and carrying `change`.
+fn stale_with(href: &str, change: Value) -> (Value, Value) {
+    let mut row = review("run-1", "stale-feature", "approved", true);
+    row["freshness"] = json!("stale");
+    row["link"] = json!(href);
+    row["link_allowed"] = json!(true);
+    row["change_since_review"] = change.clone();
+    let mut report = detail(true, json!(href));
+    report["json"]["link_allowed"] = json!(true);
+    report["json"]["change_since_review"] = change;
+    (json!({"status": 200, "json": {"reviews": [row]}}), report)
+}
+
+#[test]
+fn a_stale_review_offers_its_link_as_changed_since_review_and_says_what_changed_in_the_list_and_the_detail(
+) {
+    let href = "https://gitlab.example.com/g/r/-/merge_requests/9";
+    let change = json!({"kind": "merge", "summary": "Updated with main (merge)", "reviewed": "1111111", "head": "2222222", "target": "main", "files": [{"path": "models.py", "added": 1, "removed": 5}]});
+    let (rows, report) = stale_with(href, change);
+    let Some(out) = run(
+        json!([rows, report]),
+        json!([{"submit": TOKEN}, {"click": "button[data-open-run]", "index": 0}]),
+    ) else {
+        return;
+    };
+    for frame in [1, 2] {
+        let links = report_links(&out["frames"][frame]);
+        assert!(!links.is_empty(), "frame {frame}: {out}");
+        for link in links {
+            assert_eq!(
+                (link["text"].as_str(), link["href"].as_str()),
+                (Some("Open MR (changed since review)"), Some(href)),
+                "frame {frame}: {out}"
+            );
+        }
+    }
+    assert!(
+        page(&out, 1).contains("Updated with main (merge)"),
+        "{}",
+        page(&out, 1)
+    );
+    let shown = page(&out, 2);
+    assert!(
+        shown.contains("Updated with main (merge)") && shown.contains("models.py (+1 -5)"),
+        "{shown}"
+    );
+    assert!(
+        !shown.to_lowercase().contains("approve this") && !shown.contains("Merge now"),
+        "nothing is approved or merged from here: {shown}"
+    );
+}
+
+#[test]
+fn the_detail_says_which_commits_came_after_the_review_or_that_a_merge_changed_nothing_or_names_the_heads(
+) {
+    let href = "https://github.com/o/r/pull/7";
+    for (change, expected) in [
+        (
+            json!({"kind": "commits", "summary": "2 new commits since review", "reviewed": "1111111", "head": "2222222", "count": 2, "commits": ["second change", "first change"], "files_changed": 3}),
+            vec![
+                "2 new commits since review",
+                "second change",
+                "first change",
+                "3 files changed",
+            ],
+        ),
+        (
+            json!({"kind": "merge", "summary": "Updated with main (merge)", "reviewed": "1111111", "head": "2222222", "files": []}),
+            vec!["Updated with main (merge)", "no conflict changes"],
+        ),
+        (
+            json!({"kind": "unknown", "summary": "Changed since review", "reviewed": "1111111", "head": "2222222"}),
+            vec!["Changed since review", "1111111", "2222222"],
+        ),
+        (
+            json!({"kind": "rewritten", "summary": "Branch rewritten since review (force push)", "reviewed": "1111111", "head": "2222222"}),
+            vec!["Branch rewritten since review (force push)"],
+        ),
+    ] {
+        let (rows, report) = stale_with(href, change.clone());
+        let Some(out) = run(
+            json!([rows, report]),
+            json!([{"submit": TOKEN}, {"click": "button[data-open-run]", "index": 0}]),
+        ) else {
+            return;
+        };
+        let shown = page(&out, 2);
+        for text in expected {
+            assert!(shown.contains(text), "{text} for {change}: {shown}");
+        }
+        let links = report_links(&out["frames"][2]);
+        assert!(
+            links
+                .iter()
+                .any(|l| l["text"] == "Open PR (changed since review)"),
+            "{out}"
+        );
+    }
+}
+
 /// The links the report offers: every link on the page but the settings cog beside the project picker.
 fn report_links(frame: &Value) -> Vec<&Value> {
     frame["settled"]["links"]

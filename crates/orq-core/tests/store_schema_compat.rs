@@ -47,7 +47,11 @@ fn upgrade_as_newer_orq(db: &std::path::Path, breaking: bool) -> u32 {
 fn version_14_is_additive_so_a_schema_10_orq_keeps_recording_reviews_in_a_schema_14_database() {
     let db = scratch("v14");
     drop(Store::open(&db).unwrap());
-    assert_eq!(Store::LATEST_VERSION, 17);
+    assert_eq!(Store::LATEST_VERSION, 18);
+    assert!(
+        !orq_core::store::is_breaking(18),
+        "migration 18 only adds the stale review changes table"
+    );
     assert!(
         !orq_core::store::is_breaking(15),
         "migration 15 only adds the web push tables"
@@ -82,7 +86,7 @@ fn version_14_is_additive_so_a_schema_10_orq_keeps_recording_reviews_in_a_schema
     );
     assert_eq!(
         older.schema_version().unwrap(),
-        17,
+        18,
         "an older Orq never downgrades the database"
     );
     drop(older);

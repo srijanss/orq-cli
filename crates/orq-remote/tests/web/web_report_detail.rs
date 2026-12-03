@@ -146,7 +146,8 @@ fn the_provider_link_opens_outside_the_installed_app_so_the_app_keeps_its_place(
 }
 
 #[test]
-fn a_stale_report_shows_the_marker_and_no_link_even_when_the_link_is_safe() {
+fn a_stale_report_the_server_allows_no_link_shows_the_marker_and_no_link_even_when_the_link_is_safe(
+) {
     let Some(out) = open_first(detail(true, json!("https://github.com/o/r/pull/7"))) else {
         return;
     };
@@ -198,7 +199,7 @@ fn an_unverified_report_shows_an_amber_banner_and_names_no_provider_head() {
 }
 
 #[test]
-fn an_unverified_review_keeps_the_link_the_server_allows_but_a_stale_or_locally_merged_one_does_not(
+fn an_unverified_or_stale_review_keeps_the_link_the_server_allows_but_a_locally_merged_one_does_not(
 ) {
     let Some(out) = open_first(detail_with("unverified", true, json!(LINK))) else {
         return;
@@ -211,7 +212,13 @@ fn an_unverified_review_keeps_the_link_the_server_allows_but_a_stale_or_locally_
     let Some(out) = open_first(detail_with("stale", true, json!(LINK))) else {
         return;
     };
-    assert!(report_links(&out["frames"][2]).is_empty(), "{out}");
+    let links = report_links(&out["frames"][2]);
+    assert_eq!(links.len(), 1, "{out}");
+    assert_eq!(
+        (links[0]["href"].as_str(), links[0]["text"].as_str()),
+        (Some(LINK), Some("Open PR (changed since review)")),
+        "a stale review's MR is still real: {out}"
+    );
     let mut merged = detail_with("unverified", true, json!(LINK));
     merged["json"]["merged_locally"] = json!("3333333cccc");
     let Some(out) = open_first(merged) else {

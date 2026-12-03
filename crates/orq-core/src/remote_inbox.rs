@@ -5945,6 +5945,9 @@ struct Facts {
     checked_at: Option<String>,
     /// The commit the run was merged at when it was merged locally, not through a provider review.
     merged_locally: Option<String>,
+    /// For a stale review, how the provider's head relates to the reviewed one, as the refresher
+    /// worked it out for that head; `None` until it has.
+    change_since_review: Option<Value>,
 }
 
 /// Seconds since the epoch as plain UTC text, `2026-11-09T10:00:00Z`.
@@ -6002,6 +6005,7 @@ fn read_facts(roots: &StorageRoots, run_id: &str) -> Result<Option<Facts>, Strin
         provider_head: None,
         checked_at: None,
         merged_locally: None,
+        change_since_review: None,
     };
     let Ok(all) = store.lifecycles_for_run(run_id) else {
         return Ok(Some(unknown(project, head)));
@@ -6032,11 +6036,16 @@ fn read_facts(roots: &StorageRoots, run_id: &str) -> Result<Option<Facts>, Strin
     let merged_locally = (lifecycle.provider == LOCAL_PROVIDER
         && lifecycle.state == ProviderState::Merged)
         .then(|| lifecycle.review_id.clone());
-    // The review orq recorded is offered while it is current or merely unverified (it exists, the last look
-    // just could not confirm it); a review the provider shows on another commit, or a local merge, is not.
-    let link =
-        safe_link(&lifecycle.url).filter(|_| freshness != "stale" && merged_locally.is_none());
+    // The review orq recorded is offered whether it is current, unverified or stale: a push after the review
+    // does not make the MR any less real, and the page says what changed. A local merge has no MR to open.
+    let link = safe_link(&lifecycle.url).filter(|_| merged_locally.is_none());
+    // Kept once per provider head by the refresher, so reading it runs no git.
+    let change_since_review = match (freshness, &lifecycle.observed_head_sha) {
+        ("stale", Some(observed)) => store.stale_change(run_id, &head, observed).ok().flatten(),
+        _ => None,
+    };
     Ok(Some(Facts {
+        change_since_review,
         merged_locally,
         observed: lifecycle.observed_head_sha,
         link,
@@ -6075,6 +6084,7 @@ fn list(
             let f = facts(roots, &row.run_id);
             let freshness = f.as_ref().map_or("unverified", |f| f.freshness);
             let merged_locally = f.as_ref().and_then(|f| f.merged_locally.clone());
+            let change_since_review = f.as_ref().and_then(|f| f.change_since_review.clone());
             let link = f.and_then(|f| f.link);
             let link_allowed = link.is_some();
             json!({
@@ -6082,6 +6092,7 @@ fn list(
                 "run_id": row.run_id, "feature": row.feature, "project": row.project, "current": row.current,
                 "status": row.status, "risk": row.risk, "fixed_risk": row.fixed_risk, "stale": row.stale, "link": link,
                 "freshness": freshness, "link_allowed": link_allowed, "merged_locally": merged_locally,
+                "change_since_review": change_since_review,
             })
         })
         .collect();
@@ -6125,7 +6136,7 @@ fn one(roots: &StorageRoots, run_id: &str, only_project: Option<&str>) -> Respon
             "run_id": run_id, "reported_head_sha": f.head, "observed_head_sha": f.observed, "stale": f.stale, "link": f.link,
             "freshness": f.freshness, "link_allowed": f.link.is_some(), "reviewed_head_sha": f.head, "provider_head_sha": f.provider_head, "checked_at": f.checked_at,
             "summary": summary, "risks": risks, "risk_items": risk_items.iter().map(review_inbox::RiskItem::to_json).collect::<Vec<_>>(), "files": files, "tests": tests, "rounds": rounds,
-            "status": status, "merged_locally": f.merged_locally,
+            "status": status, "merged_locally": f.merged_locally, "change_since_review": f.change_since_review,
         }),
     )
 }

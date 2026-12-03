@@ -837,6 +837,9 @@ impl StoreProjects {
         });
         if let Some(review) = &latest {
             self.push_review_news(run_id, &record, review);
+            if review.stale {
+                self.note_stale_change(run_id, &record, review);
+            }
         }
         let Some(review) = latest
             .filter(|review| review.state == orq_core::review_lifecycle::ProviderState::Merged)
@@ -871,6 +874,54 @@ impl StoreProjects {
         }
         if !cleaned && settings.after_merge == orq_core::project_settings::AfterMerge::Auto {
             self.auto_clean_up(&project.id, &root, &runs, &record, &review_ref(&review));
+        }
+    }
+
+    /// Works out, once per head the provider showed, what changed on `run_id`'s stale review since orq
+    /// reviewed it: the run branch is fetched into the project repository and compared there. A failed
+    /// fetch keeps the comparison unknown and is noted as the review's last error; the review stays stale.
+    fn note_stale_change(
+        &self,
+        run_id: &str,
+        record: &orq_orchestrator::RunRecord,
+        review: &orq_core::review_lifecycle::ReviewLifecycle,
+    ) {
+        let Some(observed) = review.observed_head_sha.as_deref() else {
+            return;
+        };
+        let Ok(store) = Store::open(&self.roots.database()) else {
+            return;
+        };
+        if !matches!(
+            store.stale_change(run_id, &review.reported_head_sha, observed),
+            Ok(None)
+        ) {
+            return;
+        }
+        let Some(project) = discover(&self.scan_root).into_iter().find(|project| {
+            orq_git::resolve_project(&project.path)
+                .is_ok_and(|git| orq_git::project_id(&git) == record.project_id)
+        }) else {
+            return;
+        };
+        let branch = crate::review_stale_change::Branch {
+            remote: &record.remote,
+            name: &record.branch,
+            target: &record.target_branch,
+        };
+        let noted = crate::review_stale_change::work_out(
+            &project.path,
+            branch,
+            &review.reported_head_sha,
+            observed,
+        );
+        let _ = store.save_stale_change(run_id, &review.reported_head_sha, observed, &noted.change);
+        if let Some(error) = noted.fetch_error {
+            let next = orq_core::review_lifecycle::ReviewLifecycle {
+                last_error: Some(error),
+                ..review.clone()
+            };
+            let _ = store.replace_lifecycle(run_id, Some(review), &next);
         }
     }
 

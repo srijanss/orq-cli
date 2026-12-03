@@ -1,0 +1,349 @@
+//! What changed on a review's MR branch since orq reviewed it. When the refresher finds a review stale,
+//! the run branch is fetched once into the project repository (fetch only: nothing is checked out) and
+//! the provider's head is compared with the reviewed one. The result is kept per observed head, so the
+//! Reviews page shows it without running git.
+
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+/// How long the fetch of the run branch may take.
+const FETCH_LIMIT: Duration = Duration::from_secs(60);
+/// The most conflict-resolution files listed for a merge.
+const MAX_FILES: usize = 20;
+/// The most commit subjects listed.
+const MAX_SUBJECTS: usize = 5;
+/// The longest commit subject shown, in characters.
+const MAX_SUBJECT_CHARS: usize = 100;
+/// The most first-parent commits looked at between the two heads.
+const MAX_COMMITS: usize = 500;
+
+/// What was worked out for one observed head: the comparison to keep, and why the fetch failed when it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Noted {
+    pub change: Value,
+    pub fetch_error: Option<String>,
+}
+
+/// Where the run's branch lives and what it targets.
+#[derive(Debug, Clone, Copy)]
+pub struct Branch<'a> {
+    pub remote: &'a str,
+    pub name: &'a str,
+    pub target: &'a str,
+}
+
+/// Fetches `branch` (and its target, in the same fetch) from its remote into `repo`, then says how `head`
+/// relates to `reviewed`. A fetch that fails leaves the comparison unknown.
+pub fn work_out(repo: &Path, branch: Branch<'_>, reviewed: &str, head: &str) -> Noted {
+    match fetch(repo, branch) {
+        Ok(()) => Noted {
+            change: compare(repo, branch, reviewed, head),
+            fetch_error: None,
+        },
+        Err(error) => Noted {
+            change: unknown(reviewed, head),
+            fetch_error: Some(error),
+        },
+    }
+}
+
+/// How `head` relates to `reviewed` in `repo`, with no fetch.
+pub fn compare(repo: &Path, branch: Branch<'_>, reviewed: &str, head: &str) -> Value {
+    if !has_commit(repo, reviewed) || !has_commit(repo, head) {
+        return unknown(reviewed, head);
+    }
+    match ancestor(repo, reviewed, head) {
+        Some(true) => {}
+        Some(false) => {
+            return json!({
+                "kind": "rewritten",
+                "summary": "Branch rewritten since review (force push)",
+                "reviewed": short(reviewed),
+                "head": short(head),
+            })
+        }
+        None => return unknown(reviewed, head),
+    }
+    let Some(path) = first_parent_path(repo, reviewed, head) else {
+        return unknown(reviewed, head);
+    };
+    let targets = target_refs(repo, branch);
+    let from_target = |commit: &(String, Vec<String>)| {
+        commit.1.len() >= 2
+            && commit.1[1..].iter().all(|parent| {
+                targets
+                    .iter()
+                    .any(|target| ancestor(repo, parent, target) == Some(true))
+            })
+    };
+    let own: Vec<&(String, Vec<String>)> = path.iter().filter(|c| !from_target(c)).collect();
+    if own.is_empty() && !path.is_empty() {
+        let mut files = Vec::new();
+        for (merge, _) in &path {
+            for file in remerge_files(repo, merge) {
+                if files.len() < MAX_FILES {
+                    files.push(file);
+                }
+            }
+        }
+        return json!({
+            "kind": "merge",
+            "summary": format!("Updated with {} (merge)", branch.target),
+            "reviewed": short(reviewed),
+            "head": short(head),
+            "target": branch.target,
+            "files": files,
+        });
+    }
+    let subjects: Vec<String> = own
+        .iter()
+        .take(MAX_SUBJECTS)
+        .filter_map(|(commit, _)| git(repo, &["show", "-s", "--format=%s", commit]))
+        .map(|subject| cut(&orq_core::redact::redact(subject.trim())))
+        .collect();
+    let mut changed = std::collections::BTreeSet::new();
+    for (commit, parents) in &own {
+        let Some(first) = parents.first() else {
+            continue;
+        };
+        if let Some(names) = git(repo, &["diff", "--name-only", "-z", first, commit]) {
+            changed.extend(
+                names
+                    .split('\0')
+                    .filter(|n| !n.is_empty())
+                    .map(String::from),
+            );
+        }
+    }
+    let count = own.len();
+    json!({
+        "kind": "commits",
+        "summary": format!("{count} new commit{} since review", if count == 1 { "" } else { "s" }),
+        "reviewed": short(reviewed),
+        "head": short(head),
+        "target": branch.target,
+        "count": count,
+        "commits": subjects,
+        "files_changed": changed.len(),
+    })
+}
+
+fn unknown(reviewed: &str, head: &str) -> Value {
+    json!({
+        "kind": "unknown",
+        "summary": "Changed since review",
+        "reviewed": short(reviewed),
+        "head": short(head),
+    })
+}
+
+fn short(sha: &str) -> String {
+    sha.chars().take(7).collect()
+}
+
+fn cut(text: &str) -> String {
+    if text.chars().count() <= MAX_SUBJECT_CHARS {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(MAX_SUBJECT_CHARS - 1).collect();
+    out.push('…');
+    out
+}
+
+/// The commits on the first-parent path from `head` back to `reviewed`, newest first, each with its parents.
+fn first_parent_path(
+    repo: &Path,
+    reviewed: &str,
+    head: &str,
+) -> Option<Vec<(String, Vec<String>)>> {
+    let range = format!("{reviewed}..{head}");
+    let listed = git(
+        repo,
+        &["log", "--first-parent", "--format=%H %P", &range, "--"],
+    )?;
+    let path: Vec<(String, Vec<String>)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut shas = line.split_whitespace().map(String::from);
+            Some((shas.next()?, shas.collect()))
+        })
+        .collect();
+    (path.len() <= MAX_COMMITS).then_some(path)
+}
+
+/// The refs the target branch is known by in `repo`.
+fn target_refs(repo: &Path, branch: Branch<'_>) -> Vec<String> {
+    [
+        format!("refs/remotes/{}/{}", branch.remote, branch.target),
+        format!("refs/heads/{}", branch.target),
+    ]
+    .into_iter()
+    .filter(|name| {
+        git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{name}^{{commit}}"),
+            ],
+        )
+        .is_some()
+    })
+    .collect()
+}
+
+/// The files a merge's conflict resolution changed, with their added and removed lines.
+fn remerge_files(repo: &Path, merge: &str) -> Vec<Value> {
+    let Some(stat) = git(
+        repo,
+        &[
+            "show",
+            "--remerge-diff",
+            "--numstat",
+            "-z",
+            "--format=",
+            merge,
+        ],
+    ) else {
+        return Vec::new();
+    };
+    stat.split('\0')
+        .filter_map(|entry| {
+            let mut fields = entry.trim_start_matches('\n').splitn(3, '\t');
+            let (added, removed, path) = (fields.next()?, fields.next()?, fields.next()?);
+            if path.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "path": orq_core::redact::redact(path),
+                "added": added.parse::<u64>().ok(),
+                "removed": removed.parse::<u64>().ok(),
+            }))
+        })
+        .collect()
+}
+
+fn has_commit(repo: &Path, sha: &str) -> bool {
+    sha.chars().all(|c| c.is_ascii_hexdigit())
+        && git(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
+}
+
+/// Whether `older` is an ancestor of `newer`; `None` when git could not say.
+fn ancestor(repo: &Path, older: &str, newer: &str) -> Option<bool> {
+    let status = command(repo)
+        .args(["merge-base", "--is-ancestor", older, newer])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+/// What a local git command printed, when it succeeded.
+fn git(repo: &Path, args: &[&str]) -> Option<String> {
+    let out = command(repo)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn command(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo);
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
+    command.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+    command
+}
+
+/// A remote or branch name that git can only read as that name.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.ends_with('/')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+}
+
+/// `git fetch --no-tags <remote> <branch> <target>` in `repo`, given at most a minute. Only remote-tracking
+/// refs change.
+fn fetch(repo: &Path, branch: Branch<'_>) -> Result<(), String> {
+    for (what, name) in [
+        ("remote", branch.remote),
+        ("branch", branch.name),
+        ("target", branch.target),
+    ] {
+        if !plain_name(name) {
+            return Err(format!("not fetched: unusable {what} name {name:?}"));
+        }
+    }
+    let mut child = command(repo)
+        .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
+        .args([branch.remote, branch.name, branch.target])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|err| format!("git fetch could not start: {err}"))?;
+    let group = libc::pid_t::try_from(child.id()).ok();
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(stderr) = stderr {
+            let _ = stderr.take(8 * 1024).read_to_end(&mut text);
+        }
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let deadline = Instant::now() + FETCH_LIMIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                if let Some(group) = group {
+                    // The whole group goes, so an ssh it started can't keep the pipe open.
+                    unsafe { libc::killpg(group, libc::SIGKILL) };
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        };
+    };
+    let said = reader.join().unwrap_or_default();
+    let said = orq_git::redact_urls(said.trim());
+    match status {
+        Some(status) if status.success() => Ok(()),
+        Some(_) => Err(format!("git fetch of {} failed: {said}", branch.name)),
+        None => Err(format!(
+            "git fetch of {} took longer than {}s",
+            branch.name,
+            FETCH_LIMIT.as_secs()
+        )),
+    }
+}

@@ -10,6 +10,7 @@ pub mod design_upload;
 pub mod discard;
 pub mod projects;
 pub mod review_refresh;
+pub mod review_stale_change;
 pub mod run_stats;
 pub mod web_push;
 

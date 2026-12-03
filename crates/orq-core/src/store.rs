@@ -32,7 +32,7 @@ pub struct ReviewRecord {
 /// Each entry upgrades the schema by one version; entries are never edited
 /// once released, only appended. Version 3's `run_pins` belonged to run pins, which were removed:
 /// version 7 drops it in code (see [`PINS_REMOVED_VERSION`]).
-const MIGRATIONS: [&str; 17] = [
+const MIGRATIONS: [&str; 18] = [
     "
     CREATE TABLE reviews (
         run_id      TEXT    NOT NULL,
@@ -191,6 +191,16 @@ const MIGRATIONS: [&str; 17] = [
     ALTER TABLE project_settings ADD COLUMN design_verifier_model   TEXT;
     ALTER TABLE project_settings ADD COLUMN design_verifier_effort  TEXT;
 ",
+    "
+    CREATE TABLE review_stale_changes (
+        run_id            TEXT    NOT NULL,
+        reported_head_sha TEXT    NOT NULL,
+        observed_head_sha TEXT    NOT NULL,
+        change            TEXT    NOT NULL,
+        recorded_at       INTEGER NOT NULL,
+        PRIMARY KEY (run_id, reported_head_sha, observed_head_sha)
+    );
+",
 ];
 
 /// Whether each migration, by version, changes or drops something an older Orq reads or writes. A migration that
@@ -198,7 +208,7 @@ const MIGRATIONS: [&str; 17] = [
 /// breaks them raises the database's `compat_from`, so they are refused instead of misreading it.
 const BREAKING: [bool; MIGRATIONS.len()] = [
     true, false, false, false, false, false, true, false, false, false, false, false, false, false,
-    false, false, false,
+    false, false, false, false,
 ];
 
 /// Which pipeline a feature runs through: the standard one, or the frontend one for a feature with a design
@@ -672,6 +682,56 @@ impl Store {
         Ok(lifecycles)
     }
 
+    /// Keeps (or replaces) what changed between the reviewed head `reported_head_sha` of `run_id` and
+    /// the head the provider showed, `observed_head_sha`, worked out once for that pair.
+    pub fn save_stale_change(
+        &self,
+        run_id: &str,
+        reported_head_sha: &str,
+        observed_head_sha: &str,
+        change: &serde_json::Value,
+    ) -> Result<()> {
+        check_run_id(run_id)?;
+        check_head_sha(reported_head_sha)?;
+        check_head_sha(observed_head_sha)?;
+        let recorded = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO review_stale_changes (run_id, reported_head_sha, observed_head_sha, change, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![run_id, reported_head_sha, observed_head_sha, change.to_string(), recorded],
+            )
+            .map(drop)
+            .map_err(db)
+    }
+
+    /// What changed between the reviewed head of `run_id` and `observed_head_sha`, when it was worked
+    /// out; `None` when it never was.
+    pub fn stale_change(
+        &self,
+        run_id: &str,
+        reported_head_sha: &str,
+        observed_head_sha: &str,
+    ) -> Result<Option<serde_json::Value>> {
+        check_run_id(run_id)?;
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT change FROM review_stale_changes WHERE run_id = ?1 AND reported_head_sha = ?2 AND observed_head_sha = ?3",
+                params![run_id, reported_head_sha, observed_head_sha],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db)?;
+        text.map(|text| {
+            serde_json::from_str(&text)
+                .map_err(|err| Error::new(ErrorKind::InvalidData, err.to_string()))
+        })
+        .transpose()
+    }
+
     /// When the provider was last looked at for the review of `run_id` at `reported_head_sha`, in
     /// seconds since the epoch; `None` when it never was.
     pub fn lifecycle_checked_at(
@@ -805,6 +865,11 @@ impl Store {
             params![run_id],
         )
         .map_err(db)?;
+        tx.execute(
+            "DELETE FROM review_stale_changes WHERE run_id = ?1",
+            params![run_id],
+        )
+        .map_err(db)?;
         tx.commit().map_err(db)
     }
 
@@ -812,7 +877,7 @@ impl Store {
     pub fn has_run_metadata(&self, run_id: &str) -> Result<bool> {
         self.conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM reviews WHERE run_id = ?1) OR EXISTS (SELECT 1 FROM review_lifecycles WHERE run_id = ?1)",
+                "SELECT EXISTS (SELECT 1 FROM reviews WHERE run_id = ?1) OR EXISTS (SELECT 1 FROM review_lifecycles WHERE run_id = ?1) OR EXISTS (SELECT 1 FROM review_stale_changes WHERE run_id = ?1)",
                 params![run_id],
                 |row| row.get(0),
             )
