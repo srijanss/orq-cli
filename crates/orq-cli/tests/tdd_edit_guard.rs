@@ -41,6 +41,22 @@ impl World {
         );
     }
 
+    /// Writes `.tdd-state.json` with one level in `phase`, owning `test` and `targets`.
+    fn level(&self, phase: &str, test: &str, targets: &[&str]) {
+        self.state_text(
+            &serde_json::json!({
+                "featureName": "f",
+                "stack": [{
+                    "testFile": test,
+                    "targetFiles": targets,
+                    "phase": phase,
+                    "cycleCount": 0,
+                }],
+            })
+            .to_string(),
+        );
+    }
+
     fn state_text(&self, text: &str) {
         std::fs::write(self.worktree().join(".tdd-state.json"), text).unwrap();
     }
@@ -267,6 +283,61 @@ fn a_path_through_a_link_is_checked_as_the_file_it_reaches() {
         let reason = refusal(&guard(&w, &edit_input(&w, "Write", &path)))
             .unwrap_or_else(|| panic!("{path} reaches the worktree's source and is checked"));
         assert!(reason.contains("crates/app/src/"), "{path}: {reason}");
+    }
+}
+
+#[test]
+fn a_levels_files_declared_through_a_link_are_its_files() {
+    let w = world("declared-links");
+    std::fs::create_dir_all(w.worktree().join("crates/app/src")).unwrap();
+    std::fs::create_dir_all(w.worktree().join("crates/app/tests")).unwrap();
+    std::fs::write(w.worktree().join(TEST_FILE), "").unwrap();
+    std::fs::write(w.worktree().join(TARGET_FILE), "").unwrap();
+    // `linked` is a folder in the worktree that links to the crate the level works in.
+    std::os::unix::fs::symlink(w.worktree().join("crates/app"), w.worktree().join("linked"))
+        .unwrap();
+    // An existing test file, declared and edited through the link.
+    w.level("red", "linked/tests/feature.rs", &[]);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Edit", "linked/tests/feature.rs"))),
+        None,
+        "RED refuses its own test declared through a link"
+    );
+    // A new test file under the linked folder, edited by its real path.
+    w.level("red", "linked/tests/new.rs", &[]);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Write", "crates/app/tests/new.rs"))),
+        None,
+        "RED refuses its own new test declared through a link"
+    );
+    // Existing and new targets declared through the link.
+    w.level("implement", TEST_FILE, &["linked/src/lib.rs", "linked/src/new.rs"]);
+    for path in ["linked/src/lib.rs", TARGET_FILE, "linked/src/new.rs", "crates/app/src/new.rs"] {
+        assert_eq!(
+            refusal(&guard(&w, &edit_input(&w, "Write", path))),
+            None,
+            "IMPLEMENT refuses its own target {path} declared through a link"
+        );
+    }
+    let reason = refusal(&guard(&w, &edit_input(&w, "Edit", "linked/src/other.rs")))
+        .expect("a file that is not a target is still refused through the link");
+    assert!(reason.contains("crates/app/src/other.rs"), "{reason}");
+}
+
+#[test]
+fn a_target_declared_as_a_link_to_a_file_is_the_file() {
+    let w = world("declared-file-link");
+    std::fs::create_dir_all(w.worktree().join("crates/app/src")).unwrap();
+    std::fs::write(w.worktree().join(TARGET_FILE), "").unwrap();
+    std::os::unix::fs::symlink(w.worktree().join(TARGET_FILE), w.worktree().join("lib.rs"))
+        .unwrap();
+    w.level("implement", TEST_FILE, &["lib.rs"]);
+    for path in ["lib.rs", TARGET_FILE] {
+        assert_eq!(
+            refusal(&guard(&w, &edit_input(&w, "Edit", path))),
+            None,
+            "IMPLEMENT refuses its own target {path}, declared as a link"
+        );
     }
 }
 

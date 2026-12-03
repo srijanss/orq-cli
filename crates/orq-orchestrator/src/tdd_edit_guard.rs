@@ -1,6 +1,7 @@
 //! The TDD phase guard of an implement session: a PreToolUse hook on the session's file edits that
 //! refuses an edit the phase in the worktree's `.tdd-state.json` does not allow. It is a process
 //! guard, not a security boundary: whatever it cannot read, it lets through.
+//! It does not defend against a session trying to evade it (Bash, a planted dangling link).
 
 use std::path::{Path, PathBuf};
 
@@ -55,18 +56,25 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
         .and_then(|t| t.as_str())
         .unwrap_or_default()
         .to_string();
+    // The level's files are resolved as the edited path is, so a file declared through a link is
+    // the file it reaches.
+    let is_declared = |declared: &str| {
+        within(worktree, &normalized(&worktree.join(declared)))
+            .is_some_and(|path| path.to_string_lossy() == relative)
+    };
+    let is_test = || is_declared(&test_file);
     let is_target = || {
         level
             .get("targetFiles")
             .and_then(|t| t.as_array())
-            .is_some_and(|targets| targets.iter().any(|t| t.as_str() == Some(&relative)))
+            .is_some_and(|targets| targets.iter().filter_map(|t| t.as_str()).any(is_declared))
     };
     let reason = match phase.as_str() {
-        "implement" if relative != test_file && !is_target() => format!(
+        "implement" if !is_test() && !is_target() => format!(
             "TDD phase is IMPLEMENT: {relative} is not a target of this level; drill_down into it \
              with its own test first, or wait for REFACTOR if it is only a cleanup."
         ),
-        "red" if relative != test_file => format!(
+        "red" if !is_test() => format!(
             "TDD phase is RED: write the failing test in {test_file} and run_tests first; to \
              change {relative} it must be a target of this level (drill_down if not)."
         ),
