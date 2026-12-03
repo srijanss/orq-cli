@@ -75,8 +75,9 @@ impl Setup {
     }
 
     /// Runs setup with the fake mcpctl set by `env`; returns its output and the peak resident
-    /// memory (kB) setup had when the fake finished printing.
-    fn run(&self, env: &[(&str, String)]) -> (Output, u64) {
+    /// memory (kB) setup had when the fake finished printing: read from `/proc`, so only on Linux,
+    /// where a missing reading is a failure; elsewhere it is `None`.
+    fn run(&self, env: &[(&str, String)]) -> (Output, Option<u64>) {
         let hwm = self.scratch.join("hwm");
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
@@ -93,8 +94,12 @@ impl Setup {
             .unwrap_or_default()
             .split_whitespace()
             .nth(1)
-            .and_then(|number| number.parse().ok())
-            .unwrap_or_else(|| panic!("the fake mcpctl did not record memory: {}", text(&output)));
+            .and_then(|number| number.parse::<u64>().ok());
+        assert!(
+            kb.is_some() || !cfg!(target_os = "linux"),
+            "the fake mcpctl did not record memory: {}",
+            text(&output)
+        );
         (output, kb)
     }
 }
@@ -135,10 +140,7 @@ fn fifty_mib_on_stderr_then_exit_1_fails_setup_with_the_last_line_of_that_output
     assert!(reported.chars().count() <= 300, "{line}");
     assert!(!setup.exists(".mcpctl.toml"), "{out}");
     assert!(!setup.exists(".mcpctl.lock"), "{out}");
-    assert!(
-        peak_kb < MEMORY_LIMIT_KB,
-        "setup peaked at {peak_kb} kB while mcpctl printed 50 MiB"
-    );
+    assert_bounded(peak_kb);
 }
 
 #[test]
@@ -158,6 +160,16 @@ fn one_mib_on_stdout_and_stderr_then_success_does_not_stall_setup() {
 /// Setup's own footprint stays well under what 50 MiB of kept output would add.
 const MEMORY_LIMIT_KB: u64 = 30 * 1024;
 
+/// Fails when setup's peak memory (known on Linux only) says it kept the 50 MiB mcpctl printed.
+fn assert_bounded(peak_kb: Option<u64>) {
+    if let Some(peak_kb) = peak_kb {
+        assert!(
+            peak_kb < MEMORY_LIMIT_KB,
+            "setup peaked at {peak_kb} kB while mcpctl printed 50 MiB"
+        );
+    }
+}
+
 #[test]
 fn fifty_mib_on_stdout_then_a_last_stderr_line_fails_setup_with_that_line_in_bounded_memory() {
     let setup = Setup::new();
@@ -176,8 +188,5 @@ fn fifty_mib_on_stdout_then_a_last_stderr_line_fails_setup_with_that_line_in_bou
     );
     assert!(!setup.exists(".mcpctl.toml"), "{out}");
     assert!(!setup.exists(".mcpctl.lock"), "{out}");
-    assert!(
-        peak_kb < MEMORY_LIMIT_KB,
-        "setup peaked at {peak_kb} kB while mcpctl printed 50 MiB"
-    );
+    assert_bounded(peak_kb);
 }
