@@ -97,8 +97,6 @@ fn main() -> ExitCode {
 /// `orq hook tdd-edit-guard <run> --log <path>`, the PreToolUse hook on an implement session's file
 /// edits. It always exits 0; a refusal is a deny decision on stdout, and the session carries on.
 fn hook_tdd_edit_guard(args: &[OsString]) -> ExitCode {
-    use std::io::Read;
-    const MAX_INPUT_BYTES: u64 = 1024 * 1024;
     // Only the implement session is guarded; any other session that reads the same settings is not.
     if std::env::var_os("ORQ_TDD_EDIT_GUARD").is_none_or(|on| on != "1") {
         return ExitCode::SUCCESS;
@@ -106,14 +104,6 @@ fn hook_tdd_edit_guard(args: &[OsString]) -> ExitCode {
     let Some(run_id) = args.first().and_then(|arg| arg.to_str()) else {
         return ExitCode::SUCCESS;
     };
-    let mut input = String::new();
-    if std::io::stdin()
-        .take(MAX_INPUT_BYTES)
-        .read_to_string(&mut input)
-        .is_err()
-    {
-        return ExitCode::SUCCESS;
-    }
     let Some(root) = pipeline::state_root() else {
         return ExitCode::SUCCESS;
     };
@@ -121,7 +111,8 @@ fn hook_tdd_edit_guard(args: &[OsString]) -> ExitCode {
     let Ok(record) = store.load(run_id) else {
         return ExitCode::SUCCESS;
     };
-    match orq_orchestrator::decide_edit(&record.worktree, &input) {
+    // The hook input holds the edit's whole content: it is streamed, never cut short or kept.
+    match orq_orchestrator::decide_edit(&record.worktree, std::io::stdin().lock()) {
         orq_orchestrator::EditDecision::Allow => {}
         orq_orchestrator::EditDecision::Unchecked => {
             let log = match args.get(1..) {

@@ -127,12 +127,8 @@ fn guard_with(w: &World, input: &str, guarded: bool) -> Output {
         command.env("ORQ_TDD_EDIT_GUARD", "1");
     }
     let mut child = command.spawn().unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
+    // A guard that stops reading early closes the pipe; what it decided is still in its output.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
     child.wait_with_output().unwrap()
 }
 
@@ -171,6 +167,24 @@ fn red_refuses_an_edit_to_a_target_file_naming_the_phase_and_the_file() {
     assert!(reason.contains("RED"), "{reason}");
     assert!(reason.contains(TARGET_FILE), "{reason}");
     assert!(reason.contains(TEST_FILE), "{reason}");
+}
+
+#[test]
+fn a_write_of_more_than_a_mebibyte_is_still_checked() {
+    let w = world("oversized");
+    w.phase("red");
+    let input = serde_json::json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Write",
+        "cwd": w.worktree(),
+        "tool_input": {
+            "content": "x".repeat(2 * 1024 * 1024),
+            "file_path": w.worktree().join(TARGET_FILE),
+        },
+    })
+    .to_string();
+    let reason = refusal(&guard(&w, &input)).expect("a large write to a target in RED is refused");
+    assert!(reason.contains(TARGET_FILE), "{reason}");
 }
 
 #[test]

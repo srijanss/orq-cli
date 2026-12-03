@@ -24,8 +24,9 @@ pub enum EditDecision {
     Unchecked,
 }
 
-/// Decides whether the edit the PreToolUse hook `input` describes may go ahead in `worktree`.
-pub fn decide_edit(worktree: &Path, input: &str) -> EditDecision {
+/// Decides whether the edit the PreToolUse hook `input` describes may go ahead in `worktree`. The
+/// input is read as a stream, whatever its size: only the path and the directory are kept.
+pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
     let Some(path) = edited_path(input, worktree) else {
         return EditDecision::Allow;
     };
@@ -89,18 +90,24 @@ pub fn decide_edit(worktree: &Path, input: &str) -> EditDecision {
 
 /// The file the hook's tool edits, as an absolute path with no `.` or `..` in it: a relative one is
 /// taken from the session's `cwd`, else from the worktree.
-fn edited_path(input: &str, worktree: &Path) -> Option<PathBuf> {
-    let input: serde_json::Value = serde_json::from_str(input).ok()?;
-    let tool_input = input.get("tool_input")?;
-    let path = tool_input
-        .get("file_path")
-        .or_else(|| tool_input.get("notebook_path"))?
-        .as_str()?;
-    let cwd = input
-        .get("cwd")
-        .and_then(|cwd| cwd.as_str())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| worktree.to_path_buf());
+fn edited_path(input: impl std::io::Read, worktree: &Path) -> Option<PathBuf> {
+    // Every other field, the edit's content among them, is skipped as it is read, never kept.
+    #[derive(serde::Deserialize)]
+    struct HookInput {
+        cwd: Option<PathBuf>,
+        tool_input: ToolInput,
+    }
+    #[derive(serde::Deserialize)]
+    struct ToolInput {
+        file_path: Option<String>,
+        notebook_path: Option<String>,
+    }
+    let input: HookInput = serde_json::from_reader(std::io::BufReader::new(input)).ok()?;
+    let path = input
+        .tool_input
+        .file_path
+        .or(input.tool_input.notebook_path)?;
+    let cwd = input.cwd.unwrap_or_else(|| worktree.to_path_buf());
     Some(normalized(&cwd.join(path)))
 }
 
