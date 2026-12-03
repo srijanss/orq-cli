@@ -188,19 +188,35 @@ const REFUSED_EVENT: &str = "run.edit_refused";
 /// The kind of the event that says the guard could not read the state, written once per run.
 const UNCHECKED_EVENT: &str = "run.edit_guard_unchecked";
 
+/// The file in the run's folder that says the guard told the log; claimed by whoever writes it.
+const UNCHECKED_MARKER: &str = "edit-guard-unchecked";
+
 /// Says in the implement `log`, once per run, that edits went unchecked because the worktree's
-/// state could not be read; the run's events remember that it was said. A log that could not be
-/// written is tried again on the next unchecked edit.
+/// state could not be read. A marker in the run's folder, claimed before the line is written, says
+/// it was, so a later edit costs one file creation, never a read of the run's events; the event is
+/// recorded for the run's history. A log that could not be written gives the claim back, so the
+/// next unchecked edit tries again.
 pub fn note_edits_unchecked(
     store: &RunStore,
     record: &RunRecord,
     log: &Path,
 ) -> Result<(), String> {
-    let events = store
-        .events(&record.run_id)
-        .map_err(|err| format!("cannot read the run's events: {err:?}"))?;
-    if events.iter().any(|event| event.kind == UNCHECKED_EVENT) {
-        return Ok(());
+    let marker = store
+        .run_dir(&record.run_id)
+        .map_err(|err| format!("cannot find the run's folder: {err:?}"))?
+        .join(UNCHECKED_MARKER);
+    let claimed = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&marker)
+    };
+    match claimed {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(err) => return Err(format!("cannot mark the unchecked edits as told: {err}")),
     }
     let line = format!(
         "orq: the TDD phase guard cannot read {STATE_FILE}; edits are not checked against the \
@@ -218,7 +234,10 @@ pub fn note_edits_unchecked(
             .open(log)?
             .write_all(line.as_bytes())
     };
-    append().map_err(|err| format!("cannot write to the implement log: {err}"))?;
+    if let Err(err) = append() {
+        let _ = std::fs::remove_file(&marker);
+        return Err(format!("cannot write to the implement log: {err}"));
+    }
     store
         .append_event(&guard_event(record, UNCHECKED_EVENT, serde_json::json!({})))
         .map_err(|err| format!("cannot record the unchecked edits: {err:?}"))

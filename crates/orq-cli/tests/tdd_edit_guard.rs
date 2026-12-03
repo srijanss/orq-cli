@@ -366,6 +366,25 @@ fn a_log_that_could_not_be_written_is_told_once_it_can_be() {
 }
 
 #[test]
+fn saying_it_once_does_not_read_the_runs_events() {
+    let w = world("log-no-scan");
+    // A run whose events cannot be read back is still told once.
+    let events = w.state.join("orq/runs/run-1/events.jsonl");
+    std::fs::write(&events, "not an event\n").unwrap();
+    w.state_text("{not json");
+    let edit = edit_input(&w, "Edit", UNRELATED_FILE);
+    for _ in 0..2 {
+        assert_eq!(refusal(&guard(&w, &edit)), None);
+    }
+    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
+    let said = log
+        .lines()
+        .filter(|line| line.contains(".tdd-state.json"))
+        .count();
+    assert_eq!(said, 1, "{log}");
+}
+
+#[test]
 fn an_empty_stack_says_nothing_in_the_implement_log() {
     let w = world("log-quiet");
     w.state_text(r#"{"stack": []}"#);
