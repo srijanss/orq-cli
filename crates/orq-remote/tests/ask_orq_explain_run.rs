@@ -503,6 +503,34 @@ fn explain_run_redacts_a_secret_in_the_gate_log() {
 }
 
 #[test]
+fn explain_run_gives_a_review_round_whose_commits_are_not_hashes() {
+    let s = setup("odd-ledger");
+    let alpha = git_repo(&s.scan, "alpha");
+    gate_failed_run(&s, "r1", &project_id(&alpha), "gate\n");
+    let dir = worktree(&s, "r1");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A two-byte character across the twelfth byte.
+    let start = "abcdefghijké-not-a-hash";
+    let round = json!({"start": start, "head": "ééééééé", "reviewer": "pi", "round": 1,
+        "recordedAt": "2026-12-01T10:30:00+00:00", "decision": "done", "findings": []});
+    std::fs::write(
+        dir.join(".tdd-review-rounds.json"),
+        json!({ format!("review:{start}"): [round] }).to_string(),
+    )
+    .unwrap();
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let rounds = explained["reviews"]["rounds"]
+        .as_array()
+        .expect("the rounds");
+    assert_eq!(rounds.len(), 1, "{explained}");
+    assert_eq!(rounds[0]["reviewer"], "pi", "{explained}");
+    assert_eq!(rounds[0]["decision"], "done", "{explained}");
+}
+
+#[test]
 fn explain_run_redacts_a_secret_an_error_is_cut_across() {
     let s = setup("secret-cut");
     let alpha = git_repo(&s.scan, "alpha");

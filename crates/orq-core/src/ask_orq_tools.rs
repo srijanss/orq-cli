@@ -1095,11 +1095,11 @@ mod explain {
         let mut rounds: Vec<Value> = all
             .into_iter()
             .map(|round| {
-                let sha = |key: &str| {
+                // The first 12 characters, not bytes: a malformed ledger can hold any text.
+                let sha = |key: &str| -> String {
                     round[key]
                         .as_str()
-                        .map_or("", |sha| &sha[..sha.len().min(12)])
-                        .to_string()
+                        .map_or(String::new(), |sha| sha.chars().take(12).collect())
                 };
                 let findings: Vec<Value> = rows(&round["findings"])
                     .take(MOST_FINDINGS)
