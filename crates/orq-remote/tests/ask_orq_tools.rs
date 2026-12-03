@@ -593,3 +593,64 @@ fn a_secret_in_a_run_reason_is_redacted_as_on_the_web() {
         assert!(shown.contains("[REDACTED]"), "{shown}");
     }
 }
+
+/// Records a current review report of run `run` of git project `project`.
+fn add_review(s: &Setup, run: &str, project: &str) {
+    let head = "b".repeat(40);
+    let report_path = format!("runs/{run}/review/{head}/review.json");
+    let file = s.roots.data.join(&report_path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, json!({"status": "current"}).to_string()).unwrap();
+    orq_core::store::Store::open(&s.roots.database())
+        .unwrap()
+        .record_review(&orq_core::store::ReviewRecord {
+            run_id: run.into(),
+            project: project.into(),
+            feature: format!("feature-{run}"),
+            head_sha: head,
+            report_path,
+        })
+        .unwrap();
+}
+
+#[test]
+fn reviews_waiting_lists_every_waiting_review_however_many_and_no_finished_one() {
+    let s = setup("reviews-waiting");
+    let alpha = git_repo(&s.scan, "alpha");
+    let project = project_id(&alpha);
+    let chat = create_chat(&s, "alpha");
+    add_review(&s, "merged-run", &project);
+    let store = orq_core::store::Store::open(&s.roots.database()).unwrap();
+    orq_core::review_inbox::record_local_merge(&store, "merged-run", &"c".repeat(40)).unwrap();
+    let waiting: Vec<String> = (0..201).map(|n| format!("w{n:03}")).collect();
+    for run in &waiting {
+        add_review(&s, run, &project);
+    }
+
+    let answers = session(&s, &chat, &[call("reviews_waiting", json!({}))]);
+
+    let reviews = tool_value(&answers[0]);
+    let listed = reviews["reviews"].as_array().unwrap();
+    let mut ids: Vec<&str> = listed
+        .iter()
+        .map(|review| review["run_id"].as_str().unwrap())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, waiting, "every waiting review, and not the merged one");
+    let web_reviews = web(&s, "/api/projects/alpha/reviews");
+    let shown: Vec<&Value> = web_reviews["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|review| review["run_id"] != "merged-run")
+        .collect();
+    assert_eq!(listed.iter().collect::<Vec<_>>(), shown);
+    assert!(
+        web_reviews["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|review| review["run_id"] == "merged-run" && review["status"] == "merged"),
+        "{web_reviews}"
+    );
+}

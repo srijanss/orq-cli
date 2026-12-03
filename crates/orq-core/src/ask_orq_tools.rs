@@ -189,7 +189,8 @@ fn call(
             Ok(json!({ "feature": feature }))
         }
         _ => {
-            let body = web(&format!("{base}/reviews?limit=200"))?;
+            // No limit: the route then gives every review, so none waiting is left behind on a later page.
+            let body = web(&format!("{base}/reviews"))?;
             let reviews: Vec<&Value> = rows(&body["reviews"])
                 .filter(|review| {
                     !matches!(
