@@ -211,6 +211,72 @@ fn red_allows_an_edit_to_the_test_file() {
 }
 
 #[test]
+fn red_allows_any_edit_when_the_test_target_is_not_a_file() {
+    let w = world("red-selector");
+    for test in [
+        "-p orq-cli --test tdd_edit_guard",
+        "-p orq-cli --bin orq a_final_line_longer_than_the_buffer",
+        "orq_cli::project_cmd::tests::a_final_line_longer_than_the_buffer",
+        "",
+    ] {
+        w.level("red", test, &[TARGET_FILE]);
+        for path in [TEST_FILE, TARGET_FILE, UNRELATED_FILE] {
+            assert_eq!(
+                refusal(&guard(&w, &edit_input(&w, "Edit", path))),
+                None,
+                "RED with test target {test:?} refuses {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn red_with_no_test_target_allows_any_edit() {
+    let w = world("red-no-test");
+    w.state_text(
+        &serde_json::json!({
+            "featureName": "f",
+            "stack": [{"targetFiles": [TARGET_FILE], "phase": "red", "cycleCount": 0}],
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))),
+        None
+    );
+}
+
+#[test]
+fn a_test_file_not_yet_created_is_still_the_only_file_red_allows() {
+    let w = world("red-new-test");
+    let new_test = "crates/app/tests/new_feature.rs";
+    w.level("red", new_test, &[TARGET_FILE]);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Write", new_test))),
+        None
+    );
+    let reason = refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE)))
+        .expect("a target is refused in RED when the test target is a file");
+    assert!(reason.contains(new_test), "{reason}");
+}
+
+#[test]
+fn a_selector_test_target_leaves_implement_and_verify_checked() {
+    let w = world("selector-other-phases");
+    let selector = "-p orq-cli --test tdd_edit_guard";
+    w.level("implement", selector, &[TARGET_FILE]);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))),
+        None
+    );
+    let reason = refusal(&guard(&w, &edit_input(&w, "Edit", UNRELATED_FILE)))
+        .expect("a non-target is refused in IMPLEMENT whatever the test target");
+    assert!(reason.contains("IMPLEMENT"), "{reason}");
+    w.level("verify_red", selector, &[TARGET_FILE]);
+    assert!(refusal(&guard(&w, &edit_input(&w, "Edit", TEST_FILE))).is_some());
+}
+
+#[test]
 fn verify_phases_refuse_every_edit() {
     let w = world("verify");
     for (phase, shown) in [("verify_red", "VERIFY_RED"), ("verify_green", "VERIFY_GREEN")] {

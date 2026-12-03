@@ -2,6 +2,9 @@
 //! refuses an edit the phase in the worktree's `.tdd-state.json` does not allow. It is a process
 //! guard, not a security boundary: whatever it cannot read, it lets through.
 //! It does not defend against a session trying to evade it (Bash, a planted dangling link).
+//! A test target that is not a file (a cargo selector such as `-p crate --test name`, a
+//! `module::test` name, or none) leaves RED edits unchecked: the guard cannot tell which file holds
+//! the test.
 
 use std::path::{Path, PathBuf};
 
@@ -74,7 +77,7 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
             "TDD phase is IMPLEMENT: {relative} is not a target of this level; drill_down into it \
              with its own test first, or wait for REFACTOR if it is only a cleanup."
         ),
-        "red" if !is_test() => format!(
+        "red" if names_a_file(&test_file) && !is_test() => format!(
             "TDD phase is RED: write the failing test in {test_file} and run_tests first; to \
              change {relative} it must be a target of this level (drill_down if not)."
         ),
@@ -94,6 +97,15 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
         path: relative,
         reason,
     }
+}
+
+/// Whether the level's test target names a file (one not created yet among them), rather than a
+/// test runner's selector: a selector has spaces or options in it, or is a `module::test` path.
+fn names_a_file(test: &str) -> bool {
+    !test.is_empty()
+        && !test.starts_with('-')
+        && !test.chars().any(char::is_whitespace)
+        && !(test.contains("::") && !test.contains('/'))
 }
 
 /// The file the hook's tool edits, as an absolute path with no `.` or `..` in it: a relative one is
