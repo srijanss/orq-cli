@@ -232,27 +232,26 @@ fn remerge_stat(repo: &Path, merge: &str) -> Option<String> {
 fn merge_files(stats: impl IntoIterator<Item = Option<String>>) -> Option<Vec<Value>> {
     let mut files = Vec::new();
     for stat in stats {
-        files.extend(numstat_files(&stat?));
+        // Every merge is still checked for failure, but entries past the limit are never built.
+        let stat = stat?;
+        files.extend(numstat_files(&stat).take(MAX_FILES - files.len()));
     }
-    files.truncate(MAX_FILES);
     Some(files)
 }
 
-fn numstat_files(stat: &str) -> Vec<Value> {
-    stat.split('\0')
-        .filter_map(|entry| {
-            let mut fields = entry.trim_start_matches('\n').splitn(3, '\t');
-            let (added, removed, path) = (fields.next()?, fields.next()?, fields.next()?);
-            if path.is_empty() {
-                return None;
-            }
-            Some(json!({
-                "path": orq_core::redact::redact(path),
-                "added": added.parse::<u64>().ok(),
-                "removed": removed.parse::<u64>().ok(),
-            }))
-        })
-        .collect()
+fn numstat_files(stat: &str) -> impl Iterator<Item = Value> + '_ {
+    stat.split('\0').filter_map(|entry| {
+        let mut fields = entry.trim_start_matches('\n').splitn(3, '\t');
+        let (added, removed, path) = (fields.next()?, fields.next()?, fields.next()?);
+        if path.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "path": orq_core::redact::redact(path),
+            "added": added.parse::<u64>().ok(),
+            "removed": removed.parse::<u64>().ok(),
+        }))
+    })
 }
 
 fn has_commit(repo: &Path, sha: &str) -> bool {
@@ -492,6 +491,32 @@ mod tests {
         assert_eq!(
             merge_files([Some("1\t5\tmodels.py\0".to_string())]),
             Some(vec![json!({"path": "models.py", "added": 1, "removed": 5})])
+        );
+    }
+
+    #[test]
+    fn merge_files_keeps_the_first_files_in_order_up_to_the_limit_across_merges() {
+        let stat = |prefix: &str, count: usize| {
+            (0..count)
+                .map(|n| format!("1\t2\t{prefix}{n}.py\0"))
+                .collect::<String>()
+        };
+        let files = merge_files([
+            Some(stat("a", 15)),
+            Some(stat("b", 15)),
+            Some(stat("c", 15)),
+        ])
+        .expect("every merge was read");
+        let paths: Vec<&str> = files.iter().filter_map(|f| f["path"].as_str()).collect();
+        let expected: Vec<String> = (0..15)
+            .map(|n| format!("a{n}.py"))
+            .chain((0..5).map(|n| format!("b{n}.py")))
+            .collect();
+        assert_eq!(paths, expected);
+        assert_eq!(
+            merge_files([Some(stat("a", 30)), None]),
+            None,
+            "a merge past the limit that could not be read still makes the comparison unknown"
         );
     }
 }
