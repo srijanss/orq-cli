@@ -502,6 +502,108 @@ fn explain_run_redacts_a_secret_in_the_gate_log() {
     );
 }
 
+/// A pi session line: assistant tool call `id` of tool `name` with `arguments`.
+fn pi_call(id: &str, name: &str, arguments: Value) -> Value {
+    json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "toolCall", "id": id, "name": name, "arguments": arguments}]}})
+}
+
+/// A pi session line: the reply `text` to tool call `id` (an error when `error`).
+fn pi_result(id: &str, text: &str, error: bool) -> Value {
+    json!({"type": "message", "message": {"role": "toolResult", "toolCallId": id, "content": [{"type": "text", "text": text}], "isError": error}})
+}
+
+#[test]
+fn explain_run_reads_a_pi_session_log_when_there_is_no_claude_session_file() {
+    let s = setup("pi-log");
+    let alpha = git_repo(&s.scan, "alpha");
+    gate_failed_run(&s, "r1", &project_id(&alpha), "gate\n");
+    let reply = |passed: u64, failed: u64| {
+        json!({"testResult": {"passed": passed, "failed": failed, "durationMs": 900}}).to_string()
+    };
+    let lines = [
+        pi_call(
+            "c0",
+            "init_feature",
+            json!({"testFile": "tests/outer.rs", "targetFiles": []}),
+        ),
+        pi_call(
+            "c1",
+            "drill_down",
+            json!({"testFile": "tests/inner.rs", "targetFiles": ["src/a.rs"]}),
+        ),
+        pi_call("c2", "run_tests", json!({})),
+        pi_result("c2", &reply(1, 1), false),
+        pi_call("c3", "return_to_parent", json!({})),
+        pi_call(
+            "c4",
+            "run_tests",
+            json!({"regressionScope": "-p a --test outer"}),
+        ),
+        pi_result("c4", "Adapter timed out after 120s", true),
+        json!("a line that is not an entry"),
+        pi_call("c5", "run_tests", json!({})),
+        pi_result("c5", "not json", false),
+    ];
+    let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(logs(&s, "r1").join("implement.log"), log).unwrap();
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let part = &explained["run_tests"];
+    assert_eq!(part["missing"], json!([]), "{explained}");
+    let calls = part["calls"].as_array().expect("the calls");
+    assert_eq!(calls.len(), 3, "{explained}");
+    assert_eq!(calls[0]["testFile"], "tests/inner.rs", "{explained}");
+    assert_eq!(calls[0]["passed"], 1, "{explained}");
+    assert_eq!(calls[0]["failed"], 1, "{explained}");
+    assert_eq!(calls[0]["durationMs"], 900, "{explained}");
+    assert_eq!(calls[1]["testFile"], "tests/outer.rs", "{explained}");
+    assert_eq!(calls[1]["regressionScope"], "-p a --test outer");
+    assert_eq!(calls[1]["error"], "Adapter timed out after 120s");
+    assert_eq!(calls[1]["passed"], Value::Null, "{explained}");
+    // A reply that is not JSON gives no counts and is not an error.
+    assert_eq!(calls[2]["passed"], Value::Null, "{explained}");
+    assert_eq!(calls[2]["error"], Value::Null, "{explained}");
+}
+
+#[test]
+fn explain_run_gives_the_newest_20_run_tests_calls_with_their_replies() {
+    let s = setup("newest-20");
+    let alpha = git_repo(&s.scan, "alpha");
+    gate_failed_run(&s, "r1", &project_id(&alpha), "gate\n");
+    let mut lines = Vec::new();
+    for n in 1..=22u64 {
+        let reply = json!({"testResult": {"passed": n, "failed": 0, "durationMs": n * 10}});
+        lines.extend(run_tests_call(
+            &format!("toolu_{n}"),
+            json!({}),
+            &reply.to_string(),
+            false,
+        ));
+    }
+    claude_transcript(&s, &worktree(&s, "r1"), "sess-1", &lines);
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let calls = explained["run_tests"]["calls"]
+        .as_array()
+        .expect("the calls");
+    let passed: Vec<u64> = calls
+        .iter()
+        .map(|call| call["passed"].as_u64().unwrap())
+        .collect();
+    assert_eq!(passed, (3..=22).collect::<Vec<u64>>(), "{explained}");
+    assert_eq!(calls[0]["durationMs"], 30, "{explained}");
+    assert!(
+        explained["cut"]
+            .to_string()
+            .contains("only the newest 20 run_tests calls"),
+        "{explained}"
+    );
+}
+
 #[test]
 fn explain_run_gives_a_review_round_whose_commits_are_not_hashes() {
     let s = setup("odd-ledger");
