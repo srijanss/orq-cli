@@ -985,6 +985,35 @@ fn last_line(bytes: &[u8]) -> Option<String> {
         .map(|line| line.chars().take(MAX_LINE).collect::<String>())
 }
 
+/// How much of each of a tool's output streams setup keeps.
+const TAIL_BYTES: usize = 64 * 1024;
+
+/// The end of a stream: at most `TAIL_BYTES` bytes, cut at a line start where there is one.
+#[derive(Default)]
+struct Tail {
+    buffer: Vec<u8>,
+}
+
+impl Tail {
+    fn push(&mut self, chunk: &[u8]) {
+        self.buffer.extend_from_slice(chunk);
+        let Some(excess) = self.buffer.len().checked_sub(TAIL_BYTES).filter(|&n| n > 0) else {
+            return;
+        };
+        let at_line_start = self.buffer[excess - 1] == b'\n';
+        self.buffer.drain(..excess);
+        if !at_line_start {
+            if let Some(newline) = self.buffer.iter().position(|&byte| byte == b'\n') {
+                self.buffer.drain(..=newline);
+            }
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.buffer
+    }
+}
+
 /// Writes `.tdd-features.json` as an empty ledger when there is none; `false` when one was kept.
 fn write_ledger(root: &Path) -> std::io::Result<bool> {
     use std::io::Write;
@@ -1001,19 +1030,47 @@ fn write_ledger(root: &Path) -> std::io::Result<bool> {
 
 /// Runs `mcpctl setup --all` in the repository; on failure, the error carries its last line.
 fn run_mcpctl(mcpctl: &Path, root: &Path) -> Result<(), String> {
-    let output = Command::new(mcpctl)
+    let mut child = Command::new(mcpctl)
         .args(["setup", "--all"])
         .current_dir(root)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| format!("mcpctl setup --all could not be started: {err}"))?;
-    if output.status.success() {
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = child.stderr.take().expect("stderr is piped");
+    // One thread per pipe, so a full pipe never stalls mcpctl while the other is waited on.
+    let (stdout, stderr) = std::thread::scope(|scope| {
+        let stdout = scope.spawn(|| read_tail(stdout));
+        let stderr = read_tail(stderr);
+        (stdout.join().unwrap_or_default(), stderr)
+    });
+    let status = child
+        .wait()
+        .map_err(|err| format!("mcpctl setup --all could not be waited for: {err}"))?;
+    if status.success() {
         return Ok(());
     }
-    match last_line(&output.stderr).or_else(|| last_line(&output.stdout)) {
+    match last_line(stderr.bytes()).or_else(|| last_line(stdout.bytes())) {
         Some(line) => Err(format!("mcpctl setup --all failed: {line}")),
-        None => Err(format!("mcpctl setup --all failed ({})", output.status)),
+        None => Err(format!("mcpctl setup --all failed ({status})")),
     }
+}
+
+/// Reads a pipe to its end, keeping only its tail; a read error ends the stream.
+fn read_tail(mut pipe: impl std::io::Read) -> Tail {
+    let mut tail = Tail::default();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => tail.push(&chunk[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    tail
 }
 
 type ConfigObject = serde_json::Map<String, serde_json::Value>;
@@ -1243,7 +1300,7 @@ fn locked_versions(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::create_temp_beside;
+    use super::{create_temp_beside, Tail, TAIL_BYTES};
     use orq_test_support::TempDir;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1277,6 +1334,33 @@ mod tests {
             assert_eq!(std::fs::metadata(&temp).unwrap().len(), 0, "{original:?}");
             std::fs::remove_file(&temp).unwrap();
         }
+    }
+
+    #[test]
+    fn the_tail_buffer_never_holds_more_than_64_kib_and_keeps_the_end_cut_at_a_line_start() {
+        let mut tail = Tail::default();
+        let mut sent = Vec::new();
+        for number in 0..20_000u32 {
+            let line = format!("line {number}: some output\n");
+            sent.extend_from_slice(line.as_bytes());
+            // Chunks that do not line up with lines, one longer than the whole buffer.
+            for chunk in line.as_bytes().chunks(7) {
+                tail.push(chunk);
+                assert!(tail.bytes().len() <= TAIL_BYTES, "{}", tail.bytes().len());
+            }
+        }
+        tail.push(&vec![b'y'; 3 * TAIL_BYTES]);
+        assert_eq!(tail.bytes().len(), TAIL_BYTES);
+
+        let mut tail = Tail::default();
+        for chunk in sent.chunks(4096) {
+            tail.push(chunk);
+            assert!(tail.bytes().len() <= TAIL_BYTES);
+        }
+        assert!(sent.ends_with(tail.bytes()));
+        assert!(tail.bytes().starts_with(b"line "), "starts at a line start");
+        assert!(tail.bytes().ends_with(b"line 19999: some output\n"));
+        assert!(tail.bytes().len() > TAIL_BYTES - 64);
     }
 
     #[test]
