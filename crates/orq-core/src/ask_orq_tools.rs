@@ -1112,7 +1112,10 @@ mod explain {
                             "id": finding["id"],
                             "severity": finding["severity"],
                             "state": finding["status"],
-                            "title": clip(super::first_line(title), TEXT_CHARS),
+                            "title": clip(
+                                super::first_line(&crate::redact::redact(title)),
+                                TEXT_CHARS
+                            ),
                         })
                     })
                     .collect();
@@ -1268,8 +1271,10 @@ mod explain {
         }
     }
 
-    /// `text` cut to `most` characters, with `…` when it was cut.
+    /// `text` redacted, then cut to `most` characters, with `…` when it was cut: redacted whole first, so a cut
+    /// cannot leave the start of a secret too short to be recognised.
     fn clip(text: &str, most: usize) -> String {
+        let text = crate::redact::redact(text);
         match text.char_indices().nth(most) {
             Some((end, _)) => format!("{}…", &text[..end]),
             None => text.to_string(),

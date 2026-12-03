@@ -503,6 +503,27 @@ fn explain_run_redacts_a_secret_in_the_gate_log() {
 }
 
 #[test]
+fn explain_run_redacts_a_secret_an_error_is_cut_across() {
+    let s = setup("secret-cut");
+    let alpha = git_repo(&s.scan, "alpha");
+    gate_failed_run(&s, "r1", &project_id(&alpha), "gate\n");
+    let token = format!("ghp_{}", "A1b2C3d4".repeat(4));
+    // The token starts 14 characters before where the error is cut, and goes on past it.
+    let error = format!("{} {token} was refused", "x".repeat(285));
+    let lines = run_tests_call("toolu_1", json!({}), &error, true);
+    claude_transcript(&s, &worktree(&s, "r1"), "sess-1", &lines);
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let shown = explained["run_tests"]["calls"][0]["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the call's error: {explained}"));
+    assert!(shown.contains("[REDACTED]"), "{shown}");
+    assert!(!explained.to_string().contains("ghp_A1b2"), "{explained}");
+}
+
+#[test]
 fn explain_run_names_a_transcript_it_cannot_read_as_missing_and_gives_the_rest() {
     let s = setup("no-transcript");
     let alpha = git_repo(&s.scan, "alpha");
