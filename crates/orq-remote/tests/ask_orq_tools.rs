@@ -254,9 +254,16 @@ fn a_turn_has_only_the_orq_tools_and_only_the_orq_server_for_its_chat() {
 /// Runs `orq ask-tools --chat <chat>` with this setup's folders, sends it `requests` (one JSON-RPC message per
 /// line) and returns what it answered, one message per line, once its input ended.
 fn ask_tools(s: &Setup, chat: &str, requests: &[Value]) -> Vec<Value> {
+    let mut command = Command::new(orq_test_support::orq_binary());
+    command.args(["ask-tools", "--chat", chat]);
+    exchange(s, &mut command, requests)
+}
+
+/// Runs the MCP server `command` in the environment `orq serve` has here (this setup's folders and projects
+/// root), sends it `requests` and returns its answers.
+fn exchange(s: &Setup, command: &mut Command, requests: &[Value]) -> Vec<Value> {
     use std::io::Write;
-    let mut child = Command::new(orq_test_support::orq_binary())
-        .args(["ask-tools", "--chat", chat])
+    let mut child = command
         .env("XDG_DATA_HOME", s.base.join("data"))
         .env("XDG_CONFIG_HOME", s.base.join("config"))
         .env("XDG_STATE_HOME", s.base.join("state"))
@@ -266,7 +273,7 @@ fn ask_tools(s: &Setup, chat: &str, requests: &[Value]) -> Vec<Value> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .expect("orq ask-tools starts");
+        .expect("the MCP server starts");
     {
         let mut stdin = child.stdin.take().unwrap();
         for request in requests {
@@ -276,7 +283,7 @@ fn ask_tools(s: &Setup, chat: &str, requests: &[Value]) -> Vec<Value> {
     let output = child.wait_with_output().unwrap();
     assert!(
         output.status.success(),
-        "orq ask-tools failed: {}",
+        "the MCP server failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout)
@@ -592,6 +599,53 @@ fn a_secret_in_a_run_reason_is_redacted_as_on_the_web() {
         assert!(!shown.contains(secret), "{shown}");
         assert!(shown.contains("[REDACTED]"), "{shown}");
     }
+}
+
+#[test]
+fn the_server_a_turn_is_configured_with_runs_and_answers_for_its_chat() {
+    let s = setup("configured-server");
+    let alpha = git_repo(&s.scan, "alpha");
+    failed_run(&s, "r1", &project_id(&alpha), "login-page", "it failed");
+    let chat = create_chat(&s, "alpha");
+    say(&s, "alpha", &chat, "how did r1 go?");
+    let args = calls(&s).into_iter().next().expect("the turn started");
+    let config: Value = serde_json::from_str(value_after(&args, "--mcp-config").unwrap()).unwrap();
+    let server = &config["mcpServers"]["orq"];
+
+    // The turn's claude runs the server as configured, in the environment it inherits from `orq serve`: the
+    // installed orq on the PATH.
+    let program = server["command"].as_str().unwrap();
+    let mut command = Command::new(program);
+    command
+        .args(
+            server["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap()),
+        )
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                orq_test_support::orq_binary().parent().unwrap().display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        );
+    let answers = exchange(
+        &s,
+        &mut command,
+        &[
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude", "version": "1"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_runs", "arguments": {}}}),
+        ],
+    );
+
+    assert_eq!(answers.len(), 2, "{program}: {answers:?}");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "orq");
+    let runs = tool_value(&answers[1]);
+    assert_eq!(runs["runs"][0]["run_id"], "r1", "{runs}");
 }
 
 /// Records a current review report of run `run` of git project `project`.

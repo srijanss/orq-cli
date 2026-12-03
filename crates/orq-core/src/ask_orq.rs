@@ -526,7 +526,8 @@ fn chat_tools() -> Vec<String> {
         .collect()
 }
 
-/// The `orq` program a turn's MCP server runs: this one, or the one on the PATH when this one cannot be named.
+/// The `orq` program a turn's MCP server runs: this one when it is orq (`orq serve`), else the one on the PATH,
+/// which a turn inherits.
 fn orq_program() -> String {
     std::env::current_exe()
         .ok()
@@ -534,6 +535,7 @@ fn orq_program() -> String {
         // The binary replaced under a running server (an upgrade) is named with this suffix: its path now holds
         // the new one.
         .map(|exe| exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_string())
+        .filter(|exe| Path::new(exe).file_name().is_some_and(|name| name == "orq"))
         .unwrap_or_else(|| "orq".to_string())
 }
 
