@@ -190,6 +190,7 @@ fn database_from_before_pins_were_removed(s: &Sandbox, pins: &[&str]) -> rusqlit
          ALTER TABLE push_subscriptions RENAME TO push_subscriptions_old; ALTER TABLE push_kinds RENAME TO push_kinds_old; \
          ALTER TABLE push_projects_muted RENAME TO push_projects_muted_old; ALTER TABLE push_sent RENAME TO push_sent_old; \
          ALTER TABLE feature_kinds RENAME TO feature_kinds_old; \
+         ALTER TABLE review_stale_changes RENAME TO review_stale_changes_old; \
          PRAGMA user_version = 6;").unwrap();
     for pin in pins {
         db.execute(

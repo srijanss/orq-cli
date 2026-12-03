@@ -151,7 +151,7 @@ fn a_version_three_database_is_upgraded_keeping_its_reviews() {
         .unwrap();
     drop(store);
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch("ALTER TABLE project_settings RENAME TO project_settings_old; ALTER TABLE prune_journal RENAME TO prune_journal_old; ALTER TABLE review_lifecycles DROP COLUMN observed; ALTER TABLE run_queue RENAME TO run_queue_old; ALTER TABLE run_queue_paused RENAME TO run_queue_paused_old; ALTER TABLE todos RENAME TO todos_old; ALTER TABLE queue_wishes RENAME TO queue_wishes_old; ALTER TABLE push_subscriptions RENAME TO push_subscriptions_old; ALTER TABLE push_kinds RENAME TO push_kinds_old; ALTER TABLE push_projects_muted RENAME TO push_projects_muted_old; ALTER TABLE push_sent RENAME TO push_sent_old; ALTER TABLE feature_kinds RENAME TO feature_kinds_old;").unwrap();
+    conn.execute_batch("ALTER TABLE project_settings RENAME TO project_settings_old; ALTER TABLE prune_journal RENAME TO prune_journal_old; ALTER TABLE review_lifecycles DROP COLUMN observed; ALTER TABLE run_queue RENAME TO run_queue_old; ALTER TABLE run_queue_paused RENAME TO run_queue_paused_old; ALTER TABLE todos RENAME TO todos_old; ALTER TABLE queue_wishes RENAME TO queue_wishes_old; ALTER TABLE push_subscriptions RENAME TO push_subscriptions_old; ALTER TABLE push_kinds RENAME TO push_kinds_old; ALTER TABLE push_projects_muted RENAME TO push_projects_muted_old; ALTER TABLE push_sent RENAME TO push_sent_old; ALTER TABLE feature_kinds RENAME TO feature_kinds_old; ALTER TABLE review_stale_changes RENAME TO review_stale_changes_old;").unwrap();
     conn.pragma_update(None, "user_version", 3).unwrap();
     drop(conn);
     let store = Store::open(&db).unwrap();

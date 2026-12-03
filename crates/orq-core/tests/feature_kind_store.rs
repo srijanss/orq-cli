@@ -90,10 +90,10 @@ fn the_read_only_lookup_writes_nothing_and_reads_an_older_database_as_having_no_
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap()
     };
-    // Schema 16 added feature_kinds.
+    // Schema 16 added feature_kinds, and 18 review_stale_changes.
     let before_kinds = 15;
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch("ALTER TABLE feature_kinds RENAME TO feature_kinds_old;")
+    conn.execute_batch("ALTER TABLE feature_kinds RENAME TO feature_kinds_old; ALTER TABLE review_stale_changes RENAME TO review_stale_changes_old;")
         .unwrap();
     conn.pragma_update(None, "user_version", before_kinds)
         .unwrap();
