@@ -1321,7 +1321,7 @@ fn locked_versions(root: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{create_temp_beside, Tail, TAIL_BYTES};
+    use super::{create_temp_beside, last_line, Tail, MAX_LINE, TAIL_BYTES};
     use orq_test_support::TempDir;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1386,17 +1386,29 @@ mod tests {
 
     #[test]
     fn a_final_line_longer_than_the_buffer_keeps_its_end_however_the_reads_split_it() {
-        let mut line = vec![b'z'; 3 * TAIL_BYTES];
-        line.push(b'\n');
-        for size in [1usize, 7, 4096, TAIL_BYTES, TAIL_BYTES + 1, line.len()] {
-            let mut tail = Tail::default();
-            for chunk in line.chunks(size) {
-                tail.push(chunk);
-            }
+        let long = "z".repeat(3 * TAIL_BYTES);
+        let truncated = Some("z".repeat(MAX_LINE));
+        // What follows the long line: a bare newline, blank lines, whitespace-only lines, and
+        // (the cut-at-a-line-start path) a short line that is the real last line.
+        for (after, expected) in [
+            ("\n", truncated.clone()),
+            ("\n\n\n", truncated.clone()),
+            ("\n   \n\t\n \r\n", truncated.clone()),
+            ("   ", truncated.clone()),
+            ("\n\nlast\n", Some("last".to_string())),
+        ] {
+            let sent = format!("{long}{after}").into_bytes();
+            for size in [1usize, 7, 4096, TAIL_BYTES, TAIL_BYTES + 1, sent.len()] {
+                let mut tail = Tail::default();
+                for chunk in sent.chunks(size) {
+                    tail.push(chunk);
+                }
 
-            assert!(!tail.bytes().is_empty(), "chunks of {size}");
-            assert!(tail.bytes().len() <= TAIL_BYTES, "chunks of {size}");
-            assert!(line.ends_with(tail.bytes()), "chunks of {size}");
+                let context = format!("{after:?} in chunks of {size}");
+                assert!(tail.bytes().len() <= TAIL_BYTES, "{context}");
+                assert!(sent.ends_with(tail.bytes()), "{context}");
+                assert_eq!(last_line(tail.bytes()), expected, "{context}");
+            }
         }
     }
 
