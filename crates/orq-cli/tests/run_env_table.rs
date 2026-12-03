@@ -120,7 +120,8 @@ fn run(w: &World, agent: &FakeAgent, seen: &Path) -> Output {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", path_with(w, agent, &github(), seen))
-        .env_remove("CARGO_INCREMENTAL")
+        // A value orq itself was started with, which the project's own setting replaces.
+        .env("CARGO_INCREMENTAL", "1")
         .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
@@ -191,5 +192,33 @@ fn the_session_and_the_gate_run_with_the_env_table_and_the_settings_event_lists_
     assert!(
         !event.to_string().contains("\"0\""),
         "no value in the event: {event}"
+    );
+}
+
+#[test]
+fn a_variable_orq_derives_for_the_run_wins_over_the_same_name_in_the_env_table() {
+    let w = world("precedence");
+    std::fs::write(w.repo.root().join(".env"), "DB_NAME=shop\n").unwrap();
+    let (agent_seen, gate_seen) = (w.base.join("agent-seen"), w.base.join("gate-seen"));
+    settings(
+        &w,
+        &format!(
+            "gate = [\"sh\", \"-c\", \"printf '%s %s' \\\"$DB_NAME\\\" \\\"${{CARGO_INCREMENTAL-unset}}\\\" > {}\"]\n\n[env]\nDB_NAME = \"mine\"\nCARGO_INCREMENTAL = \"0\"\n",
+            gate_seen.display()
+        ),
+    );
+
+    let out = run(&w, &agent(), &agent_seen);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&gate_seen).unwrap_or_default(),
+        "shop_fix_com_01 0",
+        "the gate: orq's database name, the project's own setting beside it"
     );
 }
