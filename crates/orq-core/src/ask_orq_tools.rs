@@ -955,6 +955,10 @@ mod explain {
             {
                 sources.push(log);
             }
+            // A session an earlier step already ran in was read then: skip it before reading it again.
+            if sources.iter().any(|path| read.contains(path)) {
+                continue;
+            }
             let label =
                 json!({ "step": event["stage"], "attempt": event["attempt"], "session": session });
             let found = sources
@@ -962,9 +966,8 @@ mod explain {
                 .find_map(|path| read_file(&path, TRANSCRIPT_BYTES, true).map(|text| (path, text)));
             match found {
                 Some((path, text)) => {
-                    if read.insert(path) {
-                        calls.extend(run_tests_calls(&text, &label));
-                    }
+                    read.insert(path);
+                    calls.extend(run_tests_calls(&text, &label));
                 }
                 None => {
                     let mut gone = label;

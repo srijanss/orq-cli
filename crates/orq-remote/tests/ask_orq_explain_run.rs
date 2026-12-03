@@ -605,6 +605,41 @@ fn explain_run_gives_the_newest_20_run_tests_calls_with_their_replies() {
 }
 
 #[test]
+fn explain_run_gives_a_session_two_steps_ran_once() {
+    let s = setup("one-session");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::create_dir_all(logs(&s, "r1")).unwrap();
+    let session = json!({"session_id": "sess-1", "log": logs(&s, "r1").join("implement.log").display().to_string()});
+    add_run(
+        &s,
+        "r1",
+        &project_id(&alpha),
+        &[
+            (
+                "stage.started",
+                Some("implement_and_review"),
+                session.clone(),
+            ),
+            ("stage.completed", Some("implement_and_review"), json!({})),
+            ("stage.started", Some("gate_fix"), session),
+            ("stage.failed", Some("gate_fix"), json!({})),
+        ],
+    );
+    let reply = json!({"testResult": {"passed": 2, "failed": 0, "durationMs": 5}});
+    let lines = run_tests_call("toolu_1", json!({}), &reply.to_string(), false);
+    claude_transcript(&s, &worktree(&s, "r1"), "sess-1", &lines);
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let part = &explained["run_tests"];
+    assert_eq!(part["missing"], json!([]), "{explained}");
+    let calls = part["calls"].as_array().expect("the calls");
+    assert_eq!(calls.len(), 1, "{explained}");
+    assert_eq!(calls[0]["step"], "implement_and_review", "{explained}");
+}
+
+#[test]
 fn explain_run_gives_a_review_round_whose_commits_are_not_hashes() {
     let s = setup("odd-ledger");
     let alpha = git_repo(&s.scan, "alpha");
