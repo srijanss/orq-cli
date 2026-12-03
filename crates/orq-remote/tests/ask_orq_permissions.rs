@@ -375,6 +375,53 @@ fn rules_stored_for_an_old_chat_are_ignored_and_deleted_on_its_next_turn() {
     );
 }
 
+/// An older orq also wrote a chat's allowed rules into its settings file: the next turn passes the agent a file
+/// rewritten to the defaults and denies alone, whatever the old file allowed or left out.
+#[test]
+fn an_old_chats_settings_file_with_allowed_rules_is_rewritten_to_the_defaults_on_its_next_turn() {
+    let s = setup("old-settings");
+    let alpha = git_repo(&s.scan, "alpha");
+    let chat = create_chat(&s);
+    let ledger = format!("Edit(/{})", alpha.join(".tdd-features.json").display());
+    store_old_rules(
+        &s,
+        &chat,
+        &[("Bash(orq queue add:*)", "chat"), (ledger.as_str(), "chat")],
+    );
+    let mut allow: Vec<String> = DEFAULTS.iter().map(|tool| tool.to_string()).collect();
+    allow.extend(["Bash(orq queue add:*)".to_string(), ledger.clone()]);
+    let old = json!({
+        "permissions": {
+            "defaultMode": "acceptEdits",
+            "allow": allow,
+            "deny": ["Bash(git push:*)"],
+        }
+    });
+    let file = s
+        .roots
+        .state
+        .join("chats")
+        .join(&chat)
+        .join("settings.json");
+    std::fs::write(&file, old.to_string()).unwrap();
+
+    say(&s, &chat, "add it to the queue");
+
+    let settings = settings_per_turn(&s);
+    assert_eq!(settings.len(), 1, "{settings:?}");
+    let given = &settings[0];
+    assert_eq!(given["permissions"]["defaultMode"], "dontAsk", "{given}");
+    assert_eq!(strings(&given["permissions"]["allow"]), DEFAULTS, "{given}");
+    assert_eq!(
+        strings(&given["permissions"]["deny"]),
+        denies(&s),
+        "{given}"
+    );
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(&kept, given, "the file on disk is the one the agent got");
+    assert_eq!(stored_rules(&s, &chat), []);
+}
+
 fn web_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
     std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
