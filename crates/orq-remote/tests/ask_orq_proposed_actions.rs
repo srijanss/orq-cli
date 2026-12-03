@@ -596,6 +596,119 @@ fn the_queue_proposals_are_checked_when_made_and_take_the_queue_endpoints_when_c
     assert_eq!(queue(&s)["entries"], json!([]));
 }
 
+/// Sends each of `requests` (a method and a path, with an empty body) at once from its own thread; the answers'
+/// statuses, in the order given.
+fn at_once(s: &Setup, requests: &[(&str, String)]) -> Vec<u16> {
+    let start = std::sync::Barrier::new(requests.len());
+    std::thread::scope(|scope| {
+        let sent: Vec<_> = requests
+            .iter()
+            .map(|(method, path)| {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    send(s, method, path, json!({})).0
+                })
+            })
+            .collect();
+        sent.into_iter().map(|done| done.join().unwrap()).collect()
+    })
+}
+
+#[test]
+fn confirms_and_a_dismiss_sent_at_once_take_one_decision_and_launch_at_most_once() {
+    let s = setup("at-once");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(
+        &s,
+        "r-failed",
+        &project_id(&alpha),
+        &["run.started", "run.failed"],
+    );
+    add_run(
+        &s,
+        "r-other",
+        &project_id(&alpha),
+        &["run.started", "run.failed"],
+    );
+
+    // Eight confirms of one proposal: one takes it, the others are refused as it is no longer waiting.
+    let (chat, id) = proposed_resume(&s, "r-failed");
+    let confirm = proposal_path(&chat, &id, "confirm");
+    let mut statuses = at_once(&s, &vec![("POST", confirm); 8]);
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409, 409, 409, 409, 409, 409, 409]);
+    assert_eq!(
+        *s.launcher.launched.lock().unwrap(),
+        [("r-failed".to_string(), Some(ANSWER.to_string()))],
+        "the run is resumed once"
+    );
+    assert_eq!(proposals(&s, "alpha", &chat)[0]["state"], "done");
+
+    // A confirm racing a dismiss: exactly one of them decides, and the card shows that one.
+    let (chat, id) = proposed_resume(&s, "r-other");
+    let statuses = at_once(
+        &s,
+        &[
+            ("POST", proposal_path(&chat, &id, "confirm")),
+            ("POST", proposal_path(&chat, &id, "dismiss")),
+        ],
+    );
+    let state = proposals(&s, "alpha", &chat)[0]["state"].clone();
+    let launched = s.launcher.launched.lock().unwrap().len();
+    match statuses[..] {
+        [200, 409] => {
+            assert_eq!(state, "done");
+            assert_eq!(launched, 2, "the confirm resumed r-other");
+        }
+        [409, 200] => {
+            assert_eq!(state, "dismissed");
+            assert_eq!(launched, 1, "nothing more was resumed");
+        }
+        _ => panic!("one decision, not {statuses:?}"),
+    }
+}
+
+#[test]
+fn a_card_redacts_secrets_in_its_feature_list_and_in_its_outcome() {
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    let s = setup("redact-card");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(
+        &s,
+        "r-failed",
+        &project_id(&alpha),
+        &["run.started", "run.failed"],
+    );
+    let (chat, id) = proposed_resume(&s, "r-failed");
+    // A stored proposal whose feature list holds a secret, refused by an endpoint that quoted one.
+    let conn = rusqlite::Connection::open(s.roots.database()).unwrap();
+    conn.execute(
+        "UPDATE ask_orq_proposals SET kind = 'queue_add', args = ?2, state = 'refused', outcome = ?3 WHERE id = ?1",
+        rusqlite::params![
+            id,
+            json!({"features": [format!("ship-{secret}")]}).to_string(),
+            json!({"error": format!("bad token {secret}")}).to_string()
+        ],
+    )
+    .unwrap();
+
+    let shown = proposals(&s, "alpha", &chat);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let card = &shown[0];
+    assert!(
+        !card.to_string().contains(secret),
+        "the card shows no secret: {card}"
+    );
+    assert_eq!(card["features"].as_array().map(Vec::len), Some(1), "{card}");
+    assert!(
+        card["outcome"]["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("bad token ")),
+        "{card}"
+    );
+}
+
 /// This setup with a fake `claude` chat agent that keeps each turn's input in `stdin.txt` and replies with
 /// nothing more than a result.
 fn with_agent(s: Setup) -> Setup {
@@ -915,6 +1028,35 @@ fn a_proposal_confirm_is_a_step_up_action_with_its_own_purpose_and_a_dismiss_is_
     );
     assert_eq!(step_up_purpose(confirm), "chat.proposal");
     assert_eq!(step_up_action("POST", dismiss, b"{}", None), None);
+    // Unlike a chat allow, a body carrying an assertion is no way past the session's step-up.
+    assert_eq!(
+        step_up_action("POST", confirm, br#"{"assertion": {}}"#, None),
+        Some("chat.proposal_confirm")
+    );
+}
+
+#[test]
+fn a_confirm_takes_only_the_sessions_step_up_and_refuses_a_body_with_an_assertion() {
+    let s = setup("confirm-assertion");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(
+        &s,
+        "r-failed",
+        &project_id(&alpha),
+        &["run.started", "run.failed"],
+    );
+    let (chat, id) = proposed_resume(&s, "r-failed");
+    let confirm = proposal_path(&chat, &id, "confirm");
+
+    let (status, body) = send(
+        &s,
+        "POST",
+        &confirm,
+        json!({"assertion": {"id": "a-passkey-answer"}}),
+    );
+    assert_eq!(status, 400, "{body}");
+    assert!(s.launcher.launched.lock().unwrap().is_empty());
+    assert_eq!(proposals(&s, "alpha", &chat)[0]["state"], "waiting");
 }
 
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.

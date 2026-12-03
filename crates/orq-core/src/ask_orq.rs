@@ -152,25 +152,38 @@ fn proposals(conn: &Connection, chat: &str) -> Result<Vec<Proposal>, Response> {
 }
 
 impl Proposal {
-    /// The proposal as a chat item: what it will do, its arguments (an answer redacted) and how it stands.
+    /// The proposal as a chat item: what it will do, its arguments and how it stands, every text in it (however
+    /// deep: a feature list, an endpoint's refusal) redacted. The stored arguments stay as they are for the action.
     fn item(&self) -> Value {
         let mut item = json!({
             "type": "proposal",
             "id": self.id,
             "kind": self.kind,
-            "summary": crate::redact::redact(&self.summary),
+            "summary": self.summary,
             "state": self.state,
             "outcome": self.outcome,
         });
         if let Value::Object(args) = &self.args {
             for (key, value) in args {
-                item[key] = match value {
-                    Value::String(text) => json!(crate::redact::redact(text)),
-                    other => other.clone(),
-                };
+                item[key] = value.clone();
             }
         }
-        item
+        redacted(&item)
+    }
+}
+
+/// `value` with every string in it, at any depth, redacted.
+fn redacted(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(crate::redact::redact(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redacted).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), redacted(value)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -587,8 +600,8 @@ fn proposal_endpoint(project: &str, proposal: &Proposal) -> Option<(String, Valu
     })
 }
 
-/// Confirms proposal `proposal` of chat `chat`, with the person's step-up (the passkey confirmation in
-/// `{assertion}`, or the session's recent one): takes the action through the web's own endpoint for it, in this
+/// Confirms proposal `proposal` of chat `chat`, with the session's recent passkey step-up (the body is empty: a
+/// confirm carries no assertion of its own): takes the action through the web's own endpoint for it, in this
 /// process, and records what came of it. Only a waiting proposal can be confirmed, and only once.
 #[allow(clippy::too_many_arguments)]
 fn confirm_proposal(
@@ -601,11 +614,10 @@ fn confirm_proposal(
     body: &[u8],
     confirm: Option<StepUp>,
 ) -> Response {
-    let fields = match body_fields(body, &["assertion"]) {
-        Ok(fields) => fields,
-        Err(refusal) => return refusal,
-    };
-    if !confirm.is_some_and(|confirm| confirm(&fields["assertion"])) {
+    if let Err(refusal) = body_fields(body, &[]) {
+        return refusal;
+    }
+    if !confirm.is_some_and(|confirm| confirm(&Value::Null)) {
         return error(401, "step_up_required");
     }
     let stored = match take_waiting(conn, project, chat, proposal, "confirming", "confirmed") {
@@ -1178,23 +1190,30 @@ fn read_chat(
         Ok(proposals) => proposals,
         Err(refusal) => return refusal,
     };
+    // Each proposal goes after the turn that made it; one whose turn is gone goes last. Grouped once, so a read
+    // stays linear in the turns and proposals.
+    let mut by_turn: std::collections::HashMap<i64, Vec<&Proposal>> =
+        std::collections::HashMap::new();
+    for proposal in &proposals {
+        by_turn.entry(proposal.turn).or_default().push(proposal);
+    }
     let mut items = Vec::new();
     for (n, text, state, reason) in &turns {
         items.push(json!({ "type": "user", "turn": n, "text": crate::redact::redact(text), "state": state, "reason": reason }));
         let raw = std::fs::read_to_string(turn_file(roots, &chat.id, *n)).unwrap_or_default();
         items.extend(turn_items(&raw, root));
-        // Each proposal after the turn that made it.
         items.extend(
-            proposals
-                .iter()
-                .filter(|proposal| proposal.turn == *n)
+            by_turn
+                .remove(n)
+                .unwrap_or_default()
+                .into_iter()
                 .map(Proposal::item),
         );
     }
     items.extend(
         proposals
             .iter()
-            .filter(|proposal| !turns.iter().any(|(n, ..)| *n == proposal.turn))
+            .filter(|proposal| by_turn.contains_key(&proposal.turn))
             .map(Proposal::item),
     );
     let rules = match chat_rules(conn, &chat.id) {
