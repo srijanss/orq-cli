@@ -412,6 +412,127 @@ fn a_secret_in_a_todo_is_redacted_in_every_answer_and_kept_in_the_list() {
     );
 }
 
+/// A provider whose feature save is `save`, for the draft's failure paths; it knows no projects otherwise.
+struct Saving<F: Fn() -> Result<orq_core::remote_inbox::FeatureSave, String>>(F);
+
+impl<F: Fn() -> Result<orq_core::remote_inbox::FeatureSave, String>>
+    orq_core::remote_inbox::ProjectsProvider for Saving<F>
+{
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!({"projects": []}))
+    }
+
+    fn save_feature(
+        &self,
+        _id: &str,
+        _feature: Option<&str>,
+        _fields: &orq_core::remote_inbox::FeatureInput,
+        _version: Option<&str>,
+    ) -> Result<orq_core::remote_inbox::FeatureSave, String> {
+        (self.0)()
+    }
+}
+
+/// `draft_from_todo` of item `id` at `version`, answered in-process by the `orq` server with `provider`.
+fn draft_with(
+    s: &Setup,
+    provider: &dyn orq_core::remote_inbox::ProjectsProvider,
+    chat: &str,
+    id: i64,
+    version: i64,
+) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call("draft_from_todo", json!({"id": id, "version": version}))});
+    let mut output = Vec::new();
+    orq_core::ask_orq_tools::serve(
+        &s.roots,
+        provider,
+        chat,
+        format!("{request}\n").as_bytes(),
+        &mut output,
+    )
+    .unwrap();
+    serde_json::from_slice(&output).unwrap()
+}
+
+#[test]
+fn a_draft_whose_save_is_refused_or_fails_keeps_the_todo_and_says_why() {
+    use orq_core::remote_inbox::FeatureSave;
+    let s = setup("draft-save-fails");
+    git_repo(&s.scan, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let item = web_todo(&s, "fix the login page", "It loops.");
+    let id = item["id"].as_i64().unwrap();
+
+    let refused = draft_with(
+        &s,
+        &Saving(|| {
+            Ok(FeatureSave::Invalid(
+                "a feature named fix-the-login-page already exists".into(),
+            ))
+        }),
+        &chat,
+        id,
+        1,
+    );
+    let conflict = draft_with(
+        &s,
+        &Saving(|| Ok(FeatureSave::Conflict("the ledger changed".into()))),
+        &chat,
+        id,
+        1,
+    );
+    let failed = draft_with(
+        &s,
+        &Saving(|| Err("cannot write /home/someone/alpha/.tdd-features.json".into())),
+        &chat,
+        id,
+        1,
+    );
+
+    assert_eq!(
+        tool_error(&refused),
+        "a feature named fix-the-login-page already exists"
+    );
+    assert_eq!(tool_error(&conflict), "the ledger changed");
+    let why = tool_error(&failed);
+    assert_eq!(
+        why, "the feature could not be saved",
+        "the path is not shown"
+    );
+    assert_eq!(todos(&s), [item], "the item stays on the list as it was");
+}
+
+#[test]
+fn a_todo_edited_while_its_draft_is_saved_is_kept_with_the_edit_and_the_move_says_so() {
+    use orq_core::remote_inbox::FeatureSave;
+    let s = setup("draft-edited-meanwhile");
+    git_repo(&s.scan, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let item = web_todo(&s, "fix the login page", "It loops.");
+    let id = item["id"].as_i64().unwrap();
+    let database = s.roots.database();
+    // Somebody edits the item on the web while the draft is being saved.
+    let edits_meanwhile = Saving(|| {
+        let store = orq_core::store::Store::open(&database).unwrap();
+        store
+            .todo_edit(id, "fix the login loop", "It loops.", 1, 2)
+            .unwrap();
+        Ok(FeatureSave::Saved)
+    });
+
+    let answer = draft_with(&s, &edits_meanwhile, &chat, id, 1);
+
+    let why = tool_error(&answer);
+    assert!(
+        why.contains("draft was saved") && why.contains("kept"),
+        "{why}"
+    );
+    let listed = todos(&s);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["name"], "fix the login loop", "the edit survives");
+    assert_eq!(listed[0]["version"], 2);
+}
+
 /// This setup with a fake `claude` chat agent that answers every turn with `reply` (stream-json lines).
 fn with_reply(s: Setup, reply: &[Value]) -> Setup {
     use std::os::unix::fs::PermissionsExt;
