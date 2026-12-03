@@ -406,10 +406,8 @@ mod tests {
 
     /// A fresh repository in a temporary folder named after `label`.
     fn repo(label: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "orq-stale-change-unit-{}-{label}",
-            std::process::id()
-        ));
+        let dir =
+            orq_test_support::process_temp_dir().join(format!("orq-stale-change-unit-{label}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         run(&dir, &["init", "-q", "-b", "main"]);
