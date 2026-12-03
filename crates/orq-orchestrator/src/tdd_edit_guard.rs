@@ -189,7 +189,8 @@ const REFUSED_EVENT: &str = "run.edit_refused";
 const UNCHECKED_EVENT: &str = "run.edit_guard_unchecked";
 
 /// Says in the implement `log`, once per run, that edits went unchecked because the worktree's
-/// state could not be read; the run's events remember that it was said.
+/// state could not be read; the run's events remember that it was said. A log that could not be
+/// written is tried again on the next unchecked edit.
 pub fn note_edits_unchecked(
     store: &RunStore,
     record: &RunRecord,
@@ -201,9 +202,6 @@ pub fn note_edits_unchecked(
     if events.iter().any(|event| event.kind == UNCHECKED_EVENT) {
         return Ok(());
     }
-    store
-        .append_event(&guard_event(record, UNCHECKED_EVENT, serde_json::json!({})))
-        .map_err(|err| format!("cannot record the unchecked edits: {err:?}"))?;
     let line = format!(
         "orq: the TDD phase guard cannot read {STATE_FILE}; edits are not checked against the \
          TDD phase until it can\n"
@@ -220,7 +218,10 @@ pub fn note_edits_unchecked(
             .open(log)?
             .write_all(line.as_bytes())
     };
-    append().map_err(|err| format!("cannot write to the implement log: {err}"))
+    append().map_err(|err| format!("cannot write to the implement log: {err}"))?;
+    store
+        .append_event(&guard_event(record, UNCHECKED_EVENT, serde_json::json!({})))
+        .map_err(|err| format!("cannot record the unchecked edits: {err:?}"))
 }
 
 /// Records on the run that the guard refused an edit of `path` in `phase`.

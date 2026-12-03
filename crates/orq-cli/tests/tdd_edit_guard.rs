@@ -342,6 +342,30 @@ fn an_unreadable_state_is_said_once_in_the_implement_log() {
 }
 
 #[test]
+fn a_log_that_could_not_be_written_is_told_once_it_can_be() {
+    let w = world("log-retry");
+    // A link is never written through: the first say fails, and the edit still goes ahead.
+    let elsewhere = w.log.with_file_name("elsewhere.log");
+    std::os::unix::fs::symlink(&elsewhere, &w.log).unwrap();
+    w.state_text("{not json");
+    let edit = edit_input(&w, "Edit", UNRELATED_FILE);
+    let out = guard(&w, &edit);
+    assert_eq!(refusal(&out), None);
+    assert!(!elsewhere.exists());
+    std::fs::remove_file(&w.log).unwrap();
+    std::fs::write(&w.log, "session output\n").unwrap();
+    for _ in 0..2 {
+        assert_eq!(refusal(&guard(&w, &edit)), None);
+    }
+    let log = std::fs::read_to_string(&w.log).unwrap();
+    let said = log
+        .lines()
+        .filter(|line| line.contains(".tdd-state.json"))
+        .count();
+    assert_eq!(said, 1, "{log}");
+}
+
+#[test]
 fn an_empty_stack_says_nothing_in_the_implement_log() {
     let w = world("log-quiet");
     w.state_text(r#"{"stack": []}"#);
