@@ -309,6 +309,34 @@ fn a_merge_of_the_target_with_a_conflict_resolution_keeps_the_link_and_lists_the
 }
 
 #[test]
+fn a_head_that_reaches_the_reviewed_commit_only_through_a_merges_second_parent_is_unknown_not_counted(
+) {
+    let s = setup("second-parent");
+    main_moves(&s, "from main", "main-only.txt");
+    // The person starts from main and merges the reviewed branch into it: the reviewed commit is the
+    // merge's second parent, and main's own commit sits on the first-parent path.
+    git(&s.person, &["fetch", "-q", "origin"]);
+    git(&s.person, &["checkout", "-q", "-b", "other", "origin/main"]);
+    git(
+        &s.person,
+        &["merge", "-q", "--no-edit", &format!("origin/{BRANCH}")],
+    );
+    git(
+        &s.person,
+        &["push", "-q", "origin", &format!("HEAD:{BRANCH}")],
+    );
+    let head = git(&s.person, &["rev-parse", "HEAD"]);
+    provider_shows(&s, &head);
+    looked_at(&s);
+    let change = change(&s);
+    assert_eq!(
+        (&change["kind"], &change["summary"]),
+        (&json!("unknown"), &json!("Changed since review")),
+        "main's commit is not a new commit of the branch: {change}"
+    );
+}
+
+#[test]
 fn two_new_commits_on_top_of_a_merge_of_the_target_are_counted_without_the_targets() {
     let s = setup("new-commits");
     main_moves(&s, "from main", "main-only.txt");

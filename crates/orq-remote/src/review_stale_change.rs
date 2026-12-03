@@ -69,7 +69,7 @@ pub fn compare(repo: &Path, branch: Branch<'_>, reviewed: &str, head: &str) -> V
         }
         None => return unknown(reviewed, head),
     }
-    let Some(path) = first_parent_path(repo, reviewed, head) else {
+    let Some(path) = first_parent_path(repo, reviewed, head, MAX_COMMITS) else {
         return unknown(reviewed, head);
     };
     let targets = target_refs(repo, branch);
@@ -83,14 +83,11 @@ pub fn compare(repo: &Path, branch: Branch<'_>, reviewed: &str, head: &str) -> V
     };
     let own: Vec<&(String, Vec<String>)> = path.iter().filter(|c| !from_target(c)).collect();
     if own.is_empty() && !path.is_empty() {
-        let mut files = Vec::new();
-        for (merge, _) in &path {
-            for file in remerge_files(repo, merge) {
-                if files.len() < MAX_FILES {
-                    files.push(file);
-                }
-            }
-        }
+        // A remerge-diff git could not give is not a clean one: the comparison is then unknown.
+        let Some(files) = merge_files(path.iter().map(|(merge, _)| remerge_stat(repo, merge)))
+        else {
+            return unknown(reviewed, head);
+        };
         return json!({
             "kind": "merge",
             "summary": format!("Updated with {} (merge)", branch.target),
@@ -156,15 +153,27 @@ fn cut(text: &str) -> String {
 }
 
 /// The commits on the first-parent path from `head` back to `reviewed`, newest first, each with its parents.
+/// `None` when that path does not reach `reviewed` (it is reachable only through a merge's other parent,
+/// so the path holds history that is not the branch's), or it is longer than `max` commits; git is asked
+/// for one more than `max`, so a long history is never read in full.
 fn first_parent_path(
     repo: &Path,
     reviewed: &str,
     head: &str,
+    max: usize,
 ) -> Option<Vec<(String, Vec<String>)>> {
     let range = format!("{reviewed}..{head}");
+    let count = format!("--max-count={}", max + 1);
     let listed = git(
         repo,
-        &["log", "--first-parent", "--format=%H %P", &range, "--"],
+        &[
+            "log",
+            "--first-parent",
+            &count,
+            "--format=%H %P",
+            &range,
+            "--",
+        ],
     )?;
     let path: Vec<(String, Vec<String>)> = listed
         .lines()
@@ -173,7 +182,12 @@ fn first_parent_path(
             Some((shas.next()?, shas.collect()))
         })
         .collect();
-    (path.len() <= MAX_COMMITS).then_some(path)
+    let reaches = path.last().is_none_or(|(_, parents)| {
+        parents
+            .first()
+            .is_some_and(|first| first.eq_ignore_ascii_case(reviewed))
+    });
+    (path.len() <= max && reaches).then_some(path)
 }
 
 /// The refs the target branch is known by in `repo`.
@@ -198,9 +212,9 @@ fn target_refs(repo: &Path, branch: Branch<'_>) -> Vec<String> {
     .collect()
 }
 
-/// The files a merge's conflict resolution changed, with their added and removed lines.
-fn remerge_files(repo: &Path, merge: &str) -> Vec<Value> {
-    let Some(stat) = git(
+/// What `git show --remerge-diff --numstat` says of `merge`, or `None` when git could not say.
+fn remerge_stat(repo: &Path, merge: &str) -> Option<String> {
+    git(
         repo,
         &[
             "show",
@@ -210,9 +224,21 @@ fn remerge_files(repo: &Path, merge: &str) -> Vec<Value> {
             "--format=",
             merge,
         ],
-    ) else {
-        return Vec::new();
-    };
+    )
+}
+
+/// The files the merges' conflict resolutions changed, with their added and removed lines, at most
+/// `MAX_FILES`, from each merge's remerge numstat. `None` when any of them could not be read.
+fn merge_files(stats: impl IntoIterator<Item = Option<String>>) -> Option<Vec<Value>> {
+    let mut files = Vec::new();
+    for stat in stats {
+        files.extend(numstat_files(&stat?));
+    }
+    files.truncate(MAX_FILES);
+    Some(files)
+}
+
+fn numstat_files(stat: &str) -> Vec<Value> {
     stat.split('\0')
         .filter_map(|entry| {
             let mut fields = entry.trim_start_matches('\n').splitn(3, '\t');
@@ -293,6 +319,12 @@ fn plain_name(name: &str) -> bool {
 /// `git fetch --no-tags <remote> <branch> <target>` in `repo`, given at most a minute. Only remote-tracking
 /// refs change.
 fn fetch(repo: &Path, branch: Branch<'_>) -> Result<(), String> {
+    fetch_within(repo, branch, FETCH_LIMIT)
+}
+
+/// [`fetch`] given at most `limit`, counting the wait for its error text: a helper git started that keeps the
+/// pipe open after git exits doesn't hold the refresher past it.
+fn fetch_within(repo: &Path, branch: Branch<'_>, limit: Duration) -> Result<(), String> {
     for (what, name) in [
         ("remote", branch.remote),
         ("branch", branch.name),
@@ -312,38 +344,156 @@ fn fetch(repo: &Path, branch: Branch<'_>) -> Result<(), String> {
         .map_err(|err| format!("git fetch could not start: {err}"))?;
     let group = libc::pid_t::try_from(child.id()).ok();
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
+    let (sender, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut text = Vec::new();
         if let Some(stderr) = stderr {
             let _ = stderr.take(8 * 1024).read_to_end(&mut text);
         }
-        String::from_utf8_lossy(&text).into_owned()
+        let _ = sender.send(String::from_utf8_lossy(&text).into_owned());
     });
-    let deadline = Instant::now() + FETCH_LIMIT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                if let Some(group) = group {
-                    // The whole group goes, so an ssh it started can't keep the pipe open.
-                    unsafe { libc::killpg(group, libc::SIGKILL) };
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
+    let deadline = Instant::now() + limit;
+    let mut status = None;
+    let mut said = None;
+    loop {
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(exited)) => status = Some(exited),
+                Ok(None) => {}
+                Err(_) => break,
             }
-        };
-    };
-    let said = reader.join().unwrap_or_default();
-    let said = orq_git::redact_urls(said.trim());
+        }
+        if said.is_none() {
+            match received.try_recv() {
+                Ok(text) => said = Some(text),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => said = Some(String::new()),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if status.is_some() && said.is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if status.is_none() || said.is_none() {
+        if let Some(group) = group {
+            // The whole group goes, so an ssh it started can't keep the pipe open.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+        }
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    let said = orq_git::redact_urls(said.unwrap_or_default().trim());
     match status {
         Some(status) if status.success() => Ok(()),
         Some(_) => Err(format!("git fetch of {} failed: {said}", branch.name)),
         None => Err(format!(
             "git fetch of {} took longer than {}s",
             branch.name,
-            FETCH_LIMIT.as_secs()
+            limit.as_secs()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh repository in a temporary folder named after `label`.
+    fn repo(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "orq-stale-change-unit-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&dir, &["init", "-q", "-b", "main"]);
+        dir
+    }
+
+    /// Runs git in `dir` with a test identity, giving back what it printed, trimmed.
+    fn run(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn commit(dir: &Path, subject: &str) -> String {
+        run(dir, &["commit", "-q", "--allow-empty", "-m", subject]);
+        run(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn a_fetch_whose_helper_leaves_stderr_open_still_ends_at_its_limit() {
+        let dir = repo("stderr-held");
+        // The remote's helper exits at once, so git fails at once, but leaves a process behind that
+        // holds git's stderr open for half a minute.
+        run(&dir, &["config", "protocol.ext.allow", "always"]);
+        run(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "ext::sh -c sleep% 30% >/dev/null% </dev/null% &% exit% 1",
+            ],
+        );
+        let branch = Branch {
+            remote: "origin",
+            name: "orq/run-1",
+            target: "main",
+        };
+        let started = Instant::now();
+        let fetched = fetch_within(&dir, branch, Duration::from_secs(2));
+        assert!(fetched.is_err(), "{fetched:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_first_parent_path_longer_than_the_limit_is_not_read_past_it() {
+        let dir = repo("limit");
+        let reviewed = commit(&dir, "reviewed");
+        for n in 0..3 {
+            commit(&dir, &format!("after {n}"));
+        }
+        let head = run(&dir, &["rev-parse", "HEAD"]);
+        assert_eq!(first_parent_path(&dir, &reviewed, &head, 2), None);
+        assert_eq!(
+            first_parent_path(&dir, &reviewed, &head, 3).map(|path| path.len()),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn a_merge_whose_conflict_resolution_could_not_be_read_lists_no_files() {
+        assert_eq!(
+            merge_files([Some(String::new()), None]),
+            None,
+            "a remerge-diff that failed is not a clean one"
+        );
+        assert_eq!(merge_files([Some(String::new())]), Some(vec![]));
+        assert_eq!(
+            merge_files([Some("1\t5\tmodels.py\0".to_string())]),
+            Some(vec![json!({"path": "models.py", "added": 1, "removed": 5})])
+        );
     }
 }
