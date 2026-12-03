@@ -127,14 +127,36 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
-/// `path` relative to the worktree, `None` when it lies outside it. The worktree is matched as
-/// written and as the system resolves it, so a worktree reached through a link still matches.
+/// `path` relative to the worktree, `None` when it lies outside it. Both are taken as the system
+/// resolves them, so a path that reaches a file through a link is the file it reaches.
 fn within(worktree: &Path, path: &Path) -> Option<PathBuf> {
-    if let Ok(relative) = path.strip_prefix(normalized(worktree)) {
-        return Some(relative.to_path_buf());
+    let root = worktree
+        .canonicalize()
+        .unwrap_or_else(|_| normalized(worktree));
+    resolved(path)
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+/// `path` with the links of its existing part resolved; the part not yet created (a new file, a new
+/// folder) is added as written.
+fn resolved(path: &Path) -> PathBuf {
+    let mut existing = path;
+    let mut missing = Vec::new();
+    loop {
+        if let Ok(mut real) = existing.canonicalize() {
+            real.extend(missing.iter().rev());
+            return real;
+        }
+        match (existing.parent(), existing.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                existing = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
     }
-    let resolved = worktree.canonicalize().ok()?;
-    path.strip_prefix(resolved).ok().map(Path::to_path_buf)
 }
 
 /// Whether git ignores `relative` in the worktree; a git that cannot answer ignores nothing.

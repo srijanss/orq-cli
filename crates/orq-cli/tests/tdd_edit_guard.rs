@@ -242,6 +242,35 @@ fn ignored_tdd_and_outside_files_are_allowed_whatever_the_phase() {
 }
 
 #[test]
+fn a_path_through_a_link_is_checked_as_the_file_it_reaches() {
+    let w = world("links");
+    let source = w.worktree().join("crates/app/src");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(w.worktree().join(TARGET_FILE), "").unwrap();
+    // An ignored folder that links to tracked source does not make that source ignored.
+    std::fs::write(w.worktree().join(".gitignore"), "ignored/\n").unwrap();
+    std::fs::create_dir_all(w.worktree().join("ignored")).unwrap();
+    std::os::unix::fs::symlink(&source, w.worktree().join("ignored/src")).unwrap();
+    // A link outside the worktree that reaches into it does not put the file outside.
+    let outside = orq_test_support::process_temp_dir()
+        .join(format!("orq-tdd-edit-guard-alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(w.worktree(), outside.join("alias")).unwrap();
+    w.phase("red");
+    for path in [
+        w.worktree().join("ignored/src/lib.rs"),
+        outside.join("alias").join(TARGET_FILE),
+        outside.join("alias/crates/app/src/new.rs"),
+    ] {
+        let path = path.to_string_lossy().to_string();
+        let reason = refusal(&guard(&w, &edit_input(&w, "Write", &path)))
+            .unwrap_or_else(|| panic!("{path} reaches the worktree's source and is checked"));
+        assert!(reason.contains("crates/app/src/"), "{path}: {reason}");
+    }
+}
+
+#[test]
 fn no_active_feature_or_an_unreadable_state_allows_every_edit() {
     let w = world("no-state");
     let edit = edit_input(&w, "Edit", UNRELATED_FILE);
