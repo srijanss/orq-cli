@@ -45,6 +45,10 @@ fn orqs_own_variables_a_non_string_value_and_a_bad_name_are_each_refused_naming_
         ("[env]\nORQ_X = \"1\"\n", "ORQ_X"),
         ("[env]\nCARGO_INCREMENTAL = 0\n", "CARGO_INCREMENTAL"),
         ("[env]\n\"A=B\" = \"1\"\n", "A=B"),
+        (
+            "[env]\nCARGO_INCREMENTAL = \"0\\u0000\"\n",
+            "CARGO_INCREMENTAL",
+        ),
     ] {
         let error = settings_error(toml);
         assert!(error.contains(key), "{toml:?} names {key}: {error}");

@@ -1052,6 +1052,13 @@ fn read_env_table(
             .as_value()
             .and_then(|value| value.as_str())
             .ok_or_else(|| invalid(label, format!("env.{key} must be a string")))?;
+        // A process environment cannot hold a NUL byte: the session would not start.
+        if value.contains('\0') {
+            return Err(invalid(
+                label,
+                format!("env.{key} must not contain a NUL character"),
+            ));
+        }
         env.push((key.to_string(), value.to_string()));
     }
     layer.env = Some(env);
