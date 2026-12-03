@@ -70,6 +70,18 @@ pub fn target(path: &str) -> Option<(&str, Vec<&str>)> {
     Some((id, tail))
 }
 
+/// The project chat `chat` is about, as its routes name it; `None` when there is no such chat.
+pub fn chat_project(roots: &StorageRoots, chat: &str) -> Result<Option<String>, String> {
+    let conn = open(roots)?;
+    conn.query_row(
+        "SELECT project FROM ask_orq_chats WHERE id = ?1",
+        params![chat],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|_| "the chats could not be read".to_string())
+}
+
 /// Opens orq.db with the chat tables in it.
 fn open(roots: &StorageRoots) -> Result<Connection, String> {
     // The store's own migrations run first, so the chat tables never land in a database it would refuse.
@@ -504,32 +516,36 @@ fn create(
     }
 }
 
-/// The only tools a chat's turns have, each only as far as its settings allow.
-const CHAT_TOOLS: [&str; 6] = ["Read", "Grep", "Glob", "Bash", "Edit", "Write"];
+/// The names a turn knows the `orq` server's tools by (`orq ask-tools --chat <id>`): the only tools a chat's
+/// turns have. A chat has no shell and nothing to read files with.
+fn chat_tools() -> Vec<String> {
+    use crate::ask_orq_tools::{SERVER, TOOLS};
+    TOOLS
+        .iter()
+        .map(|tool| format!("mcp__{SERVER}__{tool}"))
+        .collect()
+}
 
-/// What a chat may do by itself: reading, and orq's own read commands.
-const DEFAULT_RULES: [&str; 20] = [
-    "Read",
-    "Grep",
-    "Glob",
-    "Bash(orq runs:*)",
-    "Bash(orq queue list:*)",
-    "Bash(orq features:*)",
-    "Bash(orq review show:*)",
-    "Bash(orq worktree list:*)",
-    "Bash(orq --version)",
-    "Bash(git status:*)",
-    "Bash(git log:*)",
-    "Bash(git diff:*)",
-    "Bash(git show:*)",
-    "Bash(ls:*)",
-    "Bash(cat:*)",
-    "Bash(head:*)",
-    "Bash(tail:*)",
-    "Bash(wc:*)",
-    "Bash(grep:*)",
-    "mcp__project-mcp",
-];
+/// The `orq` program a turn's MCP server runs: this one, or the one on the PATH when this one cannot be named.
+fn orq_program() -> String {
+    std::env::current_exe()
+        .ok()
+        .map(|exe| exe.display().to_string())
+        // The binary replaced under a running server (an upgrade) is named with this suffix: its path now holds
+        // the new one.
+        .map(|exe| exe.strip_suffix(" (deleted)").unwrap_or(&exe).to_string())
+        .unwrap_or_else(|| "orq".to_string())
+}
+
+/// The MCP configuration of a turn of `chat`: only the `orq` server, for that chat.
+fn mcp_config(chat: &str) -> String {
+    json!({ "mcpServers": { crate::ask_orq_tools::SERVER: {
+        "type": "stdio",
+        "command": orq_program(),
+        "args": ["ask-tools", "--chat", chat],
+    } } })
+    .to_string()
+}
 
 /// The commands a chat may never run, whatever is allowed later.
 const DENIED_COMMANDS: [&str; 6] = [
@@ -565,9 +581,10 @@ fn deny_rules(roots: &StorageRoots) -> Vec<String> {
     rules
 }
 
-/// The chat's Claude settings: don't-ask mode, the defaults with `allowed` after them, and the denies.
+/// The chat's Claude settings: don't-ask mode, the `orq` server's tools with `allowed` after them, and the
+/// denies, which stay as a second guard.
 fn chat_settings(roots: &StorageRoots, allowed: &[String]) -> String {
-    let mut allow: Vec<String> = DEFAULT_RULES.iter().map(|rule| rule.to_string()).collect();
+    let mut allow = chat_tools();
     allow.extend(allowed.iter().cloned());
     json!({ "permissions": { "defaultMode": "dontAsk", "allow": allow, "deny": deny_rules(roots) } })
         .to_string()
@@ -1513,10 +1530,12 @@ fn turn_args(roots: &StorageRoots, place: &ChatPlace, chat: &Chat, n: i64) -> Ve
     ]);
     args.extend(["--permission-mode".to_string(), "dontAsk".to_string()]);
     // The tools a chat has at all, so settings it inherits from the user or the project cannot widen them, and
-    // no MCP server from their configuration.
+    // no MCP server but the chat's own `orq` one.
     args.extend([
         "--tools".to_string(),
-        CHAT_TOOLS.join(","),
+        chat_tools().join(","),
+        "--mcp-config".to_string(),
+        mcp_config(&chat.id),
         "--strict-mcp-config".to_string(),
     ]);
     args

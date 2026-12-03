@@ -25,28 +25,15 @@ struct Setup {
 const AGENT: &str =
     "remote_actions = true\n\n[ask_orq_agent]\nharness = \"claude\"\nmodel = \"opus\"\n";
 
-/// The reading tools and orq's own read commands a chat may use by itself.
-const DEFAULTS: [&str; 20] = [
-    "Read",
-    "Grep",
-    "Glob",
-    "Bash(orq runs:*)",
-    "Bash(orq queue list:*)",
-    "Bash(orq features:*)",
-    "Bash(orq review show:*)",
-    "Bash(orq worktree list:*)",
-    "Bash(orq --version)",
-    "Bash(git status:*)",
-    "Bash(git log:*)",
-    "Bash(git diff:*)",
-    "Bash(git show:*)",
-    "Bash(ls:*)",
-    "Bash(cat:*)",
-    "Bash(head:*)",
-    "Bash(tail:*)",
-    "Bash(wc:*)",
-    "Bash(grep:*)",
-    "mcp__project-mcp",
+/// The tools a chat may use by itself: the `orq` server's read tools, and nothing else.
+const DEFAULTS: [&str; 7] = [
+    "mcp__orq__list_runs",
+    "mcp__orq__get_run",
+    "mcp__orq__queue_list",
+    "mcp__orq__list_features",
+    "mcp__orq__get_feature",
+    "mcp__orq__reviews_waiting",
+    "mcp__orq__list_todos",
 ];
 
 /// A reply that only says something.
@@ -1072,10 +1059,10 @@ fn the_settings_file_holds_exactly_the_defaults_and_denies_in_dont_ask_mode_and_
     );
     assert_eq!(strings(&settings["permissions"]["allow"]), DEFAULTS);
     assert_eq!(strings(&settings["permissions"]["deny"]), denies(&s));
-    // The tools a chat has at all: reading, the shell and edits, each only as its rules allow.
+    // The tools a chat has at all: the `orq` server's, each only as its rules allow.
     assert_eq!(
-        value_after(args, "--tools"),
-        Some("Read,Grep,Glob,Bash,Edit,Write"),
+        value_after(args, "--tools").map(str::to_string),
+        Some(DEFAULTS.join(",")),
         "{args:?}"
     );
     // The project's own settings are not changed.

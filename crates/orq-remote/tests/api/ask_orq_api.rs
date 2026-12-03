@@ -291,7 +291,10 @@ fn a_turn_has_only_the_chat_tools_whatever_settings_and_servers_it_would_inherit
     // A user's or project's settings allowing another tool cannot widen what a chat may use.
     assert_eq!(
         value_after(args, "--tools"),
-        Some("Read,Grep,Glob,Bash,Edit,Write"),
+        Some(
+            "mcp__orq__list_runs,mcp__orq__get_run,mcp__orq__queue_list,mcp__orq__list_features,\
+             mcp__orq__get_feature,mcp__orq__reviews_waiting,mcp__orq__list_todos"
+        ),
         "{args:?}"
     );
     // Nor can an MCP server from the project's or user's configuration.

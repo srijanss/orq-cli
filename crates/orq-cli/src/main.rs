@@ -90,7 +90,43 @@ fn main() -> ExitCode {
         (Some("design"), Some("benchmark")) => design_benchmark(&args[2..]),
         // Hidden: the hook orq gives an implement session, never typed by a person.
         (Some("hook"), Some("tdd-edit-guard")) => hook_tdd_edit_guard(&args[2..]),
+        // Hidden: the MCP server an Ask orq turn is given, never typed by a person.
+        (Some("ask-tools"), _) => ask_tools(&args[1..]),
         _ => usage_error(),
+    }
+}
+
+/// `orq ask-tools --chat <id>`: the stdio MCP server named `orq` whose tools an Ask orq turn of chat `<id>` has,
+/// reading the projects the server reads, with its folders and its projects root.
+fn ask_tools(args: &[OsString]) -> ExitCode {
+    let chat = match args {
+        [flag, chat] if flag == "--chat" => match chat.to_str() {
+            Some(chat) if !chat.is_empty() => chat.to_string(),
+            _ => return usage_error(),
+        },
+        _ => return usage_error(),
+    };
+    let roots = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok()) {
+        Ok(roots) => roots,
+        Err(err) => return fail(format!("cannot locate the Orq directories: {err}")),
+    };
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    let override_root = std::env::var_os("ORQ_REMOTE_PROJECTS_ROOT")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute());
+    let scan_root = orq_remote::projects::default_root(home.as_deref(), override_root.as_deref());
+    let projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root);
+    match orq_core::ask_orq_tools::serve(
+        &roots,
+        &projects,
+        &chat,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => fail(format!("ask-tools: {err}")),
     }
 }
 
