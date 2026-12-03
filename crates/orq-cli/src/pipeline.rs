@@ -3725,16 +3725,50 @@ fn hook_needs_input(
     root: &Path,
     marker: Option<&Path>,
 ) -> Vec<String> {
-    let orq = match std::env::current_exe() {
+    let orq = match hook_orq() {
         Ok(orq) => orq,
-        Err(err) => {
+        Err(kind) => {
             return vec![format!(
-            "the session will not say when it needs an answer: orq's own path is unknown ({:?})",
-            err.kind()
+            "the session will not say when it needs an answer: orq's own path is unknown ({kind:?})"
         )]
         }
     };
-    // The session's environment is cleared, so the hook is told where the run's state is when orq was.
+    let mut command = format!(
+        "{orq} run needs-input {} --repo {}",
+        crate::sh_quote(run_id),
+        crate::sh_quote(&root.to_string_lossy())
+    );
+    if let Some(marker) = marker {
+        command += &format!(" --marker {}", crate::sh_quote(&marker.to_string_lossy()));
+    }
+    orq_orchestrator::write_needs_input_hook(worktree, &command)
+}
+
+/// Guards the implement session about to start against edits its TDD phase does not allow, when the
+/// worktree has the outside-in-tdd server; the guard says in `log` when it cannot read the phase.
+/// Returns notes.
+fn guard_tdd_edits(worktree: &Path, run_id: &str, log: &Path) -> Vec<String> {
+    let orq = match hook_orq() {
+        Ok(orq) => orq,
+        Err(kind) => {
+            return vec![format!(
+                "the session's edits are not checked against its TDD phase: orq's own path is \
+                 unknown ({kind:?})"
+            )]
+        }
+    };
+    let command = format!(
+        "{orq} hook tdd-edit-guard {} --log {}",
+        crate::sh_quote(run_id),
+        crate::sh_quote(&log.to_string_lossy())
+    );
+    orq_orchestrator::write_tdd_edit_guard_hook(worktree, &command)
+}
+
+/// orq as a session's hook runs it: quoted, and told where the run's state is when orq was, since the
+/// session's environment is cleared.
+fn hook_orq() -> Result<String, std::io::ErrorKind> {
+    let orq = std::env::current_exe().map_err(|err| err.kind())?;
     let state = std::env::var_os("XDG_STATE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(|dir| {
@@ -3744,16 +3778,7 @@ fn hook_needs_input(
             )
         })
         .unwrap_or_default();
-    let mut command = format!(
-        "{state}{} run needs-input {} --repo {}",
-        crate::sh_quote(&orq.to_string_lossy()),
-        crate::sh_quote(run_id),
-        crate::sh_quote(&root.to_string_lossy())
-    );
-    if let Some(marker) = marker {
-        command += &format!(" --marker {}", crate::sh_quote(&marker.to_string_lossy()));
-    }
-    orq_orchestrator::write_needs_input_hook(worktree, &command)
+    Ok(format!("{state}{}", crate::sh_quote(&orq.to_string_lossy())))
 }
 
 fn recheck_permissions(
@@ -4172,10 +4197,17 @@ fn stages(
                     chore_features: &chore_refs,
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
+            // Only this session is guarded: the hook lets every edit through without the variable, so
+            // the fix sessions and a session resumed by hand that read the same settings are not.
+            for note in guard_tdd_edits(worktree, run_id, log) {
+                eprintln!("orq: {note}");
+            }
+            let mut session_env = database_env.to_vec();
+            session_env.push(("ORQ_TDD_EDIT_GUARD".to_string(), "1".to_string()));
             let session = ImplementSession {
                 program: claude_program,
                 args: &args,
-                env: database_env,
+                env: &session_env,
                 cwd: worktree,
                 session_id: None,
                 log,

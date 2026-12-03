@@ -236,6 +236,62 @@ pub fn write_needs_input_hook(worktree: &Path, command: &str) -> Vec<String> {
     }
 }
 
+/// The MCP server whose `.tdd-state.json` the TDD phase guard reads.
+const TDD_SERVER: &str = "outside-in-tdd";
+/// The tools the TDD phase guard checks: every one that edits a file.
+const TDD_EDIT_TOOLS: &str = "Edit|Write|MultiEdit|NotebookEdit";
+/// What every command of the TDD phase guard contains after `orq`'s own quoted path.
+const TDD_EDIT_GUARD_COMMAND: &str = " hook tdd-edit-guard ";
+const TDD_EDIT_GUARD_TIMEOUT_SECS: u64 = 10;
+
+/// Gives the worktree's Claude session the TDD phase guard: a PreToolUse hook running `command`
+/// before each file edit, when the worktree's `.mcp.json` declares the outside-in-tdd server. A
+/// worktree without it gets none, and an earlier copy of the hook goes either way. Other hooks stay.
+pub fn write_tdd_edit_guard_hook(worktree: &Path, command: &str) -> Vec<String> {
+    let declared = declared_servers(worktree, None, &mut Vec::new());
+    let guarded = declared.iter().any(|server| server.name == TDD_SERVER);
+    if !guarded && std::fs::symlink_metadata(worktree.join(SETTINGS)).is_err() {
+        return Vec::new();
+    }
+    let edited = edit_settings(worktree, |root| {
+        let hooks = root.entry("hooks").or_insert_with(|| serde_json::json!({}));
+        let hooks = hooks
+            .as_object_mut()
+            .ok_or("its hooks is not a JSON object")?;
+        let entries = hooks
+            .entry("PreToolUse")
+            .or_insert_with(|| serde_json::json!([]));
+        let entries = entries
+            .as_array_mut()
+            .ok_or("its hooks.PreToolUse is not a JSON array")?;
+        remove_hooks_matching(entries, is_tdd_edit_guard_command);
+        if guarded {
+            entries.push(serde_json::json!({
+                "matcher": TDD_EDIT_TOOLS,
+                "hooks": [{"type": "command", "command": command, "timeout": TDD_EDIT_GUARD_TIMEOUT_SECS}],
+            }));
+        }
+        Ok(())
+    });
+    match edited {
+        Ok(()) => Vec::new(),
+        Err(why) => vec![format!("{SETTINGS} was not updated: {why}")],
+    }
+}
+
+/// Whether `command` is the TDD phase guard orq writes: `'<orq>' hook tdd-edit-guard ...`, with or
+/// without a leading `XDG_STATE_HOME='<dir>' `.
+fn is_tdd_edit_guard_command(command: &str) -> bool {
+    let command = match command.strip_prefix("XDG_STATE_HOME=") {
+        Some(state) => match after_quoted_word(state).and_then(|rest| rest.strip_prefix(' ')) {
+            Some(rest) => rest,
+            None => return false,
+        },
+        None => command,
+    };
+    after_quoted_word(command).is_some_and(|rest| rest.starts_with(TDD_EDIT_GUARD_COMMAND))
+}
+
 /// Takes every copy of the hook out of the settings' `hooks`, whichever events hold one.
 fn remove_own_hooks_from(
     hooks: &mut serde_json::Map<String, serde_json::Value>,
@@ -1211,6 +1267,12 @@ pub fn record_env_settings(
 /// Takes out of `entries` the commands `write_needs_input_hook` wrote and nothing beside them: an
 /// entry goes only when one of ours was all it held.
 fn remove_own_hooks(entries: &mut Vec<serde_json::Value>) {
+    remove_hooks_matching(entries, is_needs_input_command);
+}
+
+/// Takes out of `entries` the hooks whose command `ours` takes for orq's and nothing beside them: an
+/// entry goes only when one of ours was all it held.
+fn remove_hooks_matching(entries: &mut Vec<serde_json::Value>, ours: fn(&str) -> bool) {
     entries.retain_mut(|entry| {
         let Some(hooks) = entry
             .get_mut("hooks")
@@ -1223,7 +1285,7 @@ fn remove_own_hooks(entries: &mut Vec<serde_json::Value>) {
             !hook
                 .get("command")
                 .and_then(|c| c.as_str())
-                .is_some_and(is_needs_input_command)
+                .is_some_and(ours)
         });
         hooks.len() == held || !hooks.is_empty()
     });

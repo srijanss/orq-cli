@@ -1,0 +1,246 @@
+//! The TDD phase guard of an implement session: a PreToolUse hook on the session's file edits that
+//! refuses an edit the phase in the worktree's `.tdd-state.json` does not allow. It is a process
+//! guard, not a security boundary: whatever it cannot read, it lets through.
+
+use std::path::{Path, PathBuf};
+
+use crate::implement::{next_event_id, now_rfc3339};
+use crate::store::{Event, RunRecord, RunStore, StoreError};
+
+/// The outside-in-tdd server's state, in the worktree's root.
+const STATE_FILE: &str = ".tdd-state.json";
+
+/// What the guard decides about one edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditDecision {
+    Allow,
+    /// The phase does not allow editing `path` (relative to the worktree).
+    Refuse {
+        phase: String,
+        path: String,
+        reason: String,
+    },
+    /// The state is missing or unreadable, so the edit goes ahead unchecked.
+    Unchecked,
+}
+
+/// Decides whether the edit the PreToolUse hook `input` describes may go ahead in `worktree`.
+pub fn decide_edit(worktree: &Path, input: &str) -> EditDecision {
+    let Some(path) = edited_path(input, worktree) else {
+        return EditDecision::Allow;
+    };
+    let Some(relative) = within(worktree, &path) else {
+        return EditDecision::Allow;
+    };
+    let tdd_file = relative
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(".tdd-"));
+    if tdd_file {
+        return EditDecision::Allow;
+    }
+    let relative = relative.to_string_lossy().to_string();
+    let level = match current_level(worktree) {
+        Ok(Some(level)) => level,
+        Ok(None) => return EditDecision::Allow,
+        Err(()) => return EditDecision::Unchecked,
+    };
+    let phase = level
+        .get("phase")
+        .and_then(|p| p.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let test_file = level
+        .get("testFile")
+        .and_then(|t| t.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let is_target = || {
+        level
+            .get("targetFiles")
+            .and_then(|t| t.as_array())
+            .is_some_and(|targets| targets.iter().any(|t| t.as_str() == Some(&relative)))
+    };
+    let reason = match phase.as_str() {
+        "implement" if relative != test_file && !is_target() => format!(
+            "TDD phase is IMPLEMENT: {relative} is not a target of this level; drill_down into it \
+             with its own test first, or wait for REFACTOR if it is only a cleanup."
+        ),
+        "red" if relative != test_file => format!(
+            "TDD phase is RED: write the failing test in {test_file} and run_tests first; to \
+             change {relative} it must be a target of this level (drill_down if not)."
+        ),
+        "verify_red" | "verify_green" => format!(
+            "TDD phase is {}: call verify() before editing {relative}; no file is edited at a \
+             verify checkpoint.",
+            phase.to_uppercase()
+        ),
+        _ => return EditDecision::Allow,
+    };
+    // Only a refusal asks git: a file it ignores is never part of the work.
+    if git_ignores(worktree, &relative) {
+        return EditDecision::Allow;
+    }
+    EditDecision::Refuse {
+        phase,
+        path: relative,
+        reason,
+    }
+}
+
+/// The file the hook's tool edits, as an absolute path with no `.` or `..` in it: a relative one is
+/// taken from the session's `cwd`, else from the worktree.
+fn edited_path(input: &str, worktree: &Path) -> Option<PathBuf> {
+    let input: serde_json::Value = serde_json::from_str(input).ok()?;
+    let tool_input = input.get("tool_input")?;
+    let path = tool_input
+        .get("file_path")
+        .or_else(|| tool_input.get("notebook_path"))?
+        .as_str()?;
+    let cwd = input
+        .get("cwd")
+        .and_then(|cwd| cwd.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| worktree.to_path_buf());
+    Some(normalized(&cwd.join(path)))
+}
+
+/// `path` with `.` and `..` worked out by its words alone, as the edit tools take it.
+fn normalized(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// `path` relative to the worktree, `None` when it lies outside it. The worktree is matched as
+/// written and as the system resolves it, so a worktree reached through a link still matches.
+fn within(worktree: &Path, path: &Path) -> Option<PathBuf> {
+    if let Ok(relative) = path.strip_prefix(normalized(worktree)) {
+        return Some(relative.to_path_buf());
+    }
+    let resolved = worktree.canonicalize().ok()?;
+    path.strip_prefix(resolved).ok().map(Path::to_path_buf)
+}
+
+/// Whether git ignores `relative` in the worktree; a git that cannot answer ignores nothing.
+fn git_ignores(worktree: &Path, relative: &str) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["check-ignore", "-q", "--"])
+        .arg(relative)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The top level of the state's stack, `None` when the stack is empty (no feature is active), and
+/// an error when the state is missing or unreadable.
+fn current_level(worktree: &Path) -> Result<Option<serde_json::Value>, ()> {
+    let text = std::fs::read_to_string(worktree.join(STATE_FILE)).map_err(|_| ())?;
+    let state: serde_json::Value = serde_json::from_str(&text).map_err(|_| ())?;
+    let stack = state.get("stack").and_then(|s| s.as_array()).ok_or(())?;
+    Ok(stack.last().cloned())
+}
+
+/// The kind of the event each refusal records.
+const REFUSED_EVENT: &str = "run.edit_refused";
+
+/// The kind of the event that says the guard could not read the state, written once per run.
+const UNCHECKED_EVENT: &str = "run.edit_guard_unchecked";
+
+/// Says in the implement `log`, once per run, that edits went unchecked because the worktree's
+/// state could not be read; the run's events remember that it was said.
+pub fn note_edits_unchecked(
+    store: &RunStore,
+    record: &RunRecord,
+    log: &Path,
+) -> Result<(), String> {
+    let events = store
+        .events(&record.run_id)
+        .map_err(|err| format!("cannot read the run's events: {err:?}"))?;
+    if events.iter().any(|event| event.kind == UNCHECKED_EVENT) {
+        return Ok(());
+    }
+    store
+        .append_event(&guard_event(record, UNCHECKED_EVENT, serde_json::json!({})))
+        .map_err(|err| format!("cannot record the unchecked edits: {err:?}"))?;
+    let line = format!(
+        "orq: the TDD phase guard cannot read {STATE_FILE}; edits are not checked against the \
+         TDD phase until it can\n"
+    );
+    let append = || -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        // The log is the session's: never a link followed, never a pipe that could block.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(log)?
+            .write_all(line.as_bytes())
+    };
+    append().map_err(|err| format!("cannot write to the implement log: {err}"))
+}
+
+/// Records on the run that the guard refused an edit of `path` in `phase`.
+pub fn record_edit_refused(
+    store: &RunStore,
+    record: &RunRecord,
+    path: &str,
+    phase: &str,
+) -> Result<(), StoreError> {
+    store.append_event(&guard_event(
+        record,
+        REFUSED_EVENT,
+        serde_json::json!({ "path": path, "phase": phase }),
+    ))
+}
+
+/// The run summary's line for the edits the guard refused, `None` when it refused none.
+pub fn edits_refused_summary(events: &[Event]) -> Option<String> {
+    match events.iter().filter(|e| e.kind == REFUSED_EVENT).count() {
+        0 => None,
+        1 => Some("1 edit refused by the TDD phase guard".to_string()),
+        n => Some(format!("{n} edits refused by the TDD phase guard")),
+    }
+}
+
+/// An event of the guard's, on the implement stage it guards.
+fn guard_event(record: &RunRecord, kind: &str, payload: serde_json::Value) -> Event {
+    Event {
+        schema_version: 1,
+        event_id: next_event_id(&record.run_id),
+        run_id: record.run_id.clone(),
+        project_id: record.project_id.clone(),
+        feature_id: record.feature_id.clone(),
+        kind: kind.to_string(),
+        stage: Some("implement_and_review".to_string()),
+        attempt: 1,
+        occurred_at: now_rfc3339(),
+        payload,
+    }
+}
+
+/// The hook's stdout for a refusal: Claude refuses the tool and shows the session `reason`.
+pub fn deny_output(reason: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    })
+    .to_string()
+}

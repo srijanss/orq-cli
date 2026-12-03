@@ -794,6 +794,9 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
             if let Some(detail) = &report.detail {
                 eprintln!("orq: {}", printable(detail));
             }
+            if let Some(refused) = edits_refused(&report.run_id) {
+                eprintln!("orq: {refused}");
+            }
             ExitCode::from(match report.ending {
                 pipeline::Ending::ReviewReady
                 | pipeline::Ending::Paused
@@ -812,6 +815,14 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Err(pipeline::StartError::Refused(message)) => refuse(resuming, &printable(&message), 1),
         Err(pipeline::StartError::Other(message)) => fail(message),
     }
+}
+
+/// How many of the run's edits the TDD phase guard refused, in words; `None` when it refused none or
+/// the run's events cannot be read.
+fn edits_refused(run_id: &str) -> Option<String> {
+    let root = pipeline::state_root()?;
+    let events = orq_orchestrator::RunStore::new(&root).events(run_id).ok()?;
+    orq_orchestrator::edits_refused_summary(&events)
 }
 
 /// A `--delivery` value, spelled as on the command line.

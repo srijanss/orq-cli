@@ -88,8 +88,64 @@ fn main() -> ExitCode {
         (Some("doctor"), Some("herdr")) => doctor_herdr(&args[2..]),
         (Some("design"), Some("review")) => design_review(&args[2..]),
         (Some("design"), Some("benchmark")) => design_benchmark(&args[2..]),
+        // Hidden: the hook orq gives an implement session, never typed by a person.
+        (Some("hook"), Some("tdd-edit-guard")) => hook_tdd_edit_guard(&args[2..]),
         _ => usage_error(),
     }
+}
+
+/// `orq hook tdd-edit-guard <run> --log <path>`, the PreToolUse hook on an implement session's file
+/// edits. It always exits 0; a refusal is a deny decision on stdout, and the session carries on.
+fn hook_tdd_edit_guard(args: &[OsString]) -> ExitCode {
+    use std::io::Read;
+    const MAX_INPUT_BYTES: u64 = 1024 * 1024;
+    // Only the implement session is guarded; any other session that reads the same settings is not.
+    if std::env::var_os("ORQ_TDD_EDIT_GUARD").is_none_or(|on| on != "1") {
+        return ExitCode::SUCCESS;
+    }
+    let Some(run_id) = args.first().and_then(|arg| arg.to_str()) else {
+        return ExitCode::SUCCESS;
+    };
+    let mut input = String::new();
+    if std::io::stdin()
+        .take(MAX_INPUT_BYTES)
+        .read_to_string(&mut input)
+        .is_err()
+    {
+        return ExitCode::SUCCESS;
+    }
+    let Some(root) = pipeline::state_root() else {
+        return ExitCode::SUCCESS;
+    };
+    let store = orq_orchestrator::RunStore::new(&root);
+    let Ok(record) = store.load(run_id) else {
+        return ExitCode::SUCCESS;
+    };
+    match orq_orchestrator::decide_edit(&record.worktree, &input) {
+        orq_orchestrator::EditDecision::Allow => {}
+        orq_orchestrator::EditDecision::Unchecked => {
+            let log = match args.get(1..) {
+                Some([flag, log]) if flag == "--log" => Path::new(log),
+                _ => return ExitCode::SUCCESS,
+            };
+            if let Err(why) = orq_orchestrator::note_edits_unchecked(&store, &record, log) {
+                eprintln!("orq: {}", printable(&why));
+            }
+        }
+        orq_orchestrator::EditDecision::Refuse {
+            phase,
+            path,
+            reason,
+        } => {
+            // The refusal stands even when the run's events cannot take it; stderr says so.
+            if let Err(err) = orq_orchestrator::record_edit_refused(&store, &record, &path, &phase)
+            {
+                eprintln!("orq: cannot record the refused edit on {run_id}: {err:?}");
+            }
+            println!("{}", orq_orchestrator::deny_output(&reason));
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn usage_error() -> ExitCode {

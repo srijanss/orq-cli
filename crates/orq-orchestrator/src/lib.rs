@@ -59,6 +59,7 @@ mod start_limits;
 mod stop;
 mod store;
 mod target_push;
+mod tdd_edit_guard;
 mod terminal_session;
 mod test_failures;
 mod worktree_databases;
@@ -241,9 +242,14 @@ pub use session_settings::{
     allows_command, exclude_worktrees_dir, prepare_mcp_servers, prepare_project_mcp,
     record_env_settings, record_session_settings, refresh_run_permissions,
     refresh_run_permissions_with_session, remove_needs_input_hook, setup_mcp_servers,
-    write_needs_input_hook, write_run_permissions, write_session_settings, RunPermissions,
+    write_needs_input_hook, write_run_permissions, write_session_settings,
+    write_tdd_edit_guard_hook, RunPermissions,
 };
 pub use session_usage::{remember_transcript, usage_from_result, ModelUsage, SessionUsage};
+pub use tdd_edit_guard::{
+    decide_edit, deny_output, edits_refused_summary, note_edits_unchecked, record_edit_refused,
+    EditDecision,
+};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};
 pub use start_limits::{
     disk_refusal, free_disk, limit_refusal, machine_disk_refusal, machine_limit_refusal,
