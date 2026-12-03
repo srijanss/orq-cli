@@ -898,11 +898,6 @@ fn http(
 
 #[test]
 fn over_the_socket_a_confirm_asks_for_the_step_up_and_goes_through_after_it() {
-    use orq_core::passkey_register::PasskeyHost;
-    use orq_core::passkey_routes::PasskeyAuth;
-    use orq_remote::{Server, ServerState};
-    use passkey_support::{Answer, Device, RP};
-
     let s = setup("socket");
     let alpha = git_repo(&s.scan, "alpha");
     add_run(
@@ -912,109 +907,194 @@ fn over_the_socket_a_confirm_asks_for_the_step_up_and_goes_through_after_it() {
         &["run.started", "run.failed"],
     );
     let (chat, id) = proposed_resume(&s, "r-failed");
-    let token = "ask-orq-proposed-actions-socket-token-0123456789";
-    let server = Server::start_with_auth(
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
-        Arc::new(ServerState {
-            roots: s.roots.clone(),
-            config: RemoteConfig {
-                token: token.to_string(),
-            },
-            project_id: "server-project".into(),
-            project_name: "server".into(),
-        }),
-        Arc::new(
-            StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone()),
-        ),
-        Arc::new(PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap())),
-    )
-    .unwrap();
-    let addr = server.addr();
-    let challenge = |options: &Value| options["challenge"].as_str().unwrap().to_string();
-
-    // Enrol a passkey with the token, sign in with it, and act as the signed-in page.
-    let bearer = format!("Bearer {token}");
-    let phone = Device::new(42);
-    let (_, _, options) = http(
-        addr,
-        "POST",
-        "/auth/register/begin",
-        &[("Authorization", &bearer)],
-        &json!({}),
-    );
-    let registered: Value =
-        serde_json::from_slice(&phone.register_body(&challenge(&options))).unwrap();
-    let (status, _, body) = http(
-        addr,
-        "POST",
-        "/auth/register/finish",
-        &[("Authorization", &bearer)],
-        &registered,
-    );
-    assert_eq!(status, 200, "{body}");
-    let (_, _, options) = http(addr, "POST", "/auth/login/begin", &[], &json!({}));
-    let (status, head, body) = http(
-        addr,
-        "POST",
-        "/auth/login/finish",
-        &[],
-        &phone.assertion(&challenge(&options), &Answer::good(1)),
-    );
-    assert_eq!(status, 200, "{body}");
-    let cookie = head
-        .lines()
-        .find(|line| line.to_lowercase().starts_with("set-cookie:"))
-        .and_then(|line| line.split_once(':'))
-        .map(|(_, value)| value.trim().split(';').next().unwrap().to_string())
-        .expect("a session cookie");
-    let proxy = ("X-Forwarded-For", "100.64.0.9");
-    let (_, _, signed_in) = http(
-        addr,
-        "GET",
-        "/auth/status",
-        &[("Cookie", &cookie), proxy],
-        &Value::Null,
-    );
-    let csrf = signed_in["csrf"].as_str().unwrap().to_string();
-    let origin = format!("https://{RP}");
-    let page = [
-        ("Cookie", cookie.as_str()),
-        proxy,
-        ("Origin", origin.as_str()),
-        ("X-CSRF-Token", csrf.as_str()),
-    ];
+    let page = SignedIn::start(&s);
     let confirm = proposal_path(&chat, &id, "confirm");
 
-    let (status, _, body) = http(addr, "POST", &confirm, &page, &json!({}));
     assert_eq!(
-        (status, body),
+        page.post(&confirm, &json!({})),
         (401, json!({"error": "step_up_required"})),
         "the page is asked for the passkey"
     );
     assert!(s.launcher.launched.lock().unwrap().is_empty());
 
     // The page's step-up, then the same request again.
-    let (_, _, options) = http(
-        addr,
-        "POST",
-        "/auth/confirm/begin",
-        &page,
-        &json!({"purpose": "step_up"}),
-    );
-    let (status, _, body) = http(
-        addr,
-        "POST",
+    let (status, body) = page.post(
         "/auth/step-up",
-        &page,
-        &json!({"assertion": phone.assertion(&challenge(&options), &Answer::good(2))}),
+        &json!({"assertion": page.assertion("step_up", 2)}),
     );
     assert_eq!(status, 200, "{body}");
-    let (status, _, body) = http(addr, "POST", &confirm, &page, &json!({}));
+    let (status, body) = page.post(&confirm, &json!({}));
     assert_eq!(status, 200, "{body}");
     assert_eq!(
         *s.launcher.launched.lock().unwrap(),
         [("r-failed".to_string(), Some(ANSWER.to_string()))]
     );
+}
+
+/// A passkey session on a real server over `s`'s stores, signed in but not stepped up, acting as the page.
+struct SignedIn {
+    _server: orq_remote::Server,
+    addr: std::net::SocketAddr,
+    phone: passkey_support::Device,
+    cookie: String,
+    csrf: String,
+    origin: String,
+}
+
+impl SignedIn {
+    fn start(s: &Setup) -> SignedIn {
+        use orq_core::passkey_register::PasskeyHost;
+        use orq_core::passkey_routes::PasskeyAuth;
+        use orq_remote::{Server, ServerState};
+        use passkey_support::{Answer, Device, RP};
+
+        let token = "ask-orq-proposed-actions-socket-token-0123456789";
+        let server = Server::start_with_auth(
+            std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            Arc::new(ServerState {
+                roots: s.roots.clone(),
+                config: RemoteConfig {
+                    token: token.to_string(),
+                },
+                project_id: "server-project".into(),
+                project_name: "server".into(),
+            }),
+            Arc::new(
+                StoreProjects::new(s.roots.clone(), s.scan.clone())
+                    .with_launcher(s.launcher.clone()),
+            ),
+            Arc::new(PasskeyAuth::new(PasskeyHost::from_setting(RP).unwrap())),
+        )
+        .unwrap();
+        let addr = server.addr();
+
+        // Enrol a passkey with the token, sign in with it, and act as the signed-in page.
+        let bearer = format!("Bearer {token}");
+        let phone = Device::new(42);
+        let (_, _, options) = http(
+            addr,
+            "POST",
+            "/auth/register/begin",
+            &[("Authorization", &bearer)],
+            &json!({}),
+        );
+        let registered: Value =
+            serde_json::from_slice(&phone.register_body(&challenge(&options))).unwrap();
+        let (status, _, body) = http(
+            addr,
+            "POST",
+            "/auth/register/finish",
+            &[("Authorization", &bearer)],
+            &registered,
+        );
+        assert_eq!(status, 200, "{body}");
+        let (_, _, options) = http(addr, "POST", "/auth/login/begin", &[], &json!({}));
+        let (status, head, body) = http(
+            addr,
+            "POST",
+            "/auth/login/finish",
+            &[],
+            &phone.assertion(&challenge(&options), &Answer::good(1)),
+        );
+        assert_eq!(status, 200, "{body}");
+        let cookie = head
+            .lines()
+            .find(|line| line.to_lowercase().starts_with("set-cookie:"))
+            .and_then(|line| line.split_once(':'))
+            .map(|(_, value)| value.trim().split(';').next().unwrap().to_string())
+            .expect("a session cookie");
+        let (_, _, signed_in) = http(
+            addr,
+            "GET",
+            "/auth/status",
+            &[("Cookie", &cookie), PROXY],
+            &Value::Null,
+        );
+        let csrf = signed_in["csrf"].as_str().unwrap().to_string();
+        SignedIn {
+            _server: server,
+            addr,
+            phone,
+            cookie,
+            csrf,
+            origin: format!("https://{RP}"),
+        }
+    }
+
+    /// A POST of `body` to `path` from the signed-in page.
+    fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        let page = [
+            ("Cookie", self.cookie.as_str()),
+            PROXY,
+            ("Origin", self.origin.as_str()),
+            ("X-CSRF-Token", self.csrf.as_str()),
+        ];
+        let (status, _, body) = http(self.addr, "POST", path, &page, body);
+        (status, body)
+    }
+
+    /// The phone's answer (its `count`th use) to a fresh confirmation challenge for `purpose`.
+    fn assertion(&self, purpose: &str, count: u32) -> Value {
+        let (status, options) = self.post("/auth/confirm/begin", &json!({ "purpose": purpose }));
+        assert_eq!(status, 200, "{purpose}: {options}");
+        self.phone
+            .assertion(&challenge(&options), &passkey_support::Answer::good(count))
+    }
+}
+
+/// The page reaches the server through the tailnet proxy.
+const PROXY: (&str, &str) = ("X-Forwarded-For", "100.64.0.9");
+
+fn challenge(options: &Value) -> String {
+    options["challenge"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn over_the_socket_a_fresh_proposal_assertion_confirms_without_a_step_up_and_no_other_does() {
+    let s = setup("socket-assertion");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(
+        &s,
+        "r-failed",
+        &project_id(&alpha),
+        &["run.started", "run.failed"],
+    );
+    let (chat, id) = proposed_resume(&s, "r-failed");
+    let page = SignedIn::start(&s);
+    let confirm = proposal_path(&chat, &id, "confirm");
+    let refused = (401, json!({"error": "step_up_required"}));
+
+    // An answer that is no passkey's, and a real one for another purpose, confirm nothing.
+    assert_eq!(
+        page.post(
+            &confirm,
+            &json!({"assertion": {"id": "not-a-passkey-answer"}})
+        ),
+        refused,
+        "an invalid assertion is refused"
+    );
+    assert_eq!(
+        page.post(
+            &confirm,
+            &json!({"assertion": page.assertion("remote_actions.on", 2)})
+        ),
+        refused,
+        "an assertion for another purpose is refused"
+    );
+    assert!(s.launcher.launched.lock().unwrap().is_empty());
+    assert_eq!(proposals(&s, "alpha", &chat)[0]["state"], "waiting");
+
+    // A fresh answer to a proposal challenge confirms it, with no step-up of the session.
+    let (status, body) = page.post(
+        &confirm,
+        &json!({"assertion": page.assertion("chat.proposal", 3)}),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        *s.launcher.launched.lock().unwrap(),
+        [("r-failed".to_string(), Some(ANSWER.to_string()))]
+    );
+    assert_eq!(proposals(&s, "alpha", &chat)[0]["state"], "done");
 }
 
 #[test]
@@ -1028,15 +1108,16 @@ fn a_proposal_confirm_is_a_step_up_action_with_its_own_purpose_and_a_dismiss_is_
     );
     assert_eq!(step_up_purpose(confirm), "chat.proposal");
     assert_eq!(step_up_action("POST", dismiss, b"{}", None), None);
-    // Unlike a chat allow, a body carrying an assertion is no way past the session's step-up.
+    // A confirm carrying its own purpose-bound assertion is let through: that assertion is checked where the
+    // proposal is confirmed.
     assert_eq!(
         step_up_action("POST", confirm, br#"{"assertion": {}}"#, None),
-        Some("chat.proposal_confirm")
+        None
     );
 }
 
 #[test]
-fn a_confirm_takes_only_the_sessions_step_up_and_refuses_a_body_with_an_assertion() {
+fn a_confirm_hands_its_assertion_to_the_step_up_check() {
     let s = setup("confirm-assertion");
     let alpha = git_repo(&s.scan, "alpha");
     add_run(
@@ -1047,16 +1128,36 @@ fn a_confirm_takes_only_the_sessions_step_up_and_refuses_a_body_with_an_assertio
     );
     let (chat, id) = proposed_resume(&s, "r-failed");
     let confirm = proposal_path(&chat, &id, "confirm");
-
-    let (status, body) = send(
-        &s,
-        "POST",
-        &confirm,
-        json!({"assertion": {"id": "a-passkey-answer"}}),
+    let answer = json!({"id": "a-passkey-answer"});
+    let seen = Mutex::new(Vec::new());
+    let check = |assertion: &Value| {
+        seen.lock().unwrap().push(assertion.clone());
+        *assertion == answer
+    };
+    let request = Request {
+        method: "POST",
+        path: &confirm,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let reply = handle_with_confirm(
+        &s.roots,
+        &RemoteConfig {
+            token: "tok".into(),
+        },
+        "server-project",
+        "server",
+        &request,
+        json!({ "assertion": answer }).to_string().as_bytes(),
+        &s.provider,
+        Some(&check as StepUp),
     );
-    assert_eq!(status, 400, "{body}");
-    assert!(s.launcher.launched.lock().unwrap().is_empty());
-    assert_eq!(proposals(&s, "alpha", &chat)[0]["state"], "waiting");
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(seen.lock().unwrap()[0], answer);
+    assert_eq!(
+        *s.launcher.launched.lock().unwrap(),
+        [("r-failed".to_string(), Some(ANSWER.to_string()))]
+    );
 }
 
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.

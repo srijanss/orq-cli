@@ -18,7 +18,12 @@ pub const CONFIRM_SECS: u64 = 120;
 
 /// The changes that are confirmed with the passkey; a challenge is issued for no other purpose.
 /// `step_up` opens the session's short window for the risky actions (see `passkey_routes::STEP_UP_SECS`).
-pub const PURPOSES: &[&str] = &["remote_actions.on", "chat.allow", "step_up"];
+pub const PURPOSES: &[&str] = &[
+    "remote_actions.on",
+    "chat.allow",
+    "chat.proposal",
+    "step_up",
+];
 
 /// Most confirmation challenges kept at once; past this the oldest go first.
 const MAX_PENDING: usize = 256;

@@ -1134,9 +1134,9 @@ pub fn step_up_purpose(path: &str) -> &'static str {
 /// The risky action a `method` request on `path` with `body` is, as its audit action, when a passkey session
 /// may take it only within a few minutes of a step-up; `None` for any other request.
 ///
-/// A chat allow carrying its own purpose-bound `assertion` is let through here: that fresh assertion is checked
-/// where the rule is allowed. Project settings count only when they turn the queue's hours (its auto-start) or
-/// automatic after-merge cleanup on.
+/// A chat allow or a proposal confirm carrying its own purpose-bound `assertion` is let through here: that fresh
+/// assertion is checked where the rule is allowed or the proposal confirmed. Project settings count only when
+/// they turn the queue's hours (its auto-start) or automatic after-merge cleanup on.
 pub fn step_up_action(
     method: &str,
     path: &str,
@@ -1154,11 +1154,12 @@ pub fn step_up_action(
     };
     if let Some((_, tail)) = crate::ask_orq::target(path) {
         // Confirming an Ask orq proposal takes the action it names, which a person must step up for.
-        if matches!(tail.as_slice(), [_, "proposals", _, "confirm"]) {
-            return Some("chat.proposal_confirm");
-        }
-        return (matches!(tail.as_slice(), [_, "allow"]) && fields().get("assertion").is_none())
-            .then_some("chat.allow");
+        let action = match tail.as_slice() {
+            [_, "proposals", _, "confirm"] => "chat.proposal_confirm",
+            [_, "allow"] => "chat.allow",
+            _ => return None,
+        };
+        return fields().get("assertion").is_none().then_some(action);
     }
     if run_target(path, "discard").is_some() {
         return Some("run.discard");

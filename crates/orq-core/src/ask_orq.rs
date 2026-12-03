@@ -582,9 +582,10 @@ fn proposal_endpoint(project: &str, proposal: &Proposal) -> Option<(String, Valu
     })
 }
 
-/// Confirms proposal `proposal` of chat `chat`, with the session's recent passkey step-up (the body is empty: a
-/// confirm carries no assertion of its own): takes the action through the web's own endpoint for it, in this
-/// process, and records what came of it. Only a waiting proposal can be confirmed, and only once.
+/// Confirms proposal `proposal` of chat `chat`, with the person's step-up (a fresh passkey answer for the
+/// `chat.proposal` purpose in `{assertion}`, or the session's recent step-up): takes the action through the web's
+/// own endpoint for it, in this process, and records what came of it. Only a waiting proposal can be confirmed,
+/// and only once.
 #[allow(clippy::too_many_arguments)]
 fn confirm_proposal(
     roots: &StorageRoots,
@@ -596,10 +597,11 @@ fn confirm_proposal(
     body: &[u8],
     confirm: Option<StepUp>,
 ) -> Response {
-    if let Err(refusal) = body_fields(body, &[]) {
-        return refusal;
-    }
-    if !confirm.is_some_and(|confirm| confirm(&Value::Null)) {
+    let fields = match body_fields(body, &["assertion"]) {
+        Ok(fields) => fields,
+        Err(refusal) => return refusal,
+    };
+    if !confirm.is_some_and(|confirm| confirm(&fields["assertion"])) {
         return error(401, "step_up_required");
     }
     let stored = match take_waiting(conn, project, chat, proposal, "confirming", "confirmed") {
