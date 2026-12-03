@@ -1,7 +1,8 @@
 //! `orq ask-tools --chat <id>`: the stdio MCP server named `orq` that an Ask orq turn has, and its only tools.
 //! It answers about the chat's project alone (the Todo list is the machine's), each tool with the JSON the web's
-//! matching endpoint returns, read by the same code and redacted the same way. A tool that cannot answer says why
-//! in its result; the server itself carries on.
+//! matching endpoint returns, read by the same code and redacted the same way; a Todo item's name and description
+//! are redacted too, which the web shows as stored. A tool that cannot answer says why in its result; the server
+//! itself carries on.
 
 use std::io::{BufRead, Write};
 
@@ -120,7 +121,9 @@ fn call(
     }
     let web = |path: &str| get(roots, provider, path);
     if tool == "list_todos" {
-        return Ok(json!({ "todos": web("/api/todo")?["todos"] }));
+        let body = web("/api/todo")?;
+        let todos: Vec<Value> = rows(&body["todos"]).map(redacted_todo).collect();
+        return Ok(json!({ "todos": todos }));
     }
     let project = crate::ask_orq::chat_project(roots, chat)?
         .ok_or_else(|| "this chat is not there any more".to_string())?;
@@ -432,16 +435,28 @@ fn feature_name(name: &str) -> String {
     slug.trim_end_matches('-').to_string()
 }
 
-/// A Todo item as the web's `/api/todo` gives it.
+/// A Todo item as the web's `/api/todo` gives it, with its name and description redacted for the agent.
 fn todo_json(item: &TodoItem) -> Value {
-    json!({
+    redacted_todo(&json!({
         "id": item.id,
         "name": item.name,
         "description": item.description,
         "created_at": item.created_at,
         "updated_at": item.updated_at,
         "version": item.version,
-    })
+    }))
+}
+
+/// Todo item `todo` as the web gives it, with any secret in its name or description redacted: the stored item
+/// keeps them, the agent never sees them.
+fn redacted_todo(todo: &Value) -> Value {
+    let mut todo = todo.clone();
+    for key in ["name", "description"] {
+        if let Some(text) = todo[key].as_str() {
+            todo[key] = json!(crate::redact::redact(text));
+        }
+    }
+    todo
 }
 
 /// The items of a JSON array, none when it is not one.

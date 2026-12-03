@@ -372,6 +372,46 @@ fn each_write_leaves_an_audit_line_naming_the_chat() {
     );
 }
 
+#[test]
+fn a_secret_in_a_todo_is_redacted_in_every_answer_and_kept_in_the_list() {
+    let s = setup("redacted");
+    git_repo(&s.scan, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let secret = "abcdefghijklmnop12345";
+    let name = format!("rotate Authorization: Bearer {secret}");
+    let description = format!("the old one was Authorization: Bearer {secret}");
+    let item = web_todo(&s, &name, &description);
+    let id = item["id"].as_i64().unwrap();
+
+    let answers = session(
+        &s,
+        &chat,
+        &[
+            call("list_todos", json!({})),
+            call("edit_todo", json!({"id": id, "version": 7, "name": "x"})),
+            call(
+                "edit_todo",
+                json!({"id": id, "version": 1, "description": format!("still Authorization: Bearer {secret}")}),
+            ),
+        ],
+    );
+
+    for answer in &answers {
+        let shown = answer.to_string();
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+    }
+    let refused: Value = serde_json::from_str(&tool_error(&answers[1])).unwrap();
+    assert_eq!(refused["todo"]["id"], id, "{refused}");
+    tool_value(&answers[2]);
+    let listed = todos(&s);
+    assert_eq!(listed[0]["name"], name, "the stored name is kept as it was");
+    assert_eq!(
+        listed[0]["description"],
+        format!("still Authorization: Bearer {secret}")
+    );
+}
+
 /// This setup with a fake `claude` chat agent that answers every turn with `reply` (stream-json lines).
 fn with_reply(s: Setup, reply: &[Value]) -> Setup {
     use std::os::unix::fs::PermissionsExt;
