@@ -600,6 +600,141 @@ fn a_clean_confirmed_after_the_worktree_was_replaced_on_its_branch_is_refused_an
     );
 }
 
+/// A worktree of `repo` on `branch`, kept by run `run`, with a Rust build's `target/` and a JS build's
+/// `node_modules/`, both ignored by git.
+fn rust_and_js_worktree(s: &Setup, repo: &Path, run: &str, branch: &str) -> PathBuf {
+    std::fs::write(
+        repo.join(".git/info/exclude"),
+        "node_modules/\npackage.json\n",
+    )
+    .unwrap();
+    let path = worktree(s, repo, run, branch, false);
+    std::fs::write(path.join("package.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(path.join("node_modules/dep")).unwrap();
+    std::fs::write(path.join("node_modules/dep/index.js"), "// dep\n").unwrap();
+    path
+}
+
+/// Proposes cleaning `branch` from chat `chat`, which must offer both `target/` and `node_modules/`; the
+/// proposal's id.
+fn propose_both_folders(s: &Setup, chat: &str, branch: &str) -> String {
+    let id = propose(s, chat, "propose_worktree_clean", json!({"branch": branch}));
+    let shown = proposals(s, chat)
+        .into_iter()
+        .find(|item| item["id"] == id.as_str())
+        .unwrap_or_else(|| panic!("the chat shows proposal {id}"));
+    assert_eq!(
+        shown["folders"],
+        json!(["target", "node_modules"]),
+        "{shown}"
+    );
+    id
+}
+
+/// Confirms proposal `id` of chat `chat`, which must be refused with `error`, and checks every proposed folder
+/// of worktree `path` stays as it was.
+fn assert_refused_and_kept(s: &Setup, chat: &str, id: &str, error: &str, path: &Path) {
+    let (status, body) = confirm(s, chat, id);
+    assert_eq!(status, 409, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["state"], "refused", "{body}");
+    assert_eq!(proposal["outcome"]["error"], error, "{body}");
+    assert!(
+        path.join("target/debug/alpha").is_file(),
+        "target/ stays: {body}"
+    );
+    assert!(
+        path.join("node_modules/dep/index.js").is_file(),
+        "node_modules/ stays: {body}"
+    );
+}
+
+#[test]
+fn a_clean_confirmed_after_a_proposed_folder_came_to_hold_a_tracked_file_is_refused_and_every_proposed_folder_stays(
+) {
+    let s = setup("clean-became-tracked");
+    let alpha = git_repo(&s);
+    let path = rust_and_js_worktree(&s, &alpha, "r-tracked", "fix--tracked");
+    let chat = create_chat(&s);
+    let id = propose_both_folders(&s, &chat, "fix--tracked");
+    // After the card was shown, a file under target/ is committed despite the ignore rule.
+    std::fs::write(path.join("target/README.md"), "kept in git\n").unwrap();
+    git(&path, &["add", "-f", "target/README.md"]);
+    git(&path, &["commit", "-q", "-m", "a tracked file in target"]);
+
+    assert_refused_and_kept(
+        &s,
+        &chat,
+        &id,
+        "fix--tracked's target/ holds files git tracks or does not ignore; it is not cleaned",
+        &path,
+    );
+    assert!(path.join("target/README.md").is_file());
+}
+
+#[test]
+fn a_clean_confirmed_after_its_second_folder_stopped_being_ignored_is_refused_and_the_first_stays_too(
+) {
+    let s = setup("clean-became-unignored");
+    let alpha = git_repo(&s);
+    let path = rust_and_js_worktree(&s, &alpha, "r-unignored", "fix--unignored");
+    let chat = create_chat(&s);
+    let id = propose_both_folders(&s, &chat, "fix--unignored");
+    // After the card was shown, git stops ignoring node_modules/; target/ still qualifies.
+    std::fs::write(alpha.join(".git/info/exclude"), "package.json\n").unwrap();
+
+    assert_refused_and_kept(
+        &s,
+        &chat,
+        &id,
+        "fix--unignored's node_modules/ holds files git tracks or does not ignore; it is not cleaned",
+        &path,
+    );
+}
+
+#[test]
+fn a_clean_confirmed_after_a_folder_lost_its_manifest_is_refused_and_every_proposed_folder_stays() {
+    let s = setup("clean-lost-manifest");
+    let alpha = git_repo(&s);
+    let path = rust_and_js_worktree(&s, &alpha, "r-manifest", "fix--manifest");
+    let chat = create_chat(&s);
+    let id = propose_both_folders(&s, &chat, "fix--manifest");
+    // After the card was shown, package.json goes, so node_modules/ is no longer a JS build's output.
+    std::fs::remove_file(path.join("package.json")).unwrap();
+
+    assert_refused_and_kept(
+        &s,
+        &chat,
+        &id,
+        "fix--manifest's node_modules/ is no longer build output to delete; it is not cleaned",
+        &path,
+    );
+}
+
+#[test]
+fn a_clean_confirmed_when_git_cannot_check_the_folders_is_refused_and_every_proposed_folder_stays()
+{
+    let s = setup("clean-git-fails");
+    let alpha = git_repo(&s);
+    let path = rust_and_js_worktree(&s, &alpha, "r-broken", "fix--broken");
+    let chat = create_chat(&s);
+    let id = propose_both_folders(&s, &chat, "fix--broken");
+    // After the card was shown, the worktree's index is damaged, so git cannot list what it tracks.
+    std::fs::write(
+        alpha.join(".git/worktrees/fix--broken/index"),
+        "not an index",
+    )
+    .unwrap();
+
+    assert_refused_and_kept(
+        &s,
+        &chat,
+        &id,
+        "fix--broken's target/ holds files git tracks or does not ignore; it is not cleaned",
+        &path,
+    );
+}
+
 #[test]
 fn a_remove_confirmed_after_the_worktree_gained_uncommitted_work_is_refused_and_it_is_kept() {
     let s = setup("remove-dirtied");
