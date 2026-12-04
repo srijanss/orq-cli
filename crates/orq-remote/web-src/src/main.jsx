@@ -9815,21 +9815,24 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
       }
       return body.chat.id;
     });
-  // A read tool from the tools menu makes the chat, runs in it and opens it.
-  const runTool = async (tool, args) => {
+  // A read tool from the tools menu, or an action's form, makes the chat titled with its plain name, runs `post` on
+  // the chat's path and opens it. A chat that could not be made says why in the draft's note.
+  const inNewChat = async (entries, tool, post) => {
     setNote("");
     let chat;
     try {
-      const entry = askTools().find((known) => known.tool === tool);
+      const entry = entries.find((known) => known.tool === tool);
       chat = await make(entry === undefined ? tool : entry.title);
     } catch (unreachable) {
       return "The server could not be reached.";
     }
-    if (chat === null) return null;
-    const reason = await postAskTool(chatsPath(projectId, "/" + encodeURIComponent(chat)), token, tool, args);
+    if (chat === null) return "";
+    const reason = await post(chatsPath(projectId, "/" + encodeURIComponent(chat)));
     if (reason === null && shown.current) onOpened(chat);
     return reason;
   };
+  const runTool = (tool, args) => inNewChat(askTools(), tool, (chatPath) => postAskTool(chatPath, token, tool, args));
+  const runAction = (tool, args) => inNewChat(askActions(), tool, (chatPath) => postAskAction(chatPath, token, tool, args));
   const send = async (text) => {
     setSending(true);
     setNote("");
@@ -9854,7 +9857,7 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
   return (
     <>
       <div className="ask-body" data-ask-draft />
-      {gate !== null ? gate : <AskComposer initial={suggestion} sending={sending} note={note} onSend={send} token={token} projectId={projectId} onTool={runTool} />}
+      {gate !== null ? gate : <AskComposer initial={suggestion} sending={sending} note={note} onSend={send} token={token} projectId={projectId} onTool={runTool} onAction={runAction} />}
     </>
   );
 }
@@ -10206,20 +10209,40 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
       return "The server could not be reached.";
     }
   };
-  const actions = { decide, projectId };
+  // Taps a suggested chip: its proposal card (or its refusal, shown on the chip) comes with the next read.
+  // null when there is nothing more to say, otherwise why the tap was not taken.
+  const tapChip = async (chip) => {
+    try {
+      const response = await actionRequest(path + "/chips/" + encodeURIComponent(chip) + "/tap", token, {});
+      if (response.status === 401) return null;
+      const reason = response.ok || response.status === 422 ? null : await reasonOf(response, "The suggestion could not be proposed.");
+      setReads((n) => n + 1);
+      return reason;
+    } catch (unreachable) {
+      return "The server could not be reached.";
+    }
+  };
+  const actions = { decide, tapChip, projectId };
   // Runs a read tool from the tools menu; its card shows on the next read.
   const runTool = async (tool, args) => {
     const reason = await postAskTool(path, token, tool, args);
     setReads((n) => n + 1);
     return reason;
   };
+  // Proposes an action from its form; its card shows on the next read.
+  const runAction = async (tool, args) => {
+    const reason = await postAskAction(path, token, tool, args);
+    setReads((n) => n + 1);
+    return reason;
+  };
   const conversation = usePinnedToEnd([items, running]);
+  const greyed = askGreyedChips(items);
   return (
     <>
       <div className="ask-body" data-ask-conversation ref={conversation}>
         {failure !== null ? <p role="alert" className="ask-reason">{failure}</p> : null}
         {withTurnEnds(items).map((item, at) => (
-          <AskItem key={at} item={item} place={chatId + "\n" + item.at} actions={actions} />
+          <AskItem key={at} item={item} place={chatId + "\n" + item.at} actions={actions} greyed={greyed[item.at] === true} />
         ))}
         {running ? (
           <div className="ask-working" data-ask-working role="status">
@@ -10242,7 +10265,7 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
           </div>
         ) : null}
       </div>
-      {gate !== null ? gate : <AskComposer sending={sending} note={sendNote} onSend={send} busy={running ? "orq is working on a reply. Wait for it, or stop it." : null} token={token} projectId={projectId} onTool={runTool} />}
+      {gate !== null ? gate : <AskComposer sending={sending} note={sendNote} onSend={send} busy={running ? "orq is working on a reply. Wait for it, or stop it." : null} token={token} projectId={projectId} onTool={runTool} onAction={runAction} />}
     </>
   );
 }
@@ -10251,10 +10274,14 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
 // On desktop Enter sends and Shift+Enter is a new line; on a phone Enter is a new line and the button sends.
 // The box grows with its text up to 8 lines (its max-height), then scrolls.
 // The Tools button beside it opens the tools menu; `onTool(tool, arguments)` runs a read tool, true when it ran.
-function AskComposer({ sending, note, onSend, busy = null, initial = "", token = null, projectId = null, onTool = null }) {
+// An action picked there opens its form above the box; `onAction(tool, arguments)` proposes it: null once its card is
+// in the chat, otherwise what to say.
+function AskComposer({ sending, note, onSend, busy = null, initial = "", token = null, projectId = null, onTool = null, onAction = null }) {
   const [text, setText] = useState(initial);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolNote, setToolNote] = useState("");
+  // The action whose form is open, or null.
+  const [action, setAction] = useState(null);
   // A `/` typed first opens the menu narrowed to what follows it, until Escape closes it for that text.
   const [slashClosed, setSlashClosed] = useState(false);
   const typedQuery = onTool === null || slashClosed ? null : askToolsQuery(text);
@@ -10271,6 +10298,12 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
     if (onTool === null) return;
     const reason = await onTool(tool, args);
     if (reason !== null) setToolNote(reason);
+  };
+  const openAction = (entry) => {
+    if (typedQuery !== null) setText("");
+    setToolsOpen(false);
+    setToolNote("");
+    setAction(entry);
   };
   // A suggestion that comes later fills the box only while the person hasn't typed in it.
   const typed = useRef(false);
@@ -10301,7 +10334,8 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
       {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
       {toolNote !== "" ? <p role="alert" className="ask-reason" data-ask-tool-note>{toolNote}</p> : null}
       {busy !== null ? <p className="ask-reason" data-ask-box-reason>{busy}</p> : null}
-      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} /> : null}
+      {action !== null && onAction !== null ? <AskActionForm key={action.tool} entry={action} token={token} projectId={projectId} onSubmit={onAction} onClose={() => setAction(null)} /> : null}
+      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} onAction={onAction === null ? null : openAction} /> : null}
       <div className="ask-composer" data-ask-composer>
         <button type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
         <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
@@ -10312,8 +10346,8 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
 }
 
 // The read tools the composer's tools menu offers, in its groups and order: each one's name on the server, its plain
-// name, and the argument it asks for first ("run" or "feature"), or null when it runs at once. Only read tools: a
-// proposal is the agent's to make.
+// name, and the argument it asks for first ("run" or "feature"), or null when it runs at once. The proposal tools are
+// the menu's Actions group, `askActions()`, which open a form instead.
 function askTools() {
   return [
     { group: "Status", tool: "queue_list", title: "Queue", needs: null },
@@ -10330,6 +10364,70 @@ function askTools() {
     { group: "Review", tool: "reviews_waiting", title: "Reviews waiting", needs: null },
     { group: "Storage", tool: "storage_status", title: "Storage", needs: null },
   ];
+}
+
+// The proposal tools the tools menu's Actions group offers, in the server's order: each one's name on the server, its
+// plain name and the fields its form asks for, each with its `kind` ("run" or "feature", picked from the project's;
+// "text", "long", "list" of names, or "flag") and whether it is `required`. A submitted form makes the same proposal
+// card the agent would, which still waits for Confirm.
+function askActions() {
+  const field = (name, label, kind, required = true) => ({ name, label, kind, required });
+  const run = field("run", "Run", "run");
+  const branch = field("branch", "Branch", "text");
+  return [
+    { group: "Actions", tool: "propose_run_resume", title: "Resume run", fields: [run, field("answer", "Answer", "long")] },
+    { group: "Actions", tool: "propose_queue_add", title: "Add to queue", fields: [field("features", "Features", "list")] },
+    { group: "Actions", tool: "propose_run_stop", title: "Stop run", fields: [run] },
+    { group: "Actions", tool: "propose_queue_remove", title: "Remove from queue", fields: [field("feature", "Feature", "feature")] },
+    { group: "Actions", tool: "propose_queue_pause", title: "Pause queue", fields: [] },
+    { group: "Actions", tool: "propose_queue_resume", title: "Resume queue", fields: [] },
+    {
+      group: "Actions",
+      tool: "propose_draft",
+      title: "New draft",
+      fields: [
+        field("name", "Name", "text"),
+        field("description", "Description", "long"),
+        field("dependsOn", "Depends on", "list", false),
+        field("targetFiles", "Target files", "list", false),
+        field("testFile", "Test file", "text", false),
+        field("parallelizable", "Parallelizable", "flag", false),
+      ],
+    },
+    { group: "Actions", tool: "propose_approve", title: "Approve drafts", fields: [field("features", "Drafts", "list"), field("queue", "Also add them to the queue", "flag", false)] },
+    { group: "Actions", tool: "propose_ledger_remove", title: "Remove from ledger", fields: [field("feature", "Feature", "feature")] },
+    { group: "Actions", tool: "propose_worktree_remove", title: "Remove worktree", fields: [branch] },
+    { group: "Actions", tool: "propose_worktree_clean", title: "Clean worktree", fields: [branch] },
+    { group: "Actions", tool: "propose_mcp_sync", title: "Sync MCP", fields: [field("mcp", "MCP server", "text")] },
+  ];
+}
+
+// The actions whose plain name or server name holds `query`, in the menu's order; all of them for "".
+function askActionsShown(query) {
+  const wanted = query.trim().toLowerCase();
+  return askActions().filter((entry) => wanted === "" || entry.title.toLowerCase().includes(wanted) || entry.tool.includes(wanted));
+}
+
+// The arguments action `entry`'s form sends for the `values` typed in it: texts trimmed, a list split at commas and
+// new lines, a flag only when ticked, and an optional field left empty not sent. `missing` names the first required
+// field left empty, and then there are no arguments.
+function askActionArguments(entry, values) {
+  const args = {};
+  for (const field of entry.fields) {
+    const value = values[field.name];
+    if (field.kind === "flag") {
+      if (value === true) args[field.name] = true;
+      continue;
+    }
+    const text = typeof value === "string" ? value.trim() : "";
+    const given = field.kind === "list" ? text.split(/[,\n]/).map((part) => part.trim()).filter((part) => part !== "") : text;
+    if (given.length === 0) {
+      if (field.required) return { arguments: null, missing: field.label };
+      continue;
+    }
+    args[field.name] = given;
+  }
+  return { arguments: args, missing: null };
 }
 
 // What follows a `/` typed first in the message box, which opens the tools menu narrowed to it; null for any other
@@ -10357,12 +10455,13 @@ function askMenuKey(event, area) {
   return null;
 }
 
-// The tools menu above the composer: the read tools by group, narrowed by `query`. Up and Down move, Enter picks
-// and Escape closes, for keys pressed in the composer `area` holds (they are taken first, so the message box under
-// them keeps its text); a press outside it closes the menu. A tool that needs a run or a feature asks for it here, in
-// the same list; one that doesn't runs at once through `onRun(tool, arguments)`.
-function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null }) {
-  const tools = askToolsShown(query);
+// The tools menu above the composer: the read tools by group, then the Actions group, narrowed by `query`. Up and
+// Down move, Enter picks and Escape closes, for keys pressed in the composer `area` holds (they are taken first, so
+// the message box under them keeps its text); a press outside it closes the menu. A tool that needs a run or a
+// feature asks for it here, in the same list; one that doesn't runs at once through `onRun(tool, arguments)`. An
+// action opens its form through `onAction(entry)`; without `onAction` no action is listed.
+function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, onAction = null }) {
+  const tools = [...askToolsShown(query), ...(onAction === null ? [] : askActionsShown(query))];
   // The tool waiting for its argument, or null while the tools are listed.
   const [asking, setAsking] = useState(null);
   const [active, setActive] = useState(0);
@@ -10373,7 +10472,8 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null }) 
   }, [query]);
   const pick = (entry) => {
     setActive(0);
-    if (entry.needs === null) onRun(entry.tool, {});
+    if (entry.fields !== undefined) onAction(entry);
+    else if (entry.needs === null) onRun(entry.tool, {});
     else setAsking(entry);
   };
   useEffect(() => {
@@ -10475,28 +10575,129 @@ function AskPickerRows({ title, label, rows, failure, active, onActive, onPick, 
   );
 }
 
+// The rows a run picker lists for the project's runs `body`, the failed and blocked ones first; null when it holds
+// no runs list.
+function askRunRows(body) {
+  if (!Array.isArray(body.runs)) return null;
+  const runs = body.runs.filter((run) => run !== null && typeof run === "object" && typeof run.run_id === "string");
+  return askRunsFirst(runs).map((run) => ({
+    id: run.run_id,
+    label: (typeof run.feature === "string" && run.feature !== "" ? run.feature + " · " : "") + run.run_id + (typeof run.state === "string" ? " · " + run.state : ""),
+  }));
+}
+
+// The rows a feature picker lists for the project's features `body`; null when it holds no features list.
+function askFeatureRows(body) {
+  if (!Array.isArray(body.features)) return null;
+  return body.features
+    .filter((feature) => feature !== null && typeof feature === "object" && typeof feature.name === "string")
+    .map((feature) => ({ id: feature.name, label: feature.name + (typeof feature.status === "string" ? " · " + feature.status : "") }));
+}
+
 // Asks which run a tool is for: the project's recent runs, the failed and blocked ones first.
 function AskRunPicker({ token, projectId, title, active, onActive, onPick }) {
-  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/runs?limit=20", token, (body) => {
-    if (!Array.isArray(body.runs)) return null;
-    const runs = body.runs.filter((run) => run !== null && typeof run === "object" && typeof run.run_id === "string");
-    return askRunsFirst(runs).map((run) => ({
-      id: run.run_id,
-      label: (typeof run.feature === "string" && run.feature !== "" ? run.feature + " · " : "") + run.run_id + (typeof run.state === "string" ? " · " + run.state : ""),
-    }));
-  });
+  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/runs?limit=20", token, askRunRows);
   return <AskPickerRows title={title} label="Which run?" rows={rows} failure={failure} active={active} onActive={onActive} onPick={onPick} empty="This project has no runs." data={{ "data-ask-run-picker": "" }} />;
 }
 
 // Asks which feature a tool is for: the project's features, as its ledger lists them.
 function AskFeaturePicker({ token, projectId, title, active, onActive, onPick }) {
-  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/features", token, (body) => {
-    if (!Array.isArray(body.features)) return null;
-    return body.features
-      .filter((feature) => feature !== null && typeof feature === "object" && typeof feature.name === "string")
-      .map((feature) => ({ id: feature.name, label: feature.name + (typeof feature.status === "string" ? " · " + feature.status : "") }));
-  });
+  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/features", token, askFeatureRows);
   return <AskPickerRows title={title} label="Which feature?" rows={rows} failure={failure} active={active} onActive={onActive} onPick={onPick} empty="This project has no features." data={{ "data-ask-feature-picker": "" }} />;
+}
+
+// The form of action `entry` (a proposal tool) above the message box: its fields, then Propose, which makes the same
+// proposal card the agent would through `onSubmit(tool, arguments)`, and Cancel. A proposal refused when it is made
+// shows its refusal here and stores nothing; one made closes the form, its card waiting in the chat for Confirm.
+function AskActionForm({ entry, token, projectId, onSubmit, onClose }) {
+  const [values, setValues] = useState({});
+  const [sending, setSending] = useState(false);
+  const [note, setNote] = useState("");
+  const set = (name) => (value) => setValues((was) => ({ ...was, [name]: value }));
+  const submit = async () => {
+    if (sending) return;
+    const made = askActionArguments(entry, values);
+    if (made.arguments === null) {
+      setNote(made.missing + " is needed.");
+      return;
+    }
+    setSending(true);
+    setNote("");
+    const reason = await onSubmit(entry.tool, made.arguments);
+    setSending(false);
+    if (reason === null) onClose();
+    else setNote(reason);
+  };
+  const wide = { display: "block", width: "100%", boxSizing: "border-box" };
+  const input = (field) => {
+    const value = values[field.name];
+    const text = typeof value === "string" ? value : "";
+    const typed = (event) => set(field.name)(event.target.value);
+    if (field.kind === "run") return <AskActionRun token={token} projectId={projectId} field={field} value={text} onChange={set(field.name)} />;
+    if (field.kind === "feature") return <AskActionFeature token={token} projectId={projectId} field={field} value={text} onChange={set(field.name)} />;
+    if (field.kind === "long") return <textarea data-ask-action-field={field.name} rows={4} style={wide} value={text} onChange={typed} />;
+    if (field.kind === "flag") return <input type="checkbox" data-ask-action-field={field.name} checked={value === true} onChange={(event) => set(field.name)(event.target.checked)} />;
+    return <input type="text" data-ask-action-field={field.name} style={wide} value={text} placeholder={field.kind === "list" ? "Names, separated by commas" : ""} onChange={typed} />;
+  };
+  return (
+    <div className="ask-refused ask-proposal" data-ask-action-form={entry.tool}>
+      <p className="ask-refused-what">
+        <strong>{entry.title}</strong>
+      </p>
+      <p className="ask-chat-meta">Propose makes a card in the chat; nothing happens until you confirm it.</p>
+      {entry.fields.map((field) => (
+        <label key={field.name} style={{ display: "block", marginBottom: "0.5rem" }}>
+          <span className="ask-chat-meta">{field.label + (field.required ? "" : " (optional)")}</span>
+          {input(field)}
+        </label>
+      ))}
+      {note !== "" ? <p role="alert" className="ask-reason" data-ask-action-refusal>{note}</p> : null}
+      <div className="ask-refused-actions">
+        <button type="button" className="primary-button" data-ask-action-submit disabled={sending} onClick={submit}>Propose</button>
+        <button type="button" data-ask-action-cancel disabled={sending} onClick={onClose}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+// A choice of an action's form among rows read from `path` (`pickRows(body)` gives them), as a select.
+function AskActionChoice({ token, path, pickRows, field, value, onChange, empty }) {
+  const { rows, failure } = useAskPickerRows(path, token, pickRows);
+  if (failure !== null) return <p className="ask-reason">{failure}</p>;
+  if (rows === null) return <p className="ask-chat-meta">Reading…</p>;
+  if (rows.length === 0) return <p className="ask-chat-meta">{empty}</p>;
+  return (
+    <select data-ask-action-field={field.name} value={value} onChange={(event) => onChange(event.target.value)}>
+      <option value="">Choose…</option>
+      {rows.map((row) => (
+        <option key={row.id} value={row.id}>
+          {row.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// The run picker of an action's form: the project's recent runs, the failed and blocked ones first.
+function AskActionRun({ token, projectId, field, value, onChange }) {
+  return <AskActionChoice token={token} path={"/api/projects/" + encodeURIComponent(projectId) + "/runs?limit=20"} pickRows={askRunRows} field={field} value={value} onChange={onChange} empty="This project has no runs." />;
+}
+
+// The feature picker of an action's form: the project's features, as its ledger lists them.
+function AskActionFeature({ token, projectId, field, value, onChange }) {
+  return <AskActionChoice token={token} path={"/api/projects/" + encodeURIComponent(projectId) + "/features"} pickRows={askFeatureRows} field={field} value={value} onChange={onChange} empty="This project has no features." />;
+}
+
+// Starts proposal tool `tool` with `args` on the chat at `chatPath`, as an action's form does: null once its card is in
+// the chat, otherwise what to say (the refusal made when it was proposed, or "" when the sign-in is gone).
+async function postAskAction(chatPath, token, tool, args) {
+  try {
+    const response = await actionRequest(chatPath + "/actions/" + encodeURIComponent(tool), token, { arguments: args });
+    if (response.status === 401) return "";
+    return response.ok ? null : await reasonOf(response, "The action could not be proposed.");
+  } catch (unreachable) {
+    return "The server could not be reached.";
+  }
 }
 
 // Runs read tool `tool` with `args` on the chat at `chatPath`: null once it ran (its card is in the chat), otherwise
@@ -10680,8 +10881,65 @@ function AskToolCard({ item, place }) {
   );
 }
 
-function AskItem({ item, place, actions }) {
+// For each chat item, whether it is a reply's chips that are greyed: the server says they are no longer current,
+// or a newer message is already in the chat (so they grey at once, before the server's next read).
+function askGreyedChips(items) {
+  const greyed = items.map(() => false);
+  let newer = false;
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    const item = items[at];
+    if (item === null || typeof item !== "object") continue;
+    if (item.type === "user") newer = true;
+    if (item.type === "chips") greyed[at] = newer || item.current === false;
+  }
+  return greyed;
+}
+
+const CHIP_STATES = { proposing: "Proposing…", proposed: "Proposed" };
+
+// The actions orq suggested at the end of a reply, as chips. Tapping one makes its proposal card (it never
+// confirms); a chip whose proposal was refused shows the refusal in place of the card. Greyed chips stay
+// shown but cannot be tapped.
+function AskChips({ item, greyed, actions }) {
+  const [busy, setBusy] = useState(null);
+  const [note, setNote] = useState("");
+  const chips = Array.isArray(item.chips) ? item.chips.filter((chip) => chip !== null && typeof chip === "object" && typeof chip.id === "string") : [];
+  if (chips.length === 0) return null;
+  const tap = async (chip) => {
+    setBusy(chip.id);
+    setNote("");
+    const reason = await actions.tapChip(chip.id);
+    if (reason !== null) setNote(reason);
+    setBusy(null);
+  };
+  return (
+    <div className="ask-item ask-chips" data-ask-chips data-ask-chips-greyed={greyed ? "true" : "false"}>
+      {chips.map((chip) => (
+        <div key={chip.id} className="ask-chip-line">
+          <button
+            type="button"
+            className="ask-chip"
+            data-ask-chip={chip.id}
+            data-ask-chip-state={typeof chip.state === "string" ? chip.state : ""}
+            disabled={greyed || busy !== null || chip.state === "proposing" || chip.state === "proposed"}
+            onClick={() => tap(chip)}
+          >
+            {typeof chip.label === "string" ? chip.label : ""}
+            {CHIP_STATES[chip.state] !== undefined ? " · " + CHIP_STATES[chip.state] : ""}
+          </button>
+          {chip.state === "refused" && typeof chip.refusal === "string" && chip.refusal !== "" ? (
+            <p role="alert" className="ask-reason" data-ask-chip-refusal>{chip.refusal}</p>
+          ) : null}
+        </div>
+      ))}
+      {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
+    </div>
+  );
+}
+
+function AskItem({ item, place, actions, greyed = false }) {
   if (item === null || typeof item !== "object") return null;
+  if (item.type === "chips") return <AskChips item={item} greyed={greyed} actions={actions} />;
   if (item.type === "tool_card") return <AskToolCard item={item} place={place} />;
   if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} />;
   if (item.type === "proposal") return <AskProposalCard item={item} actions={actions} />;

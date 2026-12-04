@@ -431,7 +431,11 @@ fn a_tool_needing_a_run_shows_the_run_picker_with_failed_and_blocked_runs_first(
         picker.contains("/runs?limit="),
         "the project's recent runs: {picker}"
     );
-    assert!(picker.contains("askRunsFirst("), "{picker}");
+    assert!(picker.contains("askRunRows"), "{picker}");
+    assert!(
+        web_function("askRunRows").contains("askRunsFirst("),
+        "the runs are listed failed and blocked first"
+    );
     assert!(
         bundle().contains("data-ask-run-picker"),
         "the bundle is rebuilt"

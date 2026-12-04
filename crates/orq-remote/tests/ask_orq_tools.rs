@@ -13,8 +13,8 @@ use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-/// The tools of the `orq` server: its reads, its Todo writes, then its proposals.
-const TOOLS: [&str; 28] = [
+/// The tools of the `orq` server: its reads, its Todo writes, its proposals, then its suggested chips.
+const TOOLS: [&str; 29] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -43,6 +43,7 @@ const TOOLS: [&str; 28] = [
     "propose_worktree_remove",
     "propose_worktree_clean",
     "propose_mcp_sync",
+    "suggest_actions",
 ];
 
 const AGENT: &str =

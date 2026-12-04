@@ -110,6 +110,161 @@ pub fn propose(
     Ok(id)
 }
 
+/// Most suggested actions one reply of a chat may end with.
+pub const MOST_CHIPS: usize = 3;
+/// Most characters of a chip's label.
+pub const MAX_CHIP_LABEL_CHARS: usize = 40;
+
+/// Records the suggestions chat `chat`'s agent ends its reply with, `{"suggestions": [{label, tool, arguments}]}`:
+/// each a proposal tool with filled arguments, shown under the reply as a chip that makes its proposal card when
+/// tapped. Nothing is proposed or changed now. A reply ends with at most [`MOST_CHIPS`]: suggestions past that, or
+/// one not well formed, are refused and none of the call's is stored.
+pub fn suggest(roots: &StorageRoots, chat: &str, arguments: &Value) -> Result<Value, String> {
+    let suggestions = match &arguments["suggestions"] {
+        Value::Array(suggestions) if !suggestions.is_empty() => suggestions,
+        _ => return Err("suggestions must be a list of 1 to 3 suggested actions".to_string()),
+    };
+    if suggestions.len() > MOST_CHIPS {
+        return Err(format!(
+            "a reply may end with at most {MOST_CHIPS} suggested actions; {} were given",
+            suggestions.len()
+        ));
+    }
+    let mut chips = Vec::new();
+    for suggestion in suggestions {
+        let label = suggestion["label"].as_str().map(str::trim).unwrap_or("");
+        if label.is_empty() || label.chars().count() > MAX_CHIP_LABEL_CHARS {
+            return Err(format!(
+                "each suggestion needs a label of 1 to {MAX_CHIP_LABEL_CHARS} characters"
+            ));
+        }
+        let tool = suggestion["tool"].as_str().unwrap_or("");
+        if !crate::ask_orq_tools::PROPOSAL_TOOLS.contains(&tool) {
+            return Err(format!(
+                "{tool:?} is not a proposal tool; a suggestion names one of {}",
+                crate::ask_orq_tools::PROPOSAL_TOOLS.join(", ")
+            ));
+        }
+        let arguments = match &suggestion["arguments"] {
+            Value::Null => json!({}),
+            arguments @ Value::Object(_) => arguments.clone(),
+            _ => return Err("a suggestion's arguments must be an object".to_string()),
+        };
+        chips.push((label.to_string(), tool.to_string(), arguments));
+    }
+    let failed = |_| "the suggestions could not be stored".to_string();
+    let mut conn = open(roots)?;
+    // One write transaction, so two calls at once cannot both pass the count.
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(failed)?;
+    let turn: Option<i64> = tx
+        .query_row(
+            "SELECT (SELECT COALESCE(MAX(n), 0) FROM ask_orq_turns WHERE chat_id = ?1) FROM ask_orq_chats WHERE id = ?1",
+            params![chat],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?;
+    let Some(turn) = turn else {
+        return Err("this chat is not there any more".to_string());
+    };
+    let offered: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM ask_orq_chips WHERE chat_id = ?1 AND turn = ?2",
+            params![chat, turn],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    if offered as usize + chips.len() > MOST_CHIPS {
+        return Err(format!(
+            "this reply already ends with {offered} suggested actions; a reply may end with at most {MOST_CHIPS}"
+        ));
+    }
+    let stamp = now();
+    let mut ids = Vec::new();
+    for (label, tool, arguments) in &chips {
+        let id = format!("chip-{}", &uuid()[..18]);
+        tx.execute(
+            "INSERT INTO ask_orq_chips (id, chat_id, turn, label, tool, arguments, state, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'offered', ?7, ?7)",
+            params![id, chat, turn, label, tool, arguments.to_string(), stamp],
+        )
+        .map_err(failed)?;
+        ids.push(id);
+    }
+    tx.commit().map_err(failed)?;
+    Ok(json!({
+        "chips": ids,
+        "message": "Shown under your reply as chips. Nothing is proposed until the person taps one, which makes its proposal card, refused or waiting for Confirm.",
+    }))
+}
+
+/// One suggested action of a chat as its row holds it.
+struct Chip {
+    id: String,
+    turn: i64,
+    label: String,
+    tool: String,
+    arguments: Value,
+    /// `offered`, `proposing` while a tap makes its proposal, `proposed` or `refused`.
+    state: String,
+    proposal: Option<String>,
+    refusal: Option<String>,
+}
+
+/// The chips of chat `chat`, oldest first.
+fn chips(conn: &Connection, chat: &str) -> Result<Vec<Chip>, Response> {
+    conn.prepare(
+        "SELECT id, turn, label, tool, arguments, state, proposal, refusal FROM ask_orq_chips
+         WHERE chat_id = ?1 ORDER BY created_at, rowid",
+    )
+    .and_then(|mut statement| {
+        statement
+            .query_map(params![chat], chip_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .map_err(|_| error(500, "the chat could not be read"))
+}
+
+fn chip_row(row: &rusqlite::Row) -> rusqlite::Result<Chip> {
+    Ok(Chip {
+        id: row.get(0)?,
+        turn: row.get(1)?,
+        label: row.get(2)?,
+        tool: row.get(3)?,
+        arguments: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or(Value::Null),
+        state: row.get(5)?,
+        proposal: row.get(6)?,
+        refusal: row.get(7)?,
+    })
+}
+
+impl Chip {
+    /// The chip as it shows under its reply, every text in it redacted.
+    fn json(&self) -> Value {
+        redacted(&json!({
+            "id": self.id,
+            "label": self.label,
+            "tool": self.tool,
+            "arguments": self.arguments,
+            "state": self.state,
+            "proposal": self.proposal,
+            "refusal": self.refusal,
+        }))
+    }
+}
+
+/// The chips of turn `turn` as one chat item; `current` when no newer reply exists, so they may still be tapped.
+fn chips_item(turn: i64, current: bool, chips: &[&Chip]) -> Value {
+    json!({
+        "type": "chips",
+        "turn": turn,
+        "current": current,
+        "chips": chips.iter().map(|chip| chip.json()).collect::<Vec<_>>(),
+    })
+}
+
 /// One proposal of a chat as its row holds it.
 struct Proposal {
     id: String,
@@ -236,14 +391,9 @@ fn run_tool(
     tool: &str,
     body: &[u8],
 ) -> Response {
-    let fields = match body_fields(body, &["arguments"]) {
-        Ok(fields) => fields,
+    let arguments = match body_arguments(body) {
+        Ok(arguments) => arguments,
         Err(refusal) => return refusal,
-    };
-    let arguments = match &fields["arguments"] {
-        Value::Null => json!({}),
-        arguments @ Value::Object(_) => arguments.clone(),
-        _ => return error(400, "the request body is not one this action takes"),
     };
     let chat = match found(conn, project, chat) {
         Ok(chat) => chat,
@@ -279,6 +429,145 @@ fn run_tool(
         Ok(1) => reply(200, json!({ "card": card.item() })),
         Ok(_) => error(404, "not found"),
         Err(_) => error(500, "the card could not be stored"),
+    }
+}
+
+/// The `arguments` object a tool's or an action's body holds; `{}` when it has none.
+fn body_arguments(body: &[u8]) -> Result<Value, Response> {
+    let fields = body_fields(body, &["arguments"])?;
+    match &fields["arguments"] {
+        Value::Null => Ok(json!({})),
+        arguments @ Value::Object(_) => Ok(arguments.clone()),
+        _ => Err(error(400, "the request body is not one this action takes")),
+    }
+}
+
+/// Proposal `id` of chat `chat` as a chat item, as a read of the chat shows it.
+fn proposal_item(conn: &Connection, chat: &str, id: &str) -> Result<Value, Response> {
+    proposals(conn, chat)?
+        .iter()
+        .find(|proposal| proposal.id == id)
+        .map(Proposal::item)
+        .ok_or_else(|| error(404, "not found"))
+}
+
+/// Proposal tool `tool` of chat `chat` started by the person from the web's Actions form, with the body's
+/// `arguments`: the same checks and the same card as the agent's call of it, waiting for Confirm. A proposal
+/// refused when made stores nothing and answers with the refusal.
+#[allow(clippy::too_many_arguments)]
+fn run_action(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    tool: &str,
+    body: &[u8],
+) -> Response {
+    let arguments = match body_arguments(body) {
+        Ok(arguments) => arguments,
+        Err(refusal) => return refusal,
+    };
+    let chat = match found(conn, project, chat) {
+        Ok(chat) => chat,
+        Err(refusal) => return refusal,
+    };
+    let id = match crate::ask_orq_tools::call_proposal(roots, provider, &chat.id, tool, &arguments)
+    {
+        Ok(id) => id,
+        Err(why) => return error(422, &why),
+    };
+    match proposal_item(conn, &chat.id, &id) {
+        Ok(item) => reply(200, json!({ "proposal": item })),
+        Err(refusal) => refusal,
+    }
+}
+
+/// Chip `chip` of chat `chat` tapped by the person: its proposal made, with the same checks when it is made and the
+/// same card as the agent's call of it, waiting for Confirm. A refusal is kept on the chip, shown in place of the
+/// card. Only the latest reply's chips may be tapped, and a chip makes at most one card.
+#[allow(clippy::too_many_arguments)]
+fn tap_chip(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    chip: &str,
+    body: &[u8],
+) -> Response {
+    if let Err(refusal) = body_fields(body, &[]) {
+        return refusal;
+    }
+    let chat = match found(conn, project, chat) {
+        Ok(chat) => chat,
+        Err(refusal) => return refusal,
+    };
+    let load = |conn: &Connection| {
+        conn.query_row(
+            "SELECT id, turn, label, tool, arguments, state, proposal, refusal FROM ask_orq_chips
+             WHERE id = ?1 AND chat_id = ?2",
+            params![chip, chat.id],
+            chip_row,
+        )
+        .optional()
+    };
+    let tapped = match load(conn) {
+        Ok(Some(tapped)) => tapped,
+        Ok(None) => return error(404, "not found"),
+        Err(_) => return error(500, "the chat could not be read"),
+    };
+    // Claimed in one statement, so two taps at once make one card, and a reply that came since wins.
+    let claimed = conn.execute(
+        "UPDATE ask_orq_chips SET state = 'proposing', updated_at = ?3
+         WHERE id = ?1 AND chat_id = ?2 AND state IN ('offered', 'refused')
+         AND turn = (SELECT COALESCE(MAX(n), 0) FROM ask_orq_turns WHERE chat_id = ?2)",
+        params![tapped.id, chat.id, now()],
+    );
+    match claimed {
+        Ok(1) => {}
+        Ok(_) if matches!(tapped.state.as_str(), "proposing" | "proposed") => {
+            return error(409, "this chip has made its proposal already")
+        }
+        Ok(_) => {
+            return error(
+                409,
+                "a newer reply has come; this chip can no longer be tapped",
+            )
+        }
+        Err(_) => return error(500, "the chip could not be tapped"),
+    }
+    let made = crate::ask_orq_tools::call_proposal(
+        roots,
+        provider,
+        &chat.id,
+        &tapped.tool,
+        &tapped.arguments,
+    );
+    let (state, proposal, refusal) = match &made {
+        Ok(id) => ("proposed", Some(id.as_str()), None),
+        Err(why) => ("refused", None, Some(why.as_str())),
+    };
+    if conn
+        .execute(
+            "UPDATE ask_orq_chips SET state = ?3, proposal = ?4, refusal = ?5, updated_at = ?6
+             WHERE id = ?1 AND chat_id = ?2",
+            params![tapped.id, chat.id, state, proposal, refusal, now()],
+        )
+        .is_err()
+    {
+        return error(500, "the chip could not be tapped");
+    }
+    let chip = match load(conn) {
+        Ok(Some(chip)) => chip.json(),
+        _ => return error(500, "the chat could not be read"),
+    };
+    match made {
+        Ok(id) => match proposal_item(conn, &chat.id, &id) {
+            Ok(item) => reply(200, json!({ "proposal": item, "chip": chip })),
+            Err(refusal) => refusal,
+        },
+        Err(why) => reply(422, json!({ "error": why, "chip": chip })),
     }
 }
 
@@ -425,7 +714,21 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             told INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS ask_orq_cards_chat ON ask_orq_cards (chat_id, told, created_at);",
+        CREATE INDEX IF NOT EXISTS ask_orq_cards_chat ON ask_orq_cards (chat_id, told, created_at);
+        CREATE TABLE IF NOT EXISTS ask_orq_chips (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            turn INTEGER NOT NULL,
+            label TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            state TEXT NOT NULL,
+            proposal TEXT,
+            refusal TEXT,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS ask_orq_chips_chat ON ask_orq_chips (chat_id, turn);",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
     Ok(conn)
@@ -694,6 +997,12 @@ fn answer(
         }
         ([chat, "tools", tool], false, "POST") => {
             run_tool(roots, provider, &conn, id, chat, tool, body)
+        }
+        ([chat, "actions", tool], false, "POST") => {
+            run_action(roots, provider, &conn, id, chat, tool, body)
+        }
+        ([chat, "chips", chip, "tap"], false, "POST") => {
+            tap_chip(roots, provider, &conn, id, chat, chip, body)
         }
         _ => error(405, "this action is not one a chat takes"),
     }
@@ -1388,6 +1697,17 @@ fn read_chat(
     for card in &cards {
         cards_by_turn.entry(card.turn).or_default().push(card);
     }
+    // A reply's chips go right under it; only the latest reply's may still be tapped.
+    let chips = match chips(conn, &chat.id) {
+        Ok(chips) => chips,
+        Err(refusal) => return refusal,
+    };
+    let mut chips_by_turn: std::collections::HashMap<i64, Vec<&Chip>> =
+        std::collections::HashMap::new();
+    for chip in &chips {
+        chips_by_turn.entry(chip.turn).or_default().push(chip);
+    }
+    let latest = turns.last().map_or(0, |turn| turn.0);
     let mut items: Vec<Value> = cards_by_turn
         .remove(&0)
         .unwrap_or_default()
@@ -1398,6 +1718,9 @@ fn read_chat(
         items.push(json!({ "type": "user", "turn": n, "text": crate::redact::redact(text), "state": state, "reason": reason }));
         let raw = std::fs::read_to_string(turn_file(roots, &chat.id, *n)).unwrap_or_default();
         items.extend(turn_items(&raw, root));
+        if let Some(chips) = chips_by_turn.get(n) {
+            items.push(chips_item(*n, *n == latest, chips));
+        }
         items.extend(
             by_turn
                 .remove(n)
@@ -2058,6 +2381,10 @@ fn delete(
             );
             let _ = conn.execute(
                 "DELETE FROM ask_orq_cards WHERE chat_id = ?1",
+                params![chat.id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM ask_orq_chips WHERE chat_id = ?1",
                 params![chat.id],
             );
             match std::fs::remove_dir_all(chat_dir(roots, &chat.id)) {

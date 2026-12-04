@@ -16,7 +16,7 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 28] = [
+pub const TOOLS: [&str; 29] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -45,6 +45,7 @@ pub const TOOLS: [&str; 28] = [
     "propose_worktree_remove",
     "propose_worktree_clean",
     "propose_mcp_sync",
+    "suggest_actions",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -158,6 +159,43 @@ pub fn call_read(
     call(roots, provider, chat, tool, arguments)
 }
 
+/// The tools that only propose an action, which the web's Actions forms and the agent's suggested chips may start:
+/// each stores a card and changes nothing until the person confirms it.
+pub const PROPOSAL_TOOLS: [&str; 12] = [
+    "propose_run_resume",
+    "propose_queue_add",
+    "propose_run_stop",
+    "propose_queue_remove",
+    "propose_queue_pause",
+    "propose_queue_resume",
+    "propose_draft",
+    "propose_approve",
+    "propose_ledger_remove",
+    "propose_worktree_remove",
+    "propose_worktree_clean",
+    "propose_mcp_sync",
+];
+
+/// Proposal tool `tool` called with `arguments` for chat `chat`, straight from the web (an Actions form or a
+/// chip): the same checks when it is made and the same card as the agent's call of it. Its proposal's id; any
+/// other tool is refused.
+pub fn call_proposal(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    chat: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<String, String> {
+    if !PROPOSAL_TOOLS.contains(&tool) {
+        return Err(format!("there is no proposal tool named {tool:?}"));
+    }
+    let proposed = call(roots, provider, chat, tool, arguments)?;
+    proposed["proposal"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| "the proposal could not be stored".to_string())
+}
+
 /// Tool `tool`'s plain name, as the tools menu and a chat's tool card show it.
 pub fn title(tool: &str) -> &'static str {
     match tool {
@@ -194,6 +232,9 @@ fn call(
         let body = web("/api/todo")?;
         let todos: Vec<Value> = rows(&body["todos"]).map(redacted_todo).collect();
         return Ok(json!({ "todos": todos }));
+    }
+    if tool == "suggest_actions" {
+        return crate::ask_orq::suggest(roots, chat, arguments);
     }
     let project = crate::ask_orq::chat_project(roots, chat)?
         .ok_or_else(|| "this chat is not there any more".to_string())?;
@@ -1133,6 +1174,16 @@ fn tool_list() -> Vec<Value> {
                 "propose_mcp_sync" => (
                     "Proposes syncing an MCP server to the newest release at its source in each project orq can see where its pin accepts that release: on confirm, for each project in turn, it waits while one of its runs is setting up, runs mcpctl sync in the main checkout, then copies the main checkout's .mcpctl.toml and .mcpctl.lock into each of its run worktrees. A pin is never changed: a release no pin accepts is reported on the card, not synced. A project whose sync fails is left as it was, its card line showing mcpctl's last line, and the others go on. Nothing runs until the person confirms; answers with the proposal's id.",
                     json!({ "type": "object", "properties": { "mcp": { "type": "string", "description": "The MCP server's name, as mcp_versions lists it." } }, "required": ["mcp"], "additionalProperties": false }),
+                ),
+                "suggest_actions" => (
+                    "Ends your reply with up to 3 suggested actions, shown under it as chips with a short label (\"Resume with this answer\", \"Draft a fix\"); a reply may end with at most 3 in all. Each names a propose_* tool and its filled arguments. Nothing is proposed or changed now: tapping a chip makes that proposal's card, with its usual checks, which the person still confirms or dismisses. Call it last, only when an action clearly follows from your answer.",
+                    json!({ "type": "object", "properties": {
+                        "suggestions": { "type": "array", "minItems": 1, "maxItems": crate::ask_orq::MOST_CHIPS, "items": { "type": "object", "properties": {
+                            "label": { "type": "string", "minLength": 1, "maxLength": crate::ask_orq::MAX_CHIP_LABEL_CHARS, "description": "The chip's short label." },
+                            "tool": { "type": "string", "enum": PROPOSAL_TOOLS, "description": "The proposal tool the chip calls." },
+                            "arguments": { "type": "object", "description": "That tool's arguments, filled in." }
+                        }, "required": ["label", "tool", "arguments"], "additionalProperties": false } }
+                    }, "required": ["suggestions"], "additionalProperties": false }),
                 ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };
