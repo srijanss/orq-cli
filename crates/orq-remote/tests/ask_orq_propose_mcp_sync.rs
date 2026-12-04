@@ -883,6 +883,30 @@ fn an_mcpctl_that_cannot_be_started_or_changes_the_manifest_leaves_the_project_a
 }
 
 #[test]
+fn a_sync_that_leaves_a_lock_that_cannot_be_read_whole_puts_the_main_files_back() {
+    let unread = "its .mcpctl.lock could not be read after mcpctl sync; both files were put back";
+    let linked = proposed(
+        "lock-link",
+        "printf 'version = 1\\n' > ../stray.lock\nrm -f .mcpctl.lock\nln -s ../stray.lock .mcpctl.lock\nexit 0",
+        |provider| provider,
+    );
+    assert_eq!(confirm_unchanged(&linked), unread);
+    assert!(
+        std::fs::symlink_metadata(linked.alpha.join(".mcpctl.lock"))
+            .unwrap()
+            .is_file(),
+        "the link is replaced by the lock that was there"
+    );
+
+    let oversized = proposed(
+        "lock-oversized",
+        "head -c 300000 /dev/zero | tr '\\0' 'x' > .mcpctl.lock\nexit 0",
+        |provider| provider,
+    );
+    assert_eq!(confirm_unchanged(&oversized), unread);
+}
+
+#[test]
 fn an_mcpctl_that_runs_past_its_limit_is_stopped_with_its_children_and_the_project_is_left_as_it_was(
 ) {
     let hangs = proposed(

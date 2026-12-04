@@ -2861,9 +2861,10 @@ pub mod mcp {
     }
 
     /// Syncs `project` as its card `line` says: waits on a run in setup, refuses when `mcp` would no longer go
-    /// from and to the card's versions, runs `mcpctl sync` in its main checkout, puts both files back when that
-    /// fails, changed the manifest or locked `mcp` at another version than the card's, else copies them into its
-    /// worktrees. The version synced to and the branches of the worktrees updated, or why the project was left as
+    /// from and to the card's versions with the card's manifest entry, runs `mcpctl sync` in its main checkout,
+    /// puts both files back when that fails, changed the manifest, left a lock that cannot be read whole, or locked
+    /// `mcp` at another version than the card's or from another source than the manifest's, else copies them into
+    /// its worktrees. The version synced to and the branches of the worktrees updated, or why the project was left as
     /// it was.
     fn sync_project(
         roots: &crate::storage::StorageRoots,
@@ -2911,10 +2912,11 @@ pub mod mcp {
                 "mcpctl sync changed {MANIFEST}, whose pins are never changed here; both files were put back"
             )));
         }
+        // A lock that cannot be read whole (a link, not a plain file, too big) is put back too.
         let lock_after = read_bytes(&checkout.join(LOCK)).map_err(|_| {
-            format!(
-                "its {LOCK} could not be read after mcpctl sync; its worktrees were not updated"
-            )
+            put_back(format!(
+                "its {LOCK} could not be read after mcpctl sync; both files were put back"
+            ))
         })?;
         // Only a lock that names `mcp` at the card's version, from the source the manifest names, is copied on;
         // anything else, or no lock, is put back.
