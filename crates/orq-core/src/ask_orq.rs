@@ -736,7 +736,7 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
     // The store's own migrations run first, so the chat tables never land in a database it would refuse.
     crate::store::Store::open(&roots.database())
         .map_err(|_| "the chats could not be read".to_string())?;
-    let conn = Connection::open(roots.database())
+    let mut conn = Connection::open(roots.database())
         .map_err(|_| "the chats could not be read".to_string())?;
     conn.busy_timeout(Duration::from_secs(10))
         .map_err(|_| "the chats could not be read".to_string())?;
@@ -811,11 +811,46 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ask_orq_chips_chat ON ask_orq_chips (chat_id, turn);
-        -- An older orq stored an approval under the kind 'approve'; it is taken as an approval.
-        UPDATE ask_orq_proposals SET kind = 'approval' WHERE kind = 'approve';",
+        CREATE TABLE IF NOT EXISTS ask_orq_migrations (
+            name TEXT PRIMARY KEY
+        );",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
+    migrate_approval_kind(&mut conn).map_err(|_| "the chats could not be read".to_string())?;
     Ok(conn)
+}
+
+/// The name `ask_orq_migrations` records once an older orq's approvals are renamed.
+const APPROVAL_KIND_MIGRATION: &str = "approval-kind";
+
+/// Renames the proposals an older orq stored as an approval under the kind 'approve' to 'approval', once: after
+/// that, an open only reads that it was done, so it takes no write lock and scans no proposals.
+fn migrate_approval_kind(conn: &mut Connection) -> rusqlite::Result<()> {
+    let done = |conn: &Connection| {
+        conn.query_row(
+            "SELECT 1 FROM ask_orq_migrations WHERE name = ?1",
+            params![APPROVAL_KIND_MIGRATION],
+            |_| Ok(()),
+        )
+        .optional()
+        .map(|row| row.is_some())
+    };
+    if done(conn)? {
+        return Ok(());
+    }
+    // Re-checked inside the write lock, so two opens at once rename the proposals only once.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !done(&tx)? {
+        tx.execute(
+            "UPDATE ask_orq_proposals SET kind = 'approval' WHERE kind = 'approve'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO ask_orq_migrations (name) VALUES (?1)",
+            params![APPROVAL_KIND_MIGRATION],
+        )?;
+    }
+    tx.commit()
 }
 
 /// A fresh random UUID (version 4).

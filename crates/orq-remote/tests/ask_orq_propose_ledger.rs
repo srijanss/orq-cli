@@ -609,7 +609,8 @@ fn an_approval_stored_by_an_older_orq_as_kind_approve_is_still_taken_once_confir
         "propose_approve",
         json!({"features": ["b-second", "a-first"], "queue": true}),
     );
-    // An older orq stored an approval under the kind "approve"; the database is reopened by the next request.
+    // An older orq stored an approval under the kind "approve" and kept no record of the chat tables' migrations;
+    // the database is reopened by the next request.
     let conn = rusqlite::Connection::open(s.roots.database()).unwrap();
     let changed = conn
         .execute(
@@ -618,6 +619,7 @@ fn an_approval_stored_by_an_older_orq_as_kind_approve_is_still_taken_once_confir
         )
         .unwrap();
     assert_eq!(changed, 1);
+    conn.execute_batch("DROP TABLE ask_orq_migrations").unwrap();
     drop(conn);
 
     let (status, body) = confirm(&s, &chat, &id);
