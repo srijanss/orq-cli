@@ -478,6 +478,42 @@ fn propose_worktree_clean_of_build_output_holding_files_git_tracks_or_does_not_i
     assert!(unignored.join("node_modules/local/index.js").is_file());
 }
 
+#[test]
+fn a_confirmed_clean_deletes_only_the_build_output_it_proposed() {
+    let s = setup("clean-scope");
+    let alpha = git_repo(&s);
+    let kept = worktree(&s, &alpha, "r-scope", "fix--scope", false);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_worktree_clean",
+        json!({"branch": "fix--scope"}),
+    );
+    // After the card was shown, the worktree gains a JS build too, ignored by git.
+    std::fs::write(
+        alpha.join(".git/info/exclude"),
+        "node_modules/\npackage.json\n",
+    )
+    .unwrap();
+    std::fs::write(kept.join("package.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(kept.join("node_modules/dep")).unwrap();
+    std::fs::write(kept.join("node_modules/dep/index.js"), "// dep\n").unwrap();
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["proposal"]["state"], "done", "{body}");
+    assert!(
+        !kept.join("target").exists(),
+        "the proposed target/ is gone"
+    );
+    assert!(
+        kept.join("node_modules/dep/index.js").is_file(),
+        "node_modules/ was not on the card, so it stays"
+    );
+}
+
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

@@ -793,9 +793,15 @@ pub trait ProjectsProvider {
         Err("this server cannot clean a worktree".to_string())
     }
 
-    /// Deletes the build output [`Self::worktree_build_output`] names from project `id`'s kept worktree on
-    /// `branch`, keeping the worktree, checked again now: the bytes freed, or why it was refused, safe to show.
-    fn clean_worktree(&self, _id: &str, _branch: &str) -> Result<Result<u64, String>, String> {
+    /// Deletes `folders`, the build output [`Self::worktree_build_output`] named when the clean was proposed,
+    /// from project `id`'s kept worktree on `branch`, keeping the worktree and anything not in `folders`, each
+    /// checked again now: the bytes freed, or why it was refused, safe to show.
+    fn clean_worktree(
+        &self,
+        _id: &str,
+        _branch: &str,
+        _folders: &[&str],
+    ) -> Result<Result<u64, String>, String> {
         Err("this server cannot clean a worktree".to_string())
     }
 

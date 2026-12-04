@@ -798,8 +798,9 @@ fn remove_worktree(
     )
 }
 
-/// Takes confirmed `worktree_clean` proposal `stored` of chat `chat`: the provider deletes the kept worktree's
-/// build output, keeping the worktree, only while no active run holds it, checked again now.
+/// Takes confirmed `worktree_clean` proposal `stored` of chat `chat`: the provider deletes the build output
+/// folders the card named, nothing else, keeping the worktree, only while no active run holds it, checked again
+/// now.
 fn clean_worktree(
     roots: &StorageRoots,
     provider: &dyn ProjectsProvider,
@@ -809,7 +810,11 @@ fn clean_worktree(
     stored: Proposal,
 ) -> Response {
     let branch = stored.args["branch"].as_str().unwrap_or_default();
-    let ended = match provider.clean_worktree(project, branch) {
+    let folders: Vec<&str> = stored.args["folders"]
+        .as_array()
+        .map(|folders| folders.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let ended = match provider.clean_worktree(project, branch, &folders) {
         Ok(ended) => ended,
         // The reason can name a path on this machine, so the card only says it failed.
         Err(_) => Err(format!("the build output of {branch} could not be deleted")),

@@ -4402,21 +4402,36 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
-    fn clean_worktree(&self, id: &str, branch: &str) -> Result<Result<u64, String>, String> {
+    fn clean_worktree(
+        &self,
+        id: &str,
+        branch: &str,
+        folders: &[&str],
+    ) -> Result<Result<u64, String>, String> {
         // Only a worktree no active run holds is listed as kept, so a run that started since keeps its output.
         let Some(path) = self.kept_worktree_path(id, branch)? else {
             return Ok(Err(format!(
                 "there is no kept worktree on {branch} now, or a run is using it"
             )));
         };
-        let folders = build_output_folders(&path);
-        if let Some(folder) = folders
-            .iter()
-            .find(|folder| holds_source_files(&path, folder))
-        {
+        if folders.is_empty() {
             return Ok(Err(format!(
-                "{branch}'s {folder}/ holds files git tracks or does not ignore; it is not cleaned"
+                "no build output of {branch} was proposed for deletion"
             )));
+        }
+        // Only what the card named goes, and each of it only while it is still build output and nothing more.
+        let present = build_output_folders(&path);
+        for folder in folders {
+            if !present.contains(folder) {
+                return Ok(Err(format!(
+                    "{branch}'s {folder}/ is no longer build output to delete; it is not cleaned"
+                )));
+            }
+            if holds_source_files(&path, folder) {
+                return Ok(Err(format!(
+                    "{branch}'s {folder}/ holds files git tracks or does not ignore; it is not cleaned"
+                )));
+            }
         }
         let mut freed = 0;
         for folder in folders {
