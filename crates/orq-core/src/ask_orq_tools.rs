@@ -2872,13 +2872,35 @@ pub mod mcp {
         };
         let mut copied = Vec::new();
         for (branch, worktree) in &project.worktrees {
-            let done = write_file(&worktree.join(MANIFEST), &manifest_before).is_ok()
-                && write_file(&worktree.join(LOCK), &lock_after).is_ok();
-            if done {
+            if copy_pair(worktree, &manifest_before, &lock_after) {
                 copied.push(branch.clone());
             }
         }
         Ok((to, copied))
+    }
+
+    /// Gives `worktree` the main checkout's `manifest` and `lock` as a pair: when either cannot be written, its
+    /// manifest is put back, so it never has a new manifest beside its old lock. Whether both were written.
+    fn copy_pair(worktree: &Path, manifest: &[u8], lock: &[u8]) -> bool {
+        let (manifest_path, lock_path) = (worktree.join(MANIFEST), worktree.join(LOCK));
+        // What is there now, which must be readable to be put back; when it is not, nothing is touched.
+        let Ok(old_manifest) = read_bytes(&manifest_path) else {
+            return false;
+        };
+        if read_bytes(&lock_path).is_err() {
+            return false;
+        }
+        if write_file(&manifest_path, manifest).is_err() {
+            return false;
+        }
+        if write_file(&lock_path, lock).is_ok() {
+            return true;
+        }
+        let _ = match old_manifest {
+            Some(old) => write_file(&manifest_path, &old),
+            None => std::fs::remove_file(&manifest_path),
+        };
+        false
     }
 
     /// Waits while project `id` has a run setting up its MCP servers, at most the provider's wait.

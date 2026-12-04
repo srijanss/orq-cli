@@ -711,6 +711,46 @@ fn a_sync_that_leaves_no_lock_puts_the_main_files_back_and_leaves_the_worktrees_
     assert_eq!(read(&fix.join(".mcpctl.toml")), fix_toml);
 }
 
+#[test]
+fn a_worktree_whose_lock_cannot_be_replaced_keeps_its_old_manifest_and_is_named_not_updated() {
+    let s = setup("worktree-pair");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&alpha_toml),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    let fix_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.6.0", &tdd);
+    let fix = worktree(&s, &alpha, "r-a", "fix--a", &fix_toml, "");
+    // A lock no file can be renamed over.
+    std::fs::remove_file(fix.join(".mcpctl.lock")).unwrap();
+    std::fs::create_dir(fix.join(".mcpctl.lock")).unwrap();
+    let newest_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd);
+    let (s, _) = fake_mcpctl(s, &newest_lock, None);
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{confirmed}");
+    let synced = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+    assert_eq!(synced["state"], "synced", "{confirmed}");
+    assert_eq!(synced["worktrees"], 0, "{confirmed}");
+    assert_eq!(
+        synced["worktrees_not_updated"],
+        json!(["fix--a"]),
+        "{confirmed}"
+    );
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), newest_lock);
+    assert_eq!(
+        read(&fix.join(".mcpctl.toml")),
+        fix_toml,
+        "the worktree keeps the manifest that goes with its lock"
+    );
+}
+
 /// The source of function `name` in the web's `main.jsx`, up to the next function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(
