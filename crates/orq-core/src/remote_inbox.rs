@@ -839,6 +839,11 @@ pub trait ProjectsProvider {
         std::time::Duration::from_secs(120)
     }
 
+    /// How long `mcpctl sync` may run in one project before it is stopped.
+    fn mcp_sync_limit(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(120)
+    }
+
     /// The server answering, when it can show its build and restart itself; `None` otherwise.
     fn server(&self) -> Option<&dyn ServerControl> {
         None

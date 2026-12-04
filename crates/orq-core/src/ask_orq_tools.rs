@@ -2780,8 +2780,6 @@ pub mod mcp {
         super::propose(roots, chat, "mcp_sync", clean(args), &summary)
     }
 
-    /// Most seconds `mcpctl sync` may run in one project.
-    const SYNC_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
     /// Most characters of mcpctl's last line on a card.
     const MAX_LINE: usize = MAX_TEXT;
 
@@ -3036,7 +3034,7 @@ pub mod mcp {
     }
 
     /// Runs `mcpctl sync` in `checkout` in its own process group, its output in a log under orq's state, stopped
-    /// after [`SYNC_LIMIT`]. Why it failed: mcpctl's last line, redacted and cut, or how it ended.
+    /// after the provider's `mcp_sync_limit`. Why it failed: mcpctl's last line, redacted and cut, or how it ended.
     fn run_sync(
         roots: &crate::storage::StorageRoots,
         provider: &dyn ProjectsProvider,
@@ -3074,11 +3072,12 @@ pub mod mcp {
                     format!("mcpctl sync could not be started ({:?})", error.kind())
                 })?;
             let started = std::time::Instant::now();
+            let limit = provider.mcp_sync_limit();
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => return Ok(()),
                     Ok(Some(status)) => return Err(format!("mcpctl sync failed ({status})")),
-                    Ok(None) if started.elapsed() >= SYNC_LIMIT => {
+                    Ok(None) if started.elapsed() >= limit => {
                         // SAFETY: killpg only sends a signal; a group that is gone is an error it returns.
                         unsafe {
                             libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
@@ -3086,7 +3085,7 @@ pub mod mcp {
                         let _ = child.wait();
                         return Err(format!(
                             "mcpctl sync did not finish within {}s and was stopped",
-                            SYNC_LIMIT.as_secs()
+                            limit.as_secs()
                         ));
                     }
                     Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),

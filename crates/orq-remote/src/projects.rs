@@ -1709,6 +1709,8 @@ pub struct StoreProjects {
     mcpctl: Option<PathBuf>,
     /// How long a confirmed MCP sync waits on a run in setup; the trait's default when unset.
     mcp_setup_wait: Option<std::time::Duration>,
+    /// How long `mcpctl sync` may run in one project; the trait's default when unset.
+    mcp_sync_limit: Option<std::time::Duration>,
 }
 
 /// A report serve builds for a run whose own build of it failed: the run, its head, and the evidence its events hold.
@@ -1860,6 +1862,7 @@ impl StoreProjects {
             chat_time_limit: None,
             mcpctl: None,
             mcp_setup_wait: None,
+            mcp_sync_limit: None,
         }
     }
 
@@ -1970,6 +1973,12 @@ impl StoreProjects {
     /// Has a confirmed MCP sync wait at most `wait` on a run that is setting up its MCP servers.
     pub fn with_mcp_setup_wait(mut self, wait: std::time::Duration) -> Self {
         self.mcp_setup_wait = Some(wait);
+        self
+    }
+
+    /// Has a confirmed MCP sync stop `mcpctl sync` after `limit` in a project.
+    pub fn with_mcp_sync_limit(mut self, limit: std::time::Duration) -> Self {
+        self.mcp_sync_limit = Some(limit);
         self
     }
 
@@ -4468,6 +4477,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
 
     fn mcp_setup_wait(&self) -> std::time::Duration {
         self.mcp_setup_wait
+            .unwrap_or(std::time::Duration::from_secs(120))
+    }
+
+    fn mcp_sync_limit(&self) -> std::time::Duration {
+        self.mcp_sync_limit
             .unwrap_or(std::time::Duration::from_secs(120))
     }
 

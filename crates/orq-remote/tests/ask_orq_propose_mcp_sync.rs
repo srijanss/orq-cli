@@ -789,6 +789,113 @@ fn a_later_pre_release_is_newer_and_an_exact_pre_release_pin_does_not_accept_it(
     );
 }
 
+/// Alpha, locked at 0.7.0 with a newer 0.7.2 at its source and a worktree `fix--a`, with a fake `mcpctl` that
+/// runs `body`, and a chat whose proposal to sync it is waiting: the setup, alpha, its worktree, alpha's manifest
+/// and lock, the worktree's lock, the chat and the proposal's id.
+struct Proposed {
+    s: Setup,
+    alpha: PathBuf,
+    fix: PathBuf,
+    toml: String,
+    lock: String,
+    fix_lock: String,
+    chat: String,
+    id: String,
+}
+
+fn proposed(
+    label: &str,
+    body: &str,
+    provider: impl FnOnce(StoreProjects) -> StoreProjects,
+) -> Proposed {
+    let s = setup(label);
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let lock = mcpctl_lock("tdd-mcp", "0.7.0", &tdd);
+    let alpha = project(&s, "alpha", Some(&toml), Some(&lock));
+    let fix_lock = mcpctl_lock("tdd-mcp", "0.6.9", &tdd);
+    let fix = worktree(&s, &alpha, "r-a", "fix--a", &toml, &fix_lock);
+    let (s, _) = fake_mcpctl(s, "", None);
+    fake_program(&s, body);
+    let s = Setup {
+        provider: provider(s.provider),
+        ..s
+    };
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+    Proposed {
+        s,
+        alpha,
+        fix,
+        toml,
+        lock,
+        fix_lock,
+        chat,
+        id,
+    }
+}
+
+/// Confirms `p`'s proposal, which must leave alpha and its worktree as they were; alpha's error.
+fn confirm_unchanged(p: &Proposed) -> String {
+    let (status, confirmed) = confirm(&p.s, &p.chat, &p.id);
+    assert_eq!(status, 409, "{confirmed}");
+    let failed = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+    assert_eq!(failed["state"], "failed", "{confirmed}");
+    assert_eq!(read(&p.alpha.join(".mcpctl.toml")), p.toml);
+    assert_eq!(read(&p.alpha.join(".mcpctl.lock")), p.lock);
+    assert_eq!(read(&p.fix.join(".mcpctl.toml")), p.toml);
+    assert_eq!(read(&p.fix.join(".mcpctl.lock")), p.fix_lock);
+    failed["error"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_mcpctl_that_cannot_be_started_or_changes_the_manifest_leaves_the_project_as_it_was() {
+    let missing = proposed("mcpctl-missing", "", |provider| {
+        provider.with_mcpctl(PathBuf::from("/nonexistent/orq-test/mcpctl"))
+    });
+    assert_eq!(
+        confirm_unchanged(&missing),
+        "mcpctl sync could not be started (NotFound)"
+    );
+
+    let edits_pin = proposed(
+        "mcpctl-edits-pin",
+        "printf 'version = 1\\n' > .mcpctl.lock\necho '# edited' >> .mcpctl.toml\nexit 0",
+        |provider| provider,
+    );
+    assert_eq!(
+        confirm_unchanged(&edits_pin),
+        "mcpctl sync changed .mcpctl.toml, whose pins are never changed here; both files were put back"
+    );
+}
+
+#[test]
+fn an_mcpctl_that_runs_past_its_limit_is_stopped_with_its_children_and_the_project_is_left_as_it_was(
+) {
+    let hangs = proposed(
+        "mcpctl-hangs",
+        "printf 'version = 1\\n[[mcp' > .mcpctl.lock\n( sleep 2; echo late > \"$PWD/late\" ) &\nsleep 30",
+        |provider| provider.with_mcp_sync_limit(std::time::Duration::from_secs(1)),
+    );
+    let started = std::time::Instant::now();
+
+    let error = confirm_unchanged(&hangs);
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "it is stopped at its limit"
+    );
+    assert_eq!(
+        error,
+        "mcpctl sync did not finish within 1s and was stopped"
+    );
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(
+        !hangs.alpha.join("late").exists(),
+        "what mcpctl started was stopped with it"
+    );
+}
+
 /// The permission bits of the file at `path`.
 fn mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
