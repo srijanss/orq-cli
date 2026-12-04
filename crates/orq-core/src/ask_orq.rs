@@ -179,18 +179,23 @@ struct Card {
     tool: String,
     arguments: Value,
     result: Value,
-    /// Whether the agent has been given it.
-    told: bool,
 }
 
 /// The tool cards of chat `chat`, oldest first.
 fn cards(conn: &Connection, chat: &str) -> Result<Vec<Card>, Response> {
+    cards_of(conn, chat, false)
+}
+
+/// The tool cards of chat `chat`, oldest first: all of them, or with `untold` only those its agent has not been
+/// given yet, so a chat's next turn reads only its new cards however long its history is.
+fn cards_of(conn: &Connection, chat: &str, untold: bool) -> Result<Vec<Card>, Response> {
     conn.prepare(
-        "SELECT id, turn, tool, arguments, result, told FROM ask_orq_cards WHERE chat_id = ?1 ORDER BY created_at, rowid",
+        "SELECT id, turn, tool, arguments, result FROM ask_orq_cards
+         WHERE chat_id = ?1 AND (?2 = 0 OR told = 0) ORDER BY created_at, rowid",
     )
     .and_then(|mut statement| {
         statement
-            .query_map(params![chat], |row| {
+            .query_map(params![chat, untold], |row| {
                 let json = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
                 Ok(Card {
                     id: row.get(0)?,
@@ -198,7 +203,6 @@ fn cards(conn: &Connection, chat: &str) -> Result<Vec<Card>, Response> {
                     tool: row.get(2)?,
                     arguments: json(row.get(3)?),
                     result: json(row.get(4)?),
-                    told: row.get(5)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()
@@ -256,7 +260,6 @@ fn run_tool(
         tool: tool.to_string(),
         arguments,
         result,
-        told: false,
     };
     // Shown after the chat's latest turn, as a proposal made then is.
     let stored = conn.execute(
@@ -338,11 +341,7 @@ fn proposal_news(conn: &Connection, chat: &str) -> (String, Vec<String>) {
 /// The tool cards of chat `chat` its agent has not been given yet, as the lines its next turn starts with (each
 /// card's title, arguments and redacted result), and their ids; no lines when there is none.
 fn card_news(conn: &Connection, chat: &str) -> (String, Vec<String>) {
-    let new: Vec<Card> = cards(conn, chat)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|card| !card.told)
-        .collect();
+    let new = cards_of(conn, chat, true).unwrap_or_default();
     if new.is_empty() {
         return (String::new(), Vec::new());
     }
@@ -425,7 +424,8 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             result TEXT NOT NULL,
             told INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE INDEX IF NOT EXISTS ask_orq_cards_chat ON ask_orq_cards (chat_id, told, created_at);",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
     Ok(conn)
