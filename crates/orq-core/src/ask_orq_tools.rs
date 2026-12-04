@@ -2970,6 +2970,16 @@ pub mod mcp {
     /// Gives `worktree` the main checkout's `manifest` and `lock` as a pair: when either cannot be written, its
     /// manifest is put back, so it never has a new manifest beside its old lock. Whether both were written.
     fn copy_pair(worktree: &Path, manifest: &[u8], lock: &[u8]) -> bool {
+        copy_pair_with(worktree, manifest, lock, write_file)
+    }
+
+    /// [`copy_pair`], writing each file with `write`.
+    fn copy_pair_with(
+        worktree: &Path,
+        manifest: &[u8],
+        lock: &[u8],
+        write: impl Fn(&Path, &[u8]) -> std::io::Result<()>,
+    ) -> bool {
         let (manifest_path, lock_path) = (worktree.join(MANIFEST), worktree.join(LOCK));
         // What is there now, which must be readable to be put back; when it is not, nothing is touched.
         let Ok(old_manifest) = read_bytes(&manifest_path) else {
@@ -2978,14 +2988,14 @@ pub mod mcp {
         if read_bytes(&lock_path).is_err() {
             return false;
         }
-        if write_file(&manifest_path, manifest).is_err() {
+        if write(&manifest_path, manifest).is_err() {
             return false;
         }
-        if write_file(&lock_path, lock).is_ok() {
+        if write(&lock_path, lock).is_ok() {
             return true;
         }
         let _ = match old_manifest {
-            Some(old) => write_file(&manifest_path, &old),
+            Some(old) => write(&manifest_path, &old),
             None => std::fs::remove_file(&manifest_path),
         };
         false
@@ -3159,5 +3169,60 @@ pub mod mcp {
         let text = super::explain::read_file(log, 4096, true)?;
         let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
         Some(crate::redact::redact(line).chars().take(MAX_LINE).collect())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_worktree_whose_lock_write_fails_after_its_manifest_gets_its_old_manifest_back() {
+            for (label, old_manifest) in [
+                ("had-manifest", Some("old manifest")),
+                ("no-manifest", None),
+            ] {
+                let dir =
+                    orq_test_support::process_temp_dir().join(format!("mcp-copy-pair-{label}"));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                if let Some(old) = old_manifest {
+                    std::fs::write(dir.join(MANIFEST), old).unwrap();
+                }
+                std::fs::write(dir.join(LOCK), "old lock").unwrap();
+                let written = std::cell::RefCell::new(Vec::new());
+                // Every write goes through; only the lock's fails.
+                let lock_fails = |path: &Path, bytes: &[u8]| {
+                    written
+                        .borrow_mut()
+                        .push(path.file_name().unwrap().to_owned());
+                    if path.ends_with(LOCK) {
+                        Err(std::io::Error::other("the lock cannot be replaced"))
+                    } else {
+                        write_file(path, bytes)
+                    }
+                };
+
+                let copied = copy_pair_with(&dir, b"new manifest", b"new lock", lock_fails);
+
+                assert!(!copied, "{label}: the worktree is not updated");
+                assert_eq!(
+                    written.borrow()[..2],
+                    [MANIFEST, LOCK].map(std::ffi::OsString::from),
+                    "{label}: the lock failed after the manifest was replaced"
+                );
+                assert_eq!(std::fs::read_to_string(dir.join(LOCK)).unwrap(), "old lock");
+                match old_manifest {
+                    Some(old) => assert_eq!(
+                        std::fs::read_to_string(dir.join(MANIFEST)).unwrap(),
+                        old,
+                        "{label}: the old manifest is put back"
+                    ),
+                    None => assert!(
+                        !dir.join(MANIFEST).exists(),
+                        "{label}: the new manifest is removed"
+                    ),
+                }
+            }
+        }
     }
 }
