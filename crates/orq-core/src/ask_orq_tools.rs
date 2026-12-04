@@ -16,10 +16,12 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 17] = [
+pub const TOOLS: [&str; 19] = [
     "list_runs",
     "get_run",
     "explain_run",
+    "run_setup",
+    "server_status",
     "queue_list",
     "list_features",
     "get_feature",
@@ -264,6 +266,8 @@ fn call(
             let run = run_arg(arguments)?;
             explain::explain_run(roots, &web, &base, run)
         }
+        "run_setup" => explain::run_setup(roots, &web, &base, arguments),
+        "server_status" => explain::server_status(provider.server()),
         "queue_list" => Ok(json!({ "queue": web(&format!("{base}/queue"))?["queue"] })),
         "list_features" => {
             let status = match &arguments["status"] {
@@ -682,6 +686,14 @@ fn tool_list() -> Vec<Value> {
                     "Why a run of the project failed or is blocked: its state, step, full reason and the runs it was resumed from or as; its steps in order with their outcome and setup notes; its implement and fix sessions' run_tests calls (newest 20) with their counts; its review rounds and findings; and, for a failed gate, the failing tests and the end of the gate log. Redacted and capped; a note says what was cut.",
                     json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." } }, "required": ["run"], "additionalProperties": false }),
                 ),
+                "run_setup" => (
+                    "How a run of the project was set up, or each of its last 5 runs newest first (recent): the MCP servers it locked (name, source, version) from its MCP setup, the setup notes, and each closing run_tests call that had a regressionScope with its passed, failed and durationMs. Redacted and capped; a note says what was cut.",
+                    json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." }, "recent": { "type": "boolean", "description": "true for the project's last 5 runs instead of one run." } }, "additionalProperties": false }),
+                ),
+                "server_status" => (
+                    "This machine's orq server: the running orq version, the installed orq's version, whether a restart is waiting for idle, and the active runs on the machine it waits on (project, run, feature, step). Redacted and capped; a note says what was cut.",
+                    none.clone(),
+                ),
                 "queue_list" => (
                     "The project's queue: each entry's state, and whether the queue is paused and why.",
                     none.clone(),
@@ -743,6 +755,8 @@ fn tool_list() -> Vec<Value> {
 
 /// Most bytes of `explain_run`'s answer as JSON text.
 pub use explain::MAX_ANSWER_BYTES as EXPLAIN_RUN_MAX_BYTES;
+/// Most bytes of `run_setup`'s answer as JSON text.
+pub use explain::RUN_SETUP_MAX_BYTES;
 
 /// `explain_run`: why a run failed or is blocked, put together from what orq recorded for it.
 mod explain {
@@ -796,6 +810,14 @@ mod explain {
     ];
     /// The gate's step.
     const GATE_STEP: &str = "verify";
+    /// How many runs `run_setup` gives for `recent`, the newest.
+    const RECENT_RUNS: usize = 5;
+    /// Most bytes of `run_setup`'s answer as JSON text.
+    pub const RUN_SETUP_MAX_BYTES: usize = 32 * 1024;
+    /// Most MCP servers given of one run's setup.
+    const MOST_SERVERS: usize = 40;
+    /// Most closing `run_tests` calls given of one run, the newest.
+    const MOST_SWEEPS: usize = 20;
 
     /// Run `run` of the project at web path `base`, explained: a run the web does not show for the project is
     /// not found.
@@ -807,15 +829,7 @@ mod explain {
     ) -> Result<Value, String> {
         let shown = web(&format!("{base}/runs/{run}"))?["run"].clone();
         let mut cut = Vec::new();
-        let dir = roots.state.join("runs").join(run);
-        let events = read_events(&dir.join("events.jsonl"));
-        let record: Option<Value> = read_file(&dir.join("run.json"), LEDGER_BYTES, false)
-            .and_then(|text| serde_json::from_str(&text).ok());
-        let worktree = record
-            .as_ref()
-            .and_then(|record| record["worktree"].as_str())
-            .map(PathBuf::from);
-        let logs = roots.state.join("logs").join(run);
+        let (events, worktree, logs) = run_files(roots, run);
         let reason = shown["ending_reason"]
             .as_str()
             .map(|reason| clip(reason, REASON_CHARS));
@@ -836,6 +850,190 @@ mod explain {
         redact_all(&mut answer);
         fit(&mut answer, cut);
         Ok(answer)
+    }
+
+    /// What orq recorded of run `run`: its events, the worktree its record names and the folder of its logs.
+    fn run_files(roots: &StorageRoots, run: &str) -> (Vec<Value>, Option<PathBuf>, PathBuf) {
+        let dir = roots.state.join("runs").join(run);
+        let events = read_events(&dir.join("events.jsonl"));
+        let record: Option<Value> = read_file(&dir.join("run.json"), LEDGER_BYTES, false)
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let worktree = record
+            .as_ref()
+            .and_then(|record| record["worktree"].as_str())
+            .map(PathBuf::from);
+        (events, worktree, roots.state.join("logs").join(run))
+    }
+
+    /// `run_setup`: how run `arguments.run` of the project at web path `base` was set up; a run the web does not
+    /// show for the project is not found.
+    pub fn run_setup(
+        roots: &StorageRoots,
+        web: &dyn Fn(&str) -> Result<Value, String>,
+        base: &str,
+        arguments: &Value,
+    ) -> Result<Value, String> {
+        let runs: Vec<String> = match (&arguments["run"], &arguments["recent"]) {
+            (Value::Null, Value::Bool(true)) => {
+                let listed = web(&format!("{base}/runs?limit={RECENT_RUNS}"))?;
+                rows(&listed["runs"])
+                    .filter_map(|run| run["run_id"].as_str())
+                    .filter(|run| segment(run))
+                    .take(RECENT_RUNS)
+                    .map(str::to_string)
+                    .collect()
+            }
+            (Value::String(_), Value::Null | Value::Bool(false)) => {
+                let run = super::run_arg(arguments)?;
+                web(&format!("{base}/runs/{run}"))?;
+                vec![run.to_string()]
+            }
+            _ => {
+                return Err(
+                    "give either run (a run's id) or recent: true for the last 5 runs".to_string(),
+                )
+            }
+        };
+        let mut cut = Vec::new();
+        let shown: Vec<Value> = runs
+            .iter()
+            .map(|run| setup_of(roots, run, &mut cut))
+            .collect();
+        let mut answer = json!({ "runs": shown });
+        redact_all(&mut answer);
+        fit_setup(&mut answer, cut);
+        Ok(answer)
+    }
+
+    /// Run `run`'s setup: the MCP servers its setup locked, the notes it left and its closing `run_tests` calls.
+    fn setup_of(roots: &StorageRoots, run: &str, cut: &mut Vec<String>) -> Value {
+        let (events, worktree, logs) = run_files(roots, run);
+        let setup = events
+            .iter()
+            .rev()
+            .find(|event| event["kind"] == "mcp.setup");
+        let text = |value: &Value| match value.as_str() {
+            Some(text) => json!(clip(text, TEXT_CHARS)),
+            None => value.clone(),
+        };
+        // `null`, not an empty list, when there was no setup: none locked and not known are not the same.
+        let servers: Option<Vec<Value>> = setup.map(|event| {
+            let all = rows(&event["payload"]["servers"]).count();
+            if all > MOST_SERVERS {
+                cut.push(format!(
+                    "{run}: only the first {MOST_SERVERS} of its {all} MCP servers are given"
+                ));
+            }
+            rows(&event["payload"]["servers"])
+                .take(MOST_SERVERS)
+                .map(|server| {
+                    json!({ "name": text(&server["name"]), "source": text(&server["source"]), "version": text(&server["version"]) })
+                })
+                .collect()
+        });
+        let mut notes: Vec<Value> = setup
+            .map(|event| {
+                rows(&event["payload"]["notes"])
+                    .filter_map(Value::as_str)
+                    .map(|note| json!(clip(note, TEXT_CHARS)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        keep_newest(
+            &mut notes,
+            MOST_SETUP_NOTES,
+            &format!("setup notes of {run}"),
+            cut,
+        );
+        let (calls, _) = session_calls(&events, worktree.as_deref(), &logs);
+        let mut sweeps: Vec<Value> = calls
+            .into_iter()
+            .filter(|call| {
+                call["regressionScope"]
+                    .as_str()
+                    .is_some_and(|scope| !scope.trim().is_empty() && scope != "skip")
+            })
+            .map(|call| {
+                json!({
+                    "step": call["step"],
+                    "regressionScope": call["regressionScope"],
+                    "passed": call["passed"],
+                    "failed": call["failed"],
+                    "durationMs": call["durationMs"],
+                })
+            })
+            .collect();
+        keep_newest(
+            &mut sweeps,
+            MOST_SWEEPS,
+            &format!("closing run_tests calls of {run}"),
+            cut,
+        );
+        let mut shown = json!({
+            "run_id": run,
+            "mcp_servers": servers,
+            "setup_notes": notes,
+            "closing_run_tests": sweeps,
+        });
+        if setup.is_none() {
+            shown["mcp_setup"] = json!(
+                "this run recorded no MCP setup: it has no mcp.setup event, so which versions it used is not known"
+            );
+        }
+        shown
+    }
+
+    /// Cuts `run_setup`'s `answer` to [`RUN_SETUP_MAX_BYTES`] as JSON text, the oldest run's oldest parts first,
+    /// and says in its `cut` what was cut, after the notes `cut` already holds.
+    fn fit_setup(answer: &mut Value, cut: Vec<String>) {
+        // Within a run: its oldest closing calls, its oldest notes, then its last servers.
+        const PARTS: [(&str, &str, bool); 3] = [
+            ("closing_run_tests", "closing run_tests calls", true),
+            ("setup_notes", "setup notes", true),
+            ("mcp_servers", "MCP servers", false),
+        ];
+        let runs = answer["runs"].as_array().map_or(0, Vec::len);
+        let mut dropped = vec![[0usize; PARTS.len()]; runs];
+        loop {
+            let mut notes = cut.clone();
+            for (run, counts) in dropped.iter().enumerate() {
+                for ((_, what, _), count) in PARTS.iter().zip(counts) {
+                    if *count > 0 {
+                        let id = answer["runs"][run]["run_id"].as_str().unwrap_or("");
+                        notes.push(format!(
+                            "{id}: {count} {what} were cut to keep the answer under {RUN_SETUP_MAX_BYTES} bytes"
+                        ));
+                    }
+                }
+            }
+            answer["cut"] = json!(notes);
+            if answer.to_string().len() <= RUN_SETUP_MAX_BYTES {
+                return;
+            }
+            // The oldest run is the last; the newest run is cut only once every older one has nothing left.
+            let next = (0..runs).rev().find_map(|run| {
+                PARTS
+                    .iter()
+                    .position(|(key, _, _)| {
+                        answer["runs"][run][key]
+                            .as_array()
+                            .is_some_and(|items| !items.is_empty())
+                    })
+                    .map(|part| (run, part))
+            });
+            let Some((run, part)) = next else {
+                return;
+            };
+            let (key, _, oldest_first) = PARTS[part];
+            if let Some(items) = answer["runs"][run][key].as_array_mut() {
+                if oldest_first {
+                    items.remove(0);
+                } else {
+                    items.pop();
+                }
+            }
+            dropped[run][part] += 1;
+        }
     }
 
     /// The runs `run` was resumed from, oldest first, then `run`, then the runs it was resumed as: each its id and
@@ -925,6 +1123,18 @@ mod explain {
         logs: &Path,
         cut: &mut Vec<String>,
     ) -> Value {
+        let (mut calls, missing) = session_calls(events, worktree, logs);
+        keep_newest(&mut calls, MOST_CALLS, "run_tests calls", cut);
+        json!({ "calls": calls, "missing": missing })
+    }
+
+    /// Every `run_tests` call of the run's implement and fix sessions, oldest first, and the sessions whose
+    /// transcript could not be read.
+    fn session_calls(
+        events: &[Value],
+        worktree: Option<&Path>,
+        logs: &Path,
+    ) -> (Vec<Value>, Vec<Value>) {
         let claude = claude_dir();
         let mut calls = Vec::new();
         let mut missing = Vec::new();
@@ -977,8 +1187,7 @@ mod explain {
                 }
             }
         }
-        keep_newest(&mut calls, MOST_CALLS, "run_tests calls", cut);
-        json!({ "calls": calls, "missing": missing })
+        (calls, missing)
     }
 
     /// The `run_tests` calls in transcript `text` (Claude's or pi's JSON lines), each with the test file the
@@ -1262,6 +1471,63 @@ mod explain {
                 "only the newest {most} {what} are given; {older} older were left out"
             ));
         }
+    }
+
+    /// Most active runs `server_status` names.
+    const MOST_ACTIVE_RUNS: usize = 50;
+    /// Most characters of each text `server_status` gives.
+    const STATUS_TEXT_CHARS: usize = 200;
+
+    /// `server_status`: the running and installed orq builds, whether a restart waits for idle, and the
+    /// machine's active runs it waits on, from `server`; `None` when this tool server cannot see one.
+    pub fn server_status(
+        server: Option<&dyn crate::remote_inbox::ServerControl>,
+    ) -> Result<Value, String> {
+        let server = server.ok_or_else(|| "this tool server cannot see orq serve".to_string())?;
+        let status = server.status();
+        let text = |value: &Value| value.as_str().map(|text| clip(text, STATUS_TEXT_CHARS));
+        let waiting = status["restart_pending"] == true;
+        let mut active_runs: Vec<Value> = rows(&status["active_runs"])
+            .map(|run| {
+                json!({
+                    "project": text(&run["project"]),
+                    "run": text(&run["run"]),
+                    "feature": text(&run["feature"]),
+                    "step": text(&run["step"]),
+                })
+            })
+            .collect();
+        let active = active_runs.len();
+        let restart = match (waiting, active) {
+            (false, _) => "no restart is waiting".to_string(),
+            (true, 0) => "a restart is waiting for idle; no run is active".to_string(),
+            (true, 1) => {
+                "a restart is waiting for idle: for the 1 active run below to end".to_string()
+            }
+            (true, n) => {
+                format!("a restart is waiting for idle: for the {n} active runs below to end")
+            }
+        };
+        let mut answer = json!({
+            "running": text(&status["running"]),
+            "installed": text(&status["installed"]),
+            "newer_installed": status["newer_installed"] == true,
+            "restart_waiting": waiting,
+            "restart": restart,
+        });
+        if active > MOST_ACTIVE_RUNS {
+            active_runs.truncate(MOST_ACTIVE_RUNS);
+            answer["cut"] = json!([format!(
+                "only the first {MOST_ACTIVE_RUNS} of the {active} active runs are given"
+            )]);
+        }
+        answer["active_runs"] = Value::Array(active_runs);
+        // A run it cannot read may be active, and a restart waits for it.
+        if let Some(why) = text(&status["active_runs_unreadable"]) {
+            answer["active_runs_unreadable"] = json!(why);
+        }
+        redact_all(&mut answer);
+        Ok(answer)
     }
 
     /// Every text in `value`, redacted as the web redacts.

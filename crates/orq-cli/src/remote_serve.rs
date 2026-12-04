@@ -117,6 +117,8 @@ pub(crate) struct LiveServer {
     listen: String,
     /// The systemd unit it runs under, when `orq serve install`'s unit started it.
     pub(crate) unit: Option<String>,
+    /// Its build, as `orq --version` prints it.
+    version: Option<String>,
 }
 
 /// Where each running server keeps a file naming it, locked for as long as it runs.
@@ -124,8 +126,18 @@ fn serve_dir(roots: &orq_core::storage::StorageRoots) -> PathBuf {
     roots.state.join("serve")
 }
 
+/// The file that says the server of `pid` waits for idle to restart, there for as long as it waits.
+fn pending_restart_file(roots: &orq_core::storage::StorageRoots, pid: u32) -> PathBuf {
+    serve_dir(roots).join(format!("{pid}.restart-pending"))
+}
+
 /// The servers whose files are still locked; a file no server holds is left over and removed.
 pub(crate) fn live_servers(roots: &orq_core::storage::StorageRoots) -> Vec<LiveServer> {
+    servers(roots, true)
+}
+
+/// The servers whose files are still locked; a left-over file is removed when `remove_left_over`.
+fn servers(roots: &orq_core::storage::StorageRoots, remove_left_over: bool) -> Vec<LiveServer> {
     use std::os::fd::AsRawFd;
     let Ok(entries) = std::fs::read_dir(serve_dir(roots)) else {
         return Vec::new();
@@ -150,7 +162,9 @@ pub(crate) fn live_servers(roots: &orq_core::storage::StorageRoots) -> Vec<LiveS
         };
         // SAFETY: flock on a descriptor this function owns.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-            let _ = std::fs::remove_file(&path);
+            if remove_left_over {
+                let _ = std::fs::remove_file(&path);
+            }
             continue;
         }
         // Held by its server only when the lock would block; any other failure says nothing about it.
@@ -175,6 +189,7 @@ pub(crate) fn live_servers(roots: &orq_core::storage::StorageRoots) -> Vec<LiveS
             exe: PathBuf::from(exe),
             listen: info["listen"].as_str().unwrap_or_default().to_string(),
             unit: info["unit"].as_str().map(str::to_string),
+            version: info["version"].as_str().map(str::to_string),
         });
     }
     live
@@ -496,6 +511,8 @@ fn run(args: &[OsString]) -> ExitCode {
         let _ = std::fs::remove_file(path);
         drop(file);
     }
+    // Stopped or restarting, this server waits for nothing any more.
+    restart.clear_pending_note();
     let Stop::Restart(target) = stop else {
         return ExitCode::SUCCESS;
     };
@@ -726,6 +743,22 @@ fn executable_by_this_process(path: &std::path::Path) -> bool {
 /// which wait at a stage boundary and resume under any server. A run that cannot be read is an error,
 /// so a restart never goes ahead over a run it could not look at.
 fn active_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
+    Ok(waited_runs(state)?
+        .into_iter()
+        .map(|run| run.run_id)
+        .collect())
+}
+
+/// A run a restart waits for: which it is, its project and feature, and the step it is in.
+struct WaitedRun {
+    project: String,
+    run_id: String,
+    feature: String,
+    step: Option<String>,
+}
+
+/// The runs a restart waits for, as [`active_run_ids`] counts them, with what each is doing.
+fn waited_runs(state: &std::path::Path) -> Result<Vec<WaitedRun>, String> {
     use orq_orchestrator::{RunPhase, StoreError};
     let store = orq_orchestrator::RunStore::new(state);
     let mut all = Vec::new();
@@ -748,15 +781,25 @@ fn active_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
         .filter(|(_, _, events)| orq_orchestrator::summarize_run(events).phase == RunPhase::Paused)
         .map(|(run_id, _, _)| run_id.as_str())
         .collect();
-    Ok(orq_orchestrator::active_runs(&all)
+    let active: std::collections::HashSet<String> = orq_orchestrator::active_runs(&all)
         .into_iter()
         .map(|(run_id, _)| run_id)
         .filter(|run_id| !paused.contains(run_id.as_str()))
+        .collect();
+    Ok(all
+        .into_iter()
+        .filter(|(run_id, _, _)| active.contains(run_id))
+        .map(|(run_id, record, events)| WaitedRun {
+            step: orq_orchestrator::summarize_run(&events).stage,
+            project: record.project_id,
+            feature: record.feature_id,
+            run_id,
+        })
         .collect())
 }
 
 /// Where the installed orq is: `ORQ_INSTALLED_BINARY` when set (tests name a stand-in), else /usr/local/bin/orq.
-fn installed_binary() -> PathBuf {
+pub(crate) fn installed_binary() -> PathBuf {
     std::env::var_os("ORQ_INSTALLED_BINARY")
         .filter(|path| !path.is_empty())
         .map_or_else(|| PathBuf::from("/usr/local/bin/orq"), PathBuf::from)
@@ -769,6 +812,9 @@ fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) 
     let projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root);
     let installed = installed_binary();
     let target_installed = installed.clone();
+    // A server just started waits for no restart, whatever one before it under this pid left behind.
+    let pending = pending_restart_file(roots, std::process::id());
+    let _ = std::fs::remove_file(&pending);
     RestartControl::new(
         format!("orq {BUILD}"),
         installed,
@@ -782,6 +828,7 @@ fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) 
     )
     .managed_by_systemd(own_unit().is_some())
     .waits_for_merges(Box::new(move || projects.merges_unsettled()))
+    .notes_pending_in(pending)
 }
 
 /// The runs a restart waits for, by id.
@@ -810,6 +857,8 @@ pub(crate) struct RestartControl {
     harness_warnings: HarnessWarnings,
     /// The merges an idle restart also waits for: a restart before their go is recorded would lose it.
     merges: UnsettledMerges,
+    /// The file that says a restart waits for idle, for other processes to read; none when unset.
+    pending_file: Option<PathBuf>,
 }
 
 impl RestartControl {
@@ -830,6 +879,20 @@ impl RestartControl {
             managed: false,
             harness_warnings: Box::new(Vec::new),
             merges: Box::new(|| 0),
+            pending_file: None,
+        }
+    }
+
+    /// Notes a restart waiting for idle in `file`, there from when it is asked until it is cancelled or goes.
+    pub(crate) fn notes_pending_in(mut self, file: PathBuf) -> Self {
+        self.pending_file = Some(file);
+        self
+    }
+
+    /// Takes away the note that a restart waits, as it is cancelled or goes.
+    pub(crate) fn clear_pending_note(&self) {
+        if let Some(file) = &self.pending_file {
+            let _ = std::fs::remove_file(file);
         }
     }
 
@@ -913,17 +976,79 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
         self.target()?;
         self.pending
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(file) = &self.pending_file {
+            // Only other processes read it; a restart that could not note it still waits.
+            let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
+            let _ = std::fs::write(file, "");
+        }
         Ok((self.active)().len())
     }
 
     fn cancel_restart(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
+        self.clear_pending_note();
         // Both go: a restart asked for now that cannot go ahead is dropped the same way.
         self.now.swap(false, SeqCst) | self.pending.swap(false, SeqCst)
     }
 
     fn restart_pending(&self) -> bool {
         self.pending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The running servers as another process sees them, from the files they keep: their build, whether a
+/// restart waits for idle, the installed orq's build, and the runs the restart waits for. It only reads, so
+/// it never restarts anything and leaves a left-over file where it is.
+pub(crate) struct ServeFiles {
+    roots: orq_core::storage::StorageRoots,
+    installed: PathBuf,
+}
+
+impl ServeFiles {
+    /// Reads the servers under `roots`, with the installed orq at `installed`.
+    pub(crate) fn new(roots: orq_core::storage::StorageRoots, installed: PathBuf) -> Self {
+        ServeFiles { roots, installed }
+    }
+}
+
+impl orq_core::remote_inbox::ServerControl for ServeFiles {
+    fn status(&self) -> serde_json::Value {
+        let running = servers(&self.roots, false)
+            .into_iter()
+            .find_map(|server| server.version);
+        let installed = crate::herdr_version(&self.installed.clone().into_os_string())
+            .map(|out| out.trim().to_string())
+            .filter(|out| !out.is_empty());
+        let (active_runs, unreadable) = match waited_runs(&self.roots.state) {
+            Ok(runs) => (runs, None),
+            Err(why) => (Vec::new(), Some(why)),
+        };
+        let active_runs: Vec<serde_json::Value> = active_runs
+            .into_iter()
+            .map(|run| serde_json::json!({ "project": run.project, "run": run.run_id, "feature": run.feature, "step": run.step }))
+            .collect();
+        serde_json::json!({
+            "newer_installed": matches!((&running, &installed), (Some(running), Some(installed)) if running != installed),
+            "running": running,
+            "installed": installed,
+            "restart_pending": self.restart_pending(),
+            "active_runs": active_runs,
+            "active_runs_unreadable": unreadable,
+        })
+    }
+
+    fn restart_when_idle(&self) -> Result<usize, String> {
+        Err("only orq serve itself restarts; ask for it in Settings".to_string())
+    }
+
+    fn cancel_restart(&self) -> bool {
+        false
+    }
+
+    fn restart_pending(&self) -> bool {
+        servers(&self.roots, false)
+            .iter()
+            .any(|server| pending_restart_file(&self.roots, server.pid).exists())
     }
 }
 
@@ -1939,6 +2064,180 @@ mod restart_control_tests {
             "no installed orq"
         );
         assert_eq!(control.status()["newer_installed"], false);
+    }
+
+    #[test]
+    fn a_waiting_restart_is_noted_in_a_file_until_it_is_cancelled() {
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("serve").join("1.restart-pending");
+        let control = control(
+            Arc::default(),
+            Ok(PathBuf::from("/usr/local/bin/orq")),
+            PathBuf::from("/nonexistent/orq"),
+        )
+        .notes_pending_in(file.clone());
+        assert!(!file.exists(), "nothing was asked");
+        control.restart_when_idle().unwrap();
+        assert!(file.exists(), "the restart waits");
+        assert!(control.cancel_restart());
+        assert!(!file.exists(), "the restart was cancelled");
+    }
+}
+
+#[cfg(test)]
+mod serve_files_tests {
+    use super::*;
+    use orq_core::remote_inbox::ServerControl;
+    use orq_orchestrator::{Event, RunRecord, RunStore};
+
+    const RUNNING: &str = "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)";
+    const INSTALLED: &str = "orq 1.1.0 (bbbbbbb 2026-02-01T00:00:00Z)";
+
+    fn roots(tag: &str) -> orq_core::storage::StorageRoots {
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-serve-files-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        }
+    }
+
+    /// A server file of `pid` naming `version`, held as its server holds it when `held`.
+    fn server_file(
+        roots: &orq_core::storage::StorageRoots,
+        pid: u32,
+        version: &str,
+        held: bool,
+    ) -> std::fs::File {
+        use std::os::fd::AsRawFd;
+        let dir = serve_dir(roots);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{pid}.json"));
+        std::fs::write(&path, serde_json::json!({ "pid": pid, "exe": "/usr/local/bin/orq", "listen": "127.0.0.1:1", "version": version }).to_string()).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        if held {
+            // SAFETY: flock on a descriptor the test owns.
+            assert_eq!(
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0
+            );
+        }
+        file
+    }
+
+    fn installed(roots: &orq_core::storage::StorageRoots) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = roots.data.join("orq");
+        std::fs::create_dir_all(&roots.data).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\necho '{INSTALLED}'\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn run(roots: &orq_core::storage::StorageRoots, run_id: &str, events: &[(&str, &str)]) {
+        let store = RunStore::new(&roots.state);
+        store
+            .start_run(&RunRecord {
+                delivery: Default::default(),
+                run_id: run_id.into(),
+                project_id: "proj".into(),
+                feature_id: format!("F-{run_id}"),
+                remote: "origin".into(),
+                provider: "github".into(),
+                target_branch: "main".into(),
+                base_sha: "a".repeat(40),
+                branch: format!("orq/{run_id}"),
+                worktree: PathBuf::from(format!("/nowhere/{run_id}")),
+                repository: String::new(),
+                profiles: Default::default(),
+            })
+            .unwrap();
+        for (n, (kind, stage)) in events.iter().enumerate() {
+            let payload = if *kind == "run.completed" {
+                serde_json::json!({"ending": "review_ready"})
+            } else {
+                serde_json::json!({"pid": std::process::id()})
+            };
+            store
+                .append_event(&Event {
+                    schema_version: 1,
+                    event_id: format!("{run_id}-e{n}"),
+                    run_id: run_id.into(),
+                    project_id: "proj".into(),
+                    feature_id: format!("F-{run_id}"),
+                    kind: kind.to_string(),
+                    stage: Some(stage.to_string()),
+                    attempt: 1,
+                    occurred_at: format!("2026-01-01T00:00:0{n}Z"),
+                    payload,
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn serve_files_give_the_live_servers_build_its_waiting_restart_and_the_active_runs() {
+        let roots = roots("waiting");
+        let pid = std::process::id();
+        let _held = server_file(&roots, pid, RUNNING, true);
+        std::fs::write(pending_restart_file(&roots, pid), "").unwrap();
+        run(
+            &roots,
+            "run-1",
+            &[
+                ("run.launched", "implement_and_review"),
+                ("stage.started", "implement_and_review"),
+            ],
+        );
+        run(
+            &roots,
+            "run-2",
+            &[("stage.started", "gate"), ("run.completed", "gate")],
+        );
+        let files = ServeFiles::new(roots.clone(), installed(&roots));
+
+        let status = files.status();
+
+        assert_eq!(status["running"], RUNNING, "{status}");
+        assert_eq!(status["installed"], INSTALLED, "{status}");
+        assert_eq!(status["newer_installed"], true, "{status}");
+        assert_eq!(status["restart_pending"], true, "{status}");
+        assert!(files.restart_pending());
+        assert_eq!(
+            status["active_runs"],
+            serde_json::json!([{"project": "proj", "run": "run-1", "feature": "F-run-1", "step": "implement_and_review"}]),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn serve_files_only_read_and_a_left_over_servers_restart_is_not_waiting() {
+        let roots = roots("left-over");
+        // A server that ended without removing its files: nobody holds them.
+        let _file = server_file(&roots, 4_000_000, RUNNING, false);
+        let pending = pending_restart_file(&roots, 4_000_000);
+        std::fs::write(&pending, "").unwrap();
+        let files = ServeFiles::new(roots.clone(), roots.data.join("no-orq"));
+
+        let status = files.status();
+
+        assert_eq!(status["running"], serde_json::Value::Null, "{status}");
+        assert_eq!(status["installed"], serde_json::Value::Null, "{status}");
+        assert_eq!(status["restart_pending"], false, "{status}");
+        assert_eq!(status["active_runs"], serde_json::json!([]), "{status}");
+        assert!(files.restart_when_idle().is_err(), "a read never restarts");
+        assert!(!files.cancel_restart());
+        assert!(
+            serve_dir(&roots).join("4000000.json").exists() && pending.exists(),
+            "reading removes nothing"
+        );
     }
 }
 

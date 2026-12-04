@@ -96,6 +96,18 @@ fn main() -> ExitCode {
     }
 }
 
+/// The projects `orq ask-tools` reads under `roots` and `scan_root`, with the server as its files show it and the
+/// installed orq at `installed`, for server_status; this process never restarts the server.
+fn ask_tools_projects(
+    roots: orq_core::storage::StorageRoots,
+    scan_root: PathBuf,
+    installed: PathBuf,
+) -> orq_remote::projects::StoreProjects {
+    let server = remote_serve::ServeFiles::new(roots.clone(), installed);
+    orq_remote::projects::StoreProjects::new(roots, scan_root)
+        .with_server(std::sync::Arc::new(server))
+}
+
 /// `orq ask-tools --chat <id>`: the stdio MCP server named `orq` whose tools an Ask orq turn of chat `<id>` has,
 /// reading the projects the server reads, with its folders and its projects root.
 fn ask_tools(args: &[OsString]) -> ExitCode {
@@ -117,7 +129,7 @@ fn ask_tools(args: &[OsString]) -> ExitCode {
         .map(PathBuf::from)
         .filter(|root| root.is_absolute());
     let scan_root = orq_remote::projects::default_root(home.as_deref(), override_root.as_deref());
-    let projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root);
+    let projects = ask_tools_projects(roots.clone(), scan_root, remote_serve::installed_binary());
     match orq_core::ask_orq_tools::serve(
         &roots,
         &projects,
@@ -1632,6 +1644,44 @@ mod launch_tests {
             crate::describe_wait(std::time::Duration::from_millis(1500)),
             "1.5s"
         );
+    }
+}
+
+#[cfg(test)]
+mod ask_tools_tests {
+    use orq_core::remote_inbox::ProjectsProvider;
+
+    #[test]
+    fn the_ask_tools_projects_show_the_server_as_its_files_and_the_installed_orq_say() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = orq_test_support::process_temp_dir()
+            .join(format!("orq-ask-tools-server-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let roots = orq_core::storage::StorageRoots {
+            data: base.join("data"),
+            config: base.join("config"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+        };
+        let installed = base.join("orq");
+        std::fs::write(
+            &installed,
+            "#!/bin/sh\necho 'orq 9.9.9 (ccccccc 2026-03-01T00:00:00Z)'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let projects = super::ask_tools_projects(roots, base.join("code"), installed);
+
+        let server = projects.server().expect("server_status can see the server");
+        let status = server.status();
+        assert_eq!(
+            status["installed"], "orq 9.9.9 (ccccccc 2026-03-01T00:00:00Z)",
+            "{status}"
+        );
+        assert_eq!(status["restart_pending"], false, "{status}");
+        assert!(server.restart_when_idle().is_err(), "a read never restarts");
     }
 }
 
