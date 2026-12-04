@@ -473,6 +473,56 @@ fn a_tool_needing_a_run_shows_the_run_picker_with_failed_and_blocked_runs_first(
 }
 
 #[test]
+fn a_draft_makes_its_chat_once_however_many_actions_wait_on_it() {
+    let draft = web_function("AskDraft");
+    assert!(
+        draft.contains("askChatOnce("),
+        "Send and the tools menu share one making of the chat: {draft}"
+    );
+    assert!(
+        !draft.contains("encodeURIComponent(made.current)"),
+        "each action uses the chat id its own wait gave, not whatever is stored by then: {draft}"
+    );
+    let Some(answer) = run_web_functions(
+        &["askChatOnce"],
+        r#"
+        (async () => {
+          let started = 0;
+          const slot = { current: null };
+          const making = () => { started += 1; return new Promise((done) => setTimeout(() => done("chat-" + started), 5)); };
+          const both = await Promise.all([askChatOnce(slot, making), askChatOnce(slot, making)]);
+          const later = await askChatOnce(slot, making);
+          let tried = 0;
+          const failing = { current: null };
+          const failOnce = () => { tried += 1; return Promise.resolve(tried === 1 ? null : "chat-made"); };
+          const first = await askChatOnce(failing, failOnce);
+          const retried = await askChatOnce(failing, failOnce);
+          let thrown = 0;
+          const broken = { current: null };
+          const throwOnce = () => { thrown += 1; return thrown === 1 ? Promise.reject(new Error("unreachable")) : Promise.resolve("chat-after"); };
+          let threw = false;
+          try { await askChatOnce(broken, throwOnce); } catch (error) { threw = true; }
+          const recovered = await askChatOnce(broken, throwOnce);
+          console.log(JSON.stringify({ both, later, started, first, retried, tried, threw, recovered }));
+        })();
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(answer["both"], json!(["chat-1", "chat-1"]), "{answer}");
+    assert_eq!(answer["later"], "chat-1", "{answer}");
+    assert_eq!(answer["started"], 1, "the chat is made once: {answer}");
+    assert_eq!(answer["first"], Value::Null, "{answer}");
+    assert_eq!(
+        answer["retried"], "chat-made",
+        "a making that failed is tried again: {answer}"
+    );
+    assert_eq!(answer["tried"], 2, "{answer}");
+    assert_eq!(answer["threw"], true, "{answer}");
+    assert_eq!(answer["recovered"], "chat-after", "{answer}");
+}
+
+#[test]
 fn the_next_turns_input_includes_the_card_once() {
     let s = setup("next-turn");
     let alpha = git_repo(&s.scan, "alpha");

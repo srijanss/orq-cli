@@ -9760,6 +9760,23 @@ function suggestedMessage(context, state) {
   return context.kind === "queue" ? "Why isn't the queue moving?" : "";
 }
 
+// Runs `start()` once for `slot`: a call while it runs, or after it gave a chat, gets the same answer; one that gave null or failed is tried again.
+function askChatOnce(slot, start) {
+  if (slot.current === null) {
+    slot.current = start().then(
+      (id) => {
+        if (id === null) slot.current = null;
+        return id;
+      },
+      (error) => {
+        slot.current = null;
+        throw error;
+      },
+    );
+  }
+  return slot.current;
+}
+
 // A chat not made yet: its context, a suggested first message, and Send, which makes the chat and opens it.
 function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null }) {
   const runPath = context.kind === "run" ? "/api/projects/" + encodeURIComponent(projectId) + "/runs/" + encodeURIComponent(context.target) : null;
@@ -9769,7 +9786,8 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
   const suggestion = suggestedMessage(context, run !== null ? run.state : null);
   const [sending, setSending] = useState(false);
   const [note, setNote] = useState("");
-  const made = useRef(null);
+  // The chat being made, or made: one promise shared by every action that needs it.
+  const making = useRef(null);
   // A send still under way when the draft is left (another project, the list) opens nothing when it ends.
   const shown = useRef(true);
   useEffect(() => {
@@ -9781,48 +9799,50 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
   useEffect(() => {
     onAbout(aboutText(context, projectId, feature));
   }, [projectId, context.kind, context.target, feature]);
-  // Makes the chat, titled `title`, unless it was made already: true when it is there.
-  const make = async (title) => {
-    if (made.current !== null) return true;
-    const response = await actionRequest(chatsPath(projectId), token, { title, context });
-    if (response.status === 401) return false;
-    if (!response.ok) {
-      setNote(await reasonOf(response, "The chat could not be made."));
-      return false;
-    }
-    const body = await jsonOrNull(response);
-    if (body === null || !isChat(body.chat)) {
-      setNote("The chat could not be made.");
-      return false;
-    }
-    made.current = body.chat.id;
-    return true;
-  };
+  // Makes the chat, titled `title`, unless it is made or being made: its id, or null when it is not there.
+  const make = (title) =>
+    askChatOnce(making, async () => {
+      const response = await actionRequest(chatsPath(projectId), token, { title, context });
+      if (response.status === 401) return null;
+      if (!response.ok) {
+        setNote(await reasonOf(response, "The chat could not be made."));
+        return null;
+      }
+      const body = await jsonOrNull(response);
+      if (body === null || !isChat(body.chat)) {
+        setNote("The chat could not be made.");
+        return null;
+      }
+      return body.chat.id;
+    });
   // A read tool from the tools menu makes the chat, runs in it and opens it.
   const runTool = async (tool, args) => {
     setNote("");
+    let chat;
     try {
       const entry = askTools().find((known) => known.tool === tool);
-      if (!(await make(entry === undefined ? tool : entry.title))) return null;
+      chat = await make(entry === undefined ? tool : entry.title);
     } catch (unreachable) {
       return "The server could not be reached.";
     }
-    const reason = await postAskTool(chatsPath(projectId, "/" + encodeURIComponent(made.current)), token, tool, args);
-    if (reason === null && shown.current) onOpened(made.current);
+    if (chat === null) return null;
+    const reason = await postAskTool(chatsPath(projectId, "/" + encodeURIComponent(chat)), token, tool, args);
+    if (reason === null && shown.current) onOpened(chat);
     return reason;
   };
   const send = async (text) => {
     setSending(true);
     setNote("");
     try {
-      if (!(await make(text))) return false;
-      const response = await actionRequest(chatsPath(projectId, "/" + encodeURIComponent(made.current) + "/messages"), token, { text });
+      const chat = await make(text);
+      if (chat === null) return false;
+      const response = await actionRequest(chatsPath(projectId, "/" + encodeURIComponent(chat) + "/messages"), token, { text });
       if (response.status === 401) return false;
       if (!response.ok) {
         setNote(await reasonOf(response, "The message could not be sent."));
         return false;
       }
-      if (shown.current) onOpened(made.current);
+      if (shown.current) onOpened(chat);
       return true;
     } catch (unreachable) {
       setNote("The server could not be reached.");
