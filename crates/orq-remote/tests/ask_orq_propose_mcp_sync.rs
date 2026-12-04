@@ -672,6 +672,45 @@ fn a_confirm_syncs_only_the_versions_on_the_card_and_refuses_what_changed_since(
     assert_eq!(read(&beta.join(".mcpctl.toml")), beta_toml);
 }
 
+/// Replaces the fake `mcpctl` of `s` with a program that runs `body` in the folder it is run in.
+fn fake_program(s: &Setup, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let program = s.base.join("bin").join("mcpctl");
+    std::fs::write(&program, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_sync_that_leaves_no_lock_puts_the_main_files_back_and_leaves_the_worktrees_alone() {
+    let s = setup("no-lock");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let alpha_lock = mcpctl_lock("tdd-mcp", "0.7.0", &tdd);
+    let alpha = project(&s, "alpha", Some(&alpha_toml), Some(&alpha_lock));
+    let fix_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.6.0", &tdd);
+    let fix_lock = mcpctl_lock("tdd-mcp", "0.6.9", &tdd);
+    let fix = worktree(&s, &alpha, "r-a", "fix--a", &fix_toml, &fix_lock);
+    let (s, _) = fake_mcpctl(s, "", None);
+    // mcpctl says it synced, but leaves no lock.
+    fake_program(&s, "rm -f .mcpctl.lock\nexit 0");
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "{confirmed}");
+    let failed = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+    assert_eq!(failed["state"], "failed", "{confirmed}");
+    assert_eq!(
+        failed["error"],
+        "mcpctl sync locked tdd-mcp at no version, not 0.7.2 as the card says; both files were put back"
+    );
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), alpha_lock);
+    assert_eq!(read(&alpha.join(".mcpctl.toml")), alpha_toml);
+    assert_eq!(read(&fix.join(".mcpctl.lock")), fix_lock);
+    assert_eq!(read(&fix.join(".mcpctl.toml")), fix_toml);
+}
+
 /// The source of function `name` in the web's `main.jsx`, up to the next function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

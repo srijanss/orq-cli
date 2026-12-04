@@ -2855,23 +2855,25 @@ pub mod mcp {
                 "its {LOCK} could not be read after mcpctl sync; its worktrees were not updated"
             )
         })?;
+        // Only a lock that names `mcp` at the card's version is copied on; anything else, or no lock, is put back.
         let locked_now = lock_after
             .as_deref()
             .and_then(|lock| std::str::from_utf8(lock).ok())
             .map(locked_in)
             .and_then(|mut versions| versions.remove(mcp));
-        if locked_now.as_deref() != Some(to.as_str()) {
-            return Err(put_back(format!(
-                "mcpctl sync locked {mcp} at {}, not {to} as the card says; both files were put back",
-                locked_now.as_deref().unwrap_or("no version")
-            )));
-        }
+        let lock_after = match lock_after {
+            Some(lock) if locked_now.as_deref() == Some(to.as_str()) => lock,
+            _ => {
+                return Err(put_back(format!(
+                    "mcpctl sync locked {mcp} at {}, not {to} as the card says; both files were put back",
+                    locked_now.as_deref().unwrap_or("no version")
+                )))
+            }
+        };
         let mut copied = Vec::new();
         for (branch, worktree) in &project.worktrees {
             let done = write_file(&worktree.join(MANIFEST), &manifest_before).is_ok()
-                && lock_after
-                    .as_ref()
-                    .is_none_or(|lock| write_file(&worktree.join(LOCK), lock).is_ok());
+                && write_file(&worktree.join(LOCK), &lock_after).is_ok();
             if done {
                 copied.push(branch.clone());
             }
