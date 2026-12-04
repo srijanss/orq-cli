@@ -554,6 +554,44 @@ fn a_form_for_a_refused_proposal_shows_the_refusal_and_stores_nothing() {
 }
 
 #[test]
+fn a_refusal_answered_to_a_form_or_a_chip_tap_has_its_secrets_redacted() {
+    let s = setup("redacted-refusal");
+    let token = format!("ghp_{}", "A1b2C3d4".repeat(4));
+    let chat = create_chat(&s);
+
+    // A form: the refusal names the feature it was given.
+    let (status, body) = submit_form(
+        &s,
+        &chat,
+        "propose_queue_remove",
+        json!({ "feature": token }),
+    );
+    assert_eq!(status, 422, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("is not in the queue"), "{body}");
+    assert!(!error.contains("ghp_A1b2"), "redacted: {body}");
+
+    // A chip the agent suggested with the same argument.
+    say(&s, &chat, "what now?");
+    let suggestions = json!({ "suggestions": [
+        suggestion("Take it off the queue", "propose_queue_remove", json!({ "feature": token })),
+    ] });
+    let results = session(&s, &chat, &[("suggest_actions", suggestions)]);
+    assert_eq!(results[0]["isError"], false, "{}", results[0]);
+    let offered = chips(&s, &chat)[0]["chips"].clone();
+    let (status, body) = tap(&s, &chat, &offered[0]);
+    assert_eq!(status, 422, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("is not in the queue"),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("ghp_A1b2"), "redacted: {body}");
+}
+
+#[test]
 fn suggest_actions_stores_up_to_three_chips_under_the_reply_and_refuses_a_fourth() {
     let s = setup("suggest");
     add_run(&s, "r-failed", &["run.started", "run.failed"]);

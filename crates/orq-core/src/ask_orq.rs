@@ -475,7 +475,8 @@ fn run_action(
     let id = match crate::ask_orq_tools::call_proposal(roots, provider, &chat.id, tool, &arguments)
     {
         Ok(id) => id,
-        Err(why) => return error(422, &why),
+        // A refusal can name what it was given, so it is redacted as the chat shows it.
+        Err(why) => return error(422, &crate::redact::redact(&why)),
     };
     match proposal_item(conn, &chat.id, &id) {
         Ok(item) => reply(200, json!({ "proposal": item })),
@@ -567,7 +568,10 @@ fn tap_chip(
             Ok(item) => reply(200, json!({ "proposal": item, "chip": chip })),
             Err(refusal) => refusal,
         },
-        Err(why) => reply(422, json!({ "error": why, "chip": chip })),
+        Err(why) => reply(
+            422,
+            json!({ "error": crate::redact::redact(&why), "chip": chip }),
+        ),
     }
 }
 
