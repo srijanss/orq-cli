@@ -514,6 +514,78 @@ fn a_confirmed_clean_deletes_only_the_build_output_it_proposed() {
     );
 }
 
+#[test]
+fn a_clean_confirmed_after_a_run_started_in_the_worktree_is_refused_and_the_build_output_stays() {
+    let s = setup("clean-run-started");
+    let alpha = git_repo(&s);
+    let kept = worktree(&s, &alpha, "r-old", "fix--again", false);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_worktree_clean",
+        json!({"branch": "fix--again"}),
+    );
+    // A new run picks the worktree up before the person confirms.
+    add_run(&s, &alpha, "r-new", "fix--again", &kept, &["run.started"]);
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["state"], "refused", "{body}");
+    assert_eq!(
+        proposal["outcome"]["error"],
+        "there is no kept worktree on fix--again now, or a run is using it",
+        "{body}"
+    );
+    assert!(
+        kept.join("target/debug/alpha").is_file(),
+        "the run's build output stays"
+    );
+}
+
+#[test]
+fn a_remove_confirmed_after_the_worktree_gained_uncommitted_work_is_refused_and_it_is_kept() {
+    let s = setup("remove-dirtied");
+    let alpha = git_repo(&s);
+    let done = worktree(&s, &alpha, "r-dirtied", "fix--dirtied", false);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_worktree_remove",
+        json!({"branch": "fix--dirtied"}),
+    );
+    // Someone writes in the worktree before the person confirms.
+    std::fs::write(done.join("later.txt"), "written after the card\n").unwrap();
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["state"], "refused", "{body}");
+    assert!(
+        proposal["outcome"]["error"]
+            .as_str()
+            .is_some_and(|error| !error.is_empty()),
+        "the card says why: {body}"
+    );
+    assert!(done.join("later.txt").is_file(), "the new work stays");
+    assert_eq!(
+        git(
+            &alpha,
+            &[
+                "for-each-ref",
+                "--format=%(refname:short)",
+                "refs/heads/fix--dirtied"
+            ]
+        ),
+        "fix--dirtied",
+        "its branch stays"
+    );
+}
+
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(
