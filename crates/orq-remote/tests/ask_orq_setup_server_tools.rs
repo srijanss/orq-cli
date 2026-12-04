@@ -531,6 +531,27 @@ fn server_status_says_no_restart_is_waiting_and_names_a_run_it_cannot_read() {
 }
 
 #[test]
+fn server_status_with_a_waiting_restart_never_says_no_run_is_active_over_a_run_it_cannot_read() {
+    let s = setup("restart-unreadable");
+    git_repo(&s.scan, "alpha");
+    let installed = installed_orq(&s);
+    let _server = running_server(&s, true);
+    let chat = create_chat(&s, "alpha");
+    std::fs::create_dir_all(s.roots.state.join("runs/run-bad")).unwrap();
+    std::fs::write(s.roots.state.join("runs/run-bad/run.json"), "{ not json").unwrap();
+
+    let shown = server_status(&s, &chat, &installed);
+
+    assert_eq!(shown["restart_waiting"], true, "{shown}");
+    let restart = shown["restart"].as_str().unwrap_or_default();
+    assert!(!restart.contains("no run is active"), "{shown}");
+    assert!(
+        restart.contains("cannot be read"),
+        "the restart waits for a run it cannot read: {shown}"
+    );
+}
+
+#[test]
 fn run_setup_says_when_a_run_recorded_no_mcp_setup() {
     let s = setup("no-setup");
     let alpha = git_repo(&s.scan, "alpha");

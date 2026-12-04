@@ -1498,8 +1498,14 @@ mod explain {
             })
             .collect();
         let active = active_runs.len();
+        let unreadable = text(&status["active_runs_unreadable"]);
         let restart = match (waiting, active) {
             (false, _) => "no restart is waiting".to_string(),
+            // A run it cannot read may be active, and the restart waits for it.
+            (true, _) if unreadable.is_some() => {
+                "a restart is waiting for idle, and the runs cannot be read, so which runs it waits for is not known"
+                    .to_string()
+            }
             (true, 0) => "a restart is waiting for idle; no run is active".to_string(),
             (true, 1) => {
                 "a restart is waiting for idle: for the 1 active run below to end".to_string()
@@ -1522,8 +1528,7 @@ mod explain {
             )]);
         }
         answer["active_runs"] = Value::Array(active_runs);
-        // A run it cannot read may be active, and a restart waits for it.
-        if let Some(why) = text(&status["active_runs_unreadable"]) {
+        if let Some(why) = unreadable {
             answer["active_runs_unreadable"] = json!(why);
         }
         redact_all(&mut answer);
