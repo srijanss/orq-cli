@@ -474,6 +474,29 @@ fn storage_status_calls_a_worktree_clean_only_when_all_its_files_were_read() {
 }
 
 #[test]
+fn storage_status_stays_under_its_cap_however_many_projects_there_are() {
+    let s = setup("storage-cap");
+    git_repo(&s, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let long = "p".repeat(5000);
+    let provider = Listed {
+        worktrees: vec![listed(&format!("fix--{long}"), &[], 0, false)],
+        projects: (0..400)
+            .map(|n| json!({"id": format!("{n}-{long}"), "name": format!("{n}-{long}"), "min_free_disk_gb": 10}))
+            .collect(),
+    };
+
+    let result = served(&s, &provider, &chat, "storage_status", json!({}));
+
+    let text = result["content"][0]["text"].as_str().expect("a text item");
+    assert!(text.len() <= 32 * 1024, "{} bytes", text.len());
+    let shown = value(&result);
+    assert_eq!(shown["free_disk_gb"], 1.5, "{shown}");
+    let cut = shown["cut"].to_string();
+    assert!(cut.contains("projects"), "{cut}");
+}
+
+#[test]
 fn list_review_findings_gives_each_round_with_its_deferred_and_fixed_findings() {
     let s = setup("findings");
     let alpha = git_repo(&s, "alpha");
@@ -548,6 +571,37 @@ fn list_review_findings_gives_the_recorded_states_when_the_live_findings_cannot_
         let note = shown["note"].as_str().expect("a note");
         assert!(note.contains("could not be read"), "{run}: {shown}");
     }
+}
+
+#[test]
+fn list_review_findings_stays_under_its_cap_however_long_a_rounds_fields_are() {
+    let s = setup("findings-cap");
+    let alpha = git_repo(&s, "alpha");
+    reviewed_run(&s, &alpha, "r-long");
+    let long = "x".repeat(50_000);
+    let start = "1".repeat(40);
+    let round = json!({
+        "start": start, "head": long, "reviewer": long, "model": long, "round": long,
+        "recordedAt": long, "decision": long,
+        "findings": [{"id": long, "severity": long, "status": long, "category": long, "file": "src/a.rs",
+            "line": long, "claim": "short"}],
+    });
+    std::fs::write(
+        alpha.join(".claude/worktrees/r-long/.tdd-review-rounds.json"),
+        json!({ format!("review:{start}"): [round] }).to_string(),
+    )
+    .unwrap();
+    let chat = create_chat(&s, "alpha");
+
+    let result = call(&s, &chat, "list_review_findings", json!({"run": "r-long"}));
+
+    let text = result["content"][0]["text"].as_str().expect("a text item");
+    assert!(text.len() <= 32 * 1024, "{} bytes", text.len());
+    let shown = value(&result);
+    assert_eq!(
+        shown["rounds"][0]["findings"][0]["text"], "short",
+        "{shown}"
+    );
 }
 
 #[test]

@@ -969,12 +969,12 @@ mod explain {
                     .as_str()
                     .unwrap_or(super::first_line(claim));
                 json!({
-                    "id": finding["id"],
-                    "severity": finding["severity"],
-                    "category": finding["category"],
-                    "state": state,
+                    "id": scalar(&finding["id"]),
+                    "severity": scalar(&finding["severity"]),
+                    "category": scalar(&finding["category"]),
+                    "state": state.map(|state| clip(state, TEXT_CHARS)),
                     "file": text(&finding["file"], TEXT_CHARS),
-                    "line": finding["line"],
+                    "line": scalar(&finding["line"]),
                     "title": clip(super::first_line(&crate::redact::redact(title)), TEXT_CHARS),
                     "text": clip(claim, FINDING_TEXT_CHARS),
                     "suggestion": text(&finding["suggestion"], FINDING_TEXT_CHARS),
@@ -983,12 +983,12 @@ mod explain {
             })
             .collect();
         let mut shown = json!({
-            "round": round["round"],
-            "reviewer": round["reviewer"],
-            "model": round["model"],
+            "round": scalar(&round["round"]),
+            "reviewer": scalar(&round["reviewer"]),
+            "model": scalar(&round["model"]),
             "range": format!("{}..{}", sha("start"), sha("head")),
-            "decision": round["decision"],
-            "recorded_at": round["recordedAt"],
+            "decision": scalar(&round["decision"]),
+            "recorded_at": scalar(&round["recordedAt"]),
             "findings": findings,
         });
         let more = rows(&round["findings"])
@@ -998,6 +998,16 @@ mod explain {
             shown["findings_more"] = json!(more);
         }
         shown
+    }
+
+    /// A ledger field as given, a text redacted and cut to [`TEXT_CHARS`]; a list or an object, which no round
+    /// field should be, is left out as null.
+    fn scalar(value: &Value) -> Value {
+        match value {
+            Value::String(text) => json!(clip(text, TEXT_CHARS)),
+            Value::Array(_) | Value::Object(_) => Value::Null,
+            value => value.clone(),
+        }
     }
 
     /// Cuts `list_review_findings`' `answer` to [`FINDINGS_MAX_BYTES`] as JSON text, the oldest round first, then
@@ -1077,26 +1087,48 @@ mod explain {
             "projects": status["projects"],
             "worktrees": worktrees,
         });
-        redact_all(&mut answer);
-        let mut dropped = 0usize;
+        clip_all(&mut answer, TEXT_CHARS);
+        let (mut worktrees, mut projects) = (0usize, 0usize);
         loop {
             let mut notes = cut.clone();
-            if dropped > 0 {
+            if worktrees > 0 {
                 notes.push(format!(
-                    "{dropped} more worktrees were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
+                    "{worktrees} more worktrees were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
+                ));
+            }
+            if projects > 0 {
+                notes.push(format!(
+                    "the last {projects} projects' minimums were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
                 ));
             }
             answer["cut"] = json!(notes);
             if answer.to_string().len() <= STORAGE_MAX_BYTES {
                 return Ok(answer);
             }
-            match answer["worktrees"].as_array_mut() {
+            // The worktrees go first, then the projects' minimums.
+            let worktrees_left = rows(&answer["worktrees"]).next().is_some();
+            let (listed, count) = if worktrees_left {
+                (answer["worktrees"].as_array_mut(), &mut worktrees)
+            } else {
+                (answer["projects"].as_array_mut(), &mut projects)
+            };
+            match listed {
                 Some(listed) if !listed.is_empty() => {
                     listed.pop();
-                    dropped += 1;
+                    *count += 1;
                 }
                 _ => return Ok(answer),
             }
+        }
+    }
+
+    /// Every text in `value` redacted and cut to `most` characters.
+    fn clip_all(value: &mut Value, most: usize) {
+        match value {
+            Value::String(text) => *text = clip(text, most),
+            Value::Array(items) => items.iter_mut().for_each(|item| clip_all(item, most)),
+            Value::Object(fields) => fields.values_mut().for_each(|field| clip_all(field, most)),
+            _ => {}
         }
     }
 
