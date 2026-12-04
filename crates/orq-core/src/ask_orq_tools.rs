@@ -355,7 +355,8 @@ fn call(
         }
         "propose_worktree_clean" => {
             let branch = branch_arg(arguments)?;
-            kept_worktree(provider, &project, branch, "cleaned")?;
+            // The build output's own lookup finds the kept worktree, so the sized listing of every one is not read.
+            not_in_active_run(provider, &project, branch, "cleaned")?;
             let output = provider
                 .worktree_build_output(&project, branch)
                 .map_err(|_| format!("the build output of {branch} could not be read"))?
@@ -516,15 +517,7 @@ fn kept_worktree(
     branch: &str,
     done: &str,
 ) -> Result<Value, String> {
-    // The provider's failure can name a path on this machine, so the agent is only told it failed.
-    let active = provider
-        .worktree_active_run(project, branch)
-        .map_err(|_| "the project's runs could not be read".to_string())?;
-    if let Some(run) = active {
-        return Err(format!(
-            "{branch} is in active run {run}; it is not {done} while the run is on"
-        ));
-    }
+    not_in_active_run(provider, project, branch, done)?;
     provider
         .kept_worktrees_of(project)
         .map_err(|_| "the project's kept worktrees could not be read".to_string())?
@@ -532,6 +525,26 @@ fn kept_worktree(
         .into_iter()
         .find(|worktree| worktree["branch"] == branch)
         .ok_or_else(|| format!("this project has no kept worktree on {branch}"))
+}
+
+/// Refused, saying which run, when an active run of project `project` is on `branch`; `done` says what would be
+/// done to its worktree ("cleaned").
+fn not_in_active_run(
+    provider: &dyn ProjectsProvider,
+    project: &str,
+    branch: &str,
+    done: &str,
+) -> Result<(), String> {
+    // The provider's failure can name a path on this machine, so the agent is only told it failed.
+    let active = provider
+        .worktree_active_run(project, branch)
+        .map_err(|_| "the project's runs could not be read".to_string())?;
+    match active {
+        Some(run) => Err(format!(
+            "{branch} is in active run {run}; it is not {done} while the run is on"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Stores chat `chat`'s proposal of action `kind` with `args`, said in plain words by `summary`, and answers with
