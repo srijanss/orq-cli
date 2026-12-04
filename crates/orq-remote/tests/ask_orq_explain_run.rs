@@ -640,6 +640,57 @@ fn explain_run_gives_a_session_two_steps_ran_once() {
 }
 
 #[test]
+fn explain_run_reads_a_later_sessions_own_transcript_when_an_earlier_one_read_their_shared_log() {
+    let s = setup("shared-log");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::create_dir_all(logs(&s, "r1")).unwrap();
+    let log = logs(&s, "r1").join("implement.log");
+    add_run(
+        &s,
+        "r1",
+        &project_id(&alpha),
+        &[
+            (
+                "stage.started",
+                Some("implement_and_review"),
+                json!({"session_id": "sess-1", "log": log.display().to_string()}),
+            ),
+            ("stage.completed", Some("implement_and_review"), json!({})),
+            (
+                "stage.started",
+                Some("gate_fix"),
+                json!({"session_id": "sess-2", "log": log.display().to_string()}),
+            ),
+            ("stage.failed", Some("gate_fix"), json!({})),
+        ],
+    );
+    // The first session has no Claude session file, so its calls come from the log both sessions name.
+    let first = json!({"testResult": {"passed": 1, "failed": 0, "durationMs": 5}}).to_string();
+    let lines = [
+        pi_call("c1", "run_tests", json!({})),
+        pi_result("c1", &first, false),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(&log, text).unwrap();
+    // The second session has its own Claude session file.
+    let second = json!({"testResult": {"passed": 2, "failed": 0, "durationMs": 5}}).to_string();
+    let lines = run_tests_call("toolu_1", json!({}), &second, false);
+    claude_transcript(&s, &worktree(&s, "r1"), "sess-2", &lines);
+    let chat = create_chat(&s, "alpha");
+
+    let explained = value(&explain_run(&s, &chat, json!({"run": "r1"})));
+
+    let part = &explained["run_tests"];
+    assert_eq!(part["missing"], json!([]), "{explained}");
+    let calls = part["calls"].as_array().expect("the calls");
+    assert_eq!(calls.len(), 2, "{explained}");
+    assert_eq!(calls[0]["step"], "implement_and_review", "{explained}");
+    assert_eq!(calls[0]["passed"], 1, "{explained}");
+    assert_eq!(calls[1]["step"], "gate_fix", "{explained}");
+    assert_eq!(calls[1]["passed"], 2, "{explained}");
+}
+
+#[test]
 fn explain_run_gives_a_review_round_whose_commits_are_not_hashes() {
     let s = setup("odd-ledger");
     let alpha = git_repo(&s.scan, "alpha");

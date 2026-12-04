@@ -1897,15 +1897,25 @@ mod explain {
             {
                 sources.push(log);
             }
-            // A session an earlier step already ran in was read then: skip it before reading it again.
-            if sources.iter().any(|path| read.contains(path)) {
+            // The sources in order, the session file first: the first one that can be read is the session's. One
+            // an earlier step already read comes first means that step ran in this session: it was read then.
+            let mut found = None;
+            let mut already_read = false;
+            for path in sources {
+                if read.contains(&path) {
+                    already_read = true;
+                    break;
+                }
+                if let Some(text) = read_file(&path, TRANSCRIPT_BYTES, true) {
+                    found = Some((path, text));
+                    break;
+                }
+            }
+            if already_read {
                 continue;
             }
             let label =
                 json!({ "step": event["stage"], "attempt": event["attempt"], "session": session });
-            let found = sources
-                .into_iter()
-                .find_map(|path| read_file(&path, TRANSCRIPT_BYTES, true).map(|text| (path, text)));
             match found {
                 Some((path, text)) => {
                     read.insert(path);
