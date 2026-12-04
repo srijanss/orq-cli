@@ -172,6 +172,113 @@ impl Proposal {
     }
 }
 
+/// One answer of a read tool the person ran from the web's tools menu, as its row holds it.
+struct Card {
+    id: String,
+    turn: i64,
+    tool: String,
+    arguments: Value,
+    result: Value,
+    /// Whether the agent has been given it.
+    told: bool,
+}
+
+/// The tool cards of chat `chat`, oldest first.
+fn cards(conn: &Connection, chat: &str) -> Result<Vec<Card>, Response> {
+    conn.prepare(
+        "SELECT id, turn, tool, arguments, result, told FROM ask_orq_cards WHERE chat_id = ?1 ORDER BY created_at, rowid",
+    )
+    .and_then(|mut statement| {
+        statement
+            .query_map(params![chat], |row| {
+                let json = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
+                Ok(Card {
+                    id: row.get(0)?,
+                    turn: row.get(1)?,
+                    tool: row.get(2)?,
+                    arguments: json(row.get(3)?),
+                    result: json(row.get(4)?),
+                    told: row.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .map_err(|_| error(500, "the chat could not be read"))
+}
+
+impl Card {
+    /// The card as a chat item: the tool's plain name, its arguments and its answer, every text in it redacted.
+    fn item(&self) -> Value {
+        redacted(&json!({
+            "type": "tool_card",
+            "id": self.id,
+            "tool": self.tool,
+            "title": crate::ask_orq_tools::title(&self.tool),
+            "arguments": self.arguments,
+            "result": self.result,
+        }))
+    }
+}
+
+/// Runs read tool `tool` of chat `chat` straight from the web, with the body's `arguments`, and adds its answer
+/// to the chat as a card, which the agent is given in its next turn. A tool that cannot answer stores nothing.
+#[allow(clippy::too_many_arguments)]
+fn run_tool(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    tool: &str,
+    body: &[u8],
+) -> Response {
+    let fields = match body_fields(body, &["arguments"]) {
+        Ok(fields) => fields,
+        Err(refusal) => return refusal,
+    };
+    let arguments = match &fields["arguments"] {
+        Value::Null => json!({}),
+        arguments @ Value::Object(_) => arguments.clone(),
+        _ => return error(400, "the request body is not one this action takes"),
+    };
+    let chat = match found(conn, project, chat) {
+        Ok(chat) => chat,
+        Err(refusal) => return refusal,
+    };
+    let result = match crate::ask_orq_tools::call_read(roots, provider, &chat.id, tool, &arguments)
+    {
+        Ok(result) => result,
+        Err(why) => return error(422, &why),
+    };
+    let card = Card {
+        id: format!("card-{}", &uuid()[..18]),
+        turn: 0,
+        tool: tool.to_string(),
+        arguments,
+        result,
+        told: false,
+    };
+    // Shown after the chat's latest turn, as a proposal made then is.
+    let stored = conn.execute(
+        "INSERT INTO ask_orq_cards (id, chat_id, turn, tool, arguments, result, created_at)
+         SELECT ?1, ?2, (SELECT COALESCE(MAX(n), 0) FROM ask_orq_turns WHERE chat_id = ?2), ?3, ?4, ?5, ?6
+         WHERE EXISTS (SELECT 1 FROM ask_orq_chats WHERE id = ?2)",
+        params![
+            card.id,
+            chat.id,
+            card.tool,
+            card.arguments.to_string(),
+            card.result.to_string(),
+            now()
+        ],
+    );
+    match stored {
+        Ok(1) => reply(200, json!({ "card": card.item() })),
+        Ok(_) => error(404, "not found"),
+        Err(_) => error(500, "the card could not be stored"),
+    }
+}
+
 /// `value` with every string in it, at any depth, redacted.
 fn redacted(value: &Value) -> Value {
     match value {
@@ -228,6 +335,32 @@ fn proposal_news(conn: &Connection, chat: &str) -> (String, Vec<String>) {
     )
 }
 
+/// The tool cards of chat `chat` its agent has not been given yet, as the lines its next turn starts with (each
+/// card's title, arguments and redacted result), and their ids; no lines when there is none.
+fn card_news(conn: &Connection, chat: &str) -> (String, Vec<String>) {
+    let new: Vec<Card> = cards(conn, chat)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|card| !card.told)
+        .collect();
+    if new.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut news = "[Ask orq] The person ran these orq tools since your last reply; their results are part of this chat:\n".to_string();
+    for card in &new {
+        let item = card.item();
+        news.push_str(&format!(
+            "- {} ({} {}): {}\n",
+            item["title"].as_str().unwrap_or_default(),
+            card.tool,
+            item["arguments"],
+            item["result"]
+        ));
+    }
+    news.push('\n');
+    (news, new.into_iter().map(|card| card.id).collect())
+}
+
 /// Opens orq.db with the chat tables in it.
 fn open(roots: &StorageRoots) -> Result<Connection, String> {
     // The store's own migrations run first, so the chat tables never land in a database it would refuse.
@@ -282,6 +415,16 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             told INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ask_orq_cards (
+            id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
+            turn INTEGER NOT NULL,
+            tool TEXT NOT NULL,
+            arguments TEXT NOT NULL,
+            result TEXT NOT NULL,
+            told INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
         );",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
@@ -548,6 +691,9 @@ fn answer(
         }
         ([chat, "proposals", proposal, "dismiss"], false, "POST") => {
             dismiss_proposal(&conn, id, chat, proposal, body)
+        }
+        ([chat, "tools", tool], false, "POST") => {
+            run_tool(roots, provider, &conn, id, chat, tool, body)
         }
         _ => error(405, "this action is not one a chat takes"),
     }
@@ -1231,7 +1377,23 @@ fn read_chat(
     for proposal in &proposals {
         by_turn.entry(proposal.turn).or_default().push(proposal);
     }
-    let mut items = Vec::new();
+    // A tool card goes after the proposals of the turn before it was run, one run before any turn goes first, and
+    // one whose turn is gone goes last.
+    let cards = match cards(conn, &chat.id) {
+        Ok(cards) => cards,
+        Err(refusal) => return refusal,
+    };
+    let mut cards_by_turn: std::collections::HashMap<i64, Vec<&Card>> =
+        std::collections::HashMap::new();
+    for card in &cards {
+        cards_by_turn.entry(card.turn).or_default().push(card);
+    }
+    let mut items: Vec<Value> = cards_by_turn
+        .remove(&0)
+        .unwrap_or_default()
+        .into_iter()
+        .map(Card::item)
+        .collect();
     for (n, text, state, reason) in &turns {
         items.push(json!({ "type": "user", "turn": n, "text": crate::redact::redact(text), "state": state, "reason": reason }));
         let raw = std::fs::read_to_string(turn_file(roots, &chat.id, *n)).unwrap_or_default();
@@ -1243,12 +1405,25 @@ fn read_chat(
                 .into_iter()
                 .map(Proposal::item),
         );
+        items.extend(
+            cards_by_turn
+                .remove(n)
+                .unwrap_or_default()
+                .into_iter()
+                .map(Card::item),
+        );
     }
     items.extend(
         proposals
             .iter()
             .filter(|proposal| by_turn.contains_key(&proposal.turn))
             .map(Proposal::item),
+    );
+    items.extend(
+        cards
+            .iter()
+            .filter(|card| cards_by_turn.contains_key(&card.turn))
+            .map(Card::item),
     );
     reply(
         200,
@@ -1755,7 +1930,9 @@ fn send(
     };
     let title = preview(text);
     let _ = conn.execute("UPDATE ask_orq_chats SET last_message_at = ?2, title = CASE WHEN title = '' THEN ?3 ELSE title END WHERE id = ?1", params![chat.id, stamp, title]);
-    let (news, told) = proposal_news(conn, &chat.id);
+    let (proposal_lines, told) = proposal_news(conn, &chat.id);
+    let (card_lines, given) = card_news(conn, &chat.id);
+    let news = format!("{proposal_lines}{card_lines}");
     let stdin = if n == 1 {
         format!(
             "{news}{}{text}",
@@ -1783,6 +1960,12 @@ fn send(
             for id in &told {
                 let _ = conn.execute(
                     "UPDATE ask_orq_proposals SET told = 1 WHERE id = ?1 AND chat_id = ?2",
+                    params![id, chat.id],
+                );
+            }
+            for id in &given {
+                let _ = conn.execute(
+                    "UPDATE ask_orq_cards SET told = 1 WHERE id = ?1 AND chat_id = ?2",
                     params![id, chat.id],
                 );
             }
@@ -1837,7 +2020,7 @@ fn stop(
     }
 }
 
-/// Deletes a chat with no reply being written: its row, its turns, rules and proposals, and its folder of turn
+/// Deletes a chat with no reply being written: its row, its turns, rules, proposals and tool cards, and its folder of turn
 /// files. The Claude
 /// transcript under ~/.claude is left alone.
 fn delete(
@@ -1871,6 +2054,10 @@ fn delete(
             );
             let _ = conn.execute(
                 "DELETE FROM ask_orq_proposals WHERE chat_id = ?1",
+                params![chat.id],
+            );
+            let _ = conn.execute(
+                "DELETE FROM ask_orq_cards WHERE chat_id = ?1",
                 params![chat.id],
             );
             match std::fs::remove_dir_all(chat_dir(roots, &chat.id)) {

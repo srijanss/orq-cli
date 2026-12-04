@@ -52,6 +52,7 @@ export const ROUTES = {
     "/api/projects/{project}/chats",
     "/api/projects/{project}/chats/{chat}/messages",
     "/api/projects/{project}/chats/{chat}/stop",
+    "/api/projects/{project}/chats/{chat}/tools/{tool}",
     "/api/projects/{project}/chats/{chat}/proposals/{proposal}/confirm",
     "/api/projects/{project}/chats/{chat}/proposals/{proposal}/dismiss",
     // The Todo list.

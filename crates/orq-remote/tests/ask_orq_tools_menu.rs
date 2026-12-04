@@ -1,0 +1,604 @@
+//! Ask orq's tools menu: the chat's read tools run straight from the web, not through the model. The tools
+//! endpoint calls the same `orq` tool code as the MCP server and adds its answer to the chat as a card, which the
+//! agent's next turn is given; the composer offers the tools from a Tools button and a `/` menu.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use orq_core::remote_inbox::{handle_with_confirm, RemoteConfig, Request, StepUp};
+use orq_core::storage::StorageRoots;
+use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_remote::projects::StoreProjects;
+use serde_json::{json, Value};
+
+mod web_deps;
+
+/// The web page's source, main.jsx.
+fn web_source() -> String {
+    std::fs::read_to_string(format!(
+        "{}/web-src/src/main.jsx",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+/// The source of main.jsx's top-level function `name`, up to the next one.
+fn web_function(name: &str) -> String {
+    let source = web_source();
+    let start = source
+        .find(&format!("\nfunction {name}("))
+        .unwrap_or_else(|| panic!("main.jsx has no function {name}"));
+    let rest = &source[start + 1..];
+    let end = rest.find("\nfunction ").unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+/// Runs `script` in node after main.jsx's plain functions `functions` (no JSX in them), and returns what the
+/// script printed as JSON; None on a machine without node, as the other web tests skip.
+fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
+    let mut program: String = functions
+        .iter()
+        .map(|name| web_function(name))
+        .collect::<Vec<_>>()
+        .join("\n");
+    program.push('\n');
+    program.push_str(script);
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+/// The built bundle the server hands out.
+fn bundle() -> String {
+    std::fs::read_to_string(format!("{}/web/app.react.js", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+struct Setup {
+    base: PathBuf,
+    scan: PathBuf,
+    roots: StorageRoots,
+    provider: StoreProjects,
+}
+
+/// A setup whose chat agent is a fake `claude` that keeps each turn's input in `stdin.txt` and replies with
+/// nothing more than a result.
+fn setup(label: &str) -> Setup {
+    use std::os::unix::fs::PermissionsExt;
+    let base = orq_test_support::process_temp_dir().join(format!("ask-orq-tools-menu-{label}"));
+    let _ = std::fs::remove_dir_all(&base);
+    // Laid out as the XDG folders `orq ask-tools` resolves them from.
+    let roots = StorageRoots {
+        data: base.join("data").join("orq"),
+        config: base.join("config").join("orq"),
+        state: base.join("state").join("orq"),
+        cache: base.join("cache").join("orq"),
+    };
+    roots.create_all().unwrap();
+    std::fs::write(
+        roots.config_file(),
+        "remote_actions = true\n\n[ask_orq_agent]\nharness = \"claude\"\nmodel = \"opus\"\n",
+    )
+    .unwrap();
+    let scan = base.join("code");
+    let agent = base.join("fake-claude");
+    let script = format!(
+        "#!/bin/sh\ncat > '{stdin}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}}'\n",
+        stdin = base.join("stdin.txt").display(),
+    );
+    std::fs::write(&agent, script).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let options: std::sync::Arc<orq_remote::projects::AgentOptionsSource> =
+        std::sync::Arc::new(|| vec![("claude".to_string(), vec!["opus".to_string()])]);
+    let provider = StoreProjects::new(roots.clone(), scan.clone())
+        .with_agent_options(options)
+        .with_chat_agent(agent);
+    Setup {
+        base,
+        scan,
+        roots,
+        provider,
+    }
+}
+
+fn git_repo(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&path)
+        .status()
+        .unwrap()
+        .success());
+    path
+}
+
+/// A request as the web sends it: from a passkey session when `signed_in`, otherwise with no sign-in at all.
+fn send_as(s: &Setup, signed_in: bool, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: signed_in.then_some("Bearer tok"),
+    };
+    let yes = |_: &Value| true;
+    let confirm: Option<StepUp> = signed_in.then_some(&yes as StepUp);
+    let body = if body.is_null() {
+        Vec::new()
+    } else {
+        body.to_string().into_bytes()
+    };
+    let r = handle_with_confirm(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        &body,
+        &s.provider,
+        confirm,
+    );
+    (r.status, r.body)
+}
+
+fn send(s: &Setup, method: &str, path: &str, body: Value) -> (u16, Value) {
+    send_as(s, true, method, path, body)
+}
+
+/// The web's answer to GET `path`, which must be a success.
+fn web(s: &Setup, path: &str) -> Value {
+    let (status, body) = send(s, "GET", path, Value::Null);
+    assert_eq!(status, 200, "{path}: {body}");
+    body
+}
+
+fn create_chat(s: &Setup, project: &str) -> String {
+    let (status, created) = send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/chats"),
+        json!({}),
+    );
+    assert_eq!(status, 200, "{created}");
+    created["chat"]["id"].as_str().unwrap().to_string()
+}
+
+/// The chat's items, as the web reads them.
+fn items(s: &Setup, project: &str, chat: &str) -> Vec<Value> {
+    web(s, &format!("/api/projects/{project}/chats/{chat}"))["items"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The chat's tool cards.
+fn cards(s: &Setup, project: &str, chat: &str) -> Vec<Value> {
+    items(s, project, chat)
+        .into_iter()
+        .filter(|item| item["type"] == "tool_card")
+        .collect()
+}
+
+/// Runs read tool `tool` with `arguments` on chat `chat` of `project` from the web.
+fn run_tool(s: &Setup, project: &str, chat: &str, tool: &str, arguments: Value) -> (u16, Value) {
+    send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/chats/{chat}/tools/{tool}"),
+        json!({ "arguments": arguments }),
+    )
+}
+
+/// Runs `orq ask-tools --chat <chat>` with this setup's folders, sends it `initialize` and a call of `tool` with
+/// `arguments`, and returns the value it answered with, which must not be an error.
+fn mcp_value(s: &Setup, chat: &str, tool: &str, arguments: Value) -> Value {
+    use std::io::Write;
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}),
+    ];
+    let mut child = Command::new(orq_test_support::orq_binary())
+        .args(["ask-tools", "--chat", chat])
+        .env("XDG_DATA_HOME", s.base.join("data"))
+        .env("XDG_CONFIG_HOME", s.base.join("config"))
+        .env("XDG_STATE_HOME", s.base.join("state"))
+        .env("XDG_CACHE_HOME", s.base.join("cache"))
+        .env("ORQ_REMOTE_PROJECTS_ROOT", &s.scan)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the MCP server starts");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for request in &requests {
+            writeln!(stdin, "{request}").unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "the MCP server failed");
+    let answers: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = &answers[1]["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    result["structuredContent"].clone()
+}
+
+fn write_ledger(repo: &Path, entries: &[(&str, &str)]) {
+    orq_test_support::write_ledger(
+        repo,
+        &entries
+            .iter()
+            .map(|(name, status)| orq_test_support::LedgerEntry::new(name, status))
+            .collect::<Vec<_>>(),
+    );
+}
+
+fn project_id(repo: &Path) -> String {
+    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
+}
+
+/// Records run `run` of the git project `project`, ended as `ending` with `reason`.
+fn add_run(s: &Setup, run: &str, project: &str, ending: &str, reason: &str) {
+    let store = RunStore::new(&s.roots.state);
+    store
+        .create(&RunRecord {
+            run_id: run.into(),
+            project_id: project.into(),
+            feature_id: format!("{run}-feature"),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: "main".into(),
+            base_sha: "a".repeat(40),
+            branch: format!("orq/{run}"),
+            worktree: s.scan.join("alpha/.claude/worktrees").join(run),
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        })
+        .unwrap();
+    let events = [
+        ("run.started", json!({})),
+        ("run.completed", json!({"ending": ending, "reason": reason})),
+    ];
+    for (n, (kind, payload)) in events.into_iter().enumerate() {
+        store
+            .append_event(&Event {
+                schema_version: 1,
+                event_id: format!("{run}-{n}"),
+                run_id: run.into(),
+                project_id: project.into(),
+                feature_id: format!("{run}-feature"),
+                kind: kind.into(),
+                stage: None,
+                attempt: 1,
+                occurred_at: format!("2026-11-{day}T10:00:0{n}Z", day = 10 + run.len()),
+                payload,
+            })
+            .unwrap();
+    }
+}
+
+/// Sends `text` to chat `chat` of `project`, waits for the fake agent's turn to end and returns that turn's input.
+fn say(s: &Setup, project: &str, chat: &str, text: &str) -> String {
+    let (status, body) = send(
+        s,
+        "POST",
+        &format!("/api/projects/{project}/chats/{chat}/messages"),
+        json!({"text": text}),
+    );
+    assert_eq!(status, 202, "{body}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let read = web(s, &format!("/api/projects/{project}/chats/{chat}"));
+        if read["running"] == false {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the turn never ended: {read}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::read_to_string(s.base.join("stdin.txt")).unwrap()
+}
+
+#[test]
+fn the_composer_renders_a_tools_button_on_desktop_and_phone() {
+    let composer = web_function("AskComposer");
+    let button = composer
+        .lines()
+        .find(|line| line.contains("data-ask-tools-button"))
+        .unwrap_or_else(|| panic!("AskComposer has no Tools button: {composer}"));
+    assert!(
+        button.contains(">Tools<") || button.contains("Tools"),
+        "{button}"
+    );
+    assert!(
+        !button.contains("phone"),
+        "the button is shown on desktop and phone alike: {button}"
+    );
+    assert!(
+        composer.contains("<AskToolsMenu"),
+        "the button opens the tools menu: {composer}"
+    );
+    let menu = web_function("AskToolsMenu");
+    for group in ["Status", "Todos", "Runs", "Review", "Storage"] {
+        assert!(
+            web_function("askTools").contains(&format!("group: \"{group}\"")),
+            "{group}"
+        );
+    }
+    assert!(menu.contains("data-ask-tools-menu"), "{menu}");
+    let bundle = bundle();
+    assert!(
+        bundle.contains("data-ask-tools-button"),
+        "the bundle is rebuilt"
+    );
+    assert!(
+        bundle.contains("data-ask-tools-menu"),
+        "the bundle is rebuilt"
+    );
+}
+
+#[test]
+fn a_slash_at_the_start_opens_the_menu_filtered_and_a_slash_mid_text_does_not() {
+    let composer = web_function("AskComposer");
+    assert!(
+        composer.contains("askToolsQuery(text)"),
+        "the menu follows what is typed: {composer}"
+    );
+    assert!(
+        composer.contains("query={"),
+        "the typed query narrows the menu: {composer}"
+    );
+    let Some(answer) = run_web_functions(
+        &["askTools", "askToolsShown", "askToolsQuery"],
+        r#"
+        const titles = (text) => {
+          const query = askToolsQuery(text);
+          return query === null ? null : askToolsShown(query).map((entry) => entry.title);
+        };
+        console.log(JSON.stringify({
+          empty: titles(""),
+          slash: titles("/"),
+          expl: titles("/expl"),
+          mid: titles("why did /expl fail"),
+          late: titles("x/expl"),
+          spaced: titles("/expl why"),
+          upper: titles("/QUEUE"),
+        }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(answer["empty"], Value::Null, "{answer}");
+    assert_eq!(
+        answer["slash"].as_array().map(Vec::len),
+        Some(13),
+        "a bare / shows every read tool: {answer}"
+    );
+    assert_eq!(answer["expl"], json!(["Explain run"]), "{answer}");
+    assert_eq!(
+        answer["mid"],
+        Value::Null,
+        "/ mid-text is plain text: {answer}"
+    );
+    assert_eq!(answer["late"], Value::Null, "{answer}");
+    assert_eq!(
+        answer["spaced"],
+        Value::Null,
+        "a message that goes on past the tool's name is a message: {answer}"
+    );
+    assert_eq!(answer["upper"], json!(["Queue"]), "{answer}");
+    let menu = web_function("AskToolsMenu");
+    for key in ["ArrowDown", "ArrowUp", "Enter", "Escape"] {
+        assert!(menu.contains(&format!("\"{key}\"")), "{key}: {menu}");
+    }
+}
+
+#[test]
+fn a_tool_needing_a_run_shows_the_run_picker_with_failed_and_blocked_runs_first() {
+    let menu = web_function("AskToolsMenu");
+    assert!(
+        menu.contains("<AskRunPicker"),
+        "a tool that needs a run asks for it in the menu: {menu}"
+    );
+    assert!(
+        menu.contains("<AskFeaturePicker"),
+        "a tool that needs a feature asks for it in the menu: {menu}"
+    );
+    let picker = web_function("AskRunPicker");
+    assert!(picker.contains("data-ask-run-picker"), "{picker}");
+    assert!(
+        picker.contains("/runs?limit="),
+        "the project's recent runs: {picker}"
+    );
+    assert!(picker.contains("askRunsFirst("), "{picker}");
+    assert!(
+        bundle().contains("data-ask-run-picker"),
+        "the bundle is rebuilt"
+    );
+    let Some(answer) = run_web_functions(
+        &["askTools", "askRunsFirst"],
+        r#"
+        const runs = [
+          { run_id: "r1", state: "completed" },
+          { run_id: "r2", state: "blocked" },
+          { run_id: "r3", state: "running" },
+          { run_id: "r4", state: "failed" },
+          { run_id: "r5", state: "merged" },
+          { run_id: "r6", state: "failed" },
+        ];
+        console.log(JSON.stringify({
+          order: askRunsFirst(runs).map((run) => run.run_id),
+          needs: askTools().filter((entry) => entry.needs === "run").map((entry) => entry.tool),
+        }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        answer["order"],
+        json!(["r2", "r4", "r6", "r1", "r3", "r5"]),
+        "failed and blocked first, the rest after, each in the order given: {answer}"
+    );
+    assert_eq!(
+        answer["needs"],
+        json!([
+            "get_run",
+            "explain_run",
+            "run_setup",
+            "list_review_findings"
+        ]),
+        "{answer}"
+    );
+}
+
+#[test]
+fn the_next_turns_input_includes_the_card_once() {
+    let s = setup("next-turn");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("ready", "pending")]);
+    let (status, queued) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"features": ["ready"]}),
+    );
+    assert_eq!(status, 200, "{queued}");
+    let chat = create_chat(&s, "alpha");
+    let (status, body) = run_tool(&s, "alpha", &chat, "queue_list", json!({}));
+    assert_eq!(status, 200, "{body}");
+
+    let first = say(&s, "alpha", &chat, "why is it queued?");
+
+    assert!(first.contains("Queue"), "the card's title: {first}");
+    assert!(
+        first.contains(&body["card"]["result"].to_string()),
+        "the card's result: {first}"
+    );
+    assert!(first.ends_with("why is it queued?"), "{first}");
+    let second = say(&s, "alpha", &chat, "thanks");
+    assert!(
+        !second.contains(&body["card"]["result"].to_string()),
+        "a card is given once: {second}"
+    );
+}
+
+#[test]
+fn signed_out_the_tools_endpoint_answers_401_and_stores_nothing() {
+    let s = setup("signed-out");
+    git_repo(&s.scan, "alpha");
+    let chat = create_chat(&s, "alpha");
+
+    let (status, body) = send_as(
+        &s,
+        false,
+        "POST",
+        &format!("/api/projects/alpha/chats/{chat}/tools/queue_list"),
+        json!({"arguments": {}}),
+    );
+
+    assert_eq!(status, 401, "{body}");
+    assert_eq!(cards(&s, "alpha", &chat), Vec::<Value>::new());
+}
+
+#[test]
+fn an_unknown_tool_a_proposal_tool_and_another_projects_run_are_refused_and_nothing_is_stored() {
+    let s = setup("refused");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("ready", "pending")]);
+    let beta = git_repo(&s.scan, "beta");
+    add_run(&s, "b1", &project_id(&beta), "failed", "beta's failure");
+    let chat = create_chat(&s, "alpha");
+
+    for (tool, arguments) in [
+        ("no_such_tool", json!({})),
+        ("propose_queue_add", json!({"features": ["ready"]})),
+        ("create_todo", json!({"text": "a todo"})),
+        ("explain_run", json!({"run": "b1"})),
+        ("get_run", json!({"run": "b1"})),
+        ("list_review_findings", json!({"run": "b1"})),
+    ] {
+        let (status, body) = run_tool(&s, "alpha", &chat, tool, arguments);
+        assert!(
+            (400..500).contains(&status),
+            "{tool} is refused: {status} {body}"
+        );
+        assert!(
+            !body.to_string().contains("beta's failure"),
+            "{tool}: {body}"
+        );
+    }
+
+    assert_eq!(cards(&s, "alpha", &chat), Vec::<Value>::new());
+    let (_, queue) = send(&s, "GET", "/api/projects/alpha/queue", Value::Null);
+    assert!(
+        !queue.to_string().contains("ready"),
+        "no proposal is made or run: {queue}"
+    );
+    let (_, todos) = send(&s, "GET", "/api/todo", Value::Null);
+    assert!(!todos.to_string().contains("a todo"), "{todos}");
+    let listed = items(&s, "alpha", &chat);
+    assert!(
+        listed.iter().all(|item| item["type"] != "proposal"),
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn the_queue_tool_answers_with_the_mcp_tools_data_and_adds_a_card_to_the_chat_without_starting_claude(
+) {
+    let s = setup("queue");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("ready", "pending"), ("later", "pending")]);
+    let (status, queued) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"features": ["ready", "later"]}),
+    );
+    assert_eq!(status, 200, "{queued}");
+    let chat = create_chat(&s, "alpha");
+
+    let (status, body) = run_tool(&s, "alpha", &chat, "queue_list", json!({}));
+
+    assert_eq!(status, 200, "{body}");
+    let mcp = mcp_value(&s, &chat, "queue_list", json!({}));
+    assert_eq!(body["card"]["result"], mcp, "the same data as the MCP tool");
+    assert_eq!(
+        mcp["queue"]["entries"].as_array().map(Vec::len),
+        Some(2),
+        "{mcp}"
+    );
+    let cards = cards(&s, "alpha", &chat);
+    assert_eq!(cards.len(), 1, "one card is stored: {cards:?}");
+    let card = &cards[0];
+    assert_eq!(card["tool"], "queue_list", "{card}");
+    assert_eq!(card["title"], "Queue", "{card}");
+    assert_eq!(card["arguments"], json!({}), "{card}");
+    assert_eq!(card["result"], mcp, "{card}");
+    assert_eq!(&body["card"], card, "the answer is the card the chat shows");
+    assert!(
+        !s.base.join("stdin.txt").exists(),
+        "no claude process is started"
+    );
+}

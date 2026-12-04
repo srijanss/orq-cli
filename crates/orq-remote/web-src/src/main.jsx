@@ -9781,24 +9781,41 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
   useEffect(() => {
     onAbout(aboutText(context, projectId, feature));
   }, [projectId, context.kind, context.target, feature]);
+  // Makes the chat, titled `title`, unless it was made already: true when it is there.
+  const make = async (title) => {
+    if (made.current !== null) return true;
+    const response = await actionRequest(chatsPath(projectId), token, { title, context });
+    if (response.status === 401) return false;
+    if (!response.ok) {
+      setNote(await reasonOf(response, "The chat could not be made."));
+      return false;
+    }
+    const body = await jsonOrNull(response);
+    if (body === null || !isChat(body.chat)) {
+      setNote("The chat could not be made.");
+      return false;
+    }
+    made.current = body.chat.id;
+    return true;
+  };
+  // A read tool from the tools menu makes the chat, runs in it and opens it.
+  const runTool = async (tool, args) => {
+    setNote("");
+    try {
+      const entry = askTools().find((known) => known.tool === tool);
+      if (!(await make(entry === undefined ? tool : entry.title))) return null;
+    } catch (unreachable) {
+      return "The server could not be reached.";
+    }
+    const reason = await postAskTool(chatsPath(projectId, "/" + encodeURIComponent(made.current)), token, tool, args);
+    if (reason === null && shown.current) onOpened(made.current);
+    return reason;
+  };
   const send = async (text) => {
     setSending(true);
     setNote("");
     try {
-      if (made.current === null) {
-        const response = await actionRequest(chatsPath(projectId), token, { title: text, context });
-        if (response.status === 401) return false;
-        if (!response.ok) {
-          setNote(await reasonOf(response, "The chat could not be made."));
-          return false;
-        }
-        const body = await jsonOrNull(response);
-        if (body === null || !isChat(body.chat)) {
-          setNote("The chat could not be made.");
-          return false;
-        }
-        made.current = body.chat.id;
-      }
+      if (!(await make(text))) return false;
       const response = await actionRequest(chatsPath(projectId, "/" + encodeURIComponent(made.current) + "/messages"), token, { text });
       if (response.status === 401) return false;
       if (!response.ok) {
@@ -9817,7 +9834,7 @@ function AskDraft({ token, projectId, context, onAbout, onOpened, gate = null })
   return (
     <>
       <div className="ask-body" data-ask-draft />
-      {gate !== null ? gate : <AskComposer initial={suggestion} sending={sending} note={note} onSend={send} />}
+      {gate !== null ? gate : <AskComposer initial={suggestion} sending={sending} note={note} onSend={send} token={token} projectId={projectId} onTool={runTool} />}
     </>
   );
 }
@@ -10170,6 +10187,12 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
     }
   };
   const actions = { decide, projectId };
+  // Runs a read tool from the tools menu; its card shows on the next read.
+  const runTool = async (tool, args) => {
+    const reason = await postAskTool(path, token, tool, args);
+    setReads((n) => n + 1);
+    return reason;
+  };
   const conversation = usePinnedToEnd([items, running]);
   return (
     <>
@@ -10199,7 +10222,7 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
           </div>
         ) : null}
       </div>
-      {gate !== null ? gate : <AskComposer sending={sending} note={sendNote} onSend={send} busy={running ? "orq is working on a reply. Wait for it, or stop it." : null} />}
+      {gate !== null ? gate : <AskComposer sending={sending} note={sendNote} onSend={send} busy={running ? "orq is working on a reply. Wait for it, or stop it." : null} token={token} projectId={projectId} onTool={runTool} />}
     </>
   );
 }
@@ -10207,8 +10230,28 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
 // The message box: a text area and Send. `busy` is why it can't be used now, or null.
 // On desktop Enter sends and Shift+Enter is a new line; on a phone Enter is a new line and the button sends.
 // The box grows with its text up to 8 lines (its max-height), then scrolls.
-function AskComposer({ sending, note, onSend, busy = null, initial = "" }) {
+// The Tools button beside it opens the tools menu; `onTool(tool, arguments)` runs a read tool, true when it ran.
+function AskComposer({ sending, note, onSend, busy = null, initial = "", token = null, projectId = null, onTool = null }) {
   const [text, setText] = useState(initial);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolNote, setToolNote] = useState("");
+  // A `/` typed first opens the menu narrowed to what follows it, until Escape closes it for that text.
+  const [slashClosed, setSlashClosed] = useState(false);
+  const typedQuery = onTool === null || slashClosed ? null : askToolsQuery(text);
+  const query = typedQuery !== null ? typedQuery : toolsOpen ? "" : null;
+  const closeTools = () => {
+    setToolsOpen(false);
+    setSlashClosed(true);
+  };
+  const runTool = async (tool, args) => {
+    // The `/` and what followed it named the tool; they are not a message.
+    if (typedQuery !== null) setText("");
+    setToolsOpen(false);
+    setToolNote("");
+    if (onTool === null) return;
+    const reason = await onTool(tool, args);
+    if (reason !== null) setToolNote(reason);
+  };
   // A suggestion that comes later fills the box only while the person hasn't typed in it.
   const typed = useRef(false);
   useEffect(() => {
@@ -10232,15 +10275,199 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "" }) {
     submit();
   };
   return (
-    <div className="ask-composer-wrap">
+    <div className="ask-composer-wrap" style={{ position: "relative" }}>
       {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
+      {toolNote !== "" ? <p role="alert" className="ask-reason" data-ask-tool-note>{toolNote}</p> : null}
       {busy !== null ? <p className="ask-reason" data-ask-box-reason>{busy}</p> : null}
+      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} /> : null}
       <div className="ask-composer" data-ask-composer>
-        <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setText(event.target.value); }} />
+        <button type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
+        <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
         <button type="button" className="primary-button" data-ask-send disabled={sending || busy !== null || text.trim() === ""} onClick={submit}>Send</button>
       </div>
     </div>
   );
+}
+
+// The read tools the composer's tools menu offers, in its groups and order: each one's name on the server, its plain
+// name, and the argument it asks for first ("run" or "feature"), or null when it runs at once. Only read tools: a
+// proposal is the agent's to make.
+function askTools() {
+  return [
+    { group: "Status", tool: "queue_list", title: "Queue", needs: null },
+    { group: "Status", tool: "server_status", title: "Server status", needs: null },
+    { group: "Status", tool: "mcp_versions", title: "MCP versions", needs: null },
+    { group: "Status", tool: "list_features", title: "Features", needs: null },
+    { group: "Status", tool: "get_feature", title: "Feature", needs: "feature" },
+    { group: "Todos", tool: "list_todos", title: "Todos", needs: null },
+    { group: "Runs", tool: "list_runs", title: "Runs", needs: null },
+    { group: "Runs", tool: "get_run", title: "Run", needs: "run" },
+    { group: "Runs", tool: "explain_run", title: "Explain run", needs: "run" },
+    { group: "Runs", tool: "run_setup", title: "Run setup", needs: "run" },
+    { group: "Review", tool: "list_review_findings", title: "Review findings", needs: "run" },
+    { group: "Review", tool: "reviews_waiting", title: "Reviews waiting", needs: null },
+    { group: "Storage", tool: "storage_status", title: "Storage", needs: null },
+  ];
+}
+
+// What follows a `/` typed first in the message box, which opens the tools menu narrowed to it; null for any other
+// text (a `/` later in a message, or a message going on past a space), which is plain text.
+function askToolsQuery(text) {
+  const typed = /^\/(\S*)$/.exec(text);
+  return typed === null ? null : typed[1];
+}
+
+// The tools whose plain name or server name holds `query`, in the menu's order; all of them for "".
+function askToolsShown(query) {
+  const wanted = query.trim().toLowerCase();
+  return askTools().filter((entry) => wanted === "" || entry.title.toLowerCase().includes(wanted) || entry.tool.includes(wanted));
+}
+
+// The tools menu above the composer: the read tools by group, narrowed by `query`. Up and Down move, Enter picks
+// and Escape closes (the keys are taken first, so the message box under them keeps its text). A tool that needs a
+// run or a feature asks for it here, in the same list; one that doesn't runs at once through `onRun(tool, arguments)`.
+function AskToolsMenu({ token, projectId, query, onRun, onClose }) {
+  const tools = askToolsShown(query);
+  // The tool waiting for its argument, or null while the tools are listed.
+  const [asking, setAsking] = useState(null);
+  const [active, setActive] = useState(0);
+  const menu = useRef(null);
+  useEffect(() => {
+    setAsking(null);
+    setActive(0);
+  }, [query]);
+  const pick = (entry) => {
+    setActive(0);
+    if (entry.needs === null) onRun(entry.tool, {});
+    else setAsking(entry);
+  };
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      // The options shown now: the tools, or the runs or features a picker lists.
+      const options = menu.current === null ? [] : [...menu.current.querySelectorAll("[role=option]")];
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        const last = Math.max(options.length - 1, 0);
+        setActive((at) => (event.key === "ArrowDown" ? Math.min(at + 1, last) : Math.max(at - 1, 0)));
+      } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (options[active] !== undefined) options[active].click();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  });
+  const choose = (name) => (argument) => onRun(asking.tool, { [name]: argument });
+  return (
+    <div ref={menu} className="project-list dropdown-list" data-ask-tools-menu style={{ top: "auto", bottom: "calc(100% + 0.25rem)" }}>
+      {asking !== null && asking.needs === "run" ? <AskRunPicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("run")} /> : null}
+      {asking !== null && asking.needs === "feature" ? <AskFeaturePicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("name")} /> : null}
+      {asking === null ? (
+        <ul role="listbox" aria-label="Tools" style={{ margin: 0, padding: 0, listStyle: "none" }}>
+          {tools.length === 0 ? <li role="presentation" className="ask-chat-meta">No tool matches.</li> : null}
+          {tools.map((entry, at) => (
+            <li key={entry.tool} role="presentation">
+              {at === 0 || tools[at - 1].group !== entry.group ? <p className="ask-chat-meta" data-ask-tools-group>{entry.group}</p> : null}
+              <button type="button" role="option" tabIndex={-1} data-ask-tool={entry.tool} aria-selected={at === active ? "true" : "false"} onMouseEnter={() => setActive(at)} onClick={() => pick(entry)}>{entry.title}</button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+// `runs` with the failed and blocked ones first, each part in the order given.
+function askRunsFirst(runs) {
+  const troubled = (run) => run.state === "failed" || run.state === "blocked";
+  return [...runs.filter(troubled), ...runs.filter((run) => !troubled(run))];
+}
+
+// Reads `path` for the pickers while `path` is unchanged: the rows `pickRows(body)` gives, null while reading, or
+// a reason in `failure`.
+function useAskPickerRows(path, token, pickRows) {
+  const [state, setState] = useState({ rows: null, failure: null });
+  useEffect(() => {
+    let current = true;
+    const controller = new AbortController();
+    setState({ rows: null, failure: null });
+    (async () => {
+      try {
+        const response = await get(path, token, controller.signal);
+        if (!current || response.status === 401) return;
+        const body = response.ok ? await jsonOrNull(response) : null;
+        if (!current) return;
+        const rows = body === null ? null : pickRows(body);
+        setState(rows === null ? { rows: null, failure: "The list could not be read." } : { rows, failure: null });
+      } catch (unreachable) {
+        if (current && !controller.signal.aborted) setState({ rows: null, failure: "The server could not be reached." });
+      }
+    })();
+    return () => {
+      current = false;
+      controller.abort();
+    };
+  }, [path, token]);
+  return state;
+}
+
+// The rows a picker lists, each a button the tools menu's keys move over.
+function AskPickerRows({ title, label, rows, failure, active, onActive, onPick, empty, data }) {
+  return (
+    <ul role="listbox" aria-label={label} style={{ margin: 0, padding: 0, listStyle: "none" }} {...data}>
+      <li role="presentation"><p className="ask-chat-meta">{title}: {label}</p></li>
+      {failure !== null ? <li role="presentation" className="ask-reason">{failure}</li> : null}
+      {failure === null && rows === null ? <li role="presentation" className="ask-chat-meta">Reading…</li> : null}
+      {rows !== null && rows.length === 0 ? <li role="presentation" className="ask-chat-meta">{empty}</li> : null}
+      {(rows || []).map((row, at) => (
+        <li key={row.id} role="presentation">
+          <button type="button" role="option" tabIndex={-1} data-ask-picker-choice={row.id} aria-selected={at === active ? "true" : "false"} onMouseEnter={() => onActive(at)} onClick={() => onPick(row.id)}>{row.label}</button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// Asks which run a tool is for: the project's recent runs, the failed and blocked ones first.
+function AskRunPicker({ token, projectId, title, active, onActive, onPick }) {
+  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/runs?limit=20", token, (body) => {
+    if (!Array.isArray(body.runs)) return null;
+    const runs = body.runs.filter((run) => run !== null && typeof run === "object" && typeof run.run_id === "string");
+    return askRunsFirst(runs).map((run) => ({
+      id: run.run_id,
+      label: (typeof run.feature === "string" && run.feature !== "" ? run.feature + " · " : "") + run.run_id + (typeof run.state === "string" ? " · " + run.state : ""),
+    }));
+  });
+  return <AskPickerRows title={title} label="Which run?" rows={rows} failure={failure} active={active} onActive={onActive} onPick={onPick} empty="This project has no runs." data={{ "data-ask-run-picker": "" }} />;
+}
+
+// Asks which feature a tool is for: the project's features, as its ledger lists them.
+function AskFeaturePicker({ token, projectId, title, active, onActive, onPick }) {
+  const { rows, failure } = useAskPickerRows("/api/projects/" + encodeURIComponent(projectId) + "/features", token, (body) => {
+    if (!Array.isArray(body.features)) return null;
+    return body.features
+      .filter((feature) => feature !== null && typeof feature === "object" && typeof feature.name === "string")
+      .map((feature) => ({ id: feature.name, label: feature.name + (typeof feature.status === "string" ? " · " + feature.status : "") }));
+  });
+  return <AskPickerRows title={title} label="Which feature?" rows={rows} failure={failure} active={active} onActive={onActive} onPick={onPick} empty="This project has no features." data={{ "data-ask-feature-picker": "" }} />;
+}
+
+// Runs read tool `tool` with `args` on the chat at `chatPath`: null once it ran (its card is in the chat), otherwise
+// what to say ("" when the sign-in is gone and the page asks for it anyway).
+async function postAskTool(chatPath, token, tool, args) {
+  try {
+    const response = await actionRequest(chatPath + "/tools/" + encodeURIComponent(tool), token, { arguments: args });
+    if (response.status === 401) return "";
+    return response.ok ? null : await reasonOf(response, "The tool could not be run.");
+  } catch (unreachable) {
+    return "The server could not be reached.";
+  }
 }
 
 // A call orq was not allowed to make: highlighted, with the refusal's own words. Nothing allows it: a chat's
@@ -10372,8 +10599,49 @@ function AskProposalCard({ item, actions }) {
   );
 }
 
+// A read tool's answer, as plain lines formatted for that tool; any other answer as its JSON.
+function askToolResultText(tool, result) {
+  const list = (value) => (Array.isArray(value) ? value.filter((row) => row !== null && typeof row === "object") : null);
+  const text = (value) => (typeof value === "string" ? value : "");
+  const lines = (rows, line, none) => (rows.length === 0 ? none : rows.map(line).join("\n"));
+  const answer = result !== null && typeof result === "object" ? result : {};
+  if (tool === "queue_list" && answer.queue !== null && typeof answer.queue === "object" && list(answer.queue.entries) !== null) {
+    const paused = text(answer.queue.paused) !== "" ? "Paused: " + answer.queue.paused + "\n" : "";
+    return paused + lines(list(answer.queue.entries), (entry) => text(entry.feature) + " · " + text(entry.state) + (text(entry.run) !== "" ? " · " + entry.run : ""), "The queue is empty.");
+  }
+  if (tool === "list_runs" && list(answer.runs) !== null) {
+    return lines(list(answer.runs), (run) => text(run.run_id) + " · " + text(run.feature) + " · " + text(run.state) + (text(run.reason) !== "" ? " — " + run.reason : ""), "No runs.");
+  }
+  if (tool === "list_features" && list(answer.features) !== null) {
+    return lines(list(answer.features), (feature) => text(feature.name) + " · " + text(feature.status) + (text(feature.description) !== "" ? " — " + feature.description : ""), "No features.");
+  }
+  if (tool === "list_todos" && list(answer.todos) !== null) {
+    return lines(list(answer.todos), (todo) => text(todo.name), "No todos.");
+  }
+  if (tool === "reviews_waiting" && list(answer.reviews) !== null) {
+    return lines(list(answer.reviews), (review) => text(review.run_id) + " · " + text(review.feature) + " · " + text(review.status), "No review is waiting.");
+  }
+  return JSON.stringify(result, null, 2);
+}
+
+// A read tool the person ran from the tools menu: its plain name and arguments, and its answer, closed when long.
+function AskToolCard({ item, place }) {
+  const args = item.arguments !== null && typeof item.arguments === "object" ? Object.entries(item.arguments) : [];
+  const shown = args.map(([name, value]) => name + ": " + (typeof value === "string" ? value : JSON.stringify(value))).join(", ");
+  const body = askToolResultText(item.tool, item.result);
+  const label = (typeof item.title === "string" ? item.title : "Tool") + (shown !== "" ? " (" + shown + ")" : "");
+  return (
+    <div className="ask-item ask-tool" data-ask-tool-card={typeof item.tool === "string" ? item.tool : ""}>
+      <StepDetail place={place} kind="ask-tool-card" label={label} startOpen={body.split("\n").length <= 12}>
+        <pre className="ask-tool-body" data-ask-tool-card-body>{body}</pre>
+      </StepDetail>
+    </div>
+  );
+}
+
 function AskItem({ item, place, actions }) {
   if (item === null || typeof item !== "object") return null;
+  if (item.type === "tool_card") return <AskToolCard item={item} place={place} />;
   if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} />;
   if (item.type === "proposal") return <AskProposalCard item={item} actions={actions} />;
   if (item.type === "turn-end") {

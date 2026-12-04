@@ -126,6 +126,58 @@ fn tool_result(outcome: Result<Value, String>) -> Value {
     }
 }
 
+/// The tools that only read, which the web's tools menu may run without the model: no proposal and no write.
+pub const READ_TOOLS: [&str; 13] = [
+    "list_runs",
+    "get_run",
+    "explain_run",
+    "run_setup",
+    "server_status",
+    "list_review_findings",
+    "storage_status",
+    "mcp_versions",
+    "queue_list",
+    "list_features",
+    "get_feature",
+    "reviews_waiting",
+    "list_todos",
+];
+
+/// Read tool `tool` called with `arguments` for chat `chat`, straight from the web's tools menu: the same code,
+/// redaction and caps as the MCP server's call of it. Any other tool is refused.
+pub fn call_read(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    chat: &str,
+    tool: &str,
+    arguments: &Value,
+) -> Result<Value, String> {
+    if !READ_TOOLS.contains(&tool) {
+        return Err(format!("there is no read tool named {tool:?}"));
+    }
+    call(roots, provider, chat, tool, arguments)
+}
+
+/// Tool `tool`'s plain name, as the tools menu and a chat's tool card show it.
+pub fn title(tool: &str) -> &'static str {
+    match tool {
+        "list_runs" => "Runs",
+        "get_run" => "Run",
+        "explain_run" => "Explain run",
+        "run_setup" => "Run setup",
+        "server_status" => "Server status",
+        "list_review_findings" => "Review findings",
+        "storage_status" => "Storage",
+        "mcp_versions" => "MCP versions",
+        "queue_list" => "Queue",
+        "list_features" => "Features",
+        "get_feature" => "Feature",
+        "reviews_waiting" => "Reviews waiting",
+        "list_todos" => "Todos",
+        _ => "Tool",
+    }
+}
+
 /// Tool `tool` called with `arguments` for chat `chat`.
 fn call(
     roots: &StorageRoots,
