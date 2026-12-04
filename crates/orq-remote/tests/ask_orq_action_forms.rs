@@ -755,6 +755,65 @@ fn tapping_a_chip_makes_its_proposal_card_and_nothing_runs_until_confirm() {
     assert_eq!(items_of(&s, &chat, "proposal").len(), 1);
 }
 
+/// Leaves chip `chip` as a tap that stopped part way (orq stopped) leaves it: proposing, naming `proposal`.
+fn strand(s: &Setup, chip: &Value, proposal: &str) {
+    let conn = rusqlite::Connection::open(s.roots.database()).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE ask_orq_chips SET state = 'proposing', proposal = ?2 WHERE id = ?1",
+            rusqlite::params![chip["id"].as_str().unwrap(), proposal],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn a_chip_left_proposing_by_a_stopped_tap_can_be_tapped_again_and_makes_one_card() {
+    let s = setup("stranded");
+    add_run(&s, "r-failed", &["run.started", "run.failed"]);
+    let chat = create_chat(&s);
+    say(&s, &chat, "what now?");
+    let suggestions = json!({ "suggestions": [
+        suggestion("Resume with this answer", "propose_run_resume", json!({"run": "r-failed", "answer": ANSWER})),
+        suggestion("Pause the queue", "propose_queue_pause", json!({})),
+    ] });
+    let results = session(&s, &chat, &[("suggest_actions", suggestions)]);
+    assert_eq!(results[0]["isError"], false, "{}", results[0]);
+    let offered = chips(&s, &chat)[0]["chips"].clone();
+
+    // Stopped before its card was made: a tap makes it.
+    strand(&s, &offered[1], "prop-never-made");
+    let (status, body) = tap(&s, &chat, &offered[1]);
+    assert_eq!(status, 200, "{body}");
+    let shown = items_of(&s, &chat, "proposal");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["kind"], "queue_pause");
+    let now = chips(&s, &chat)[0]["chips"].clone();
+    assert_eq!(now[1]["state"], "proposed");
+    assert_eq!(now[1]["proposal"], shown[0]["id"]);
+
+    // Stopped after its card was made: a tap makes no second card, and the chip is proposed.
+    let (status, body) = tap(&s, &chat, &offered[0]);
+    assert_eq!(status, 200, "{body}");
+    let made = body["proposal"]["id"].as_str().unwrap().to_string();
+    strand(&s, &offered[0], &made);
+    let (status, body) = tap(&s, &chat, &offered[0]);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(items_of(&s, &chat, "proposal").len(), 2);
+    let now = chips(&s, &chat)[0]["chips"].clone();
+    assert_eq!(now[0]["state"], "proposed");
+    assert_eq!(now[0]["proposal"], made.as_str());
+
+    // The page lets a chip still proposing be tapped; only a proposed one is done.
+    let view = web_function("AskChips");
+    assert!(
+        !view.contains("chip.state === \"proposing\""),
+        "a proposing chip may be one a stopped tap left: {view}"
+    );
+    assert!(view.contains("chip.state === \"proposed\""), "{view}");
+    assert!(s.launcher.launched.lock().unwrap().is_empty());
+}
+
 #[test]
 fn the_resume_run_form_stores_a_proposal_card_and_resumes_only_on_confirm_with_the_step_up() {
     let s = setup("resume-form");

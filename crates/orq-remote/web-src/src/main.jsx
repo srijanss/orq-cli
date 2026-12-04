@@ -10899,7 +10899,8 @@ const CHIP_STATES = { proposing: "Proposing…", proposed: "Proposed" };
 
 // The actions orq suggested at the end of a reply, as chips. Tapping one makes its proposal card (it never
 // confirms); a chip whose proposal was refused shows the refusal in place of the card. Greyed chips stay
-// shown but cannot be tapped.
+// shown but cannot be tapped. A chip still proposing can be tapped: it may be one whose tap stopped part way,
+// which the server settles (a tap still running is refused).
 function AskChips({ item, greyed, actions }) {
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState("");
@@ -10921,7 +10922,7 @@ function AskChips({ item, greyed, actions }) {
             className="ask-chip"
             data-ask-chip={chip.id}
             data-ask-chip-state={typeof chip.state === "string" ? chip.state : ""}
-            disabled={greyed || busy !== null || chip.state === "proposing" || chip.state === "proposed"}
+            disabled={greyed || busy !== null || chip.state === "proposed"}
             onClick={() => tap(chip)}
           >
             {typeof chip.label === "string" ? chip.label : ""}

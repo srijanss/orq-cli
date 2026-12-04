@@ -93,7 +93,9 @@ pub fn propose(
 ) -> Result<String, String> {
     let failed = |_| "the proposal could not be stored".to_string();
     let conn = open(roots)?;
-    let id = format!("prop-{}", &uuid()[..18]);
+    let id = CHOSEN_PROPOSAL_ID
+        .with(|chosen| chosen.borrow_mut().take())
+        .unwrap_or_else(|| format!("prop-{}", &uuid()[..18]));
     let stamp = now();
     // Shown after the turn that made it: the chat's latest.
     let stored = conn
@@ -108,6 +110,40 @@ pub fn propose(
         return Err("this chat is not there any more".to_string());
     }
     Ok(id)
+}
+
+thread_local! {
+    /// The id the next proposal made on this thread takes, chosen by a chip's tap before it proposes, so the chip
+    /// names its card before the card exists.
+    static CHOSEN_PROPOSAL_ID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The chips being tapped in this process, by chat and chip id. Serve alone taps chips, so a chip left proposing
+/// that is not here is one whose tap stopped part way (orq stopped).
+static TAPPING: std::sync::Mutex<std::collections::BTreeSet<(String, String)>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Chip `chip` of chat `chat` held as being tapped until dropped.
+struct Tapping((String, String));
+
+impl Tapping {
+    /// The chip held, or None while another tap holds it.
+    fn start(chat: &str, chip: &str) -> Option<Tapping> {
+        let key = (chat.to_string(), chip.to_string());
+        let mut tapping = TAPPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tapping.insert(key.clone()).then_some(Tapping(key))
+    }
+}
+
+impl Drop for Tapping {
+    fn drop(&mut self) {
+        TAPPING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.0);
+    }
 }
 
 /// Most suggested actions one reply of a chat may end with.
@@ -513,21 +549,55 @@ fn tap_chip(
         )
         .optional()
     };
+    // One tap of a chip at a time in this process; a second while it runs is refused.
+    let Some(_tapping) = Tapping::start(&chat.id, chip) else {
+        return error(409, "this chip is making its proposal already");
+    };
     let tapped = match load(conn) {
         Ok(Some(tapped)) => tapped,
         Ok(None) => return error(404, "not found"),
         Err(_) => return error(500, "the chat could not be read"),
     };
-    // Claimed in one statement, so two taps at once make one card, and a reply that came since wins.
+    // A chip still proposing that no tap holds is one whose tap stopped part way: if the card it named was made,
+    // the chip made its proposal; if not, this tap proposes again.
+    if tapped.state == "proposing" {
+        if let Some(made) = &tapped.proposal {
+            let exists = conn
+                .query_row(
+                    "SELECT 1 FROM ask_orq_proposals WHERE id = ?1 AND chat_id = ?2",
+                    params![made, chat.id],
+                    |_| Ok(()),
+                )
+                .optional();
+            match exists {
+                Ok(Some(())) => {
+                    let settled = conn.execute(
+                        "UPDATE ask_orq_chips SET state = 'proposed', refusal = NULL, updated_at = ?3
+                         WHERE id = ?1 AND chat_id = ?2 AND state = 'proposing'",
+                        params![tapped.id, chat.id, now()],
+                    );
+                    return match settled {
+                        Ok(_) => error(409, "this chip has made its proposal already"),
+                        Err(_) => error(500, "the chip could not be tapped"),
+                    };
+                }
+                Ok(None) => {}
+                Err(_) => return error(500, "the chat could not be read"),
+            }
+        }
+    }
+    // Claimed in one statement naming the card it will make, so a reply that came since wins, and a tap that stops
+    // part way leaves the chip naming its card.
+    let chosen = format!("prop-{}", &uuid()[..18]);
     let claimed = conn.execute(
-        "UPDATE ask_orq_chips SET state = 'proposing', updated_at = ?3
-         WHERE id = ?1 AND chat_id = ?2 AND state IN ('offered', 'refused')
+        "UPDATE ask_orq_chips SET state = 'proposing', proposal = ?3, refusal = NULL, updated_at = ?4
+         WHERE id = ?1 AND chat_id = ?2 AND state IN ('offered', 'refused', 'proposing')
          AND turn = (SELECT COALESCE(MAX(n), 0) FROM ask_orq_turns WHERE chat_id = ?2)",
-        params![tapped.id, chat.id, now()],
+        params![tapped.id, chat.id, chosen, now()],
     );
     match claimed {
         Ok(1) => {}
-        Ok(_) if matches!(tapped.state.as_str(), "proposing" | "proposed") => {
+        Ok(_) if tapped.state == "proposed" => {
             return error(409, "this chip has made its proposal already")
         }
         Ok(_) => {
@@ -538,6 +608,7 @@ fn tap_chip(
         }
         Err(_) => return error(500, "the chip could not be tapped"),
     }
+    CHOSEN_PROPOSAL_ID.with(|next| *next.borrow_mut() = Some(chosen));
     let made = crate::ask_orq_tools::call_proposal(
         roots,
         provider,
@@ -545,6 +616,8 @@ fn tap_chip(
         &tapped.tool,
         &tapped.arguments,
     );
+    // A proposal refused before it was stored leaves the chosen id unused; the thread's next proposal must not take it.
+    CHOSEN_PROPOSAL_ID.with(|next| next.borrow_mut().take());
     let (state, proposal, refusal) = match &made {
         Ok(id) => ("proposed", Some(id.as_str()), None),
         Err(why) => ("refused", None, Some(why.as_str())),
