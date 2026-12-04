@@ -1512,38 +1512,64 @@ mod explain {
             "worktrees": worktrees,
         });
         clip_all(&mut answer, TEXT_CHARS);
-        let (mut worktrees, mut projects) = (0usize, 0usize);
-        loop {
-            let mut notes = cut.clone();
-            if worktrees > 0 {
-                notes.push(format!(
-                    "{worktrees} more worktrees were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
-                ));
-            }
-            if projects > 0 {
-                notes.push(format!(
-                    "the last {projects} projects' minimums were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
-                ));
-            }
-            answer["cut"] = json!(notes);
-            if answer.to_string().len() <= STORAGE_MAX_BYTES {
-                return Ok(answer);
-            }
-            // The worktrees go first, then the projects' minimums.
-            let worktrees_left = rows(&answer["worktrees"]).next().is_some();
-            let (listed, count) = if worktrees_left {
-                (answer["worktrees"].as_array_mut(), &mut worktrees)
-            } else {
-                (answer["projects"].as_array_mut(), &mut projects)
-            };
-            match listed {
-                Some(listed) if !listed.is_empty() => {
-                    listed.pop();
-                    *count += 1;
+        // The worktrees go first, then the projects' minimums.
+        cut_to_fit(
+            &mut answer,
+            ["worktrees", "projects"],
+            STORAGE_MAX_BYTES,
+            |[worktrees, projects]| {
+                let mut notes = cut.clone();
+                if worktrees > 0 {
+                    notes.push(format!(
+                        "{worktrees} more worktrees were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
+                    ));
                 }
-                _ => return Ok(answer),
+                if projects > 0 {
+                    notes.push(format!(
+                        "the last {projects} projects' minimums were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
+                    ));
+                }
+                json!(notes)
+            },
+        );
+        Ok(answer)
+    }
+
+    /// Cuts the last entries of `answer`'s lists `lists`, all of the first list's before any of the next one's,
+    /// until `answer` as JSON text, with its `cut` set to what `notes` gives for the counts cut of each list, is
+    /// at most `most` bytes, or no entry is left to cut. Each entry is serialized once and the answer's size
+    /// worked out from those sizes, so a long list costs no more than a few passes over it.
+    fn cut_to_fit<const N: usize>(
+        answer: &mut Value,
+        lists: [&str; N],
+        most: usize,
+        notes: impl Fn([usize; N]) -> Value,
+    ) {
+        let mut counts = [0usize; N];
+        answer["cut"] = notes(counts);
+        let mut size = answer.to_string().len();
+        if size <= most {
+            return;
+        }
+        // The answer's bytes besides its notes; the notes' size is added back for each count tried.
+        size -= answer["cut"].to_string().len();
+        for (count, list) in lists.iter().enumerate() {
+            let sizes: Vec<usize> = rows(&answer[*list]).map(|e| e.to_string().len()).collect();
+            while size + notes(counts).to_string().len() > most && counts[count] < sizes.len() {
+                let left = sizes.len() - counts[count] - 1;
+                // The entry and, unless it was the only one left, the comma before it.
+                size -= sizes[left] + usize::from(left > 0);
+                counts[count] += 1;
+            }
+            if let Some(items) = answer[*list].as_array_mut() {
+                items.truncate(sizes.len() - counts[count]);
             }
         }
+        answer["cut"] = notes(counts);
+        debug_assert_eq!(
+            answer.to_string().len(),
+            size + answer["cut"].to_string().len()
+        );
     }
 
     /// Every text in `value` redacted and cut to `most` characters.

@@ -515,6 +515,46 @@ fn storage_status_stays_under_its_cap_however_many_projects_there_are() {
 }
 
 #[test]
+fn storage_status_trims_a_long_project_listing_quickly_to_the_most_projects_that_fit() {
+    let s = setup("storage-cap-many");
+    git_repo(&s, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let total = 5000;
+    let provider = Listed {
+        worktrees: vec![],
+        projects: (0..total)
+            .map(|n| json!({"id": format!("p-{n}"), "name": format!("project {n} of the machine"), "min_free_disk_gb": 10}))
+            .collect(),
+    };
+
+    let started = std::time::Instant::now();
+    let result = served(&s, &provider, &chat, "storage_status", json!({}));
+    let took = started.elapsed();
+
+    // Trimming one project per pass serializes the whole answer each time: seconds for this listing.
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
+    let text = result["content"][0]["text"].as_str().expect("a text item");
+    assert!(text.len() <= 32 * 1024, "{} bytes", text.len());
+    // No more projects are cut than the cap needs: one more would not fit.
+    assert!(text.len() > 32 * 1024 - 80, "{} bytes", text.len());
+    let shown = value(&result);
+    let kept: Vec<&str> = shown["projects"]
+        .as_array()
+        .expect("the projects")
+        .iter()
+        .map(|p| p["id"].as_str().expect("an id"))
+        .collect();
+    let first: Vec<String> = (0..kept.len()).map(|n| format!("p-{n}")).collect();
+    assert_eq!(kept, first, "the first projects are kept, in order");
+    let note = format!(
+        "the last {} projects' minimums were cut to keep the answer under {} bytes",
+        total - kept.len(),
+        32 * 1024
+    );
+    assert_eq!(shown["cut"], json!([note]), "{shown}");
+}
+
+#[test]
 fn list_review_findings_gives_each_round_with_its_deferred_and_fixed_findings() {
     let s = setup("findings");
     let alpha = git_repo(&s, "alpha");
