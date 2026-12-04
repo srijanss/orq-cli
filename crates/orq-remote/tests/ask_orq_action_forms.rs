@@ -755,6 +755,100 @@ fn tapping_a_chip_makes_its_proposal_card_and_nothing_runs_until_confirm() {
     assert_eq!(items_of(&s, &chat, "proposal").len(), 1);
 }
 
+#[test]
+fn taps_of_one_chip_at_once_make_one_card() {
+    let s = setup("tap-race");
+    let chat = create_chat(&s);
+    say(&s, &chat, "what now?");
+    let suggestions = json!({ "suggestions": [
+        suggestion("Pause the queue", "propose_queue_pause", json!({})),
+    ] });
+    let results = session(&s, &chat, &[("suggest_actions", suggestions)]);
+    assert_eq!(results[0]["isError"], false, "{}", results[0]);
+    let chip = chips(&s, &chat)[0]["chips"][0].clone();
+
+    let start = std::sync::Barrier::new(4);
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let taps: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    tap(&s, &chat, &chip).0
+                })
+            })
+            .collect();
+        taps.into_iter().map(|tap| tap.join().unwrap()).collect()
+    });
+
+    assert_eq!(
+        statuses.iter().filter(|status| **status == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.iter().all(|status| matches!(status, 200 | 409)),
+        "{statuses:?}"
+    );
+    let shown = items_of(&s, &chat, "proposal");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let now = chips(&s, &chat)[0]["chips"][0].clone();
+    assert_eq!(now["state"], "proposed");
+    assert_eq!(now["proposal"], shown[0]["id"]);
+}
+
+#[test]
+fn suggestions_made_at_once_keep_the_limit_and_each_is_stored_whole_or_not_at_all() {
+    let s = setup("suggest-race");
+    let chat = create_chat(&s);
+    say(&s, &chat, "what now?");
+    let two = |name: &str| {
+        json!({ "suggestions": [
+            suggestion(&format!("{name} 1"), "propose_queue_pause", json!({})),
+            suggestion(&format!("{name} 2"), "propose_queue_resume", json!({})),
+        ] })
+    };
+
+    let start = std::sync::Barrier::new(2);
+    let results: Vec<Value> = std::thread::scope(|scope| {
+        let calls: Vec<_> = ["a", "b"]
+            .into_iter()
+            .map(|name| {
+                let (s, chat, start, batch) = (&s, &chat, &start, two(name));
+                scope.spawn(move || {
+                    start.wait();
+                    session(s, chat, &[("suggest_actions", batch)]).remove(0)
+                })
+            })
+            .collect();
+        calls.into_iter().map(|call| call.join().unwrap()).collect()
+    });
+
+    let stored: Vec<&Value> = results
+        .iter()
+        .filter(|result| result["isError"] == false)
+        .collect();
+    assert_eq!(
+        stored.len(),
+        1,
+        "one batch fits, the other is refused: {results:?}"
+    );
+    let shown = chips(&s, &chat);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    let labels: Vec<&str> = shown[0]["chips"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|chip| chip["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    let batch = &labels[0][..1];
+    assert_eq!(
+        labels,
+        [format!("{batch} 1"), format!("{batch} 2")],
+        "the refused batch left nothing behind"
+    );
+}
+
 /// Leaves chip `chip` as a tap that stopped part way (orq stopped) leaves it: proposing, naming `proposal`.
 fn strand(s: &Setup, chip: &Value, proposal: &str) {
     let conn = rusqlite::Connection::open(s.roots.database()).unwrap();

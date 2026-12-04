@@ -133,7 +133,12 @@ impl Tapping {
         let mut tapping = TAPPING
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tapping.insert(key.clone()).then_some(Tapping(key))
+        // Made only once the chip is held: a Tapping dropped here would lock TAPPING again and free another tap's chip.
+        if tapping.insert(key.clone()) {
+            Some(Tapping(key))
+        } else {
+            None
+        }
     }
 }
 
