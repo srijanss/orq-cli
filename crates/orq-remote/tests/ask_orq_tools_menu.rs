@@ -408,9 +408,9 @@ fn a_slash_at_the_start_opens_the_menu_filtered_and_a_slash_mid_text_does_not() 
         "a message that goes on past the tool's name is a message: {answer}"
     );
     assert_eq!(answer["upper"], json!(["Queue"]), "{answer}");
-    let menu = web_function("AskToolsMenu");
+    let keys = web_function("askMenuKey");
     for key in ["ArrowDown", "ArrowUp", "Enter", "Escape"] {
-        assert!(menu.contains(&format!("\"{key}\"")), "{key}: {menu}");
+        assert!(keys.contains(&format!("\"{key}\"")), "{key}: {keys}");
     }
 }
 
@@ -520,6 +520,67 @@ fn a_draft_makes_its_chat_once_however_many_actions_wait_on_it() {
     assert_eq!(answer["tried"], 2, "{answer}");
     assert_eq!(answer["threw"], true, "{answer}");
     assert_eq!(answer["recovered"], "chat-after", "{answer}");
+}
+
+#[test]
+fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
+    let menu = web_function("AskToolsMenu");
+    assert!(
+        menu.contains("askMenuKey("),
+        "the menu's keys go through the check of where they were pressed: {menu}"
+    );
+    assert!(
+        menu.contains("\"pointerdown\""),
+        "a press outside the composer closes the menu: {menu}"
+    );
+    let composer = web_function("AskComposer");
+    assert!(
+        composer.contains("area={wrap}"),
+        "the composer gives the menu its own area: {composer}"
+    );
+    let Some(answer) = run_web_functions(
+        &["askMenuKey"],
+        r#"
+        const inside = { name: "inside" };
+        const outside = { name: "outside" };
+        const area = { contains: (node) => node === inside };
+        const at = (key, target, more = {}) => askMenuKey({ key, target, shiftKey: false, isComposing: false, ...more }, area);
+        console.log(JSON.stringify({
+          escape: at("Escape", inside),
+          down: at("ArrowDown", inside),
+          up: at("ArrowUp", inside),
+          enter: at("Enter", inside),
+          shiftEnter: at("Enter", inside, { shiftKey: true }),
+          composing: at("Enter", inside, { isComposing: true }),
+          letter: at("a", inside),
+          escapeOutside: at("Escape", outside),
+          downOutside: at("ArrowDown", outside),
+          enterOutside: at("Enter", outside),
+          noArea: askMenuKey({ key: "Escape", target: inside, shiftKey: false, isComposing: false }, null),
+        }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(answer["escape"], "close", "{answer}");
+    assert_eq!(answer["down"], "down", "{answer}");
+    assert_eq!(answer["up"], "up", "{answer}");
+    assert_eq!(answer["enter"], "pick", "{answer}");
+    assert_eq!(answer["shiftEnter"], Value::Null, "{answer}");
+    assert_eq!(answer["composing"], Value::Null, "{answer}");
+    assert_eq!(answer["letter"], Value::Null, "{answer}");
+    assert_eq!(
+        answer["escapeOutside"],
+        Value::Null,
+        "Escape in another dialog is that dialog's: {answer}"
+    );
+    assert_eq!(answer["downOutside"], Value::Null, "{answer}");
+    assert_eq!(
+        answer["enterOutside"],
+        Value::Null,
+        "Enter on another control is that control's: {answer}"
+    );
+    assert_eq!(answer["noArea"], Value::Null, "{answer}");
 }
 
 #[test]

@@ -10279,6 +10279,8 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
   }, [initial]);
   const phone = usePhone();
   const box = useRef(null);
+  // The composer and its menu: the tools menu takes only the keys and presses made in here.
+  const wrap = useRef(null);
   useLayoutEffect(() => {
     const area = box.current;
     if (area === null) return;
@@ -10295,11 +10297,11 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
     submit();
   };
   return (
-    <div className="ask-composer-wrap" style={{ position: "relative" }}>
+    <div ref={wrap} className="ask-composer-wrap" style={{ position: "relative" }}>
       {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
       {toolNote !== "" ? <p role="alert" className="ask-reason" data-ask-tool-note>{toolNote}</p> : null}
       {busy !== null ? <p className="ask-reason" data-ask-box-reason>{busy}</p> : null}
-      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} /> : null}
+      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} /> : null}
       <div className="ask-composer" data-ask-composer>
         <button type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
         <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
@@ -10343,10 +10345,23 @@ function askToolsShown(query) {
   return askTools().filter((entry) => wanted === "" || entry.title.toLowerCase().includes(wanted) || entry.tool.includes(wanted));
 }
 
+// What a key pressed while the tools menu is open does to it: "close", "down", "up" or "pick", or null when the key
+// is not the menu's. Only keys pressed inside `area`, the menu's composer, are: Escape or Enter in another dialog or
+// on another control stays theirs.
+function askMenuKey(event, area) {
+  if (area === null || !area.contains(event.target)) return null;
+  if (event.key === "Escape") return "close";
+  if (event.key === "ArrowDown") return "down";
+  if (event.key === "ArrowUp") return "up";
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) return "pick";
+  return null;
+}
+
 // The tools menu above the composer: the read tools by group, narrowed by `query`. Up and Down move, Enter picks
-// and Escape closes (the keys are taken first, so the message box under them keeps its text). A tool that needs a
-// run or a feature asks for it here, in the same list; one that doesn't runs at once through `onRun(tool, arguments)`.
-function AskToolsMenu({ token, projectId, query, onRun, onClose }) {
+// and Escape closes, for keys pressed in the composer `area` holds (they are taken first, so the message box under
+// them keeps its text); a press outside it closes the menu. A tool that needs a run or a feature asks for it here, in
+// the same list; one that doesn't runs at once through `onRun(tool, arguments)`.
+function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null }) {
   const tools = askToolsShown(query);
   // The tool waiting for its argument, or null while the tools are listed.
   const [asking, setAsking] = useState(null);
@@ -10363,25 +10378,31 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose }) {
   };
   useEffect(() => {
     const onKeyDown = (event) => {
+      const action = askMenuKey(event, area === null ? null : area.current);
+      if (action === null) return;
+      event.preventDefault();
+      event.stopPropagation();
       // The options shown now: the tools, or the runs or features a picker lists.
       const options = menu.current === null ? [] : [...menu.current.querySelectorAll("[role=option]")];
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        event.stopPropagation();
-        const last = Math.max(options.length - 1, 0);
-        setActive((at) => (event.key === "ArrowDown" ? Math.min(at + 1, last) : Math.max(at - 1, 0)));
-      } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
+      if (action === "close") onClose();
+      else if (action === "pick") {
         if (options[active] !== undefined) options[active].click();
+      } else {
+        const last = Math.max(options.length - 1, 0);
+        setActive((at) => (action === "down" ? Math.min(at + 1, last) : Math.max(at - 1, 0)));
       }
     };
+    // A press anywhere outside the composer closes the menu.
+    const onPointerDown = (event) => {
+      const own = area === null ? null : area.current;
+      if (own !== null && !own.contains(event.target)) onClose();
+    };
     document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
   });
   const choose = (name) => (argument) => onRun(asking.tool, { [name]: argument });
   return (
