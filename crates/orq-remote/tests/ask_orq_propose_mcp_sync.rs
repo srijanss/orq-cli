@@ -751,6 +751,71 @@ fn a_worktree_whose_lock_cannot_be_replaced_keeps_its_old_manifest_and_is_named_
     );
 }
 
+/// The permission bits of the file at `path`.
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// Makes the file at `path` readable by its owner only.
+fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn replaced_and_put_back_files_keep_their_private_permissions() {
+    let s = setup("permissions");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&alpha_toml),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    let fix = worktree(
+        &s,
+        &alpha,
+        "r-a",
+        "fix--a",
+        &alpha_toml,
+        &mcpctl_lock("tdd-mcp", "0.6.9", &tdd),
+    );
+    private(&fix.join(".mcpctl.toml"));
+    private(&fix.join(".mcpctl.lock"));
+    let beta = project(
+        &s,
+        "beta",
+        Some(&mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.1", &tdd)),
+    );
+    private(&beta.join(".mcpctl.toml"));
+    private(&beta.join(".mcpctl.lock"));
+    let (s, _) = fake_mcpctl(s, &mcpctl_lock("tdd-mcp", "0.7.2", &tdd), Some("beta"));
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{confirmed}");
+    let outcome = &confirmed["proposal"]["outcome"]["projects"];
+    assert_eq!(line(outcome, "alpha")["worktrees"], 1, "{confirmed}");
+    assert_eq!(line(outcome, "beta")["state"], "failed", "{confirmed}");
+    assert_eq!(
+        mode(&fix.join(".mcpctl.toml")),
+        0o600,
+        "a replaced manifest"
+    );
+    assert_eq!(mode(&fix.join(".mcpctl.lock")), 0o600, "a replaced lock");
+    assert_eq!(
+        mode(&beta.join(".mcpctl.toml")),
+        0o600,
+        "a put-back manifest"
+    );
+    assert_eq!(mode(&beta.join(".mcpctl.lock")), 0o600, "a put-back lock");
+}
+
 /// The source of function `name` in the web's `main.jsx`, up to the next function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

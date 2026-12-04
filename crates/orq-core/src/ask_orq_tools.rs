@@ -2828,15 +2828,21 @@ pub mod mcp {
             .ok_or_else(|| unread(MANIFEST))?;
         // A lock that is there but cannot be read whole could not be put back, so nothing is run.
         let lock_before = read_bytes(&checkout.join(LOCK)).map_err(|_| unread(LOCK))?;
+        // Put back with the permissions they had before mcpctl ran, whatever it left.
+        let manifest_mode = file_mode(&checkout.join(MANIFEST)).unwrap_or(0o600);
+        let lock_mode = file_mode(&checkout.join(LOCK)).unwrap_or(0o600);
         let put_back = |why: String| {
-            let restored = write_file(&checkout.join(MANIFEST), &manifest_before).is_ok()
-                && match &lock_before {
-                    Some(lock) => write_file(&checkout.join(LOCK), lock).is_ok(),
-                    None => match std::fs::remove_file(checkout.join(LOCK)) {
-                        Ok(()) => true,
-                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                    },
-                };
+            let restored =
+                write_file_mode(&checkout.join(MANIFEST), &manifest_before, manifest_mode).is_ok()
+                    && match &lock_before {
+                        Some(lock) => {
+                            write_file_mode(&checkout.join(LOCK), lock, lock_mode).is_ok()
+                        }
+                        None => match std::fs::remove_file(checkout.join(LOCK)) {
+                            Ok(()) => true,
+                            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                        },
+                    };
             if restored {
                 why
             } else {
@@ -2954,11 +2960,24 @@ pub mod mcp {
         format!("{}-{}-{n}", std::process::id(), super::now())
     }
 
+    /// The permission bits of the plain file at `path`, not through a link; `None` when there is none.
+    fn file_mode(path: &Path) -> Option<u32> {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        meta.is_file().then(|| meta.permissions().mode() & 0o7777)
+    }
+
     /// Writes `bytes` as the file at `path` whole or not at all: a new file beside it, renamed over it, so a
-    /// link there is replaced, never followed.
+    /// link there is replaced, never followed. It gets the permissions of the file it replaces, or owner-only
+    /// ones when there is none, so a private file never becomes readable by others.
     fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        write_file_mode(path, bytes, file_mode(path).unwrap_or(0o600))
+    }
+
+    /// [`write_file`] with permissions `mode`.
+    fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let name = path
             .file_name()
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -2967,8 +2986,10 @@ pub mod mcp {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&temp)?;
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
             file.write_all(bytes)?;
             file.sync_all()?;
             std::fs::rename(&temp, path)
@@ -2991,9 +3012,12 @@ pub mod mcp {
         let dir = roots.state.join("ask-orq").join("mcp-sync");
         let log = dir.join(format!("{}.log", unique()));
         let opened = std::fs::create_dir_all(&dir).and_then(|()| {
+            use std::os::unix::fs::OpenOptionsExt;
+            // mcpctl's output is not redacted yet, so only the owner may read it.
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(&log)
         });
         let Ok(out) = opened else {
