@@ -4107,6 +4107,35 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
+    fn storage_status(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
+        let projects = discover(&self.scan_root);
+        let Some(project) = projects.iter().find(|project| project.id == id) else {
+            return Ok(None);
+        };
+        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
+        // Shown to one decimal, rounded down, as a refusal words it.
+        let free_disk_gb = orq_orchestrator::worktrees_free_disk(&git.root)
+            .ok()
+            .map(|free| (free.bytes / 100_000_000) as f64 / 10.0);
+        let machine = self.machine_runs_now()?;
+        // A project whose settings cannot be read shows no minimum rather than hiding the others.
+        let minimums: Vec<serde_json::Value> = projects
+            .iter()
+            .map(|project| {
+                let minimum = orq_git::resolve_project(&project.path)
+                    .ok()
+                    .and_then(|git| self.settings_of_git(&git).ok())
+                    .and_then(|settings| settings.min_free_disk_gb);
+                serde_json::json!({"id": project.id, "name": project.name, "min_free_disk_gb": minimum})
+            })
+            .collect();
+        Ok(Some(serde_json::json!({
+            "free_disk_gb": free_disk_gb,
+            "machine_min_free_disk_gb": machine.limits.min_free_disk_gb,
+            "projects": minimums,
+        })))
+    }
+
     fn delete_kept_worktree(
         &self,
         id: &str,

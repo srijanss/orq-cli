@@ -14,12 +14,14 @@ use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
 /// The tools of the `orq` server: its reads, its Todo writes, then its proposals.
-const TOOLS: [&str; 19] = [
+const TOOLS: [&str; 21] = [
     "list_runs",
     "get_run",
     "explain_run",
     "run_setup",
     "server_status",
+    "list_review_findings",
+    "storage_status",
     "queue_list",
     "list_features",
     "get_feature",

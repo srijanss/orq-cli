@@ -16,12 +16,14 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 19] = [
+pub const TOOLS: [&str; 21] = [
     "list_runs",
     "get_run",
     "explain_run",
     "run_setup",
     "server_status",
+    "list_review_findings",
+    "storage_status",
     "queue_list",
     "list_features",
     "get_feature",
@@ -268,6 +270,11 @@ fn call(
         }
         "run_setup" => explain::run_setup(roots, &web, &base, arguments),
         "server_status" => explain::server_status(provider.server()),
+        "list_review_findings" => {
+            let run = run_arg(arguments)?;
+            explain::review_findings(roots, &web, &base, run)
+        }
+        "storage_status" => explain::storage_status(provider, &project),
         "queue_list" => Ok(json!({ "queue": web(&format!("{base}/queue"))?["queue"] })),
         "list_features" => {
             let status = match &arguments["status"] {
@@ -694,6 +701,14 @@ fn tool_list() -> Vec<Value> {
                     "This machine's orq server: the running orq version, the installed orq's version, whether a restart is waiting for idle, and the active runs on the machine it waits on (project, run, feature, step). Redacted and capped; a note says what was cut.",
                     none.clone(),
                 ),
+                "list_review_findings" => (
+                    "A run of the project's review rounds, oldest first, and each round's findings: id, severity, category, state now (open, fixed, rejected or deferred), file and line, title, the reviewer's text and suggestion, and why it was rejected or deferred. Redacted and capped; a note says what was cut.",
+                    json!({ "type": "object", "properties": { "run": { "type": "string", "description": "The run's id." } }, "required": ["run"], "additionalProperties": false }),
+                ),
+                "storage_status" => (
+                    "The disk: its free space where the project's worktrees go (GB, rounded down), this machine's minimum free space to start a run and each project's own, and each worktree orq kept for the project: branch, size, merged into its target or not, uncommitted changes or not (null when unknown), commits not on the target and the run that made it. Worktrees of active runs are not listed. Redacted and capped; a note says what was cut.",
+                    none.clone(),
+                ),
                 "queue_list" => (
                     "The project's queue: each entry's state, and whether the queue is paused and why.",
                     none.clone(),
@@ -856,13 +871,260 @@ mod explain {
     fn run_files(roots: &StorageRoots, run: &str) -> (Vec<Value>, Option<PathBuf>, PathBuf) {
         let dir = roots.state.join("runs").join(run);
         let events = read_events(&dir.join("events.jsonl"));
-        let record: Option<Value> = read_file(&dir.join("run.json"), LEDGER_BYTES, false)
-            .and_then(|text| serde_json::from_str(&text).ok());
-        let worktree = record
-            .as_ref()
-            .and_then(|record| record["worktree"].as_str())
-            .map(PathBuf::from);
-        (events, worktree, roots.state.join("logs").join(run))
+        (
+            events,
+            run_worktree(roots, run),
+            roots.state.join("logs").join(run),
+        )
+    }
+
+    /// The worktree run `run`'s record names.
+    fn run_worktree(roots: &StorageRoots, run: &str) -> Option<PathBuf> {
+        let record = roots.state.join("runs").join(run).join("run.json");
+        read_file(&record, LEDGER_BYTES, false)
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|record| record["worktree"].as_str().map(PathBuf::from))
+    }
+
+    /// Most bytes of `list_review_findings`' answer as JSON text.
+    pub const FINDINGS_MAX_BYTES: usize = 32 * 1024;
+    /// Most review rounds `list_review_findings` gives, the newest.
+    const MOST_LISTED_ROUNDS: usize = 10;
+    /// Most findings `list_review_findings` gives of one round.
+    const MOST_LISTED_FINDINGS: usize = 40;
+    /// Most characters of a finding's text, suggestion or reason.
+    const FINDING_TEXT_CHARS: usize = 2000;
+
+    /// `list_review_findings`: run `run`'s review rounds, oldest first, each finding with its state now; a run
+    /// the web does not show for the project at web path `base` is not found.
+    pub fn review_findings(
+        roots: &StorageRoots,
+        web: &dyn Fn(&str) -> Result<Value, String>,
+        base: &str,
+        run: &str,
+    ) -> Result<Value, String> {
+        web(&format!("{base}/runs/{run}"))?;
+        let worktree = run_worktree(roots, run);
+        let read = |name: &str| {
+            worktree
+                .as_ref()
+                .and_then(|worktree| read_file(&worktree.join(name), LEDGER_BYTES, false))
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        };
+        let Some(ledger) = read(".tdd-review-rounds.json") else {
+            return Ok(
+                json!({ "run_id": run, "rounds": [], "note": "no review rounds could be read from the run's worktree" }),
+            );
+        };
+        let live = read(".tdd-review-findings.json");
+        let mut all: Vec<(&String, &Value)> = ledger
+            .as_object()
+            .into_iter()
+            .flatten()
+            .flat_map(|(scope, rounds)| rows(rounds).map(move |round| (scope, round)))
+            .collect();
+        all.sort_by(|a, b| a.1["recordedAt"].as_str().cmp(&b.1["recordedAt"].as_str()));
+        let mut cut = Vec::new();
+        let mut rounds: Vec<Value> = all
+            .into_iter()
+            .map(|(scope, round)| listed_round(round, live.as_ref().map(|live| &live[scope])))
+            .collect();
+        keep_newest(&mut rounds, MOST_LISTED_ROUNDS, "review rounds", &mut cut);
+        let mut answer = json!({ "run_id": run, "rounds": rounds });
+        if live.is_none() {
+            answer["note"] = json!(
+                "the run's live review findings could not be read, so each state is the one its round recorded"
+            );
+        }
+        redact_all(&mut answer);
+        fit_findings(&mut answer, cut);
+        Ok(answer)
+    }
+
+    /// Review round `round` with each of its findings and its state now, from `live`, the findings the round's
+    /// scope still holds (`None` when they cannot be read): a finding the round left open that the scope no
+    /// longer holds was fixed, as a fix removes it.
+    fn listed_round(round: &Value, live: Option<&Value>) -> Value {
+        let sha = |key: &str| -> String {
+            round[key]
+                .as_str()
+                .map_or(String::new(), |sha| sha.chars().take(12).collect())
+        };
+        let text = |value: &Value, most: usize| value.as_str().map(|text| clip(text, most));
+        let findings: Vec<Value> = rows(&round["findings"])
+            .take(MOST_LISTED_FINDINGS)
+            .map(|finding| {
+                let recorded = finding["status"].as_str();
+                let now = live.map(|live| {
+                    rows(live)
+                        .find(|entry| entry["id"] == finding["id"] && !finding["id"].is_null())
+                });
+                let (state, reason) = match now {
+                    Some(Some(entry)) => (entry["status"].as_str().or(recorded), &entry["reason"]),
+                    Some(None) if recorded == Some("open") => (Some("fixed"), &Value::Null),
+                    _ => (recorded, &finding["reason"]),
+                };
+                let claim = finding["claim"].as_str().unwrap_or("");
+                let title = finding["title"]
+                    .as_str()
+                    .unwrap_or(super::first_line(claim));
+                json!({
+                    "id": finding["id"],
+                    "severity": finding["severity"],
+                    "category": finding["category"],
+                    "state": state,
+                    "file": text(&finding["file"], TEXT_CHARS),
+                    "line": finding["line"],
+                    "title": clip(super::first_line(&crate::redact::redact(title)), TEXT_CHARS),
+                    "text": clip(claim, FINDING_TEXT_CHARS),
+                    "suggestion": text(&finding["suggestion"], FINDING_TEXT_CHARS),
+                    "reason": text(reason, FINDING_TEXT_CHARS),
+                })
+            })
+            .collect();
+        let mut shown = json!({
+            "round": round["round"],
+            "reviewer": round["reviewer"],
+            "model": round["model"],
+            "range": format!("{}..{}", sha("start"), sha("head")),
+            "decision": round["decision"],
+            "recorded_at": round["recordedAt"],
+            "findings": findings,
+        });
+        let more = rows(&round["findings"])
+            .count()
+            .saturating_sub(MOST_LISTED_FINDINGS);
+        if more > 0 {
+            shown["findings_more"] = json!(more);
+        }
+        shown
+    }
+
+    /// Cuts `list_review_findings`' `answer` to [`FINDINGS_MAX_BYTES`] as JSON text, the oldest round first, then
+    /// the newest round's last findings, and says in its `cut` what was cut, after the notes `cut` holds.
+    fn fit_findings(answer: &mut Value, cut: Vec<String>) {
+        let (mut rounds, mut findings) = (0usize, 0usize);
+        loop {
+            let mut notes = cut.clone();
+            if rounds > 0 {
+                notes.push(format!(
+                    "the {rounds} oldest review rounds were cut to keep the answer under {FINDINGS_MAX_BYTES} bytes"
+                ));
+            }
+            if findings > 0 {
+                notes.push(format!(
+                    "the last {findings} findings of the newest round were cut to keep the answer under {FINDINGS_MAX_BYTES} bytes"
+                ));
+            }
+            answer["cut"] = json!(notes);
+            if answer.to_string().len() <= FINDINGS_MAX_BYTES {
+                return;
+            }
+            let Some(listed) = answer["rounds"].as_array_mut() else {
+                return;
+            };
+            if listed.len() > 1 {
+                listed.remove(0);
+                rounds += 1;
+                continue;
+            }
+            match listed
+                .first_mut()
+                .and_then(|round| round["findings"].as_array_mut())
+                .filter(|items| !items.is_empty())
+            {
+                Some(items) => {
+                    items.pop();
+                    findings += 1;
+                }
+                None => return,
+            }
+        }
+    }
+
+    /// Most bytes of `storage_status`' answer as JSON text.
+    pub const STORAGE_MAX_BYTES: usize = 32 * 1024;
+    /// Most kept worktrees `storage_status` gives, in the web's order.
+    const MOST_LISTED_WORKTREES: usize = 100;
+
+    /// `storage_status`: the disk's free space, each start minimum and project `project`'s kept worktrees, as the
+    /// web's storage status and `/api/storage/worktrees` give them, whether or not the web may act on them.
+    pub fn storage_status(
+        provider: &dyn crate::remote_inbox::ProjectsProvider,
+        project: &str,
+    ) -> Result<Value, String> {
+        let status = provider
+            .storage_status(project)?
+            .ok_or_else(|| "this server cannot show the storage status".to_string())?;
+        let kept = provider.kept_worktrees()?.unwrap_or(Value::Null);
+        let all: Vec<Value> = rows(&kept["projects"])
+            .filter(|group| group["id"] == project)
+            .flat_map(|group| rows(&group["worktrees"]))
+            .map(listed_worktree)
+            .collect();
+        let mut cut = Vec::new();
+        let more = all.len().saturating_sub(MOST_LISTED_WORKTREES);
+        if more > 0 {
+            cut.push(format!(
+                "the last {more} of {} worktrees were cut",
+                all.len()
+            ));
+        }
+        let worktrees: Vec<Value> = all.into_iter().take(MOST_LISTED_WORKTREES).collect();
+        let mut answer = json!({
+            "free_disk_gb": status["free_disk_gb"],
+            "machine_min_free_disk_gb": status["machine_min_free_disk_gb"],
+            "projects": status["projects"],
+            "worktrees": worktrees,
+        });
+        redact_all(&mut answer);
+        let mut dropped = 0usize;
+        loop {
+            let mut notes = cut.clone();
+            if dropped > 0 {
+                notes.push(format!(
+                    "{dropped} more worktrees were cut to keep the answer under {STORAGE_MAX_BYTES} bytes"
+                ));
+            }
+            answer["cut"] = json!(notes);
+            if answer.to_string().len() <= STORAGE_MAX_BYTES {
+                return Ok(answer);
+            }
+            match answer["worktrees"].as_array_mut() {
+                Some(listed) if !listed.is_empty() => {
+                    listed.pop();
+                    dropped += 1;
+                }
+                _ => return Ok(answer),
+            }
+        }
+    }
+
+    /// Kept worktree `worktree` as `/api/storage/worktrees` gives it, with whether it has uncommitted changes:
+    /// a tracked or untracked file, not an ignored one; null when its files could not be read, or only some
+    /// were listed and none of those are changes.
+    fn listed_worktree(worktree: &Value) -> Value {
+        let changed = rows(&worktree["files"]).any(|file| file["kind"] != "ignored");
+        let uncommitted = if worktree["files_unreadable"] == true {
+            Value::Null
+        } else if changed {
+            json!(true)
+        } else if worktree["more_files"].as_u64().unwrap_or(0) > 0 {
+            Value::Null
+        } else {
+            json!(false)
+        };
+        json!({
+            "branch": worktree["branch"],
+            "run": worktree["run"],
+            "ending": worktree["ending"],
+            "target": worktree["target"],
+            "size": worktree["size"],
+            "bytes": worktree["bytes"],
+            "merged": worktree["merged"],
+            "commits": worktree["commits"],
+            "uncommitted": uncommitted,
+        })
     }
 
     /// `run_setup`: how run `arguments.run` of the project at web path `base` was set up; a run the web does not

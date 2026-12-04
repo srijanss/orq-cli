@@ -712,6 +712,14 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
+    /// The disk picture for project `id`'s runs: `{free_disk_gb, machine_min_free_disk_gb, projects: [{id,
+    /// name, min_free_disk_gb}]}`, the free space where `id`'s worktrees go (one decimal, rounded down; null
+    /// when it cannot be measured) and each project's minimum to start a run. `None` when this provider does
+    /// not know `id`.
+    fn storage_status(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(None)
+    }
+
     /// Deletes project `project`'s kept worktree on `branch` and its branch, if it still has `version`; one
     /// with commits or files that would be lost needs `force`. A provider that cannot does not know it.
     fn delete_kept_worktree(
