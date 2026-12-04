@@ -2276,11 +2276,22 @@ pub mod mcp {
     /// Most bytes read of a manifest, a lock or a source's version file.
     const MAX_FILE: u64 = 256 * 1024;
 
-    /// One MCP server a project's manifest names: its name, its pin and where it comes from, as written.
+    /// One MCP server a project's manifest names: its name, its pin and where it comes from, as written, and the
+    /// SHA-256 of its whole `[[mcp]]` entry, so a card can tell whether any of it changed since.
     struct Named {
         name: String,
         pin: Option<String>,
         source: Option<String>,
+        entry: String,
+    }
+
+    /// The SHA-256, in hex, of `[[mcp]]` entry `table` as written.
+    fn entry_digest(table: &toml_edit::Table) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(table.to_string().as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     /// The `[[mcp]]` tables of the TOML text `text`; `None` when it is not TOML.
@@ -2311,6 +2322,7 @@ pub mod mcp {
                     name: field(table, "name")?,
                     pin: field(table, "version"),
                     source: field(table, "source"),
+                    entry: entry_digest(table),
                 })
             })
             .collect())
@@ -2678,7 +2690,12 @@ pub mod mcp {
         }
         let pin = entry.pin.as_deref().unwrap_or("*");
         Some(match accepts(pin, &newest) {
-            Some(true) => Ok(json!({ "project": project.id, "from": from, "to": newest })),
+            Some(true) => Ok(json!({
+                "project": project.id,
+                "from": from,
+                "to": newest,
+                "entry": entry.entry,
+            })),
             Some(false) => Err(json!({
                 "project": project.id,
                 "from": from,
@@ -2694,7 +2711,8 @@ pub mod mcp {
         })
     }
 
-    /// Whether `project` would still go from and to the versions of its card `line`; why not when it would not.
+    /// Whether `project` would still go from and to the versions of its card `line`, with its manifest's entry for
+    /// `mcp` (its source, pin and the rest) as it was when the card was made; why not when it would not.
     fn still_as_on_card(project: &McpProject, mcp: &str, line: &Value) -> Result<String, String> {
         let shown = |value: &Value| value.as_str().unwrap_or("not locked").to_string();
         let (card_from, card_to) = (&line["from"], &line["to"]);
@@ -2702,6 +2720,9 @@ pub mod mcp {
             .as_str()
             .ok_or("the card names no version to sync to; it was not synced")?;
         match plan_project(&mut Releases::default(), project, mcp) {
+            Some(Ok(now)) if now["entry"] != line["entry"] => Err(format!(
+                "its {MANIFEST} entry for {mcp} changed after the card was made; it was not synced"
+            )),
             Some(Ok(now)) if now["from"] == *card_from && now["to"] == *card_to => {
                 Ok(to.to_string())
             }
@@ -2852,13 +2873,14 @@ pub mod mcp {
         line: &Value,
     ) -> Result<(String, Vec<String>), String> {
         wait_for_setup(provider, &project.id)?;
-        let to = still_as_on_card(project, mcp, line)?;
         let checkout = &project.checkout;
         let unread = |file: &str| format!("its {file} could not be read; it was not synced");
+        // Read before the card is checked, so a manifest changed after the check differs from it after the sync.
         let manifest_before = read_bytes(&checkout.join(MANIFEST))
             .ok()
             .flatten()
             .ok_or_else(|| unread(MANIFEST))?;
+        let to = still_as_on_card(project, mcp, line)?;
         // A lock that is there but cannot be read whole could not be put back, so nothing is run.
         let lock_before = read_bytes(&checkout.join(LOCK)).map_err(|_| unread(LOCK))?;
         // Put back with the permissions they had before mcpctl ran, whatever it left.
@@ -2894,12 +2916,11 @@ pub mod mcp {
                 "its {LOCK} could not be read after mcpctl sync; its worktrees were not updated"
             )
         })?;
-        // Only a lock that names `mcp` at the card's version is copied on; anything else, or no lock, is put back.
+        // Only a lock that names `mcp` at the card's version, from the source the manifest names, is copied on;
+        // anything else, or no lock, is put back.
         let locked_now = lock_after
             .as_deref()
-            .and_then(|lock| std::str::from_utf8(lock).ok())
-            .map(locked_in)
-            .and_then(|mut versions| versions.remove(mcp));
+            .and_then(|lock| mcp_field(lock, mcp, "version"));
         let lock_after = match lock_after {
             Some(lock) if locked_now.as_deref() == Some(to.as_str()) => lock,
             _ => {
@@ -2909,6 +2930,14 @@ pub mod mcp {
                 )))
             }
         };
+        let named = mcp_field(&manifest_before, mcp, "source");
+        let resolved = mcp_field(&lock_after, mcp, "source");
+        if !matches!((&named, &resolved), (Some(named), Some(resolved)) if same_source(checkout, named, resolved))
+        {
+            return Err(put_back(format!(
+                "mcpctl sync locked {mcp} from another source than its {MANIFEST} names; both files were put back"
+            )));
+        }
         let mut copied = Vec::new();
         for (branch, worktree) in &project.worktrees {
             if copy_pair(worktree, &manifest_before, &lock_after) {
@@ -2916,6 +2945,24 @@ pub mod mcp {
             }
         }
         Ok((to, copied))
+    }
+
+    /// Field `key` of the first `[[mcp]]` table naming `mcp` in TOML `bytes`; `None` when there is none.
+    fn mcp_field(bytes: &[u8], mcp: &str, key: &str) -> Option<String> {
+        tables(std::str::from_utf8(bytes).ok()?)?
+            .iter()
+            .find(|table| field(table, "name").as_deref() == Some(mcp))
+            .and_then(|table| field(table, key))
+    }
+
+    /// Whether sources `a` and `b`, as a manifest or lock of main checkout `checkout` writes them, are the same:
+    /// the same text, or the same folder on this machine.
+    fn same_source(checkout: &Path, a: &str, b: &str) -> bool {
+        a == b
+            || matches!(
+                (source_dir(checkout, a), source_dir(checkout, b)),
+                (Some(a), Some(b)) if a == b
+            )
     }
 
     /// Gives `worktree` the main checkout's `manifest` and `lock` as a pair: when either cannot be written, its

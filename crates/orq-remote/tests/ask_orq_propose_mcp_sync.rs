@@ -364,6 +364,24 @@ fn line<'a>(list: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{name} is on the card: {list}"))
 }
 
+/// A card's `list` of lines as the person sees them: without the digest of each project's manifest entry, which
+/// only the confirm reads.
+fn shown(list: &Value) -> Value {
+    let mut list = list.clone();
+    let lines = list.as_array_mut().expect("a list of lines");
+    for line in lines {
+        let entry = line.as_object_mut().unwrap().remove("entry");
+        assert!(
+            entry
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.len() == 64),
+            "each line has its entry's digest: {line}"
+        );
+    }
+    list
+}
+
 /// Project `name`'s row of `versions`.
 fn row<'a>(versions: &'a Value, name: &str) -> &'a Value {
     versions["projects"]
@@ -461,13 +479,14 @@ fn confirming_a_sync_runs_mcpctl_in_each_main_checkout_and_gives_its_worktrees_t
     let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
     let card = proposals(&s, &chat).pop().expect("the card");
     assert_eq!(card["kind"], "mcp_sync", "{card}");
+    let lines = shown(&card["projects"]);
     assert_eq!(
-        line(&card["projects"], "alpha"),
+        line(&lines, "alpha"),
         &json!({ "project": "alpha", "from": "0.7.0", "to": "0.7.2" }),
         "{card}"
     );
     assert_eq!(
-        line(&card["projects"], "beta"),
+        line(&lines, "beta"),
         &json!({ "project": "beta", "from": "0.7.1", "to": "0.7.2" }),
         "{card}"
     );
@@ -575,7 +594,7 @@ fn a_release_no_pin_accepts_is_reported_and_not_synced() {
     let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
     let card = proposals(&s, &chat).pop().expect("the card");
     assert_eq!(
-        card["projects"],
+        shown(&card["projects"]),
         json!([{ "project": "alpha", "from": "0.7.2", "to": "0.8.0" }]),
         "{card}"
     );
@@ -633,13 +652,7 @@ fn a_confirm_syncs_only_the_versions_on_the_card_and_refuses_what_changed_since(
     let alpha_lock = mcpctl_lock("tdd-mcp", "0.7.0", &alpha_source);
     let alpha = project(&s, "alpha", Some(&alpha_toml), Some(&alpha_lock));
     // Beta takes the same MCP from a source of its own.
-    let beta_source = s.base.join("other-sources").join("tdd-mcp");
-    std::fs::create_dir_all(&beta_source).unwrap();
-    std::fs::write(
-        beta_source.join("pyproject.toml"),
-        "[project]\nname = \"tdd-mcp\"\nversion = \"0.7.2\"\n",
-    )
-    .unwrap();
+    let beta_source = other_source(&s, "tdd-mcp", "0.7.2");
     let beta_toml = mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &beta_source);
     let beta_lock = mcpctl_lock("tdd-mcp", "0.7.1", &beta_source);
     let beta = project(&s, "beta", Some(&beta_toml), Some(&beta_lock));
@@ -778,7 +791,7 @@ fn a_later_pre_release_is_newer_and_an_exact_pre_release_pin_does_not_accept_it(
 
     let card = proposals(&s, &chat).pop().expect("the card");
     assert_eq!(
-        card["projects"],
+        shown(&card["projects"]),
         json!([{ "project": "beta", "from": "0.8.0-rc.9", "to": "0.8.0-rc.10" }]),
         "{card}"
     );
@@ -1054,4 +1067,65 @@ fn a_project_whose_run_stays_in_setup_is_not_synced_while_the_other_is() {
     assert_eq!(line(outcome, "beta")["state"], "synced", "{confirmed}");
     assert_eq!(calls(&calls_file), vec![format!("{} sync", beta.display())]);
     assert_eq!(read(&alpha.join(".mcpctl.lock")), alpha_lock);
+}
+
+/// A second source folder of MCP `name`, apart from [`source`]'s, whose newest release is `version`.
+fn other_source(s: &Setup, name: &str, version: &str) -> PathBuf {
+    let path = s.base.join("other-sources").join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("pyproject.toml"),
+        format!("[project]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn a_confirm_refuses_a_project_whose_mcp_entry_names_another_source_than_on_the_card() {
+    let s = setup("moved-source");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let lock = mcpctl_lock("tdd-mcp", "0.7.0", &tdd);
+    let alpha = project(&s, "alpha", Some(&toml), Some(&lock));
+    // Another source that offers the same release.
+    let other = other_source(&s, "tdd-mcp", "0.7.2");
+    let (s, calls_file) = fake_mcpctl(s, &mcpctl_lock("tdd-mcp", "0.7.2", &other), None);
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+    // Between the card and the confirm, the manifest takes tdd-mcp from the other source.
+    let moved = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &other);
+    std::fs::write(alpha.join(".mcpctl.toml"), &moved).unwrap();
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "no project was synced: {confirmed}");
+    let refused = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+    assert_eq!(refused["state"], "failed", "{confirmed}");
+    assert_eq!(
+        refused["error"],
+        "its .mcpctl.toml entry for tdd-mcp changed after the card was made; it was not synced"
+    );
+    assert!(calls(&calls_file).is_empty(), "mcpctl was not run");
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), lock);
+    assert_eq!(read(&alpha.join(".mcpctl.toml")), moved);
+}
+
+#[test]
+fn a_sync_that_locks_the_cards_version_from_another_source_puts_the_main_files_back() {
+    let p = proposed("lock-source", "exit 1", |provider| provider);
+    // mcpctl locks the card's version, but from a source the manifest does not name.
+    let other = other_source(&p.s, "tdd-mcp", "0.7.2");
+    fake_program(
+        &p.s,
+        &format!(
+            "cat > .mcpctl.lock <<'EOF'\n{}EOF",
+            mcpctl_lock("tdd-mcp", "0.7.2", &other)
+        ),
+    );
+
+    assert_eq!(
+        confirm_unchanged(&p),
+        "mcpctl sync locked tdd-mcp from another source than its .mcpctl.toml names; both files were put back"
+    );
 }
