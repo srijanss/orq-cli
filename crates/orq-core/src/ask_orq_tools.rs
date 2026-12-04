@@ -366,6 +366,12 @@ fn call(
                     "{branch} has no build output (target/ or node_modules/) to delete"
                 ));
             }
+            // A folder holding what git keeps is not only build output, so nothing of it is offered for deletion.
+            if let Some(folder) = rows(&output["holding_source"]).find_map(Value::as_str) {
+                return Err(format!(
+                    "{branch}'s {folder}/ holds files git tracks or does not ignore; it is not cleaned"
+                ));
+            }
             let size = output["size"].as_str().unwrap_or("an unknown size");
             let listed = folders
                 .iter()

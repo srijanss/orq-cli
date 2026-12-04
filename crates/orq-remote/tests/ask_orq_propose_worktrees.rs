@@ -432,6 +432,52 @@ fn propose_worktree_clean_while_a_run_is_active_in_the_worktree_is_refused() {
     );
 }
 
+#[test]
+fn propose_worktree_clean_of_build_output_holding_files_git_tracks_or_does_not_ignore_is_refused_and_they_stay(
+) {
+    let s = setup("clean-not-build-output");
+    let alpha = git_repo(&s);
+    // A file committed under target/ despite the ignore rule.
+    let tracked = worktree(&s, &alpha, "r-tracked", "fix--tracked", false);
+    std::fs::write(tracked.join("target/README.md"), "kept in git\n").unwrap();
+    git(&tracked, &["add", "-f", "target/README.md"]);
+    git(
+        &tracked,
+        &["commit", "-q", "-m", "a tracked file in target"],
+    );
+    // A JS project whose node_modules/ git does not ignore.
+    let unignored = worktree(&s, &alpha, "r-unignored", "fix--unignored", false);
+    std::fs::write(unignored.join("package.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(unignored.join("node_modules/local")).unwrap();
+    std::fs::write(unignored.join("node_modules/local/index.js"), "// mine\n").unwrap();
+    let chat = create_chat(&s);
+
+    let answers = session(
+        &s,
+        &chat,
+        &[
+            call("propose_worktree_clean", json!({"branch": "fix--tracked"})),
+            call(
+                "propose_worktree_clean",
+                json!({"branch": "fix--unignored"}),
+            ),
+        ],
+    );
+
+    assert_eq!(
+        tool_error(&answers[0]),
+        "fix--tracked's target/ holds files git tracks or does not ignore; it is not cleaned"
+    );
+    assert_eq!(
+        tool_error(&answers[1]),
+        "fix--unignored's node_modules/ holds files git tracks or does not ignore; it is not cleaned"
+    );
+    assert!(proposals(&s, &chat).is_empty());
+    assert!(tracked.join("target/README.md").is_file());
+    assert!(tracked.join("target/debug/alpha").is_file());
+    assert!(unignored.join("node_modules/local/index.js").is_file());
+}
+
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

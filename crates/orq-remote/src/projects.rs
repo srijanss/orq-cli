@@ -4389,8 +4389,14 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .iter()
             .map(|folder| folder_bytes(&path.join(folder)))
             .sum();
+        let holding_source: Vec<&str> = folders
+            .iter()
+            .copied()
+            .filter(|folder| holds_source_files(&path, folder))
+            .collect();
         Ok(Some(serde_json::json!({
             "folders": folders,
+            "holding_source": holding_source,
             "bytes": bytes,
             "size": orq_core::retention::human_bytes(bytes),
         })))
@@ -4403,8 +4409,17 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 "there is no kept worktree on {branch} now, or a run is using it"
             )));
         };
+        let folders = build_output_folders(&path);
+        if let Some(folder) = folders
+            .iter()
+            .find(|folder| holds_source_files(&path, folder))
+        {
+            return Ok(Err(format!(
+                "{branch}'s {folder}/ holds files git tracks or does not ignore; it is not cleaned"
+            )));
+        }
         let mut freed = 0;
-        for folder in build_output_folders(&path) {
+        for folder in folders {
             let folder = path.join(folder);
             let bytes = folder_bytes(&folder);
             std::fs::remove_dir_all(&folder)
@@ -6367,6 +6382,28 @@ fn build_output_folders(path: &Path) -> Vec<&'static str> {
         })
         .map(|(folder, _)| folder)
         .collect()
+}
+
+/// Whether `folder` of worktree `path` holds a file git tracks or does not ignore, so is more than build output;
+/// true too when git cannot tell, so a clean never deletes what it could not check.
+fn holds_source_files(path: &Path, folder: &str) -> bool {
+    let listed = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--directory",
+            "--",
+        ])
+        .arg(format!("{folder}/"))
+        .output();
+    match listed {
+        Ok(out) if out.status.success() => !out.stdout.iter().all(u8::is_ascii_whitespace),
+        _ => true,
+    }
 }
 
 /// The bytes of the files under `root`, links not followed; what cannot be read counts as nothing.
