@@ -1136,6 +1136,36 @@ fn a_confirm_refuses_a_project_whose_mcp_entry_names_another_source_than_on_the_
 }
 
 #[test]
+fn a_confirm_refuses_a_project_whose_mcp_pin_or_other_setting_changed_since_the_card() {
+    // Neither edit changes the card's versions: the new pin accepts 0.7.2 as the old one did.
+    let pin = |toml: &str| toml.replace("version = \"^0.7.0\"", "version = \">=0.7.0, <0.8.0\"");
+    let setting = |toml: &str| format!("{toml}args = [\"--verbose\"]\n");
+    let edits: [(&str, &dyn Fn(&str) -> String); 2] =
+        [("changed-pin", &pin), ("changed-setting", &setting)];
+    for (label, edit) in edits {
+        let p = proposed(label, "touch \"$PWD/ran\"\nexit 1", |provider| provider);
+        let edited = edit(&p.toml);
+        assert_ne!(edited, p.toml, "{label}: the manifest is edited");
+        std::fs::write(p.alpha.join(".mcpctl.toml"), &edited).unwrap();
+
+        let (status, confirmed) = confirm(&p.s, &p.chat, &p.id);
+
+        assert_eq!(status, 409, "{label}: {confirmed}");
+        let refused = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+        assert_eq!(refused["state"], "failed", "{label}: {confirmed}");
+        assert_eq!(
+            refused["error"],
+            "its .mcpctl.toml entry for tdd-mcp changed after the card was made; it was not synced",
+            "{label}"
+        );
+        assert!(!p.alpha.join("ran").exists(), "{label}: mcpctl was not run");
+        assert_eq!(read(&p.alpha.join(".mcpctl.lock")), p.lock, "{label}");
+        assert_eq!(read(&p.alpha.join(".mcpctl.toml")), edited, "{label}");
+        assert_eq!(read(&p.fix.join(".mcpctl.lock")), p.fix_lock, "{label}");
+    }
+}
+
+#[test]
 fn a_sync_that_locks_the_cards_version_from_another_source_puts_the_main_files_back() {
     let p = proposed("lock-source", "exit 1", |provider| provider);
     // mcpctl locks the card's version, but from a source the manifest does not name.
