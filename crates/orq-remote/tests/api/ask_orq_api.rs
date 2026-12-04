@@ -302,7 +302,7 @@ fn a_turn_has_only_the_chat_tools_whatever_settings_and_servers_it_would_inherit
              mcp__orq__propose_queue_remove,mcp__orq__propose_queue_pause,mcp__orq__propose_queue_resume,\
              mcp__orq__propose_draft,mcp__orq__propose_approve,mcp__orq__propose_ledger_remove,\
              mcp__orq__propose_worktree_remove,mcp__orq__propose_worktree_clean,\
-             mcp__orq__propose_mcp_sync"
+             mcp__orq__propose_mcp_sync,mcp__orq__suggest_actions"
         ),
         "{args:?}"
     );
