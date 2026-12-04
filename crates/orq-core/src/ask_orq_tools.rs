@@ -16,7 +16,7 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 21] = [
+pub const TOOLS: [&str; 24] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -38,6 +38,9 @@ pub const TOOLS: [&str; 21] = [
     "propose_queue_remove",
     "propose_queue_pause",
     "propose_queue_resume",
+    "propose_draft",
+    "propose_approve",
+    "propose_ledger_remove",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -238,6 +241,81 @@ fn call(
             };
             propose(roots, chat, kind, json!({}), summary)
         }
+        "propose_draft" => {
+            let fields = draft_fields(arguments)?;
+            let name = fields["name"].as_str().unwrap_or_default().to_string();
+            let body = web(&format!("{base}/features"))?;
+            if rows(&body["features"]).any(|feature| feature["name"] == name.as_str()) {
+                return Err(format!("this project already has a feature named {name}"));
+            }
+            propose(
+                roots,
+                chat,
+                "draft",
+                fields,
+                &format!("Add draft {name} to the ledger"),
+            )
+        }
+        "propose_approve" => {
+            let features = feature_names(arguments)?;
+            let queue = match &arguments["queue"] {
+                Value::Null => false,
+                Value::Bool(queue) => *queue,
+                _ => return Err("queue must be true or false".to_string()),
+            };
+            let body = web(&format!("{base}/features"))?;
+            for name in &features {
+                let feature = rows(&body["features"])
+                    .find(|feature| feature["name"] == *name)
+                    .ok_or_else(|| format!("this project has no feature named {name:?}"))?;
+                let status = feature["status"].as_str().unwrap_or("unknown");
+                if status != "draft" {
+                    return Err(format!("{name} is {status}: only a draft can be approved"));
+                }
+            }
+            let list = features.join(", ");
+            let summary = if queue {
+                format!("Approve {list} and add them to the queue in this order")
+            } else {
+                format!("Approve {list}")
+            };
+            propose(
+                roots,
+                chat,
+                "approve",
+                json!({ "features": features, "queue": queue }),
+                &summary,
+            )
+        }
+        "propose_ledger_remove" => {
+            let feature = arguments["feature"]
+                .as_str()
+                .filter(|feature| feature_name_problem(feature).is_none())
+                .ok_or_else(|| "feature must be a feature's name".to_string())?;
+            // The provider's failure can name a path on this machine, so the agent is only told it failed.
+            let refusal = provider
+                .feature_removal_refusal(&project, feature)
+                .map_err(|_| "the ledger could not be read".to_string())?;
+            if let Some(why) = refusal {
+                return Err(why);
+            }
+            // Named now, so the person knows where the ledger as it was will be before confirming.
+            let backup = crate::ask_orq::ledger_backup_path(
+                roots,
+                &project,
+                &crate::ask_orq::ledger_backup_file(feature),
+            );
+            let backup = backup.to_string_lossy();
+            propose(
+                roots,
+                chat,
+                "ledger_remove",
+                json!({ "feature": feature, "backup": backup }),
+                &format!(
+                    "Remove {feature} from the ledger, after saving a backup of it to {backup}"
+                ),
+            )
+        }
         "list_runs" => {
             let limit = match &arguments["limit"] {
                 Value::Null => 10,
@@ -359,6 +437,83 @@ fn propose(
     Ok(
         json!({ "proposal": id, "state": "waiting", "message": "waiting for the person to confirm" }),
     )
+}
+
+/// The fields of a `propose_draft` call as the web's feature editor sends them, each checked: a name that can
+/// only be a feature's, a description, and the optional dependencies, target files, test file and
+/// parallelizable flag.
+fn draft_fields(arguments: &Value) -> Result<Value, String> {
+    let name = arguments["name"]
+        .as_str()
+        .ok_or_else(|| "name must be the draft's name".to_string())?;
+    if let Some(problem) = feature_name_problem(name) {
+        return Err(problem);
+    }
+    let description = arguments["description"]
+        .as_str()
+        .filter(|description| !description.trim().is_empty())
+        .ok_or_else(|| "description must be the draft's spec".to_string())?;
+    let mut fields = json!({ "name": name, "description": description });
+    let names = |key: &str| -> Result<Option<Vec<&str>>, String> {
+        match &arguments[key] {
+            Value::Null => Ok(None),
+            value => value
+                .as_array()
+                .and_then(|items| items.iter().map(Value::as_str).collect())
+                .map(Some)
+                .ok_or_else(|| format!("{key} must be a list of text")),
+        }
+    };
+    if let Some(depends_on) = names("dependsOn")? {
+        fields["depends_on"] = json!(depends_on);
+    }
+    if let Some(target_files) = names("targetFiles")? {
+        fields["target_files"] = json!(target_files);
+    }
+    if let Some(test_file) = text(arguments, "testFile")? {
+        fields["test_file"] = json!(test_file);
+    }
+    match &arguments["parallelizable"] {
+        Value::Null => {}
+        Value::Bool(parallelizable) => fields["parallelizable"] = json!(parallelizable),
+        _ => return Err("parallelizable must be true or false".to_string()),
+    }
+    Ok(fields)
+}
+
+/// The feature names a call's `features` argument lists: at least one, none twice.
+fn feature_names(arguments: &Value) -> Result<Vec<&str>, String> {
+    let features: Vec<&str> = arguments["features"]
+        .as_array()
+        .filter(|features| !features.is_empty())
+        .and_then(|features| features.iter().map(Value::as_str).collect())
+        .ok_or_else(|| "features must be a list of feature names".to_string())?;
+    for (n, name) in features.iter().enumerate() {
+        if features[..n].contains(name) {
+            return Err(format!("{name} is named twice"));
+        }
+    }
+    Ok(features)
+}
+
+/// What `name` would need changed to be a feature name, `None` when it is one: only ASCII letters, digits,
+/// '-', '_' and '.', and no leading '.', so it can never be a path. The ledger's own rule.
+fn feature_name_problem(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some("a feature name is required".to_string());
+    }
+    if name.starts_with('.') {
+        return Some("a feature name may not start with '.'".to_string());
+    }
+    let (index, bad) = name
+        .chars()
+        .enumerate()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))?;
+    Some(format!(
+        "U+{:04X} at position {} is not allowed in a feature name; use letters, digits, '-', '_' or '.'",
+        bad as u32,
+        index + 1
+    ))
 }
 
 /// What a Todo write answers when the list cannot be read or changed.
@@ -760,6 +915,28 @@ fn tool_list() -> Vec<Value> {
                 "propose_queue_resume" => (
                     "Proposes resuming the project's paused queue. Nothing is resumed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
                     none.clone(),
+                ),
+                "propose_draft" => (
+                    "Proposes adding a draft feature to the project's ledger, as `orq feature add` does. The name is checked now: it must be a feature name and not taken. Nothing is written: the person reads the full description in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": {
+                        "name": { "type": "string", "description": "The draft's name: letters, digits, '-', '_' or '.'." },
+                        "description": { "type": "string", "description": "The draft's spec, in full." },
+                        "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "The features it depends on." },
+                        "targetFiles": { "type": "array", "items": { "type": "string" }, "description": "The files it is expected to change." },
+                        "testFile": { "type": "string", "description": "Its test file." },
+                        "parallelizable": { "type": "boolean", "description": "Whether it may run beside other features." }
+                    }, "required": ["name", "description"], "additionalProperties": false }),
+                ),
+                "propose_approve" => (
+                    "Proposes approving drafts of the project's ledger (draft to pending) and, with queue, adding them to the end of the queue in the order given. Nothing is changed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": {
+                        "features": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The drafts' names, in the order they are queued." },
+                        "queue": { "type": "boolean", "default": false, "description": "true to also add them to the queue." }
+                    }, "required": ["features"], "additionalProperties": false }),
+                ),
+                "propose_ledger_remove" => (
+                    "Proposes removing an entry from the project's ledger, after a backup of the ledger is saved under orq's state; the card names the backup. A completed entry, one another entry depends on, or one in an active run is refused now. Nothing is removed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "feature": { "type": "string", "description": "The entry's name." } }, "required": ["feature"], "additionalProperties": false }),
                 ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };

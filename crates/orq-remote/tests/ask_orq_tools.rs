@@ -14,7 +14,7 @@ use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
 /// The tools of the `orq` server: its reads, its Todo writes, then its proposals.
-const TOOLS: [&str; 21] = [
+const TOOLS: [&str; 24] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -36,6 +36,9 @@ const TOOLS: [&str; 21] = [
     "propose_queue_remove",
     "propose_queue_pause",
     "propose_queue_resume",
+    "propose_draft",
+    "propose_approve",
+    "propose_ledger_remove",
 ];
 
 const AGENT: &str =

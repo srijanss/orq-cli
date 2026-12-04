@@ -2748,6 +2748,40 @@ impl StoreProjects {
         Ok(Some(orq_features::ledger_path(&git)))
     }
 
+    /// Project `id`'s ledger as read, and its bytes, when entry `feature` may be removed from it; otherwise why
+    /// not, safe to show (see [`removal_refusal`]).
+    #[allow(clippy::type_complexity)]
+    fn removable_ledger(
+        &self,
+        id: &str,
+        feature: &str,
+    ) -> Result<Result<(orq_features::LoadedLedger, Vec<u8>), String>, String> {
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(Err("this project is not there any more".to_string()));
+        };
+        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
+        let path = orq_features::ledger_path(&git);
+        let Some(bytes) = read_ledger_bytes(&path)? else {
+            return Ok(Err(format!(
+                "this project has no feature named {feature:?}"
+            )));
+        };
+        let loaded = orq_features::LoadedLedger::from_bytes(&path, bytes.clone())
+            .map_err(|error| format!("{error:?}"))?;
+        match removal_refusal(
+            &loaded,
+            &orq_orchestrator::RunStore::new(&self.roots.state),
+            &orq_git::project_id(&git),
+            feature,
+        )? {
+            Some(why) => Ok(Err(why)),
+            None => Ok(Ok((loaded, bytes))),
+        }
+    }
+
     fn own_run(
         &self,
         id: &str,
@@ -3774,6 +3808,57 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             ),
             Err(error) => Err(format!("{error:?}")),
         }
+    }
+
+    fn feature_removal_refusal(&self, id: &str, feature: &str) -> Result<Option<String>, String> {
+        Ok(self.removable_ledger(id, feature)?.err())
+    }
+
+    fn remove_feature(
+        &self,
+        id: &str,
+        feature: &str,
+        backup: &Path,
+    ) -> Result<Option<String>, String> {
+        use orq_features::SaveError;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let (loaded, bytes) = match self.removable_ledger(id, feature)? {
+            Ok(found) => found,
+            Err(why) => return Ok(Some(why)),
+        };
+        let mut entries: Vec<serde_json::Value> =
+            serde_json::from_slice(&bytes).map_err(|error| format!("{error}"))?;
+        entries.retain(|entry| entry["featureName"] != feature);
+        let contents =
+            serde_json::to_string_pretty(&entries).map_err(|error| format!("{error}"))? + "\n";
+        // The backup is a new private file: one already there is never written over.
+        if let Some(parent) = backup.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{error}"))?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(backup)
+            .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
+            .map_err(|error| format!("{error}"))?;
+        let refused = match loaded.save(&contents) {
+            Ok(()) => return Ok(None),
+            Err(SaveError::Conflict) => {
+                "the ledger changed since it was read; nothing was removed, try again"
+            }
+            Err(SaveError::Locked) => {
+                "the ledger is locked by another writer; nothing was removed, try again"
+            }
+            Err(SaveError::Io(error)) => {
+                let _ = std::fs::remove_file(backup);
+                return Err(format!("{error}"));
+            }
+        };
+        // Nothing was removed, so the backup of it is not kept.
+        let _ = std::fs::remove_file(backup);
+        Ok(Some(refused.to_string()))
     }
 
     /// The popup's Add and Edit for the web's editor, saved against the ledger exactly as the editor read it:
@@ -5600,6 +5685,53 @@ fn failed_recently(failed_at: Option<&str>, now: u64) -> bool {
 
 /// The most a feature ledger may weigh before the server refuses to read it.
 const LEDGER_LIMIT: u64 = 1024 * 1024;
+
+/// Why entry `feature` of ledger `loaded` (of project `project_id`, whose runs `runs` records) may not be
+/// removed, safe to show; `None` when it may be. An entry is kept when it is not there, is completed, another
+/// entry depends on it, or an active run is on it, alone or as a member of a group run.
+fn removal_refusal(
+    loaded: &orq_features::LoadedLedger,
+    runs: &orq_orchestrator::RunStore,
+    project_id: &str,
+    feature: &str,
+) -> Result<Option<String>, String> {
+    let entries = loaded.entries();
+    let Some(entry) = entries.iter().find(|entry| entry.feature_name == feature) else {
+        return Ok(Some(format!(
+            "this project has no feature named {feature:?}"
+        )));
+    };
+    if entry.status.as_str() == "completed" {
+        return Ok(Some(format!(
+            "{feature} is completed; a completed entry is not removed"
+        )));
+    }
+    let dependents: Vec<&str> = entries
+        .iter()
+        .filter(|other| other.depends_on.iter().any(|name| name == feature))
+        .map(|other| other.feature_name.as_str())
+        .collect();
+    if !dependents.is_empty() {
+        return Ok(Some(format!(
+            "{} depends on {feature}; it is not removed while another entry needs it",
+            dependents.join(", ")
+        )));
+    }
+    let active = runs
+        .active_project_runs(project_id)
+        .map_err(|error| format!("{error:?}"))?;
+    // A group run holds each member's feature lock under its own id.
+    let holder = runs.active_run(project_id, feature).ok().flatten();
+    if let Some((run, _)) = active
+        .iter()
+        .find(|(run, on)| on == feature || holder.as_deref() == Some(run.as_str()))
+    {
+        return Ok(Some(format!(
+            "{feature} is in active run {run}; it is not removed while the run is on"
+        )));
+    }
+    Ok(None)
+}
 
 /// How many features the ledger at `path` lists; none when it does not exist. The file is opened
 /// without following a link and without waiting on a pipe, must be a regular file, and is read

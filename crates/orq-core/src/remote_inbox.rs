@@ -656,6 +656,24 @@ pub trait ProjectsProvider {
         Ok(FeatureSave::Unknown)
     }
 
+    /// Why entry `feature` of project `id`'s ledger may not be removed now, safe to show: there is no such
+    /// entry, it is completed, another entry depends on it, or an active run is on it. `None` when it may be.
+    fn feature_removal_refusal(&self, _id: &str, _feature: &str) -> Result<Option<String>, String> {
+        Ok(Some("this server cannot remove a ledger entry".to_string()))
+    }
+
+    /// Removes entry `feature` from project `id`'s ledger, after writing the ledger as it was to the new file
+    /// `backup`; `Some(why)`, safe to show, when it is refused as [`Self::feature_removal_refusal`] says, or the
+    /// ledger changed or is locked, and nothing is removed then.
+    fn remove_feature(
+        &self,
+        _id: &str,
+        _feature: &str,
+        _backup: &std::path::Path,
+    ) -> Result<Option<String>, String> {
+        Ok(Some("this server cannot remove a ledger entry".to_string()))
+    }
+
     /// Discards run `run` of project `id` the way the popup's Discard and Clear do. A provider that
     /// cannot does not know the run.
     fn discard_run(&self, _id: &str, _run: &str) -> Result<RunDiscard, String> {

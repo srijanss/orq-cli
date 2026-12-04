@@ -10284,6 +10284,14 @@ function AskProposalCard({ item, actions }) {
   const [note, setNote] = useState("");
   const outcome = item.outcome !== null && typeof item.outcome === "object" ? item.outcome : {};
   const features = Array.isArray(item.features) ? item.features.filter((name) => typeof name === "string") : [];
+  const names = (list) => (Array.isArray(list) ? list.filter((name) => typeof name === "string").join(", ") : "");
+  // A proposed draft's other fields, each shown only when given.
+  const draftFields = [
+    ["Depends on", names(item.depends_on)],
+    ["Target files", names(item.target_files)],
+    ["Test file", typeof item.test_file === "string" ? item.test_file : ""],
+    ["Parallelizable", typeof item.parallelizable === "boolean" ? (item.parallelizable ? "yes" : "no") : ""],
+  ].filter(([, value]) => value !== "");
   const decide = async (tail, fallback) => {
     setBusy(tail);
     setNote("");
@@ -10298,6 +10306,13 @@ function AskProposalCard({ item, actions }) {
       </p>
       {features.length > 0 ? <p className="ask-chat-meta">{features.join(", ")}</p> : null}
       {typeof item.answer === "string" ? <pre className="ask-tool-body" data-ask-proposal-answer>{item.answer}</pre> : null}
+      {typeof item.description === "string" ? <pre className="ask-tool-body" data-ask-proposal-description>{item.description}</pre> : null}
+      {draftFields.length > 0 ? (
+        <ul className="ask-chat-meta" data-ask-proposal-fields>
+          {draftFields.map(([label, value]) => <li key={label}>{label}: {value}</li>)}
+        </ul>
+      ) : null}
+      {typeof item.backup === "string" ? <p className="ask-chat-meta" data-ask-proposal-backup>Backup of the ledger: <code>{item.backup}</code></p> : null}
       <p className="ask-chat-meta" data-ask-proposal-status>{PROPOSAL_STATES[item.state] || item.state}</p>
       {item.state === "done" && typeof outcome.run === "string" ? (
         <p>

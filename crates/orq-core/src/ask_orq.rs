@@ -557,9 +557,33 @@ fn answer(
 /// leaves it.
 const IN_PROCESS_TOKEN: &str = "ask-orq-proposal-in-process-request";
 
-/// The web endpoint (path and body) that takes proposal `proposal` of a chat of project `project`.
-fn proposal_endpoint(project: &str, proposal: &Proposal) -> Option<(String, Value)> {
+/// The web endpoints (path and body), in order, that take proposal `proposal` of a chat of project `project`.
+fn proposal_steps(project: &str, proposal: &Proposal) -> Option<Vec<(String, Value)>> {
     let base = format!("/api/projects/{project}");
+    let args = &proposal.args;
+    if proposal.kind == "approve" {
+        // Each draft promoted in turn, then, when asked, all of them queued in the order given.
+        let features = args["features"].as_array()?;
+        let mut steps = features
+            .iter()
+            .map(|feature| {
+                let feature = feature.as_str()?;
+                Some((format!("{base}/features/{feature}/promote"), Value::Null))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if args["queue"] == true {
+            steps.push((
+                format!("{base}/queue"),
+                json!({ "features": args["features"] }),
+            ));
+        }
+        return Some(steps);
+    }
+    proposal_endpoint(&base, proposal).map(|step| vec![step])
+}
+
+/// The one web endpoint (path and body), under project path `base`, that takes proposal `proposal`.
+fn proposal_endpoint(base: &str, proposal: &Proposal) -> Option<(String, Value)> {
     let args = &proposal.args;
     let run = || args["run"].as_str();
     Some(match proposal.kind.as_str() {
@@ -578,6 +602,8 @@ fn proposal_endpoint(project: &str, proposal: &Proposal) -> Option<(String, Valu
         ),
         "queue_pause" => (format!("{base}/queue/pause"), Value::Null),
         "queue_resume" => (format!("{base}/queue/resume"), Value::Null),
+        // The web editor's add, with the fields checked when proposed.
+        "draft" => (format!("{base}/features"), json!({ "fields": args })),
         _ => return None,
     })
 }
@@ -608,7 +634,10 @@ fn confirm_proposal(
         Ok(stored) => stored,
         Err(refusal) => return refusal,
     };
-    let Some((path, action)) = proposal_endpoint(project, &stored) else {
+    if stored.kind == "ledger_remove" {
+        return remove_ledger_entry(roots, provider, conn, project, chat, stored);
+    }
+    let Some(steps) = proposal_steps(project, &stored) else {
         return settle_proposal(
             conn,
             stored,
@@ -617,41 +646,114 @@ fn confirm_proposal(
         );
     };
     let authorization = format!("Bearer {IN_PROCESS_TOKEN}");
-    let response = crate::remote_inbox::handle_with_confirm(
-        roots,
-        &crate::remote_inbox::RemoteConfig {
-            token: IN_PROCESS_TOKEN.to_string(),
-        },
-        "",
-        "",
-        &crate::remote_inbox::Request {
-            method: "POST",
-            path: &path,
-            peer: std::net::Ipv4Addr::LOCALHOST.into(),
-            authorization: Some(&authorization),
-        },
-        // An action that takes no body is sent none.
-        if action.is_null() {
-            Vec::new()
-        } else {
-            action.to_string().into_bytes()
+    let mut outcome = json!({});
+    for (done, (path, action)) in steps.iter().enumerate() {
+        let response = crate::remote_inbox::handle_with_confirm(
+            roots,
+            &crate::remote_inbox::RemoteConfig {
+                token: IN_PROCESS_TOKEN.to_string(),
+            },
+            "",
+            "",
+            &crate::remote_inbox::Request {
+                method: "POST",
+                path,
+                peer: std::net::Ipv4Addr::LOCALHOST.into(),
+                authorization: Some(&authorization),
+            },
+            // An action that takes no body is sent none.
+            if action.is_null() {
+                Vec::new()
+            } else {
+                action.to_string().into_bytes()
+            }
+            .as_slice(),
+            provider,
+            confirm,
+        );
+        if !(200..300).contains(&response.status) {
+            let mut why = response.body["error"].as_str().map_or_else(
+                || format!("the action failed ({})", response.status),
+                str::to_string,
+            );
+            // A later step's refusal says the earlier ones were taken: they are not undone.
+            if done > 0 {
+                why = format!(
+                    "{why} (after {done} of its {} steps were done)",
+                    steps.len()
+                );
+            }
+            return settle_proposal(conn, stored, "refused", json!({ "error": why }));
         }
-        .as_slice(),
-        provider,
-        confirm,
-    );
-    if (200..300).contains(&response.status) {
-        let outcome = match response.body.get("run") {
-            Some(run) => json!({ "run": run }),
-            None => json!({}),
-        };
-        return settle_proposal(conn, stored, "done", outcome);
+        if let Some(run) = response.body.get("run") {
+            outcome = json!({ "run": run });
+        }
     }
-    let why = response.body["error"].as_str().map_or_else(
-        || format!("the action failed ({})", response.status),
-        str::to_string,
+    settle_proposal(conn, stored, "done", outcome)
+}
+
+/// The file, under orq's state, that keeps project `project`'s ledger as it was before a `ledger_remove`
+/// proposal named `file` (see [`ledger_backup_file`]) took its entry out.
+pub(crate) fn ledger_backup_path(roots: &StorageRoots, project: &str, file: &str) -> PathBuf {
+    roots.state.join("ledger-backups").join(project).join(file)
+}
+
+/// A new backup file name for removing entry `feature`: when it was proposed, the entry and a random part.
+pub(crate) fn ledger_backup_file(feature: &str) -> String {
+    format!("{}-{feature}-{}.json", now(), &uuid()[..8])
+}
+
+/// Takes confirmed `ledger_remove` proposal `stored` of chat `chat`: the provider removes the entry after writing
+/// the ledger to the backup the card named, checked again now, and an audit line says how it went.
+fn remove_ledger_entry(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    stored: Proposal,
+) -> Response {
+    let feature = stored.args["feature"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    // The backup is only ever the file this project's proposal named under orq's state.
+    let backup = stored.args["backup"]
+        .as_str()
+        .map(Path::new)
+        .and_then(|named| {
+            let file = named.file_name()?.to_str()?;
+            let backup = ledger_backup_path(roots, project, file);
+            (backup == named && file.ends_with(".json")).then_some(backup)
+        });
+    let (state, outcome, reason) = match backup {
+        None => (
+            "refused",
+            "this proposal is not one orq can take".to_string(),
+            None,
+        ),
+        Some(backup) => match provider.remove_feature(project, &feature, &backup) {
+            Ok(None) => ("done", String::new(), Some(feature.clone())),
+            Ok(Some(why)) => ("refused", why, None),
+            // The reason can name a path on this machine, so the card only says it failed.
+            Err(_) => ("refused", format!("{feature} could not be removed"), None),
+        },
+    };
+    let allowed = state == "done";
+    audit(
+        roots,
+        "feature.remove",
+        project,
+        chat,
+        Some(reason.as_deref().unwrap_or(&outcome)),
+        allowed,
     );
-    settle_proposal(conn, stored, "refused", json!({ "error": why }))
+    let outcome = if allowed {
+        json!({})
+    } else {
+        json!({ "error": outcome })
+    };
+    settle_proposal(conn, stored, state, outcome)
 }
 
 /// Dismisses waiting proposal `proposal` of chat `chat`: it is never taken, and cannot be confirmed after.
