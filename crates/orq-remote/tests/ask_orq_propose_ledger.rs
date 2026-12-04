@@ -597,6 +597,38 @@ fn propose_approve_with_queue_makes_the_drafts_pending_and_queues_them_in_order_
     );
 }
 
+#[test]
+fn an_approval_stored_by_an_older_orq_as_kind_approve_is_still_taken_once_confirmed() {
+    let s = setup("approve-legacy-kind");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("a-first", "draft"), ("b-second", "draft")]);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_approve",
+        json!({"features": ["b-second", "a-first"], "queue": true}),
+    );
+    // An older orq stored an approval under the kind "approve"; the database is reopened by the next request.
+    let conn = rusqlite::Connection::open(s.roots.database()).unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE ask_orq_proposals SET kind = 'approve' WHERE id = ?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    drop(conn);
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["proposal"]["state"], "done", "{body}");
+    assert_eq!(entry(&ledger(&alpha), "a-first")["status"], "pending");
+    assert_eq!(entry(&ledger(&alpha), "b-second")["status"], "pending");
+    assert_eq!(queued(&s), [json!("b-second"), json!("a-first")]);
+}
+
 /// Asserts that confirmed proposal `id`'s answer `(status, body)` refused it with an error ending `tail`, that
 /// the chat shows it refused, and that it cannot be confirmed again.
 fn assert_refused_once(s: &Setup, chat: &str, id: &str, (status, body): (u16, Value), tail: &str) {

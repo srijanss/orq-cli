@@ -810,7 +810,9 @@ fn open(roots: &StorageRoots) -> Result<Connection, String> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS ask_orq_chips_chat ON ask_orq_chips (chat_id, turn);",
+        CREATE INDEX IF NOT EXISTS ask_orq_chips_chat ON ask_orq_chips (chat_id, turn);
+        -- An older orq stored an approval under the kind 'approve'; it is taken as an approval.
+        UPDATE ask_orq_proposals SET kind = 'approval' WHERE kind = 'approve';",
     )
     .map_err(|_| "the chats could not be read".to_string())?;
     Ok(conn)
