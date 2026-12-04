@@ -548,7 +548,7 @@ fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
         const inside = { name: "inside" };
         const outside = { name: "outside" };
         const area = { contains: (node) => node === inside };
-        const at = (key, target, more = {}) => askMenuKey({ key, target, shiftKey: false, isComposing: false, ...more }, area);
+        const at = (key, target, more = {}) => askMenuKey({ key, target, shiftKey: false, isComposing: false, ...more }, [area]);
         console.log(JSON.stringify({
           escape: at("Escape", inside),
           down: at("ArrowDown", inside),
@@ -560,7 +560,7 @@ fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
           escapeOutside: at("Escape", outside),
           downOutside: at("ArrowDown", outside),
           enterOutside: at("Enter", outside),
-          noArea: askMenuKey({ key: "Escape", target: inside, shiftKey: false, isComposing: false }, null),
+          noArea: askMenuKey({ key: "Escape", target: inside, shiftKey: false, isComposing: false }, [null]),
         }));
         "#,
     ) else {
@@ -585,6 +585,92 @@ fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
         "Enter on another control is that control's: {answer}"
     );
     assert_eq!(answer["noArea"], Value::Null, "{answer}");
+}
+
+#[test]
+fn enter_on_the_focused_send_or_tools_button_stays_the_buttons_while_the_menu_is_open() {
+    let menu = web_function("AskToolsMenu");
+    assert!(
+        menu.contains("askMenuKey(event, [input === null ? null : input.current, menu.current])"),
+        "only the message box and the menu itself take the menu's keys: {menu}"
+    );
+    let composer = web_function("AskComposer");
+    assert!(
+        composer.contains("input={box}"),
+        "the composer gives the menu its message box: {composer}"
+    );
+    let Some(answer) = run_web_functions(
+        &["askMenuKey"],
+        r#"
+        const box = { name: "box", contains: (node) => node === box };
+        const option = { name: "option" };
+        const menu = { name: "menu", contains: (node) => node === menu || node === option };
+        const send = { name: "send" };
+        const tools = { name: "tools" };
+        const owners = [box, menu];
+        const at = (key, target) => askMenuKey({ key, target, shiftKey: false, isComposing: false }, owners);
+        console.log(JSON.stringify({
+          enterOnSend: at("Enter", send),
+          enterOnTools: at("Enter", tools),
+          downOnSend: at("ArrowDown", send),
+          escapeOnTools: at("Escape", tools),
+          enterInBox: at("Enter", box),
+          downInBox: at("ArrowDown", box),
+          enterOnOption: at("Enter", option),
+          upInMenu: at("ArrowUp", menu),
+          escapeInMenu: at("Escape", menu),
+          noBox: askMenuKey({ key: "Enter", target: option, shiftKey: false, isComposing: false }, [null, menu]),
+          nothing: askMenuKey({ key: "Enter", target: box, shiftKey: false, isComposing: false }, [null, null]),
+        }));
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        answer["enterOnSend"],
+        Value::Null,
+        "Enter on the focused Send button sends: {answer}"
+    );
+    assert_eq!(
+        answer["enterOnTools"],
+        Value::Null,
+        "Enter on the focused Tools button is the button's: {answer}"
+    );
+    assert_eq!(answer["downOnSend"], Value::Null, "{answer}");
+    assert_eq!(answer["escapeOnTools"], Value::Null, "{answer}");
+    assert_eq!(answer["enterInBox"], "pick", "{answer}");
+    assert_eq!(answer["downInBox"], "down", "{answer}");
+    assert_eq!(answer["enterOnOption"], "pick", "{answer}");
+    assert_eq!(answer["upInMenu"], "up", "{answer}");
+    assert_eq!(answer["escapeInMenu"], "close", "{answer}");
+    assert_eq!(answer["noBox"], "pick", "{answer}");
+    assert_eq!(answer["nothing"], Value::Null, "{answer}");
+}
+
+#[test]
+fn the_tools_button_moves_focus_into_the_menu_and_escape_there_gives_it_back() {
+    let composer = web_function("AskComposer");
+    assert!(
+        composer.contains("focusMenu={typedQuery === null}"),
+        "a menu the Tools button opened takes the focus; one a typed / opened leaves it in the box: {composer}"
+    );
+    assert!(
+        composer.contains("ref={tools}") && composer.contains("tools.current.focus()"),
+        "closing the menu from inside it gives the focus back to the Tools button: {composer}"
+    );
+    let menu = web_function("AskToolsMenu");
+    assert!(
+        menu.contains("data-ask-tools-menu tabIndex={-1}"),
+        "the menu itself can hold the focus: {menu}"
+    );
+    assert!(
+        menu.contains("if (focusMenu && menu.current !== null) menu.current.focus();"),
+        "the menu takes the focus when asked: {menu}"
+    );
+    assert!(
+        menu.contains("onClose(menu.current !== null && menu.current.contains(event.target))"),
+        "Escape in the menu asks for the focus back: {menu}"
+    );
 }
 
 #[test]

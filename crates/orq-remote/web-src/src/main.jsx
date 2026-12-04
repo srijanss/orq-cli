@@ -10286,9 +10286,12 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
   const [slashClosed, setSlashClosed] = useState(false);
   const typedQuery = onTool === null || slashClosed ? null : askToolsQuery(text);
   const query = typedQuery !== null ? typedQuery : toolsOpen ? "" : null;
-  const closeTools = () => {
+  // The Tools button: a menu closed from inside it gives the focus back here (`refocus`).
+  const tools = useRef(null);
+  const closeTools = (refocus = false) => {
     setToolsOpen(false);
     setSlashClosed(true);
+    if (refocus === true && tools.current !== null) tools.current.focus();
   };
   const runTool = async (tool, args) => {
     // The `/` and what followed it named the tool; they are not a message.
@@ -10312,7 +10315,7 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
   }, [initial]);
   const phone = usePhone();
   const box = useRef(null);
-  // The composer and its menu: the tools menu takes only the keys and presses made in here.
+  // The composer and its menu: a press outside it closes the tools menu.
   const wrap = useRef(null);
   useLayoutEffect(() => {
     const area = box.current;
@@ -10335,9 +10338,9 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
       {toolNote !== "" ? <p role="alert" className="ask-reason" data-ask-tool-note>{toolNote}</p> : null}
       {busy !== null ? <p className="ask-reason" data-ask-box-reason>{busy}</p> : null}
       {action !== null && onAction !== null ? <AskActionForm key={action.tool} entry={action} token={token} projectId={projectId} onSubmit={onAction} onClose={() => setAction(null)} /> : null}
-      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} onAction={onAction === null ? null : openAction} /> : null}
+      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} input={box} focusMenu={typedQuery === null} onAction={onAction === null ? null : openAction} /> : null}
       <div className="ask-composer" data-ask-composer>
-        <button type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
+        <button ref={tools} type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
         <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
         <button type="button" className="primary-button" data-ask-send disabled={sending || busy !== null || text.trim() === ""} onClick={submit}>Send</button>
       </div>
@@ -10444,10 +10447,11 @@ function askToolsShown(query) {
 }
 
 // What a key pressed while the tools menu is open does to it: "close", "down", "up" or "pick", or null when the key
-// is not the menu's. Only keys pressed inside `area`, the menu's composer, are: Escape or Enter in another dialog or
-// on another control stays theirs.
-function askMenuKey(event, area) {
-  if (area === null || !area.contains(event.target)) return null;
+// is not the menu's. Only keys pressed inside one of `owners`, the message box and the menu itself (a missing one is
+// null), are: Escape or Enter in another dialog or on another control, the composer's Send and Tools buttons too,
+// stays theirs.
+function askMenuKey(event, owners) {
+  if (!owners.some((owner) => owner !== null && owner.contains(event.target))) return null;
   if (event.key === "Escape") return "close";
   if (event.key === "ArrowDown") return "down";
   if (event.key === "ArrowUp") return "up";
@@ -10456,11 +10460,13 @@ function askMenuKey(event, area) {
 }
 
 // The tools menu above the composer: the read tools by group, then the Actions group, narrowed by `query`. Up and
-// Down move, Enter picks and Escape closes, for keys pressed in the composer `area` holds (they are taken first, so
-// the message box under them keeps its text); a press outside it closes the menu. A tool that needs a run or a
-// feature asks for it here, in the same list; one that doesn't runs at once through `onRun(tool, arguments)`. An
-// action opens its form through `onAction(entry)`; without `onAction` no action is listed.
-function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, onAction = null }) {
+// Down move, Enter picks and Escape closes, for keys pressed in the message box `input` holds or in the menu itself
+// (they are taken first, so the message box under them keeps its text); a press outside the composer `area` holds
+// closes the menu. With `focusMenu` (opened from the Tools button) the menu takes the focus, and Escape in it asks
+// `onClose(true)` to give the focus back. A tool that needs a run or a feature asks for it here, in the same list;
+// one that doesn't runs at once through `onRun(tool, arguments)`. An action opens its form through `onAction(entry)`;
+// without `onAction` no action is listed.
+function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, input = null, focusMenu = false, onAction = null }) {
   const tools = [...askToolsShown(query), ...(onAction === null ? [] : askActionsShown(query))];
   // The tool waiting for its argument, or null while the tools are listed.
   const [asking, setAsking] = useState(null);
@@ -10470,6 +10476,9 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, on
     setAsking(null);
     setActive(0);
   }, [query]);
+  useEffect(() => {
+    if (focusMenu && menu.current !== null) menu.current.focus();
+  }, []);
   const pick = (entry) => {
     setActive(0);
     if (entry.fields !== undefined) onAction(entry);
@@ -10478,13 +10487,13 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, on
   };
   useEffect(() => {
     const onKeyDown = (event) => {
-      const action = askMenuKey(event, area === null ? null : area.current);
+      const action = askMenuKey(event, [input === null ? null : input.current, menu.current]);
       if (action === null) return;
       event.preventDefault();
       event.stopPropagation();
       // The options shown now: the tools, or the runs or features a picker lists.
       const options = menu.current === null ? [] : [...menu.current.querySelectorAll("[role=option]")];
-      if (action === "close") onClose();
+      if (action === "close") onClose(menu.current !== null && menu.current.contains(event.target));
       else if (action === "pick") {
         if (options[active] !== undefined) options[active].click();
       } else {
@@ -10506,7 +10515,7 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, on
   });
   const choose = (name) => (argument) => onRun(asking.tool, { [name]: argument });
   return (
-    <div ref={menu} className="project-list dropdown-list" data-ask-tools-menu style={{ top: "auto", bottom: "calc(100% + 0.25rem)" }}>
+    <div ref={menu} className="project-list dropdown-list" data-ask-tools-menu tabIndex={-1} style={{ top: "auto", bottom: "calc(100% + 0.25rem)" }}>
       {asking !== null && asking.needs === "run" ? <AskRunPicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("run")} /> : null}
       {asking !== null && asking.needs === "feature" ? <AskFeaturePicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("name")} /> : null}
       {asking === null ? (
