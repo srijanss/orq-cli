@@ -600,6 +600,49 @@ fn a_clean_confirmed_after_the_worktree_was_replaced_on_its_branch_is_refused_an
     );
 }
 
+#[test]
+fn a_clean_confirmed_after_the_worktree_folder_was_replaced_under_the_same_run_is_refused_and_the_new_build_output_stays(
+) {
+    let s = setup("clean-folder-replaced");
+    let alpha = git_repo(&s);
+    let path = worktree(&s, &alpha, "r-only", "fix--refolded", false);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_worktree_clean",
+        json!({"branch": "fix--refolded"}),
+    );
+    // Before the person confirms, the folder is swapped for a new one at the same path, with no new run recorded:
+    // the old folder is kept elsewhere, so the new one cannot reuse its place on disk.
+    let held = s.base.join("held-old-worktree");
+    std::fs::rename(&path, &held).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    std::fs::copy(held.join(".git"), path.join(".git")).unwrap();
+    git(&path, &["reset", "-q", "--hard"]);
+    std::fs::create_dir_all(path.join("target/debug")).unwrap();
+    std::fs::write(path.join("target/debug/alpha"), "the new folder's build\n").unwrap();
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["state"], "refused", "{body}");
+    assert_eq!(
+        proposal["outcome"]["error"],
+        "the worktree on fix--refolded is not the one proposed; it is not cleaned",
+        "{body}"
+    );
+    assert!(
+        path.join("target/debug/alpha").is_file(),
+        "the new folder's build output stays"
+    );
+    assert!(
+        held.join("target/debug/alpha").is_file(),
+        "the old folder is untouched too"
+    );
+}
+
 /// A worktree of `repo` on `branch`, kept by run `run`, with a Rust build's `target/` and a JS build's
 /// `node_modules/`, both ignored by git.
 fn rust_and_js_worktree(s: &Setup, repo: &Path, run: &str, branch: &str) -> PathBuf {
