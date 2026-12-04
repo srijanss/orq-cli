@@ -2958,12 +2958,19 @@ pub mod mcp {
     }
 
     /// Whether sources `a` and `b`, as a manifest or lock of main checkout `checkout` writes them, are the same:
-    /// the same text, or the same folder on this machine.
+    /// the same text, or folders on this machine that resolve to the same one (through `..` and links). A folder
+    /// that cannot be resolved is only the same as itself, written the same way.
     fn same_source(checkout: &Path, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let (Some(a), Some(b)) = (source_dir(checkout, a), source_dir(checkout, b)) else {
+            return false;
+        };
         a == b
             || matches!(
-                (source_dir(checkout, a), source_dir(checkout, b)),
-                (Some(a), Some(b)) if a == b
+                (a.canonicalize(), b.canonicalize()),
+                (Ok(a), Ok(b)) if a == b
             )
     }
 

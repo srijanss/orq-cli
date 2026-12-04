@@ -1153,3 +1153,35 @@ fn a_sync_that_locks_the_cards_version_from_another_source_puts_the_main_files_b
         "mcpctl sync locked tdd-mcp from another source than its .mcpctl.toml names; both files were put back"
     );
 }
+
+#[test]
+fn a_sync_whose_lock_names_the_manifests_relative_source_by_its_absolute_path_is_synced() {
+    let s = setup("relative-source");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    // The manifest names the source relative to the checkout, through `..`.
+    let relative = Path::new("../../sources/tdd-mcp");
+    let toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", relative);
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&toml),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", relative)),
+    );
+    assert_eq!(
+        alpha.join(relative).canonicalize().unwrap(),
+        tdd.canonicalize().unwrap()
+    );
+    // mcpctl writes the same folder as its resolved absolute path.
+    let newest_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd.canonicalize().unwrap());
+    let (s, _) = fake_mcpctl(s, &newest_lock, None);
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{confirmed}");
+    let synced = line(&confirmed["proposal"]["outcome"]["projects"], "alpha");
+    assert_eq!(synced["state"], "synced", "{confirmed}");
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), newest_lock);
+    assert_eq!(read(&alpha.join(".mcpctl.toml")), toml);
+}
