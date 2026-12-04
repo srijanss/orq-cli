@@ -10292,6 +10292,13 @@ function AskProposalCard({ item, actions }) {
     ["Test file", typeof item.test_file === "string" ? item.test_file : ""],
     ["Parallelizable", typeof item.parallelizable === "boolean" ? (item.parallelizable ? "yes" : "no") : ""],
   ].filter(([, value]) => value !== "");
+  // An MCP sync's per-project lines: the projects it changes, those a pin keeps back, and each one's result.
+  const lines = (list) =>
+    Array.isArray(list) ? list.filter((line) => line !== null && typeof line === "object" && typeof line.project === "string") : [];
+  const text = (value) => (typeof value === "string" ? value : "");
+  const mcpProjects = lines(item.projects);
+  const mcpReported = lines(item.reported);
+  const mcpOutcome = lines(outcome.projects);
   const decide = async (tail, fallback) => {
     setBusy(tail);
     setNote("");
@@ -10318,7 +10325,29 @@ function AskProposalCard({ item, actions }) {
           {item.kind === "worktree_clean" ? "Frees " + item.size + (names(item.folders) !== "" ? " (" + names(item.folders) + ")" : "") : "Size on disk: " + item.size}
         </p>
       ) : null}
+      {mcpProjects.length > 0 ? (
+        <ul className="ask-chat-meta" data-ask-proposal-mcp-projects>
+          {mcpProjects.map((line) => <li key={line.project}>{line.project}: {text(line.from) || "not locked"} → {text(line.to)}</li>)}
+        </ul>
+      ) : null}
+      {mcpReported.length > 0 ? (
+        <ul className="ask-chat-meta" data-ask-proposal-mcp-reported>
+          {mcpReported.map((line) => <li key={line.project}>Not synced, {line.project}: {text(line.why)}</li>)}
+        </ul>
+      ) : null}
       <p className="ask-chat-meta" data-ask-proposal-status>{PROPOSAL_STATES[item.state] || item.state}</p>
+      {mcpOutcome.length > 0 ? (
+        <ul data-ask-proposal-mcp-outcome>
+          {mcpOutcome.map((line) => (
+            <li key={line.project} data-ask-proposal-mcp-state={text(line.state)}>
+              {line.state === "synced"
+                ? line.project + ": synced to " + text(line.to) + (typeof line.worktrees === "number" ? ", " + line.worktrees + " worktree(s) updated" : "") +
+                  (names(line.worktrees_not_updated) !== "" ? "; not updated: " + names(line.worktrees_not_updated) : "")
+                :line.project + ": not synced, " + text(line.error)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {item.state === "done" && typeof outcome.run === "string" ? (
         <p>
           New run:{" "}

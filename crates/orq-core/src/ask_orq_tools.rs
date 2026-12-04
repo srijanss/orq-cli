@@ -16,7 +16,7 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 26] = [
+pub const TOOLS: [&str; 28] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -24,6 +24,7 @@ pub const TOOLS: [&str; 26] = [
     "server_status",
     "list_review_findings",
     "storage_status",
+    "mcp_versions",
     "queue_list",
     "list_features",
     "get_feature",
@@ -43,6 +44,7 @@ pub const TOOLS: [&str; 26] = [
     "propose_ledger_remove",
     "propose_worktree_remove",
     "propose_worktree_clean",
+    "propose_mcp_sync",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -430,6 +432,8 @@ fn call(
             explain::review_findings(roots, &web, &base, run)
         }
         "storage_status" => explain::storage_status(provider, &project),
+        "mcp_versions" => mcp::versions(provider),
+        "propose_mcp_sync" => mcp::propose(roots, provider, chat, arguments),
         "queue_list" => Ok(json!({ "queue": web(&format!("{base}/queue"))?["queue"] })),
         "list_features" => {
             let status = match &arguments["status"] {
@@ -988,6 +992,10 @@ fn tool_list() -> Vec<Value> {
                     "The disk: its free space where the project's worktrees go (GB, rounded down), this machine's minimum free space to start a run and each project's own, and each worktree orq kept for the project: branch, size, merged into its target or not, uncommitted changes or not (null when unknown), commits not on the target and the run that made it. Worktrees of active runs are not listed. Redacted and capped; a note says what was cut.",
                     none.clone(),
                 ),
+                "mcp_versions" => (
+                    "The MCP servers mcpctl manages for each project orq can see (not only this chat's), from its .mcpctl.toml and .mcpctl.lock: each server's pin, the version the main checkout locked, the newest release at its source (null when it cannot be read) and whether the pin accepts it (null when that cannot be told), and each run worktree's locked versions. Redacted and capped; a note says what was cut.",
+                    none.clone(),
+                ),
                 "queue_list" => (
                     "The project's queue: each entry's state, and whether the queue is paused and why.",
                     none.clone(),
@@ -1069,6 +1077,10 @@ fn tool_list() -> Vec<Value> {
                 "propose_worktree_clean" => (
                     "Proposes deleting a kept worktree's build output (target/ for Rust, node_modules/ for JS) to free disk, keeping the worktree and its files; the card shows the size it frees. One in an active run is refused now. Nothing is deleted: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
                     json!({ "type": "object", "properties": { "branch": { "type": "string", "description": "The worktree's branch, as storage_status lists it." } }, "required": ["branch"], "additionalProperties": false }),
+                ),
+                "propose_mcp_sync" => (
+                    "Proposes syncing an MCP server to the newest release at its source in each project orq can see where its pin accepts that release: on confirm, for each project in turn, it waits while one of its runs is setting up, runs mcpctl sync in the main checkout, then copies the main checkout's .mcpctl.toml and .mcpctl.lock into each of its run worktrees. A pin is never changed: a release no pin accepts is reported on the card, not synced. A project whose sync fails is left as it was, its card line showing mcpctl's last line, and the others go on. Nothing runs until the person confirms; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "mcp": { "type": "string", "description": "The MCP server's name, as mcp_versions lists it." } }, "required": ["mcp"], "additionalProperties": false }),
                 ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };
@@ -2208,7 +2220,7 @@ mod explain {
 
     /// The text of the plain file at `path`, never a link, a FIFO or a device: at most `most` bytes, from its end
     /// when `from_end` (starting at a whole line). `None` when it cannot be read.
-    fn read_file(path: &Path, most: u64, from_end: bool) -> Option<String> {
+    pub(super) fn read_file(path: &Path, most: u64, from_end: bool) -> Option<String> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -2234,5 +2246,730 @@ mod explain {
             bytes.drain(..first);
         }
         Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
+/// `mcp_versions` and `propose_mcp_sync`: the MCP servers mcpctl manages for each project orq can see, read from
+/// its `.mcpctl.toml` (names and pins) and `.mcpctl.lock` (locked versions), and the newest release at each one's
+/// source.
+pub mod mcp {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{json, Value};
+
+    use crate::remote_inbox::{McpProject, ProjectsProvider};
+
+    /// The project's MCP servers, with their pins: mcpctl's manifest.
+    pub const MANIFEST: &str = ".mcpctl.toml";
+    /// The versions mcpctl locked them at.
+    pub const LOCK: &str = ".mcpctl.lock";
+
+    /// Most projects an answer lists.
+    const MAX_PROJECTS: usize = 50;
+    /// Most MCP servers listed for one project.
+    const MAX_MCPS: usize = 20;
+    /// Most worktrees listed for one project.
+    const MAX_WORKTREES: usize = 20;
+    /// Most characters of any text in an answer.
+    const MAX_TEXT: usize = 200;
+    /// Most bytes read of a manifest, a lock or a source's version file.
+    const MAX_FILE: u64 = 256 * 1024;
+
+    /// One MCP server a project's manifest names: its name, its pin and where it comes from, as written.
+    struct Named {
+        name: String,
+        pin: Option<String>,
+        source: Option<String>,
+    }
+
+    /// The `[[mcp]]` tables of the TOML text `text`; `None` when it is not TOML.
+    fn tables(text: &str) -> Option<Vec<toml_edit::Table>> {
+        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+        Some(
+            doc.get("mcp")
+                .and_then(toml_edit::Item::as_array_of_tables)
+                .map(|tables| tables.iter().cloned().collect())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// A text field of table `table`.
+    fn field(table: &toml_edit::Table, key: &str) -> Option<String> {
+        table.get(key)?.as_str().map(str::to_string)
+    }
+
+    /// The MCP servers the manifest in `dir` names, in its order; why not when it cannot be read.
+    fn manifest(dir: &Path) -> Result<Vec<Named>, String> {
+        let text = super::explain::read_file(&dir.join(MANIFEST), MAX_FILE, false)
+            .ok_or_else(|| format!("its {MANIFEST} could not be read"))?;
+        let tables = tables(&text).ok_or_else(|| format!("its {MANIFEST} is not TOML"))?;
+        Ok(tables
+            .iter()
+            .filter_map(|table| {
+                Some(Named {
+                    name: field(table, "name")?,
+                    pin: field(table, "version"),
+                    source: field(table, "source"),
+                })
+            })
+            .collect())
+    }
+
+    /// The version each MCP server is locked at in `dir`'s lock; none when there is no lock to read.
+    fn locked(dir: &Path) -> HashMap<String, String> {
+        super::explain::read_file(&dir.join(LOCK), MAX_FILE, false)
+            .and_then(|text| tables(&text))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|table| Some((field(table, "name")?, field(table, "version")?)))
+            .collect()
+    }
+
+    /// The folder `source` names, relative to the main checkout `checkout`; `None` when it is not a folder on this
+    /// machine (a URL).
+    fn source_dir(checkout: &Path, source: &str) -> Option<PathBuf> {
+        if source.contains("://") || source.starts_with("git@") || source.trim().is_empty() {
+            return None;
+        }
+        let source = Path::new(source.strip_prefix("file:").unwrap_or(source));
+        Some(checkout.join(source))
+    }
+
+    /// The version the project in folder `dir` is at now, its newest release: `[project]` of `pyproject.toml`,
+    /// `[package]` of `Cargo.toml` or `package.json`'s, the first there is.
+    fn release(dir: &Path) -> Option<String> {
+        let read = |file: &str| super::explain::read_file(&dir.join(file), MAX_FILE, false);
+        let toml_version = |file: &str, table: &str| {
+            let doc = read(file)?.parse::<toml_edit::DocumentMut>().ok()?;
+            doc.get(table)?.get("version")?.as_str().map(str::to_string)
+        };
+        toml_version("pyproject.toml", "project")
+            .or_else(|| toml_version("Cargo.toml", "package"))
+            .or_else(|| {
+                let package: Value = serde_json::from_str(&read("package.json")?).ok()?;
+                package["version"].as_str().map(str::to_string)
+            })
+    }
+
+    /// Each source folder's newest release, each read once however many projects name it.
+    #[derive(Default)]
+    struct Releases(HashMap<PathBuf, Option<String>>);
+
+    impl Releases {
+        fn newest(&mut self, checkout: &Path, mcp: &Named) -> Option<String> {
+            let dir = source_dir(checkout, mcp.source.as_deref()?)?;
+            self.0
+                .entry(dir)
+                .or_insert_with_key(|dir| release(dir))
+                .clone()
+        }
+    }
+
+    /// A version: major, minor, patch, and whether it is a release (a pre-release sorts before its release).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    struct Version(u64, u64, u64, bool);
+
+    /// The numbers of a version or a pin's partial version ("1", "1.2", "1.2.3"), with whether it has a
+    /// pre-release part; `None` when it is not one.
+    fn numbers(text: &str) -> Option<(u64, Option<u64>, Option<u64>, bool)> {
+        let text = text.trim();
+        let text = text.strip_prefix('v').unwrap_or(text);
+        let text = text.split('+').next()?;
+        let (core, pre) = match text.split_once('-') {
+            Some((core, pre)) if !pre.is_empty() => (core, true),
+            Some(_) => return None,
+            None => (text, false),
+        };
+        let mut parts = core.split('.');
+        let number = |part: Option<&str>| -> Option<Option<u64>> {
+            match part {
+                None => Some(None),
+                Some(part) if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) => {
+                    part.parse().ok().map(Some)
+                }
+                Some(_) => None,
+            }
+        };
+        let major = number(parts.next())??;
+        let minor = number(parts.next())?;
+        let patch = number(parts.next())?;
+        if parts.next().is_some() || (minor.is_none() && patch.is_some()) {
+            return None;
+        }
+        Some((major, minor, patch, pre))
+    }
+
+    /// Version `text` in full ("1.2.3", optionally with a pre-release part); `None` when it is not one.
+    fn version(text: &str) -> Option<Version> {
+        match numbers(text)? {
+            (major, Some(minor), Some(patch), pre) => Some(Version(major, minor, patch, !pre)),
+            _ => None,
+        }
+    }
+
+    /// The lowest version of a bound, below any of its pre-releases.
+    fn below(major: u64, minor: u64, patch: u64) -> Version {
+        Version(major, minor, patch, false)
+    }
+
+    /// Whether pin `pin` accepts version `version`, as mcpctl reads a pin: comparators (`^`, `~`, `~=`, `=`,
+    /// `==`, `>=`, `>`, `<=`, `<`; a bare version is `^`) joined by commas, all of which must hold, or `*`.
+    /// `None` when either cannot be read, so it cannot be told.
+    pub fn accepts(pin: &str, version: &str) -> Option<bool> {
+        let version = self::version(version)?;
+        let pin = pin.trim();
+        if pin == "*" {
+            return Some(true);
+        }
+        let mut all = true;
+        for part in pin.split(',') {
+            all &= comparator(part.trim(), version)?;
+        }
+        Some(all)
+    }
+
+    /// Whether comparator `part` of a pin holds for `v`.
+    fn comparator(part: &str, v: Version) -> Option<bool> {
+        const OPERATORS: [&str; 9] = ["~=", ">=", "<=", "==", "^", "~", "=", ">", "<"];
+        let (op, rest) = OPERATORS
+            .iter()
+            .find_map(|op| part.strip_prefix(op).map(|rest| (*op, rest)))
+            .unwrap_or(("^", part));
+        let (major, minor, patch, pre) = numbers(rest)?;
+        let low = Version(major, minor.unwrap_or(0), patch.unwrap_or(0), !pre);
+        let full = minor.is_some() && patch.is_some();
+        // The first version past what a partial version names ("1.2" -> 1.3.0).
+        let past = match (minor, patch) {
+            (Some(minor), Some(patch)) => below(major, minor, patch + 1),
+            (Some(minor), None) => below(major, minor + 1, 0),
+            _ => below(major + 1, 0, 0),
+        };
+        let caret = match (major, minor, patch) {
+            (0, Some(0), Some(patch)) => below(0, 0, patch + 1),
+            (0, Some(minor), _) => below(0, minor + 1, 0),
+            (major, _, _) => below(major + 1, 0, 0),
+        };
+        let tilde = match minor {
+            Some(minor) => below(major, minor + 1, 0),
+            None => below(major + 1, 0, 0),
+        };
+        Some(match op {
+            "^" => v >= low && v < caret,
+            "~" => v >= low && v < tilde,
+            "~=" => {
+                let upper = match (minor, patch) {
+                    (Some(minor), Some(_)) => below(major, minor + 1, 0),
+                    (Some(_), None) => below(major + 1, 0, 0),
+                    _ => return None,
+                };
+                v >= low && v < upper
+            }
+            "=" | "==" if full => v == low,
+            "=" | "==" => v >= low && v < past,
+            ">=" => v >= low,
+            ">" if full => v > low,
+            ">" => v >= past,
+            "<=" if full => v <= low,
+            "<=" => v < past,
+            _ => v < low,
+        })
+    }
+
+    /// Each string of `value`, at any depth, redacted and then cut to [`MAX_TEXT`] characters.
+    fn clean(value: Value) -> Value {
+        match value {
+            Value::String(text) => {
+                let text = crate::redact::redact(&text);
+                Value::String(match text.char_indices().nth(MAX_TEXT) {
+                    Some((end, _)) => format!("{}…", &text[..end]),
+                    None => text,
+                })
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(clean).collect()),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key, clean(value)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
+    /// The projects orq can see whose manifest names an MCP server, each with what it names; why not when they
+    /// cannot be listed.
+    fn projects(provider: &dyn ProjectsProvider) -> Result<Vec<McpProject>, String> {
+        // The provider's failure can name a path on this machine, so the agent is only told it failed.
+        provider
+            .mcp_projects()
+            .map_err(|_| "the projects could not be read".to_string())
+    }
+
+    /// `mcp_versions`: for each project orq can see whose manifest names an MCP server, each server's pin, the
+    /// version its main checkout locked, the newest release at its source and whether the pin accepts it, and each
+    /// run worktree's locked versions. Redacted and capped; a note says what was cut.
+    pub fn versions(provider: &dyn ProjectsProvider) -> Result<Value, String> {
+        let mut releases = Releases::default();
+        let mut notes = Vec::new();
+        let mut rows = Vec::new();
+        let mut more_projects = 0;
+        for project in projects(provider)? {
+            let named = match manifest(&project.checkout) {
+                Ok(named) if named.is_empty() => continue,
+                Ok(named) => named,
+                Err(why) => {
+                    if rows.len() < MAX_PROJECTS {
+                        rows.push(json!({ "project": project.id, "error": why }));
+                    } else {
+                        more_projects += 1;
+                    }
+                    continue;
+                }
+            };
+            if rows.len() >= MAX_PROJECTS {
+                more_projects += 1;
+                continue;
+            }
+            if named.len() > MAX_MCPS {
+                notes.push(format!(
+                    "{}: {} more MCP servers not listed",
+                    project.id,
+                    named.len() - MAX_MCPS
+                ));
+            }
+            if project.worktrees.len() > MAX_WORKTREES {
+                notes.push(format!(
+                    "{}: {} more worktrees not listed",
+                    project.id,
+                    project.worktrees.len() - MAX_WORKTREES
+                ));
+            }
+            let named = &named[..named.len().min(MAX_MCPS)];
+            let main = locked(&project.checkout);
+            let mcps: Vec<Value> = named
+                .iter()
+                .map(|mcp| {
+                    let newest = releases.newest(&project.checkout, mcp);
+                    let accepted = match (&mcp.pin, &newest) {
+                        (Some(pin), Some(newest)) => accepts(pin, newest),
+                        _ => None,
+                    };
+                    json!({
+                        "name": mcp.name,
+                        "pin": mcp.pin,
+                        "locked": main.get(&mcp.name),
+                        "newest": newest,
+                        "pin_accepts_newest": accepted,
+                    })
+                })
+                .collect();
+            let worktrees: Vec<Value> = project
+                .worktrees
+                .iter()
+                .take(MAX_WORKTREES)
+                .map(|(branch, path)| {
+                    let theirs = locked(path);
+                    let mcps: Vec<Value> = named
+                        .iter()
+                        .map(|mcp| json!({ "name": mcp.name, "locked": theirs.get(&mcp.name) }))
+                        .collect();
+                    json!({ "branch": branch, "mcps": mcps })
+                })
+                .collect();
+            rows.push(json!({ "project": project.id, "mcps": mcps, "worktrees": worktrees }));
+        }
+        if more_projects > 0 {
+            notes.push(format!("{more_projects} more projects not listed"));
+        }
+        let mut answer = json!({ "projects": rows });
+        if !notes.is_empty() {
+            answer["note"] = json!(notes.join("; "));
+        }
+        Ok(clean(answer))
+    }
+
+    /// What a sync of MCP server `mcp` would do: each project whose main checkout locks it below the newest
+    /// release at its source, which its pin accepts, with the versions from and to; and each project where a
+    /// newer release is not synced, with why (no pin accepts it, or it cannot be told). A pin is never edited.
+    fn plan(
+        provider: &dyn ProjectsProvider,
+        mcp: &str,
+    ) -> Result<(Vec<Value>, Vec<Value>), String> {
+        let mut releases = Releases::default();
+        let (mut changes, mut reported) = (Vec::new(), Vec::new());
+        for project in projects(provider)? {
+            let named = match manifest(&project.checkout) {
+                Ok(named) => named,
+                Err(why) => {
+                    reported.push(json!({ "project": project.id, "why": why }));
+                    continue;
+                }
+            };
+            let Some(entry) = named.iter().find(|named| named.name == mcp) else {
+                continue;
+            };
+            let from = locked(&project.checkout).remove(mcp);
+            let Some(newest) = releases.newest(&project.checkout, entry) else {
+                reported.push(json!({
+                    "project": project.id,
+                    "from": from,
+                    "why": "the newest release at its source cannot be read",
+                }));
+                continue;
+            };
+            let newer = match from.as_deref().and_then(version) {
+                Some(locked) => version(&newest).is_some_and(|newest| newest > locked),
+                None => true,
+            };
+            if !newer {
+                continue;
+            }
+            let pin = entry.pin.as_deref().unwrap_or("*");
+            match accepts(pin, &newest) {
+                Some(true) => {
+                    changes.push(json!({ "project": project.id, "from": from, "to": newest }))
+                }
+                Some(false) => reported.push(json!({
+                    "project": project.id,
+                    "from": from,
+                    "to": newest,
+                    "why": format!("its pin {pin} does not accept {newest}; the pin is not changed"),
+                })),
+                None => reported.push(json!({
+                    "project": project.id,
+                    "from": from,
+                    "to": newest,
+                    "why": format!("whether its pin {pin} accepts {newest} cannot be told"),
+                })),
+            }
+        }
+        Ok((changes, reported))
+    }
+
+    /// `propose_mcp_sync`: proposes syncing MCP server `mcp` in each project a newer release its pin accepts would
+    /// change; the card lists them with the versions from and to, and reports those not synced. Refused, saying
+    /// why, when none would change. Nothing runs until the person confirms.
+    pub fn propose(
+        roots: &crate::storage::StorageRoots,
+        provider: &dyn ProjectsProvider,
+        chat: &str,
+        arguments: &Value,
+    ) -> Result<Value, String> {
+        let mcp = arguments["mcp"]
+            .as_str()
+            .filter(|mcp| mcp.len() <= 100 && super::segment(mcp))
+            .ok_or_else(|| {
+                "mcp must be an MCP server's name, as mcp_versions lists it".to_string()
+            })?;
+        let (changes, reported) = plan(provider, mcp)?;
+        if changes.is_empty() {
+            let why: Vec<String> = reported
+                .iter()
+                .take(5)
+                .map(|line| {
+                    format!(
+                        "{}: {}",
+                        line["project"].as_str().unwrap_or_default(),
+                        line["why"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect();
+            let mut refusal = format!("no project would change by syncing {mcp}");
+            if !why.is_empty() {
+                refusal = format!("{refusal} ({})", why.join("; "));
+            }
+            return Err(clean(json!(refusal))
+                .as_str()
+                .unwrap_or_default()
+                .to_string());
+        }
+        let count = changes.len();
+        let mut args = json!({
+            "mcp": mcp,
+            "projects": changes.into_iter().take(MAX_PROJECTS).collect::<Vec<_>>(),
+            "reported": reported.into_iter().take(MAX_PROJECTS).collect::<Vec<_>>(),
+        });
+        if count > MAX_PROJECTS {
+            args["note"] = json!(format!(
+                "{} more projects not listed; they are not synced",
+                count - MAX_PROJECTS
+            ));
+        }
+        let summary = format!(
+            "Sync {mcp} in {} project{}: run mcpctl sync in each main checkout, then copy its {MANIFEST} and {LOCK} into its worktrees",
+            count.min(MAX_PROJECTS),
+            if count.min(MAX_PROJECTS) == 1 { "" } else { "s" }
+        );
+        super::propose(roots, chat, "mcp_sync", clean(args), &summary)
+    }
+
+    /// Most seconds `mcpctl sync` may run in one project.
+    const SYNC_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+    /// Most characters of mcpctl's last line on a card.
+    const MAX_LINE: usize = MAX_TEXT;
+
+    /// Takes confirmed `mcp_sync` proposal `args`: for each project on its card, in turn, waits while one of its
+    /// runs is setting up, runs `mcpctl sync` in its main checkout, then copies the main checkout's manifest and
+    /// lock into each of its worktrees. A project whose sync fails, or that changed its manifest, is left as it
+    /// was and its line says why; the others go on. Whether any project was synced, and each project's line.
+    pub fn sync(
+        roots: &crate::storage::StorageRoots,
+        provider: &dyn ProjectsProvider,
+        args: &Value,
+    ) -> (bool, Value) {
+        let mcp = args["mcp"].as_str().unwrap_or_default();
+        let known = projects(provider);
+        let lines: Vec<Value> = super::rows(&args["projects"])
+            .take(MAX_PROJECTS)
+            .map(|line| {
+                let id = line["project"].as_str().unwrap_or_default();
+                let failed =
+                    |why: String| json!({ "project": id, "state": "failed", "error": why });
+                let project = match &known {
+                    Ok(known) => known.iter().find(|project| project.id == id),
+                    Err(why) => return failed(why.clone()),
+                };
+                let Some(project) = project else {
+                    return failed("the project is not there any more".to_string());
+                };
+                match sync_project(roots, provider, project) {
+                    Ok(copied) => {
+                        let mut synced = json!({
+                            "project": id,
+                            "state": "synced",
+                            "from": line["from"],
+                            "to": locked(&project.checkout).remove(mcp),
+                            "worktrees": copied.len(),
+                        });
+                        let missed: Vec<&String> = project
+                            .worktrees
+                            .iter()
+                            .map(|(branch, _)| branch)
+                            .filter(|branch| !copied.contains(branch))
+                            .collect();
+                        if !missed.is_empty() {
+                            synced["worktrees_not_updated"] = json!(missed);
+                        }
+                        synced
+                    }
+                    Err(why) => failed(why),
+                }
+            })
+            .collect();
+        let any = lines.iter().any(|line| line["state"] == "synced");
+        let mut outcome = json!({ "projects": lines });
+        if !any {
+            outcome["error"] = json!("no project was synced");
+        }
+        (any, clean(outcome))
+    }
+
+    /// Syncs `project`: waits on a run in setup, runs `mcpctl sync` in its main checkout, puts both files back
+    /// when that fails or changed the manifest, else copies them into its worktrees. The branches of the
+    /// worktrees updated, or why the project was left as it was.
+    fn sync_project(
+        roots: &crate::storage::StorageRoots,
+        provider: &dyn ProjectsProvider,
+        project: &McpProject,
+    ) -> Result<Vec<String>, String> {
+        wait_for_setup(provider, &project.id)?;
+        let checkout = &project.checkout;
+        let unread = |file: &str| format!("its {file} could not be read; it was not synced");
+        let manifest_before = read_bytes(&checkout.join(MANIFEST))
+            .ok()
+            .flatten()
+            .ok_or_else(|| unread(MANIFEST))?;
+        // A lock that is there but cannot be read whole could not be put back, so nothing is run.
+        let lock_before = read_bytes(&checkout.join(LOCK)).map_err(|_| unread(LOCK))?;
+        let put_back = |why: String| {
+            let restored = write_file(&checkout.join(MANIFEST), &manifest_before).is_ok()
+                && match &lock_before {
+                    Some(lock) => write_file(&checkout.join(LOCK), lock).is_ok(),
+                    None => match std::fs::remove_file(checkout.join(LOCK)) {
+                        Ok(()) => true,
+                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    },
+                };
+            if restored {
+                why
+            } else {
+                format!("{why}; its {MANIFEST} and {LOCK} could not all be put back")
+            }
+        };
+        run_sync(roots, provider, checkout).map_err(&put_back)?;
+        let manifest_after = read_bytes(&checkout.join(MANIFEST)).ok().flatten();
+        if manifest_after.as_deref() != Some(manifest_before.as_slice()) {
+            return Err(put_back(format!(
+                "mcpctl sync changed {MANIFEST}, whose pins are never changed here; both files were put back"
+            )));
+        }
+        let lock_after = read_bytes(&checkout.join(LOCK)).map_err(|_| {
+            format!(
+                "its {LOCK} could not be read after mcpctl sync; its worktrees were not updated"
+            )
+        })?;
+        let mut copied = Vec::new();
+        for (branch, worktree) in &project.worktrees {
+            let done = write_file(&worktree.join(MANIFEST), &manifest_before).is_ok()
+                && lock_after
+                    .as_ref()
+                    .is_none_or(|lock| write_file(&worktree.join(LOCK), lock).is_ok());
+            if done {
+                copied.push(branch.clone());
+            }
+        }
+        Ok(copied)
+    }
+
+    /// Waits while project `id` has a run setting up its MCP servers, at most the provider's wait.
+    fn wait_for_setup(provider: &dyn ProjectsProvider, id: &str) -> Result<(), String> {
+        let started = std::time::Instant::now();
+        loop {
+            match provider.mcp_setup_run(id) {
+                Ok(None) => return Ok(()),
+                Ok(Some(run)) if started.elapsed() >= provider.mcp_setup_wait() => {
+                    return Err(format!(
+                        "run {run} was still setting up its MCP servers; this project was not synced"
+                    ))
+                }
+                Ok(Some(_)) => std::thread::sleep(std::time::Duration::from_millis(200)),
+                // The provider's failure can name a path on this machine, so the card only says it failed.
+                Err(_) => return Err("the project's runs could not be read; it was not synced".to_string()),
+            }
+        }
+    }
+
+    /// The bytes of the plain file at `path`, read whole and never through a link; `None` when there is no file
+    /// there, refused when it cannot be read whole (a link, not a plain file, or over [`MAX_FILE`]).
+    fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+        use std::io::{Error, ErrorKind, Read};
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_FILE {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        let mut bytes = Vec::new();
+        file.by_ref().take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// A number no other file this process names here has had, for a file's unique name.
+    fn unique() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{}-{}-{n}", std::process::id(), super::now())
+    }
+
+    /// Writes `bytes` as the file at `path` whole or not at all: a new file beside it, renamed over it, so a
+    /// link there is replaced, never followed.
+    fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let temp = path.with_file_name(format!(".{}.orq-{}", name.to_string_lossy(), unique()));
+        let written = (|| {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            std::fs::rename(&temp, path)
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written
+    }
+
+    /// Runs `mcpctl sync` in `checkout` in its own process group, its output in a log under orq's state, stopped
+    /// after [`SYNC_LIMIT`]. Why it failed: mcpctl's last line, redacted and cut, or how it ended.
+    fn run_sync(
+        roots: &crate::storage::StorageRoots,
+        provider: &dyn ProjectsProvider,
+        checkout: &Path,
+    ) -> Result<(), String> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let dir = roots.state.join("ask-orq").join("mcp-sync");
+        let log = dir.join(format!("{}.log", unique()));
+        let opened = std::fs::create_dir_all(&dir).and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&log)
+        });
+        let Ok(out) = opened else {
+            return Err("mcpctl sync was not run: its log could not be opened".to_string());
+        };
+        let ended = (|| {
+            let err = out
+                .try_clone()
+                .map_err(|_| "mcpctl sync could not be started".to_string())?;
+            let mut child = Command::new(provider.mcpctl_program())
+                .arg("sync")
+                .current_dir(checkout)
+                .stdin(Stdio::null())
+                .stdout(out)
+                .stderr(err)
+                .process_group(0)
+                .spawn()
+                .map_err(|error| {
+                    format!("mcpctl sync could not be started ({:?})", error.kind())
+                })?;
+            let started = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => return Ok(()),
+                    Ok(Some(status)) => return Err(format!("mcpctl sync failed ({status})")),
+                    Ok(None) if started.elapsed() >= SYNC_LIMIT => {
+                        // SAFETY: killpg only sends a signal; a group that is gone is an error it returns.
+                        unsafe {
+                            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+                        }
+                        let _ = child.wait();
+                        return Err(format!(
+                            "mcpctl sync did not finish within {}s and was stopped",
+                            SYNC_LIMIT.as_secs()
+                        ));
+                    }
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    Err(_) => {
+                        // SAFETY: as above.
+                        unsafe {
+                            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+                        }
+                        let _ = child.wait();
+                        return Err("mcpctl sync could not be waited for".to_string());
+                    }
+                }
+            }
+        })();
+        let last = ended.as_ref().err().and_then(|_| last_line(&log));
+        let _ = std::fs::remove_file(&log);
+        ended.map_err(|how| last.unwrap_or(how))
+    }
+
+    /// The last non-empty line of `log`, read from its end, redacted whole and then cut to [`MAX_LINE`].
+    fn last_line(log: &Path) -> Option<String> {
+        let text = super::explain::read_file(log, 4096, true)?;
+        let line = text.lines().map(str::trim).rfind(|line| !line.is_empty())?;
+        Some(crate::redact::redact(line).chars().take(MAX_LINE).collect())
     }
 }

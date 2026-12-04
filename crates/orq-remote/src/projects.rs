@@ -1705,6 +1705,10 @@ pub struct StoreProjects {
     chat_agent: Option<PathBuf>,
     /// How long an Ask orq turn may run; [`orq_core::ask_orq::TIME_LIMIT`] when unset.
     chat_time_limit: Option<std::time::Duration>,
+    /// The program a confirmed MCP sync runs; `mcpctl` on PATH when unset.
+    mcpctl: Option<PathBuf>,
+    /// How long a confirmed MCP sync waits on a run in setup; the trait's default when unset.
+    mcp_setup_wait: Option<std::time::Duration>,
 }
 
 /// A report serve builds for a run whose own build of it failed: the run, its head, and the evidence its events hold.
@@ -1854,6 +1858,8 @@ impl StoreProjects {
             pi: None,
             chat_agent: None,
             chat_time_limit: None,
+            mcpctl: None,
+            mcp_setup_wait: None,
         }
     }
 
@@ -1952,6 +1958,18 @@ impl StoreProjects {
     /// Has the target push ask GitHub about its branch through `gh` instead of the `gh` on PATH.
     pub fn with_gh(mut self, gh: PathBuf) -> Self {
         self.gh = Some(gh);
+        self
+    }
+
+    /// Has a confirmed MCP sync run `mcpctl` instead of the `mcpctl` on PATH.
+    pub fn with_mcpctl(mut self, mcpctl: PathBuf) -> Self {
+        self.mcpctl = Some(mcpctl);
+        self
+    }
+
+    /// Has a confirmed MCP sync wait at most `wait` on a run that is setting up its MCP servers.
+    pub fn with_mcp_setup_wait(mut self, wait: std::time::Duration) -> Self {
+        self.mcp_setup_wait = Some(wait);
         self
     }
 
@@ -4381,6 +4399,76 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
         }
         Ok(None)
+    }
+
+    fn mcp_projects(&self) -> Result<Vec<orq_core::remote_inbox::McpProject>, String> {
+        let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let failed = |why: String| orq_core::redact::redact(&why);
+        let index =
+            orq_orchestrator::RunIndex::load(&store).map_err(|why| failed(why.to_string()))?;
+        let mut projects = Vec::new();
+        for project in discover(&self.scan_root) {
+            if !project.path.join(".mcpctl.toml").is_file() {
+                continue;
+            }
+            let mut worktrees: Vec<(String, PathBuf)> = index
+                .list(&store, &project.path)
+                .map_err(|why| failed(why.to_string()))?
+                .into_iter()
+                .map(|kept| (kept.branch, kept.path))
+                .collect();
+            // A folder git cannot resolve has no runs recorded under it.
+            if let Ok(git) = orq_git::resolve_project(&project.path) {
+                let project_id = orq_git::project_id(&git);
+                for (run, _) in store
+                    .active_project_runs(&project_id)
+                    .map_err(|why| failed(why.to_string()))?
+                {
+                    let record = store.load(&run).map_err(|why| failed(why.to_string()))?;
+                    worktrees.push((record.branch, record.worktree));
+                }
+            }
+            // Only worktrees still there, each once, the main checkout never among them.
+            worktrees.retain(|(_, path)| path.is_dir() && *path != project.path);
+            worktrees.sort();
+            worktrees.dedup_by(|a, b| a.1 == b.1);
+            projects.push(orq_core::remote_inbox::McpProject {
+                id: project.id,
+                checkout: project.path,
+                worktrees,
+            });
+        }
+        Ok(projects)
+    }
+
+    fn mcp_setup_run(&self, id: &str) -> Result<Option<String>, String> {
+        let Some(project_id) = self.run_project_id(id)? else {
+            return Ok(None);
+        };
+        let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let failed = |why: orq_orchestrator::StoreError| orq_core::redact::redact(&why.to_string());
+        for (run, _) in store.active_project_runs(&project_id).map_err(failed)? {
+            let set_up = store
+                .events(&run)
+                .map_err(failed)?
+                .iter()
+                .any(|event| event.kind == "mcp.setup" || event.kind.starts_with("stage."));
+            if !set_up {
+                return Ok(Some(run));
+            }
+        }
+        Ok(None)
+    }
+
+    fn mcpctl_program(&self) -> PathBuf {
+        self.mcpctl
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("mcpctl"))
+    }
+
+    fn mcp_setup_wait(&self) -> std::time::Duration {
+        self.mcp_setup_wait
+            .unwrap_or(std::time::Duration::from_secs(120))
     }
 
     fn worktree_build_output(

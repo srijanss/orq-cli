@@ -281,6 +281,15 @@ pub fn token_matches(expected: &str, header: Option<&str>) -> bool {
         == 0
 }
 
+/// A project orq can see whose main checkout has a `.mcpctl.toml`, as its MCP servers are read and synced: its id,
+/// its main checkout and its run worktrees (kept, or in an active run) as (branch, folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpProject {
+    pub id: String,
+    pub checkout: std::path::PathBuf,
+    pub worktrees: Vec<(String, std::path::PathBuf)>,
+}
+
 /// What the server supplies to answer `/api/projects`. Peer, token and method are checked here
 /// before it is asked, so a provider never sees a request that was refused.
 pub trait ProjectsProvider {
@@ -806,6 +815,28 @@ pub trait ProjectsProvider {
         _folders: &[&str],
     ) -> Result<Result<u64, String>, String> {
         Err("this server cannot clean a worktree".to_string())
+    }
+
+    /// Each project orq can see, with its main checkout and its run worktrees, for its MCP servers. A provider
+    /// that cannot list them refuses.
+    fn mcp_projects(&self) -> Result<Vec<McpProject>, String> {
+        Err("this server cannot list the projects' MCP servers".to_string())
+    }
+
+    /// An active run of project `id` still setting up (no stage started and no MCP setup recorded yet), which a
+    /// confirmed MCP sync waits on; `None` when there is none.
+    fn mcp_setup_run(&self, _id: &str) -> Result<Option<String>, String> {
+        Err("this server cannot read the project's runs".to_string())
+    }
+
+    /// The program a confirmed MCP sync runs.
+    fn mcpctl_program(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from("mcpctl")
+    }
+
+    /// How long a confirmed MCP sync waits on a run in setup before leaving that project as it is.
+    fn mcp_setup_wait(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(120)
     }
 
     /// The server answering, when it can show its build and restart itself; `None` otherwise.

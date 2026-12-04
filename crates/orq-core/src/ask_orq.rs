@@ -643,6 +643,9 @@ fn confirm_proposal(
     if stored.kind == "worktree_clean" {
         return clean_worktree(roots, provider, conn, project, chat, stored);
     }
+    if stored.kind == "mcp_sync" {
+        return sync_mcp(roots, provider, conn, chat, stored);
+    }
     let Some(steps) = proposal_steps(project, &stored) else {
         return settle_proposal(
             conn,
@@ -830,6 +833,30 @@ fn clean_worktree(
         "worktree.clean",
         ended,
     )
+}
+
+/// Takes confirmed `mcp_sync` proposal `stored` of chat `chat`: each project on its card is synced in turn, an
+/// audit line for each saying how it went. Done when any project was synced; each project's line says how.
+fn sync_mcp(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    chat: &str,
+    stored: Proposal,
+) -> Response {
+    let (synced, outcome) = crate::ask_orq_tools::mcp::sync(roots, provider, &stored.args);
+    for line in outcome["projects"].as_array().into_iter().flatten() {
+        let project = line["project"].as_str().unwrap_or_default();
+        let done = line["state"] == "synced";
+        let reason = if done {
+            stored.args["mcp"].as_str()
+        } else {
+            line["error"].as_str()
+        };
+        audit(roots, "mcp.sync", project, chat, reason, done);
+    }
+    let state = if synced { "done" } else { "refused" };
+    settle_proposal(conn, stored, state, outcome)
 }
 
 /// Records how confirmed worktree proposal `stored` of chat `chat` ended: `Ok` with the bytes it freed, with the

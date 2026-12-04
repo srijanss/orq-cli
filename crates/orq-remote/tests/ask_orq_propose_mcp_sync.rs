@@ -1,0 +1,721 @@
+//! Ask orq's MCP sync: the `orq` MCP server (`orq ask-tools --chat <id>`) reads which MCP versions each project
+//! orq can see has locked, and proposes `mcpctl sync` for those a newer release would change. Nothing changes
+//! until the person confirms; then each project's main checkout is synced and its run worktrees get its
+//! `.mcpctl.toml` and `.mcpctl.lock`. A fake `mcpctl` stands in for the real one.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use orq_core::remote_inbox::{handle_with_confirm, RemoteConfig, Request, StepUp};
+use orq_core::storage::StorageRoots;
+use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_remote::projects::StoreProjects;
+use serde_json::{json, Value};
+
+struct Setup {
+    base: PathBuf,
+    scan: PathBuf,
+    roots: StorageRoots,
+    provider: StoreProjects,
+}
+
+fn setup(label: &str) -> Setup {
+    let base = orq_test_support::process_temp_dir().join(format!("ask-orq-mcp-sync-{label}"));
+    let _ = std::fs::remove_dir_all(&base);
+    // Laid out as the XDG folders `orq ask-tools` resolves them from.
+    let roots = StorageRoots {
+        data: base.join("data").join("orq"),
+        config: base.join("config").join("orq"),
+        state: base.join("state").join("orq"),
+        cache: base.join("cache").join("orq"),
+    };
+    roots.create_all().unwrap();
+    std::fs::write(
+        roots.config_file(),
+        "remote_actions = true\n\n[ask_orq_agent]\nharness = \"claude\"\nmodel = \"opus\"\n",
+    )
+    .unwrap();
+    let scan = base.join("code");
+    std::fs::create_dir_all(&scan).unwrap();
+    let scan = scan.canonicalize().unwrap();
+    let provider = StoreProjects::new(roots.clone(), scan.clone());
+    Setup {
+        base,
+        scan,
+        roots,
+        provider,
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The source folder of MCP `name`, whose newest release is `version`.
+fn source(s: &Setup, name: &str, version: &str) -> PathBuf {
+    let path = s.base.join("sources").join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(
+        path.join("pyproject.toml"),
+        format!("[project]\nname = \"{name}\"\nversion = \"{version}\"\n"),
+    )
+    .unwrap();
+    path
+}
+
+/// `.mcpctl.toml` naming MCP `name` from `source` with pin `pin`.
+fn mcpctl_toml(project: &str, name: &str, pin: &str, source: &Path) -> String {
+    format!(
+        "[project]\nname = \"{project}\"\n\n[[mcp]]\nname = \"{name}\"\nversion = \"{pin}\"\nsource = \"{}\"\n",
+        source.display()
+    )
+}
+
+/// `.mcpctl.lock` locking MCP `name` from `source` at `version`.
+fn mcpctl_lock(name: &str, version: &str, source: &Path) -> String {
+    format!(
+        "version = 1\n\n[[mcp]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"{}\"\nmanifest_digest = \"sha256:{version}\"\n",
+        source.display()
+    )
+}
+
+/// A project `name` with one commit on `main`, its worktrees ignored; with `.mcpctl.toml` and `.mcpctl.lock` as
+/// given, when given.
+fn project(s: &Setup, name: &str, toml: Option<&str>, lock: Option<&str>) -> PathBuf {
+    let repo = s.scan.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        repo.join(".gitignore"),
+        ".claude/settings.local.json\n.claude/worktrees/\n.mcpctl.lock\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("README.md"), "readme\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    if let Some(toml) = toml {
+        std::fs::write(repo.join(".mcpctl.toml"), toml).unwrap();
+    }
+    if let Some(lock) = lock {
+        std::fs::write(repo.join(".mcpctl.lock"), lock).unwrap();
+    }
+    repo
+}
+
+/// Records run `run` of project `repo` on `branch`, its worktree at `worktree`, with events of `kinds`.
+fn add_run(s: &Setup, repo: &Path, run: &str, branch: &str, worktree: &Path, kinds: &[&str]) {
+    let project = orq_git::project_id(&orq_git::resolve_project(repo).unwrap());
+    let store = RunStore::new(&s.roots.state);
+    store
+        .create(&RunRecord {
+            run_id: run.into(),
+            project_id: project.clone(),
+            feature_id: format!("feature-{run}"),
+            remote: String::new(),
+            provider: String::new(),
+            target_branch: "main".into(),
+            base_sha: git(repo, &["rev-parse", "main"]),
+            branch: branch.into(),
+            worktree: worktree.to_path_buf(),
+            repository: String::new(),
+            profiles: Default::default(),
+            delivery: Default::default(),
+        })
+        .unwrap();
+    for (n, kind) in kinds.iter().enumerate() {
+        let payload = if *kind == "worktree.kept" {
+            json!({ "worktree": worktree, "reason": "kept", "run_succeeded": true })
+        } else {
+            json!({})
+        };
+        store
+            .append_event(&Event {
+                schema_version: 1,
+                event_id: format!("{run}-{n:03}"),
+                run_id: run.into(),
+                project_id: project.clone(),
+                feature_id: format!("feature-{run}"),
+                kind: (*kind).into(),
+                stage: (*kind == "worktree.kept").then(|| "cleanup".to_string()),
+                attempt: 1,
+                occurred_at: format!("2026-12-01T10:00:{n:02}Z"),
+                payload,
+            })
+            .unwrap();
+    }
+}
+
+/// A worktree of `repo` on `branch` that run `run` made and cleanup kept, with the MCP files of the main checkout
+/// as they were when it was set up: `toml` and `lock`.
+fn worktree(s: &Setup, repo: &Path, run: &str, branch: &str, toml: &str, lock: &str) -> PathBuf {
+    let path = repo.join(".claude/worktrees").join(branch);
+    git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            branch,
+            path.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(path.join(".mcpctl.toml"), toml).unwrap();
+    std::fs::write(path.join(".mcpctl.lock"), lock).unwrap();
+    add_run(s, repo, run, branch, &path, &["worktree.kept"]);
+    path
+}
+
+/// A request from a passkey session whose step-up check passes, as the web sends it.
+fn send(s: &Setup, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let config = RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = Request {
+        method,
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let check = |_: &Value| true;
+    let confirm: Option<StepUp> = Some(&check as StepUp);
+    let body = if body.is_null() {
+        Vec::new()
+    } else {
+        body.to_string().into_bytes()
+    };
+    let r = handle_with_confirm(
+        &s.roots,
+        &config,
+        "server-project",
+        "server",
+        &request,
+        &body,
+        &s.provider,
+        confirm,
+    );
+    (r.status, r.body)
+}
+
+fn create_chat(s: &Setup) -> String {
+    let (status, created) = send(s, "POST", "/api/projects/alpha/chats", json!({}));
+    assert_eq!(status, 200, "{created}");
+    created["chat"]["id"].as_str().unwrap().to_string()
+}
+
+/// Runs `orq ask-tools --chat <chat>` with this setup's folders, sends it `initialize` and each of `calls`, and
+/// returns the answers to the calls, in order.
+fn session(s: &Setup, chat: &str, calls: &[Value]) -> Vec<Value> {
+    use std::io::Write;
+    let mut requests = vec![
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    ];
+    for (n, params) in calls.iter().enumerate() {
+        requests
+            .push(json!({"jsonrpc": "2.0", "id": n + 1, "method": "tools/call", "params": params}));
+    }
+    let mut child = Command::new(orq_test_support::orq_binary())
+        .args(["ask-tools", "--chat", chat])
+        .env("XDG_DATA_HOME", s.base.join("data"))
+        .env("XDG_CONFIG_HOME", s.base.join("config"))
+        .env("XDG_STATE_HOME", s.base.join("state"))
+        .env("XDG_CACHE_HOME", s.base.join("cache"))
+        .env("ORQ_REMOTE_PROJECTS_ROOT", &s.scan)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the MCP server starts");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for request in &requests {
+            writeln!(stdin, "{request}").unwrap();
+        }
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "the MCP server failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let answers: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(answers.len(), calls.len() + 1, "{answers:?}");
+    answers[1..].to_vec()
+}
+
+fn call(tool: &str, arguments: Value) -> Value {
+    json!({"name": tool, "arguments": arguments})
+}
+
+/// What tool call `answer` gave, which must not be an error.
+fn tool_value(answer: &Value) -> Value {
+    let result = &answer["result"];
+    assert_eq!(result["isError"], false, "{answer}");
+    let text = result["content"][0]["text"].as_str().expect("a text item");
+    serde_json::from_str(text).unwrap()
+}
+
+/// A fake `mcpctl` that records each call (its folder and arguments) and, on `sync`, writes `lock` as the
+/// folder's `.mcpctl.lock`; in a folder named `fail` it writes half a lock, prints an error naming a secret and
+/// exits 1 instead. The provider of `s` runs it. Answers the file the calls are recorded in.
+fn fake_mcpctl(s: Setup, lock: &str, fail: Option<&str>) -> (Setup, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = s.base.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let calls = s.base.join("mcpctl-calls");
+    let fail = fail.unwrap_or("");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s %s\\n' \"$(pwd)\" \"$*\" >> '{calls}'\n\
+         if [ \"$(basename \"$(pwd)\")\" = '{fail}' ]; then\n\
+         printf 'version = 1\\n[[mcp' > .mcpctl.lock\n\
+         echo 'resolving tdd-mcp'\n\
+         echo 'error: could not fetch tdd-mcp 0.7.2: token=ghp_abcdefghijklmnopqrstuvwxyz0123456789' >&2\n\
+         exit 1\nfi\n\
+         cat > .mcpctl.lock <<'EOF'\n{lock}EOF\n",
+        calls = calls.display(),
+    );
+    let program = bin.join("mcpctl");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let provider = s.provider.with_mcpctl(program);
+    (Setup { provider, ..s }, calls)
+}
+
+/// Proposes `tool` with `arguments` from chat `chat`; the proposal's id.
+fn propose(s: &Setup, chat: &str, tool: &str, arguments: Value) -> String {
+    let answers = session(s, chat, &[call(tool, arguments)]);
+    tool_value(&answers[0])["proposal"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a proposal id: {}", answers[0]))
+        .to_string()
+}
+
+/// Confirms proposal `id` of chat `chat` as the person would; the web's answer.
+fn confirm(s: &Setup, chat: &str, id: &str) -> (u16, Value) {
+    send(
+        s,
+        "POST",
+        &format!("/api/projects/alpha/chats/{chat}/proposals/{id}/confirm"),
+        json!({}),
+    )
+}
+
+/// The chat's proposal items.
+fn proposals(s: &Setup, chat: &str) -> Vec<Value> {
+    let (status, body) = send(
+        s,
+        "GET",
+        &format!("/api/projects/alpha/chats/{chat}"),
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "proposal")
+        .cloned()
+        .collect()
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// The calls the fake `mcpctl` recorded, one line each.
+fn calls(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Project `name`'s line of a card's `list`.
+fn line<'a>(list: &'a Value, name: &str) -> &'a Value {
+    list.as_array()
+        .unwrap_or_else(|| panic!("a list: {list}"))
+        .iter()
+        .find(|line| line["project"] == name)
+        .unwrap_or_else(|| panic!("{name} is on the card: {list}"))
+}
+
+/// Project `name`'s row of `versions`.
+fn row<'a>(versions: &'a Value, name: &str) -> &'a Value {
+    versions["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["project"] == name)
+        .unwrap_or_else(|| panic!("{name} is listed: {versions}"))
+}
+
+#[test]
+fn mcp_versions_lists_each_projects_locked_newest_and_worktree_versions() {
+    let s = setup("versions");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&alpha_toml),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    worktree(
+        &s,
+        &alpha,
+        "r-a",
+        "fix--a",
+        &alpha_toml,
+        &mcpctl_lock("tdd-mcp", "0.6.9", &tdd),
+    );
+    project(
+        &s,
+        "beta",
+        Some(&mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.1", &tdd)),
+    );
+    // A project whose MCPs mcpctl does not manage is not listed.
+    project(&s, "gamma", None, None);
+    let chat = create_chat(&s);
+
+    let answers = session(&s, &chat, &[call("mcp_versions", json!({}))]);
+
+    let versions = tool_value(&answers[0]);
+    let projects = versions["projects"].as_array().expect("a list of projects");
+    assert_eq!(projects.len(), 2, "{versions}");
+    let alpha_row = row(&versions, "alpha");
+    assert_eq!(
+        alpha_row["mcps"],
+        json!([{ "name": "tdd-mcp", "pin": "^0.7.0", "locked": "0.7.0", "newest": "0.7.2", "pin_accepts_newest": true }]),
+        "{versions}"
+    );
+    assert_eq!(
+        alpha_row["worktrees"],
+        json!([{ "branch": "fix--a", "mcps": [{ "name": "tdd-mcp", "locked": "0.6.9" }] }]),
+        "{versions}"
+    );
+    let beta_row = row(&versions, "beta");
+    assert_eq!(
+        beta_row["mcps"],
+        json!([{ "name": "tdd-mcp", "pin": "^0.7.0", "locked": "0.7.1", "newest": "0.7.2", "pin_accepts_newest": true }]),
+        "{versions}"
+    );
+    assert_eq!(beta_row["worktrees"], json!([]), "{versions}");
+}
+
+#[test]
+fn confirming_a_sync_runs_mcpctl_in_each_main_checkout_and_gives_its_worktrees_the_main_files() {
+    let s = setup("confirm");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd);
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&alpha_toml),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    // Set up before the pin was raised: the worktree gets the main checkout's manifest too.
+    let fix = worktree(
+        &s,
+        &alpha,
+        "r-a",
+        "fix--a",
+        &mcpctl_toml("alpha", "tdd-mcp", "^0.6.0", &tdd),
+        &mcpctl_lock("tdd-mcp", "0.6.9", &tdd),
+    );
+    let beta = project(
+        &s,
+        "beta",
+        Some(&mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.1", &tdd)),
+    );
+    let newest_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd);
+    let (s, calls_file) = fake_mcpctl(s, &newest_lock, None);
+    let chat = create_chat(&s);
+
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+    let card = proposals(&s, &chat).pop().expect("the card");
+    assert_eq!(card["kind"], "mcp_sync", "{card}");
+    assert_eq!(
+        line(&card["projects"], "alpha"),
+        &json!({ "project": "alpha", "from": "0.7.0", "to": "0.7.2" }),
+        "{card}"
+    );
+    assert_eq!(
+        line(&card["projects"], "beta"),
+        &json!({ "project": "beta", "from": "0.7.1", "to": "0.7.2" }),
+        "{card}"
+    );
+    assert!(
+        calls(&calls_file).is_empty(),
+        "nothing runs until the person confirms"
+    );
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{confirmed}");
+    let outcome = &confirmed["proposal"]["outcome"]["projects"];
+    assert_eq!(line(outcome, "alpha")["state"], "synced", "{confirmed}");
+    assert_eq!(line(outcome, "beta")["state"], "synced", "{confirmed}");
+    let mut ran = calls(&calls_file);
+    ran.sort();
+    assert_eq!(
+        ran,
+        vec![
+            format!("{} sync", alpha.display()),
+            format!("{} sync", beta.display())
+        ]
+    );
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), newest_lock);
+    assert_eq!(read(&beta.join(".mcpctl.lock")), newest_lock);
+    assert_eq!(
+        read(&alpha.join(".mcpctl.toml")),
+        alpha_toml,
+        "the pin is not edited"
+    );
+    assert_eq!(
+        read(&fix.join(".mcpctl.lock")),
+        read(&alpha.join(".mcpctl.lock"))
+    );
+    assert_eq!(read(&fix.join(".mcpctl.toml")), alpha_toml);
+}
+
+#[test]
+fn a_failing_sync_leaves_its_project_as_it_was_and_shows_mcpctls_last_line_while_the_other_is_synced(
+) {
+    let s = setup("failing");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    let beta_toml = mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd);
+    let beta_lock = mcpctl_lock("tdd-mcp", "0.7.1", &tdd);
+    let beta = project(&s, "beta", Some(&beta_toml), Some(&beta_lock));
+    let beta_fix_lock = mcpctl_lock("tdd-mcp", "0.7.0", &tdd);
+    let beta_fix = worktree(&s, &beta, "r-b", "fix--b", &beta_toml, &beta_fix_lock);
+    let newest_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd);
+    let (s, _) = fake_mcpctl(s, &newest_lock, Some("beta"));
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "one project was synced: {confirmed}");
+    let outcome = &confirmed["proposal"]["outcome"]["projects"];
+    assert_eq!(line(outcome, "alpha")["state"], "synced", "{confirmed}");
+    let failed = line(outcome, "beta");
+    assert_eq!(failed["state"], "failed", "{confirmed}");
+    let error = failed["error"].as_str().expect("why beta was not synced");
+    assert!(
+        error.starts_with("error: could not fetch tdd-mcp 0.7.2"),
+        "mcpctl's last line: {error}"
+    );
+    assert!(!error.contains("ghp_abcdefghij"), "redacted: {error}");
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), newest_lock);
+    assert_eq!(
+        read(&beta.join(".mcpctl.lock")),
+        beta_lock,
+        "the half-written lock is put back"
+    );
+    assert_eq!(read(&beta.join(".mcpctl.toml")), beta_toml);
+    assert_eq!(
+        read(&beta_fix.join(".mcpctl.lock")),
+        beta_fix_lock,
+        "its worktree is not touched"
+    );
+    // The card the chat shows says the same.
+    let card = proposals(&s, &chat).pop().expect("the card");
+    assert_eq!(line(&card["outcome"]["projects"], "beta")["error"], error);
+}
+
+#[test]
+fn a_release_no_pin_accepts_is_reported_and_not_synced() {
+    let s = setup("pinned");
+    let tdd = source(&s, "tdd-mcp", "0.8.0");
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&mcpctl_toml("alpha", "tdd-mcp", ">=0.7.0, <0.9.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.2", &tdd)),
+    );
+    let beta_toml = mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd);
+    let beta_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd);
+    let beta = project(&s, "beta", Some(&beta_toml), Some(&beta_lock));
+    let (s, calls_file) = fake_mcpctl(s, &mcpctl_lock("tdd-mcp", "0.8.0", &tdd), None);
+    let chat = create_chat(&s);
+
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+    let card = proposals(&s, &chat).pop().expect("the card");
+    assert_eq!(
+        card["projects"],
+        json!([{ "project": "alpha", "from": "0.7.2", "to": "0.8.0" }]),
+        "{card}"
+    );
+    let reported = line(&card["reported"], "beta");
+    assert_eq!(reported["to"], "0.8.0", "{card}");
+    assert_eq!(
+        reported["why"], "its pin ^0.7.0 does not accept 0.8.0; the pin is not changed",
+        "{card}"
+    );
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "{confirmed}");
+    assert_eq!(
+        calls(&calls_file),
+        vec![format!("{} sync", alpha.display())]
+    );
+    assert_eq!(
+        read(&beta.join(".mcpctl.lock")),
+        beta_lock,
+        "beta is not synced"
+    );
+    assert_eq!(
+        read(&beta.join(".mcpctl.toml")),
+        beta_toml,
+        "its pin is not changed"
+    );
+    // With every project's pin refusing it, there is nothing to propose.
+    let only_beta = setup("pinned-only");
+    let tdd = source(&only_beta, "tdd-mcp", "0.8.0");
+    project(
+        &only_beta,
+        "alpha",
+        Some(&mcpctl_toml("alpha", "tdd-mcp", "~0.7.1", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.2", &tdd)),
+    );
+    let chat = create_chat(&only_beta);
+    let answers = session(
+        &only_beta,
+        &chat,
+        &[call("propose_mcp_sync", json!({"mcp": "tdd-mcp"}))],
+    );
+    assert_eq!(answers[0]["result"]["isError"], true, "{}", answers[0]);
+    assert_eq!(
+        answers[0]["result"]["content"][0]["text"],
+        "no project would change by syncing tdd-mcp (alpha: its pin ~0.7.1 does not accept 0.8.0; the pin is not changed)"
+    );
+    assert!(proposals(&only_beta, &chat).is_empty());
+}
+
+/// The source of function `name` in the web's `main.jsx`, up to the next function.
+fn web_function(name: &str) -> String {
+    let source = std::fs::read_to_string(format!(
+        "{}/web-src/src/main.jsx",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let start = source
+        .find(&format!("\nfunction {name}("))
+        .unwrap_or_else(|| panic!("main.jsx has no function {name}"));
+    let rest = &source[start + 1..];
+    let end = rest.find("\nfunction ").unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+#[test]
+fn the_card_lists_each_projects_from_and_to_versions_the_reported_ones_and_after_confirm_each_projects_result(
+) {
+    let card = web_function("AskProposalCard");
+    for wanted in [
+        // Before Confirm: the projects that would change, and those a pin keeps back.
+        "item.projects",
+        "item.reported",
+        "data-ask-proposal-mcp-projects",
+        "data-ask-proposal-mcp-reported",
+        // After: each project's result, synced or the reason it was not.
+        "outcome.projects",
+        "data-ask-proposal-mcp-outcome",
+    ] {
+        assert!(card.contains(wanted), "the card has {wanted}: {card}");
+    }
+    let bundle =
+        std::fs::read_to_string(format!("{}/web/app.react.js", env!("CARGO_MANIFEST_DIR")))
+            .unwrap();
+    for wanted in [
+        "data-ask-proposal-mcp-projects",
+        "data-ask-proposal-mcp-reported",
+        "data-ask-proposal-mcp-outcome",
+    ] {
+        assert!(bundle.contains(wanted), "the built bundle has {wanted}");
+    }
+}
+
+#[test]
+fn a_project_whose_run_stays_in_setup_is_not_synced_while_the_other_is() {
+    let s = setup("in-setup");
+    let tdd = source(&s, "tdd-mcp", "0.7.2");
+    let alpha = project(
+        &s,
+        "alpha",
+        Some(&mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.0", &tdd)),
+    );
+    let alpha_lock = read(&alpha.join(".mcpctl.lock"));
+    // Just started: no MCP setup and no stage yet.
+    add_run(
+        &s,
+        &alpha,
+        "r-setup",
+        "fix--setup",
+        &alpha.join(".claude/worktrees/fix--setup"),
+        &[],
+    );
+    let beta = project(
+        &s,
+        "beta",
+        Some(&mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.7.1", &tdd)),
+    );
+    let newest_lock = mcpctl_lock("tdd-mcp", "0.7.2", &tdd);
+    let (s, calls_file) = fake_mcpctl(s, &newest_lock, None);
+    let s = Setup {
+        provider: s
+            .provider
+            .with_mcp_setup_wait(std::time::Duration::from_millis(500)),
+        ..s
+    };
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 200, "beta was synced: {confirmed}");
+    let outcome = &confirmed["proposal"]["outcome"]["projects"];
+    let waited = line(outcome, "alpha");
+    assert_eq!(waited["state"], "failed", "{confirmed}");
+    assert_eq!(
+        waited["error"],
+        "run r-setup was still setting up its MCP servers; this project was not synced"
+    );
+    assert_eq!(line(outcome, "beta")["state"], "synced", "{confirmed}");
+    assert_eq!(calls(&calls_file), vec![format!("{} sync", beta.display())]);
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), alpha_lock);
+}
