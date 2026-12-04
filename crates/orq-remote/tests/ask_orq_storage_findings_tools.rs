@@ -437,6 +437,24 @@ fn served(
 }
 
 #[test]
+fn storage_status_shows_no_worktrees_when_the_run_store_cannot_be_read() {
+    let s = setup("unreadable-store");
+    let alpha = git_repo(&s, "alpha");
+    let chat = create_chat(&s, "alpha");
+    // A runs folder that is a file cannot be listed, as an unreadable run store.
+    let runs = s.roots.state.join("runs");
+    let _ = std::fs::remove_dir_all(&runs);
+    std::fs::write(&runs, "not a folder").unwrap();
+
+    let listed = s.provider.kept_worktrees_of(&project_id(&alpha));
+    let shown = value(&served(&s, &s.provider, &chat, "storage_status", json!({})));
+
+    assert_eq!(listed, Ok(Some(Vec::new())));
+    assert_eq!(shown["worktrees"], json!([]), "{shown}");
+    assert!(shown["projects"].is_array(), "{shown}");
+}
+
+#[test]
 fn storage_status_calls_a_worktree_clean_only_when_all_its_files_were_read() {
     let s = setup("uncommitted");
     git_repo(&s, "alpha");

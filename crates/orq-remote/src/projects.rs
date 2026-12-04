@@ -4316,10 +4316,20 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(Some(Vec::new()));
         };
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let redacted = |why: String| orq_core::redact::redact(&why);
-        let kept = orq_orchestrator::RunIndex::load(&store)
+        // A store that cannot be read shows no kept worktrees, as in `kept_worktrees`.
+        let kept = match orq_orchestrator::RunIndex::load(&store)
             .and_then(|index| index.list(&store, &project.path))
-            .map_err(|why| redacted(why.to_string()))?;
+        {
+            Ok(kept) => kept,
+            Err(why) => {
+                eprintln!(
+                    "orq serve: the kept worktrees of {} could not be read: {}",
+                    project.name,
+                    orq_core::redact::redact(&why.to_string())
+                );
+                Vec::new()
+            }
+        };
         Ok(Some(kept.iter().map(kept_worktree_json).collect()))
     }
 
