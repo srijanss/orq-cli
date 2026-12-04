@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orq_core::remote_inbox::{handle_with_confirm, RemoteConfig, Request, StepUp};
+use orq_core::remote_inbox::{
+    handle_with_confirm, ProjectsProvider, RemoteConfig, Request, StepUp,
+};
 use orq_core::storage::StorageRoots;
 use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
@@ -372,6 +374,105 @@ fn storage_status_gives_the_free_disk_the_minimums_and_the_worktrees_as_the_stor
     assert_eq!(merged["uncommitted"], false, "{shown}");
 }
 
+/// A provider with a fixed disk picture whose chat project's kept worktrees are `worktrees`, as the web lists
+/// them; it knows no projects of its own, so a chat must be made through the setup's provider.
+struct Listed {
+    worktrees: Vec<Value>,
+    projects: Vec<Value>,
+}
+
+impl ProjectsProvider for Listed {
+    fn projects(&self) -> Result<Value, String> {
+        Ok(json!([]))
+    }
+
+    fn storage_status(&self, _id: &str) -> Result<Option<Value>, String> {
+        Ok(Some(json!({
+            "free_disk_gb": 1.5,
+            "machine_min_free_disk_gb": null,
+            "projects": self.projects,
+        })))
+    }
+
+    fn kept_worktrees_of(&self, _id: &str) -> Result<Option<Vec<Value>>, String> {
+        Ok(Some(self.worktrees.clone()))
+    }
+}
+
+/// Kept worktree `branch` as `/api/storage/worktrees` lists it, with the files listed of `kinds`, `more` not
+/// listed, and `unreadable` when its files could not be read.
+fn listed(branch: &str, kinds: &[&str], more: usize, unreadable: bool) -> Value {
+    let files: Vec<Value> = kinds
+        .iter()
+        .enumerate()
+        .map(|(n, kind)| json!({"path": format!("f{n}"), "kind": kind}))
+        .collect();
+    json!({
+        "branch": branch, "run": "r", "ending": "completed", "reason": "kept", "target": "main",
+        "commits": 0, "files": files, "more_files": more, "files_unreadable": unreadable,
+        "merged": true, "safe": false, "bytes": 10, "size": "10 B", "version": "v",
+    })
+}
+
+/// Tool `tool` with `arguments` answered in process by `provider` for chat `chat`.
+fn served(
+    s: &Setup,
+    provider: &dyn ProjectsProvider,
+    chat: &str,
+    tool: &str,
+    arguments: Value,
+) -> Value {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}});
+    let mut output = Vec::new();
+    orq_core::ask_orq_tools::serve(
+        &s.roots,
+        provider,
+        chat,
+        format!("{request}\n").as_bytes(),
+        &mut output,
+    )
+    .unwrap();
+    let answer: Value = serde_json::from_slice(&output).unwrap();
+    answer["result"].clone()
+}
+
+#[test]
+fn storage_status_calls_a_worktree_clean_only_when_all_its_files_were_read() {
+    let s = setup("uncommitted");
+    git_repo(&s, "alpha");
+    let chat = create_chat(&s, "alpha");
+    let provider = Listed {
+        worktrees: vec![
+            listed("fix--unreadable", &[], 0, true),
+            listed("fix--ignored-and-more", &["ignored", "ignored"], 3, false),
+            listed("fix--changed-and-more", &["ignored", "untracked"], 5, false),
+            listed("fix--tracked", &["tracked"], 0, false),
+            listed("fix--only-ignored", &["ignored"], 0, false),
+        ],
+        projects: vec![],
+    };
+
+    let shown = value(&served(&s, &provider, &chat, "storage_status", json!({})));
+
+    let uncommitted: Vec<(&Value, &Value)> = shown["worktrees"]
+        .as_array()
+        .expect("the worktrees")
+        .iter()
+        .map(|w| (&w["branch"], &w["uncommitted"]))
+        .collect();
+    assert_eq!(
+        uncommitted,
+        [
+            (&json!("fix--unreadable"), &Value::Null),
+            (&json!("fix--ignored-and-more"), &Value::Null),
+            (&json!("fix--changed-and-more"), &json!(true)),
+            (&json!("fix--tracked"), &json!(true)),
+            (&json!("fix--only-ignored"), &json!(false)),
+        ],
+        "{shown}"
+    );
+}
+
 #[test]
 fn list_review_findings_gives_each_round_with_its_deferred_and_fixed_findings() {
     let s = setup("findings");
@@ -417,6 +518,36 @@ fn list_review_findings_gives_each_round_with_its_deferred_and_fixed_findings() 
         fixed["title"], "A wrong password never locks the account",
         "{shown}"
     );
+}
+
+#[test]
+fn list_review_findings_gives_the_recorded_states_when_the_live_findings_cannot_be_read() {
+    let s = setup("unreadable-live");
+    let alpha = git_repo(&s, "alpha");
+    reviewed_run(&s, &alpha, "r-missing");
+    let missing = alpha.join(".claude/worktrees/r-missing/.tdd-review-findings.json");
+    std::fs::remove_file(&missing).unwrap();
+    reviewed_run(&s, &alpha, "r-malformed");
+    let malformed = alpha.join(".claude/worktrees/r-malformed/.tdd-review-findings.json");
+    std::fs::write(&malformed, "{ not json").unwrap();
+    let chat = create_chat(&s, "alpha");
+
+    for run in ["r-missing", "r-malformed"] {
+        let shown = value(&call(
+            &s,
+            &chat,
+            "list_review_findings",
+            json!({"run": run}),
+        ));
+
+        let findings = shown["rounds"][0]["findings"]
+            .as_array()
+            .expect("the findings");
+        let states: Vec<&Value> = findings.iter().map(|finding| &finding["state"]).collect();
+        assert_eq!(states, [&json!("open"), &json!("open")], "{run}: {shown}");
+        let note = shown["note"].as_str().expect("a note");
+        assert!(note.contains("could not be read"), "{run}: {shown}");
+    }
 }
 
 #[test]
