@@ -5806,10 +5806,12 @@ fn removal_refusal(
     }
     // A run holds each of its features' locks, alone or in a group, from before its record is written until it
     // lets them go.
-    let holder = runs
-        .active_run(project_id, &run_lock_id(feature))
-        .ok()
-        .flatten();
+    // A lock that cannot be read may be a run's: the entry is kept.
+    let Ok(holder) = runs.active_run(project_id, &run_lock_id(feature)) else {
+        return Ok(Some(format!(
+            "whether {feature} is in an active run cannot be told; it is not removed"
+        )));
+    };
     match holder {
         Some(owner) if Some(owner.as_str()) != ours => {
             let recorded = runs.load(&owner).is_ok();

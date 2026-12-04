@@ -481,6 +481,36 @@ fn a_run_that_takes_the_entry_after_the_proposal_keeps_it_when_the_removal_is_co
     );
 }
 
+#[test]
+fn an_entry_whose_run_lock_cannot_be_read_is_not_removed() {
+    let s = setup("remove-unreadable-lock");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("stale", "draft")]);
+    // A lock in its place that cannot be read as one: who holds the entry cannot be told.
+    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
+    std::fs::create_dir_all(
+        s.roots
+            .state
+            .join("locks")
+            .join(&project)
+            .join("stale.lock"),
+    )
+    .unwrap();
+    let chat = create_chat(&s);
+
+    let answers = session(
+        &s,
+        &chat,
+        &[call("propose_ledger_remove", json!({"feature": "stale"}))],
+    );
+
+    assert_eq!(
+        tool_error(&answers[0]),
+        "whether stale is in an active run cannot be told; it is not removed"
+    );
+    assert!(proposals(&s, &chat).is_empty());
+}
+
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(
