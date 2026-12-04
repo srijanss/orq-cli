@@ -292,7 +292,8 @@ fn a_turn_has_only_the_chat_tools_whatever_settings_and_servers_it_would_inherit
     assert_eq!(
         value_after(args, "--tools"),
         Some(
-            "mcp__orq__list_runs,mcp__orq__get_run,mcp__orq__explain_run,mcp__orq__queue_list,\
+            "mcp__orq__list_runs,mcp__orq__get_run,mcp__orq__explain_run,mcp__orq__run_setup,\
+             mcp__orq__server_status,mcp__orq__queue_list,\
              mcp__orq__list_features,\
              mcp__orq__get_feature,mcp__orq__reviews_waiting,mcp__orq__list_todos,\
              mcp__orq__create_todo,mcp__orq__edit_todo,mcp__orq__draft_from_todo,\
