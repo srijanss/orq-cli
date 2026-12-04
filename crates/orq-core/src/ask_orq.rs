@@ -561,7 +561,7 @@ const IN_PROCESS_TOKEN: &str = "ask-orq-proposal-in-process-request";
 fn proposal_steps(project: &str, proposal: &Proposal) -> Option<Vec<(String, Value)>> {
     let base = format!("/api/projects/{project}");
     let args = &proposal.args;
-    if proposal.kind == "approve" {
+    if proposal.kind == "approval" {
         // Each draft promoted in turn, then, when asked, all of them queued in the order given.
         let features = args["features"].as_array()?;
         let mut steps = features

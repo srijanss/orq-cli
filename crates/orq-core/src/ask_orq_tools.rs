@@ -282,7 +282,7 @@ fn call(
             propose(
                 roots,
                 chat,
-                "approve",
+                "approval",
                 json!({ "features": features, "queue": queue }),
                 &summary,
             )

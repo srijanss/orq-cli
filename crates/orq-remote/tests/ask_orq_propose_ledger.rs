@@ -581,7 +581,7 @@ fn propose_approve_with_queue_makes_the_drafts_pending_and_queues_them_in_order_
     assert_eq!(entry(&ledger(&alpha), "b-second")["status"], "draft");
     assert!(queued(&s).is_empty(), "nothing is queued until confirmed");
     let shown = &proposals(&s, &chat)[0];
-    assert_eq!(shown["kind"], "approve", "{shown}");
+    assert_eq!(shown["kind"], "approval", "{shown}");
     assert_eq!(shown["features"], json!(["b-second", "a-first"]), "{shown}");
     assert_eq!(shown["queue"], true, "{shown}");
 
