@@ -433,6 +433,54 @@ fn propose_ledger_remove_of_a_draft_removes_it_once_confirmed_after_saving_the_b
     );
 }
 
+#[test]
+fn a_run_that_takes_the_entry_after_the_proposal_keeps_it_when_the_removal_is_confirmed() {
+    let s = setup("remove-race");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("keep", "pending"), ("stale", "draft")]);
+    let before = std::fs::read(alpha.join(".tdd-features.json")).unwrap();
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_ledger_remove",
+        json!({"feature": "stale"}),
+    );
+    let backup = PathBuf::from(proposals(&s, &chat)[0]["backup"].as_str().unwrap());
+
+    // A run starting on the entry: its feature lock is taken before its run record is written, and the ledger
+    // is not touched.
+    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
+    let store = RunStore::new(&s.roots.state);
+    assert_eq!(
+        store.claim_lock(&project, "stale", "r-starting").unwrap(),
+        orq_orchestrator::Claim::Taken
+    );
+
+    let (status, body) = confirm(&s, &chat, &id);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["proposal"]["state"], "refused", "{body}");
+    assert_eq!(
+        body["proposal"]["outcome"]["error"],
+        "stale is in active run r-starting; it is not removed while the run is on",
+        "{body}"
+    );
+    assert_eq!(
+        std::fs::read(alpha.join(".tdd-features.json")).unwrap(),
+        before,
+        "the entry is kept"
+    );
+    assert!(
+        !backup.exists(),
+        "no backup is kept when nothing is removed"
+    );
+    assert_eq!(
+        store.active_run(&project, "stale").unwrap().as_deref(),
+        Some("r-starting"),
+        "the run keeps its lock"
+    );
+}
+
 /// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

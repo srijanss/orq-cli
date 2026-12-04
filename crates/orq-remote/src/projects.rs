@@ -2749,12 +2749,14 @@ impl StoreProjects {
     }
 
     /// Project `id`'s ledger as read, and its bytes, when entry `feature` may be removed from it; otherwise why
-    /// not, safe to show (see [`removal_refusal`]).
+    /// not, safe to show (see [`removal_refusal`]). `ours` is the owner of the entry's run lock when this
+    /// removal holds it.
     #[allow(clippy::type_complexity)]
     fn removable_ledger(
         &self,
         id: &str,
         feature: &str,
+        ours: Option<&str>,
     ) -> Result<Result<(orq_features::LoadedLedger, Vec<u8>), String>, String> {
         let Some(project) = discover(&self.scan_root)
             .into_iter()
@@ -2776,10 +2778,73 @@ impl StoreProjects {
             &orq_orchestrator::RunStore::new(&self.roots.state),
             &orq_git::project_id(&git),
             feature,
+            ours,
         )? {
             Some(why) => Ok(Err(why)),
             None => Ok(Ok((loaded, bytes))),
         }
+    }
+
+    /// The id runs of project `id` are recorded under; none when the project is not there.
+    fn run_project_id(&self, id: &str) -> Result<Option<String>, String> {
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
+        Ok(Some(orq_git::project_id(&git)))
+    }
+
+    /// Removes entry `feature` from project `id`'s ledger after writing it to `backup`, checked again while
+    /// this removal holds the entry's run lock as `owner`, so a run cannot start on it in between.
+    fn remove_holding_lock(
+        &self,
+        id: &str,
+        feature: &str,
+        backup: &Path,
+        owner: &str,
+    ) -> Result<Option<String>, String> {
+        use orq_features::SaveError;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let (loaded, bytes) = match self.removable_ledger(id, feature, Some(owner))? {
+            Ok(found) => found,
+            Err(why) => return Ok(Some(why)),
+        };
+        let mut entries: Vec<serde_json::Value> =
+            serde_json::from_slice(&bytes).map_err(|error| format!("{error}"))?;
+        entries.retain(|entry| entry["featureName"] != feature);
+        let contents =
+            serde_json::to_string_pretty(&entries).map_err(|error| format!("{error}"))? + "\n";
+        // The backup is a new private file: one already there is never written over.
+        if let Some(parent) = backup.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("{error}"))?;
+        }
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(backup)
+            .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
+            .map_err(|error| format!("{error}"))?;
+        let refused = match loaded.save(&contents) {
+            Ok(()) => return Ok(None),
+            Err(SaveError::Conflict) => {
+                "the ledger changed since it was read; nothing was removed, try again"
+            }
+            Err(SaveError::Locked) => {
+                "the ledger is locked by another writer; nothing was removed, try again"
+            }
+            Err(SaveError::Io(error)) => {
+                let _ = std::fs::remove_file(backup);
+                return Err(format!("{error}"));
+            }
+        };
+        // Nothing was removed, so the backup of it is not kept.
+        let _ = std::fs::remove_file(backup);
+        Ok(Some(refused.to_string()))
     }
 
     fn own_run(
@@ -3811,54 +3876,52 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
     }
 
     fn feature_removal_refusal(&self, id: &str, feature: &str) -> Result<Option<String>, String> {
-        Ok(self.removable_ledger(id, feature)?.err())
+        Ok(self.removable_ledger(id, feature, None)?.err())
     }
 
+    /// Takes the entry's run lock first, as a starting run does, so no run can start on the entry between the
+    /// check and the save; a lock already held refuses the removal.
     fn remove_feature(
         &self,
         id: &str,
         feature: &str,
         backup: &Path,
     ) -> Result<Option<String>, String> {
-        use orq_features::SaveError;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let (loaded, bytes) = match self.removable_ledger(id, feature)? {
-            Ok(found) => found,
-            Err(why) => return Ok(Some(why)),
+        use orq_orchestrator::Claim;
+        let Some(project_id) = self.run_project_id(id)? else {
+            return Ok(Some("this project is not there any more".to_string()));
         };
-        let mut entries: Vec<serde_json::Value> =
-            serde_json::from_slice(&bytes).map_err(|error| format!("{error}"))?;
-        entries.retain(|entry| entry["featureName"] != feature);
-        let contents =
-            serde_json::to_string_pretty(&entries).map_err(|error| format!("{error}"))? + "\n";
-        // The backup is a new private file: one already there is never written over.
-        if let Some(parent) = backup.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| format!("{error}"))?;
+        let runs = orq_orchestrator::RunStore::new(&self.roots.state);
+        let lock = run_lock_id(feature);
+        let owner = format!(
+            "ledger-remove-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        );
+        match runs.claim_lock(&project_id, &lock, &owner) {
+            Ok(Claim::Taken) => {}
+            Ok(Claim::AlreadyHeld | Claim::HeldByAnother) => {
+                return Ok(Some(
+                    self.removable_ledger(id, feature, None)?
+                        .err()
+                        .unwrap_or_else(|| {
+                            format!(
+                            "{feature} is in an active run; it is not removed while the run is on"
+                        )
+                        }),
+                ))
+            }
+            Err(_) => {
+                return Ok(Some(format!(
+                    "the run lock of {feature} could not be taken; nothing was removed"
+                )))
+            }
         }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(backup)
-            .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-            .map_err(|error| format!("{error}"))?;
-        let refused = match loaded.save(&contents) {
-            Ok(()) => return Ok(None),
-            Err(SaveError::Conflict) => {
-                "the ledger changed since it was read; nothing was removed, try again"
-            }
-            Err(SaveError::Locked) => {
-                "the ledger is locked by another writer; nothing was removed, try again"
-            }
-            Err(SaveError::Io(error)) => {
-                let _ = std::fs::remove_file(backup);
-                return Err(format!("{error}"));
-            }
-        };
-        // Nothing was removed, so the backup of it is not kept.
-        let _ = std::fs::remove_file(backup);
-        Ok(Some(refused.to_string()))
+        let removed = self.remove_holding_lock(id, feature, backup, &owner);
+        let _ = runs.finish_run(&project_id, &lock, &owner);
+        removed
     }
 
     /// The popup's Add and Edit for the web's editor, saved against the ledger exactly as the editor read it:
@@ -5686,14 +5749,30 @@ fn failed_recently(failed_at: Option<&str>, now: u64) -> bool {
 /// The most a feature ledger may weigh before the server refuses to read it.
 const LEDGER_LIMIT: u64 = 1024 * 1024;
 
+/// The id of entry `feature`'s run lock: its name as a run names its features' locks.
+fn run_lock_id(feature: &str) -> String {
+    feature
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Why entry `feature` of ledger `loaded` (of project `project_id`, whose runs `runs` records) may not be
 /// removed, safe to show; `None` when it may be. An entry is kept when it is not there, is completed, another
-/// entry depends on it, or an active run is on it, alone or as a member of a group run.
+/// entry depends on it, or an active run is on it, alone or as a member of a group run. `ours` is the owner
+/// of the entry's run lock when the removal itself holds it.
 fn removal_refusal(
     loaded: &orq_features::LoadedLedger,
     runs: &orq_orchestrator::RunStore,
     project_id: &str,
     feature: &str,
+    ours: Option<&str>,
 ) -> Result<Option<String>, String> {
     let entries = loaded.entries();
     let Some(entry) = entries.iter().find(|entry| entry.feature_name == feature) else {
@@ -5720,17 +5799,31 @@ fn removal_refusal(
     let active = runs
         .active_project_runs(project_id)
         .map_err(|error| format!("{error:?}"))?;
-    // A group run holds each member's feature lock under its own id.
-    let holder = runs.active_run(project_id, feature).ok().flatten();
-    if let Some((run, _)) = active
-        .iter()
-        .find(|(run, on)| on == feature || holder.as_deref() == Some(run.as_str()))
-    {
+    if let Some((run, _)) = active.iter().find(|(_, on)| on == feature) {
         return Ok(Some(format!(
             "{feature} is in active run {run}; it is not removed while the run is on"
         )));
     }
-    Ok(None)
+    // A run holds each of its features' locks, alone or in a group, from before its record is written until it
+    // lets them go.
+    let holder = runs
+        .active_run(project_id, &run_lock_id(feature))
+        .ok()
+        .flatten();
+    match holder {
+        Some(owner) if Some(owner.as_str()) != ours => {
+            let recorded = runs.load(&owner).is_ok();
+            if !recorded || active.iter().any(|(run, _)| *run == owner) {
+                return Ok(Some(format!(
+                    "{feature} is in active run {owner}; it is not removed while the run is on"
+                )));
+            }
+            Ok(Some(format!(
+                "{feature} is still held by run {owner}; it is not removed until that run lets it go"
+            )))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// How many features the ledger at `path` lists; none when it does not exist. The file is opened
