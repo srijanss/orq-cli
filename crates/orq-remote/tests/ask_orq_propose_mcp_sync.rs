@@ -751,6 +751,44 @@ fn a_worktree_whose_lock_cannot_be_replaced_keeps_its_old_manifest_and_is_named_
     );
 }
 
+#[test]
+fn a_later_pre_release_is_newer_and_an_exact_pre_release_pin_does_not_accept_it() {
+    let s = setup("pre-release");
+    let tdd = source(&s, "tdd-mcp", "0.8.0-rc.10");
+    project(
+        &s,
+        "alpha",
+        Some(&mcpctl_toml("alpha", "tdd-mcp", "=0.8.0-rc.9", &tdd)),
+        Some(&mcpctl_lock("tdd-mcp", "0.8.0-rc.9", &tdd)),
+    );
+    project(
+        &s,
+        "beta",
+        Some(&mcpctl_toml(
+            "beta",
+            "tdd-mcp",
+            ">=0.8.0-rc.1, <0.9.0",
+            &tdd,
+        )),
+        Some(&mcpctl_lock("tdd-mcp", "0.8.0-rc.9", &tdd)),
+    );
+    let chat = create_chat(&s);
+
+    propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+
+    let card = proposals(&s, &chat).pop().expect("the card");
+    assert_eq!(
+        card["projects"],
+        json!([{ "project": "beta", "from": "0.8.0-rc.9", "to": "0.8.0-rc.10" }]),
+        "{card}"
+    );
+    assert_eq!(
+        line(&card["reported"], "alpha")["why"],
+        "its pin =0.8.0-rc.9 does not accept 0.8.0-rc.10; the pin is not changed",
+        "{card}"
+    );
+}
+
 /// The permission bits of the file at `path`.
 fn mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;

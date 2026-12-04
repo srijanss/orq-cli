@@ -2372,20 +2372,55 @@ pub mod mcp {
         }
     }
 
-    /// A version: major, minor, patch, and whether it is a release (a pre-release sorts before its release).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-    struct Version(u64, u64, u64, bool);
+    /// One dot-separated identifier of a pre-release part; a number sorts before text, as in semver.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    enum Ident {
+        Number(u64),
+        Text(String),
+    }
 
-    /// The numbers of a version or a pin's partial version ("1", "1.2", "1.2.3"), with whether it has a
-    /// pre-release part; `None` when it is not one.
-    fn numbers(text: &str) -> Option<(u64, Option<u64>, Option<u64>, bool)> {
+    /// A version's stage: a pre-release, its identifiers in order (fewer sort first when the rest are equal),
+    /// sorts before the release.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    enum Stage {
+        Pre(Vec<Ident>),
+        Release,
+    }
+
+    /// A version: major, minor, patch and stage, ordered as semver orders them.
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+    struct Version(u64, u64, u64, Stage);
+
+    /// The stage a version's pre-release part `pre` names ("rc.1"); `None` when it is not one.
+    fn stage(pre: &str) -> Option<Stage> {
+        let idents = pre
+            .split('.')
+            .map(|ident| {
+                if ident.is_empty()
+                    || !ident
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    None
+                } else if ident.bytes().all(|b| b.is_ascii_digit()) {
+                    ident.parse().ok().map(Ident::Number)
+                } else {
+                    Some(Ident::Text(ident.to_string()))
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Stage::Pre(idents))
+    }
+
+    /// The numbers of a version or a pin's partial version ("1", "1.2", "1.2.3"), with its stage; `None` when
+    /// it is not one.
+    fn numbers(text: &str) -> Option<(u64, Option<u64>, Option<u64>, Stage)> {
         let text = text.trim();
         let text = text.strip_prefix('v').unwrap_or(text);
         let text = text.split('+').next()?;
         let (core, pre) = match text.split_once('-') {
-            Some((core, pre)) if !pre.is_empty() => (core, true),
-            Some(_) => return None,
-            None => (text, false),
+            Some((core, pre)) => (core, stage(pre)?),
+            None => (text, Stage::Release),
         };
         let mut parts = core.split('.');
         let number = |part: Option<&str>| -> Option<Option<u64>> {
@@ -2409,14 +2444,14 @@ pub mod mcp {
     /// Version `text` in full ("1.2.3", optionally with a pre-release part); `None` when it is not one.
     fn version(text: &str) -> Option<Version> {
         match numbers(text)? {
-            (major, Some(minor), Some(patch), pre) => Some(Version(major, minor, patch, !pre)),
+            (major, Some(minor), Some(patch), stage) => Some(Version(major, minor, patch, stage)),
             _ => None,
         }
     }
 
     /// The lowest version of a bound, below any of its pre-releases.
     fn below(major: u64, minor: u64, patch: u64) -> Version {
-        Version(major, minor, patch, false)
+        Version(major, minor, patch, Stage::Pre(Vec::new()))
     }
 
     /// Whether pin `pin` accepts version `version`, as mcpctl reads a pin: comparators (`^`, `~`, `~=`, `=`,
@@ -2430,20 +2465,20 @@ pub mod mcp {
         }
         let mut all = true;
         for part in pin.split(',') {
-            all &= comparator(part.trim(), version)?;
+            all &= comparator(part.trim(), &version)?;
         }
         Some(all)
     }
 
     /// Whether comparator `part` of a pin holds for `v`.
-    fn comparator(part: &str, v: Version) -> Option<bool> {
+    fn comparator(part: &str, v: &Version) -> Option<bool> {
         const OPERATORS: [&str; 9] = ["~=", ">=", "<=", "==", "^", "~", "=", ">", "<"];
         let (op, rest) = OPERATORS
             .iter()
             .find_map(|op| part.strip_prefix(op).map(|rest| (*op, rest)))
             .unwrap_or(("^", part));
-        let (major, minor, patch, pre) = numbers(rest)?;
-        let low = Version(major, minor.unwrap_or(0), patch.unwrap_or(0), !pre);
+        let (major, minor, patch, stage) = numbers(rest)?;
+        let low = &Version(major, minor.unwrap_or(0), patch.unwrap_or(0), stage);
         let full = minor.is_some() && patch.is_some();
         // The first version past what a partial version names ("1.2" -> 1.3.0).
         let past = match (minor, patch) {
@@ -2461,23 +2496,23 @@ pub mod mcp {
             None => below(major + 1, 0, 0),
         };
         Some(match op {
-            "^" => v >= low && v < caret,
-            "~" => v >= low && v < tilde,
+            "^" => v >= low && v < &caret,
+            "~" => v >= low && v < &tilde,
             "~=" => {
                 let upper = match (minor, patch) {
                     (Some(minor), Some(_)) => below(major, minor + 1, 0),
                     (Some(_), None) => below(major + 1, 0, 0),
                     _ => return None,
                 };
-                v >= low && v < upper
+                v >= low && v < &upper
             }
             "=" | "==" if full => v == low,
-            "=" | "==" => v >= low && v < past,
+            "=" | "==" => v >= low && v < &past,
             ">=" => v >= low,
             ">" if full => v > low,
-            ">" => v >= past,
+            ">" => v >= &past,
             "<=" if full => v <= low,
-            "<=" => v < past,
+            "<=" => v < &past,
             _ => v < low,
         })
     }
