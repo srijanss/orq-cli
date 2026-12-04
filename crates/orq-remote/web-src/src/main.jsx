@@ -10313,11 +10313,22 @@ function AskProposalCard({ item, actions }) {
         </ul>
       ) : null}
       {typeof item.backup === "string" ? <p className="ask-chat-meta" data-ask-proposal-backup>Backup of the ledger: <code>{item.backup}</code></p> : null}
+      {typeof item.size === "string" ? (
+        <p className="ask-chat-meta" data-ask-proposal-size>
+          {item.kind === "worktree_clean" ? "Frees " + item.size + (names(item.folders) !== "" ? " (" + names(item.folders) + ")" : "") : "Size on disk: " + item.size}
+        </p>
+      ) : null}
       <p className="ask-chat-meta" data-ask-proposal-status>{PROPOSAL_STATES[item.state] || item.state}</p>
       {item.state === "done" && typeof outcome.run === "string" ? (
         <p>
           New run:{" "}
           <a href={runHref(actions.projectId, outcome.run)} data-ask-proposal-run onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(runHref(actions.projectId, outcome.run)); } }}>{outcome.run}</a>
+        </p>
+      ) : null}
+      {item.state === "done" && typeof outcome.freed === "string" ? (
+        <p data-ask-proposal-freed>
+          Freed {outcome.freed}
+          {typeof outcome.free_disk_gb === "number" ? "; the disk now has " + outcome.free_disk_gb + " GB free" : ""}
         </p>
       ) : null}
       {item.state === "refused" && typeof outcome.error === "string" ? <p role="alert" className="ask-reason">{outcome.error}</p> : null}

@@ -637,6 +637,12 @@ fn confirm_proposal(
     if stored.kind == "ledger_remove" {
         return remove_ledger_entry(roots, provider, conn, project, chat, stored);
     }
+    if stored.kind == "worktree_remove" {
+        return remove_worktree(roots, provider, conn, project, chat, stored);
+    }
+    if stored.kind == "worktree_clean" {
+        return clean_worktree(roots, provider, conn, project, chat, stored);
+    }
     let Some(steps) = proposal_steps(project, &stored) else {
         return settle_proposal(
             conn,
@@ -754,6 +760,109 @@ fn remove_ledger_entry(
         json!({ "error": outcome })
     };
     settle_proposal(conn, stored, state, outcome)
+}
+
+/// Takes confirmed `worktree_remove` proposal `stored` of chat `chat` as `orq worktree remove` does: the provider
+/// deletes the kept worktree and its branch only if it is still what was proposed and nothing in it would be lost,
+/// checked again now, and an audit line says how it went.
+fn remove_worktree(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    stored: Proposal,
+) -> Response {
+    use crate::remote_inbox::WorktreeDelete;
+    let branch = stored.args["branch"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let version = stored.args["version"].as_str().unwrap_or_default();
+    let ended = match provider.delete_kept_worktree(project, &branch, version, false) {
+        Ok(WorktreeDelete::Deleted(_)) => Ok(stored.args["bytes"].as_u64().unwrap_or(0)),
+        Ok(WorktreeDelete::Refused(why)) => Err(why),
+        Ok(WorktreeDelete::Unknown) => Err(format!("there is no kept worktree on {branch} now")),
+        // The reason can name a path on this machine, so the card only says it failed.
+        Err(_) => Err(format!("the worktree of {branch} could not be removed")),
+    };
+    settle_worktree(
+        roots,
+        provider,
+        conn,
+        project,
+        chat,
+        stored,
+        "worktree.remove",
+        ended,
+    )
+}
+
+/// Takes confirmed `worktree_clean` proposal `stored` of chat `chat`: the provider deletes the kept worktree's
+/// build output, keeping the worktree, only while no active run holds it, checked again now.
+fn clean_worktree(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    stored: Proposal,
+) -> Response {
+    let branch = stored.args["branch"].as_str().unwrap_or_default();
+    let ended = match provider.clean_worktree(project, branch) {
+        Ok(ended) => ended,
+        // The reason can name a path on this machine, so the card only says it failed.
+        Err(_) => Err(format!("the build output of {branch} could not be deleted")),
+    };
+    settle_worktree(
+        roots,
+        provider,
+        conn,
+        project,
+        chat,
+        stored,
+        "worktree.clean",
+        ended,
+    )
+}
+
+/// Records how confirmed worktree proposal `stored` of chat `chat` ended: `Ok` with the bytes it freed, with the
+/// disk's free space after, or `Err` with why it was refused; an audit line of `action` says which.
+#[allow(clippy::too_many_arguments)]
+fn settle_worktree(
+    roots: &StorageRoots,
+    provider: &dyn ProjectsProvider,
+    conn: &Connection,
+    project: &str,
+    chat: &str,
+    stored: Proposal,
+    action: &str,
+    ended: Result<u64, String>,
+) -> Response {
+    let branch = stored.args["branch"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    match ended {
+        Ok(freed) => {
+            audit(roots, action, project, chat, Some(&branch), true);
+            let free_disk_gb = provider
+                .storage_status(project)
+                .ok()
+                .flatten()
+                .map_or(Value::Null, |status| status["free_disk_gb"].clone());
+            let outcome = json!({
+                "freed_bytes": freed,
+                "freed": crate::retention::human_bytes(freed),
+                "free_disk_gb": free_disk_gb,
+            });
+            settle_proposal(conn, stored, "done", outcome)
+        }
+        Err(why) => {
+            audit(roots, action, project, chat, Some(&why), false);
+            settle_proposal(conn, stored, "refused", json!({ "error": why }))
+        }
+    }
 }
 
 /// Dismisses waiting proposal `proposal` of chat `chat`: it is never taken, and cannot be confirmed after.

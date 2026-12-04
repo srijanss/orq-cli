@@ -780,6 +780,25 @@ pub trait ProjectsProvider {
             .collect()
     }
 
+    /// The active run of project `id` recorded on `branch`, if there is one: its worktree is the run's and is
+    /// not changed while it is on. A provider that cannot tell refuses.
+    fn worktree_active_run(&self, _id: &str, _branch: &str) -> Result<Option<String>, String> {
+        Err("this server cannot tell which runs are active".to_string())
+    }
+
+    /// The build output a clean of project `id`'s kept worktree on `branch` would delete, as `{folders, bytes,
+    /// size}`: `target/` beside a `Cargo.toml` and `node_modules/` beside a `package.json`, real folders only.
+    /// `None` when no kept worktree is on that branch. A provider that cannot clean refuses.
+    fn worktree_build_output(&self, _id: &str, _branch: &str) -> Result<Option<Value>, String> {
+        Err("this server cannot clean a worktree".to_string())
+    }
+
+    /// Deletes the build output [`Self::worktree_build_output`] names from project `id`'s kept worktree on
+    /// `branch`, keeping the worktree, checked again now: the bytes freed, or why it was refused, safe to show.
+    fn clean_worktree(&self, _id: &str, _branch: &str) -> Result<Result<u64, String>, String> {
+        Err("this server cannot clean a worktree".to_string())
+    }
+
     /// The server answering, when it can show its build and restart itself; `None` otherwise.
     fn server(&self) -> Option<&dyn ServerControl> {
         None

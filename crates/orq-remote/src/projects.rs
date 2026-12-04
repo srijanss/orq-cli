@@ -2785,6 +2785,25 @@ impl StoreProjects {
         }
     }
 
+    /// Where project `id`'s kept worktree on `branch` is, as the run index lists it: none when there is no such
+    /// project or worktree, or an active run holds it.
+    fn kept_worktree_path(&self, id: &str, branch: &str) -> Result<Option<PathBuf>, String> {
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(None);
+        };
+        let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let kept = orq_orchestrator::RunIndex::load(&store)
+            .and_then(|index| index.list(&store, &project.path))
+            .map_err(|why| orq_core::redact::redact(&why.to_string()))?;
+        Ok(kept
+            .into_iter()
+            .find(|worktree| worktree.branch == branch)
+            .map(|worktree| worktree.path))
+    }
+
     /// The id runs of project `id` are recorded under; none when the project is not there.
     fn run_project_id(&self, id: &str) -> Result<Option<String>, String> {
         let Some(project) = discover(&self.scan_root)
@@ -4341,6 +4360,58 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 )
             })
             .collect()
+    }
+
+    fn worktree_active_run(&self, id: &str, branch: &str) -> Result<Option<String>, String> {
+        let Some(project_id) = self.run_project_id(id)? else {
+            return Ok(None);
+        };
+        let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let failed = |why: orq_orchestrator::StoreError| orq_core::redact::redact(&why.to_string());
+        for (run, _) in store.active_project_runs(&project_id).map_err(failed)? {
+            if store.load(&run).map_err(failed)?.branch == branch {
+                return Ok(Some(run));
+            }
+        }
+        Ok(None)
+    }
+
+    fn worktree_build_output(
+        &self,
+        id: &str,
+        branch: &str,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let Some(path) = self.kept_worktree_path(id, branch)? else {
+            return Ok(None);
+        };
+        let folders = build_output_folders(&path);
+        let bytes: u64 = folders
+            .iter()
+            .map(|folder| folder_bytes(&path.join(folder)))
+            .sum();
+        Ok(Some(serde_json::json!({
+            "folders": folders,
+            "bytes": bytes,
+            "size": orq_core::retention::human_bytes(bytes),
+        })))
+    }
+
+    fn clean_worktree(&self, id: &str, branch: &str) -> Result<Result<u64, String>, String> {
+        // Only a worktree no active run holds is listed as kept, so a run that started since keeps its output.
+        let Some(path) = self.kept_worktree_path(id, branch)? else {
+            return Ok(Err(format!(
+                "there is no kept worktree on {branch} now, or a run is using it"
+            )));
+        };
+        let mut freed = 0;
+        for folder in build_output_folders(&path) {
+            let folder = path.join(folder);
+            let bytes = folder_bytes(&folder);
+            std::fs::remove_dir_all(&folder)
+                .map_err(|why| orq_core::redact::redact(&format!("{}: {why}", folder.display())))?;
+            freed += bytes;
+        }
+        Ok(Ok(freed))
     }
 
     fn clean_up_run(
@@ -6283,6 +6354,35 @@ fn kept_worktree_json(worktree: &orq_orchestrator::KeptWorktree) -> serde_json::
         "size": worktree.size.map(orq_core::retention::human_bytes),
         "version": worktree.version,
     })
+}
+
+/// The build output folders in worktree `path` a clean deletes: `target` beside a `Cargo.toml` and
+/// `node_modules` beside a `package.json`; real folders only, never a link to somewhere else.
+fn build_output_folders(path: &Path) -> Vec<&'static str> {
+    [("target", "Cargo.toml"), ("node_modules", "package.json")]
+        .into_iter()
+        .filter(|(folder, manifest)| {
+            path.join(manifest).is_file()
+                && std::fs::symlink_metadata(path.join(folder)).is_ok_and(|meta| meta.is_dir())
+        })
+        .map(|(folder, _)| folder)
+        .collect()
+}
+
+/// The bytes of the files under `root`, links not followed; what cannot be read counts as nothing.
+fn folder_bytes(root: &Path) -> u64 {
+    let mut total = 0;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            match entry.path().symlink_metadata() {
+                Ok(meta) if meta.is_dir() => pending.push(entry.path()),
+                Ok(meta) => total += meta.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    total
 }
 
 /// Deletes `project`'s kept worktree on `branch` through `index`, as the web is told it went.

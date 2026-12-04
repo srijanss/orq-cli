@@ -16,7 +16,7 @@ use crate::store::todo::{TodoChange, TodoItem};
 pub const SERVER: &str = "orq";
 
 /// The tools of the `orq` server, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 24] = [
+pub const TOOLS: [&str; 26] = [
     "list_runs",
     "get_run",
     "explain_run",
@@ -41,6 +41,8 @@ pub const TOOLS: [&str; 24] = [
     "propose_draft",
     "propose_approve",
     "propose_ledger_remove",
+    "propose_worktree_remove",
+    "propose_worktree_clean",
 ];
 
 /// The MCP protocol version given when the client names none.
@@ -316,6 +318,73 @@ fn call(
                 ),
             )
         }
+        "propose_worktree_remove" => {
+            let branch = branch_arg(arguments)?;
+            let worktree = kept_worktree(provider, &project, branch, "removed")?;
+            if worktree["merged"] != true {
+                let target = worktree["target"].as_str().unwrap_or("its target");
+                return Err(format!(
+                    "{branch} is not merged into {target}; it is not removed"
+                ));
+            }
+            match explain::uncommitted(&worktree) {
+                Some(false) => {}
+                Some(true) => {
+                    return Err(format!(
+                        "{branch} has uncommitted changes; it is not removed"
+                    ))
+                }
+                None => {
+                    return Err(format!(
+                        "whether {branch} has uncommitted changes cannot be told; it is not removed"
+                    ))
+                }
+            }
+            propose(
+                roots,
+                chat,
+                "worktree_remove",
+                json!({
+                    "branch": branch,
+                    "version": worktree["version"],
+                    "bytes": worktree["bytes"],
+                    "size": worktree["size"],
+                }),
+                &format!("Remove the worktree of {branch} and its branch"),
+            )
+        }
+        "propose_worktree_clean" => {
+            let branch = branch_arg(arguments)?;
+            kept_worktree(provider, &project, branch, "cleaned")?;
+            let output = provider
+                .worktree_build_output(&project, branch)
+                .map_err(|_| format!("the build output of {branch} could not be read"))?
+                .ok_or_else(|| format!("this project has no kept worktree on {branch}"))?;
+            let folders: Vec<&str> = rows(&output["folders"]).filter_map(Value::as_str).collect();
+            if folders.is_empty() {
+                return Err(format!(
+                    "{branch} has no build output (target/ or node_modules/) to delete"
+                ));
+            }
+            let size = output["size"].as_str().unwrap_or("an unknown size");
+            let listed = folders
+                .iter()
+                .map(|folder| format!("{folder}/"))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            propose(
+                roots,
+                chat,
+                "worktree_clean",
+                json!({
+                    "branch": branch,
+                    "folders": folders,
+                    "bytes": output["bytes"],
+                    "size": size,
+                }),
+                &format!("Delete {listed} in the worktree of {branch}, freeing {size}"),
+            )
+        }
         "list_runs" => {
             let limit = match &arguments["limit"] {
                 Value::Null => 10,
@@ -422,6 +491,41 @@ fn run_state(
         .as_str()
         .unwrap_or("unknown")
         .to_string())
+}
+
+/// The branch a call's `branch` argument names, if it can be a branch: parts that can each stand as a path's
+/// segment, so it never names a way out of the worktrees folder.
+fn branch_arg(arguments: &Value) -> Result<&str, String> {
+    arguments["branch"]
+        .as_str()
+        .filter(|branch| branch.split('/').all(segment))
+        .ok_or_else(|| "branch must be a kept worktree's branch".to_string())
+}
+
+/// Project `project`'s kept worktree on `branch`, as `storage_status` reads it; refused, saying why, when an
+/// active run is on that branch or no kept worktree is. `done` says what would be done to it ("removed").
+fn kept_worktree(
+    provider: &dyn ProjectsProvider,
+    project: &str,
+    branch: &str,
+    done: &str,
+) -> Result<Value, String> {
+    // The provider's failure can name a path on this machine, so the agent is only told it failed.
+    let active = provider
+        .worktree_active_run(project, branch)
+        .map_err(|_| "the project's runs could not be read".to_string())?;
+    if let Some(run) = active {
+        return Err(format!(
+            "{branch} is in active run {run}; it is not {done} while the run is on"
+        ));
+    }
+    provider
+        .kept_worktrees_of(project)
+        .map_err(|_| "the project's kept worktrees could not be read".to_string())?
+        .unwrap_or_default()
+        .into_iter()
+        .find(|worktree| worktree["branch"] == branch)
+        .ok_or_else(|| format!("this project has no kept worktree on {branch}"))
 }
 
 /// Stores chat `chat`'s proposal of action `kind` with `args`, said in plain words by `summary`, and answers with
@@ -938,6 +1042,14 @@ fn tool_list() -> Vec<Value> {
                     "Proposes removing an entry from the project's ledger, after a backup of the ledger is saved under orq's state; the card names the backup. A completed entry, one another entry depends on, or one in an active run is refused now. Nothing is removed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
                     json!({ "type": "object", "properties": { "feature": { "type": "string", "description": "The entry's name." } }, "required": ["feature"], "additionalProperties": false }),
                 ),
+                "propose_worktree_remove" => (
+                    "Proposes removing a kept worktree and its branch, as `orq worktree remove` does. One not merged into its target, with uncommitted changes, or in an active run is refused now, saying which. Nothing is removed: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "branch": { "type": "string", "description": "The worktree's branch, as storage_status lists it." } }, "required": ["branch"], "additionalProperties": false }),
+                ),
+                "propose_worktree_clean" => (
+                    "Proposes deleting a kept worktree's build output (target/ for Rust, node_modules/ for JS) to free disk, keeping the worktree and its files; the card shows the size it frees. One in an active run is refused now. Nothing is deleted: the person sees the proposal in the chat and confirms or dismisses it; answers with the proposal's id.",
+                    json!({ "type": "object", "properties": { "branch": { "type": "string", "description": "The worktree's branch, as storage_status lists it." } }, "required": ["branch"], "additionalProperties": false }),
+                ),
                 _ => ("The Todo list, which is the machine's, not one project's.", none.clone()),
             };
             json!({ "name": name, "description": description, "inputSchema": schema })
@@ -1313,16 +1425,7 @@ mod explain {
     /// a tracked or untracked file, not an ignored one; null when its files could not be read, or only some
     /// were listed and none of those are changes.
     fn listed_worktree(worktree: &Value) -> Value {
-        let changed = rows(&worktree["files"]).any(|file| file["kind"] != "ignored");
-        let uncommitted = if worktree["files_unreadable"] == true {
-            Value::Null
-        } else if changed {
-            json!(true)
-        } else if worktree["more_files"].as_u64().unwrap_or(0) > 0 {
-            Value::Null
-        } else {
-            json!(false)
-        };
+        let uncommitted = uncommitted(worktree);
         json!({
             "branch": worktree["branch"],
             "run": worktree["run"],
@@ -1334,6 +1437,21 @@ mod explain {
             "commits": worktree["commits"],
             "uncommitted": uncommitted,
         })
+    }
+
+    /// Whether kept worktree `worktree` has uncommitted changes: a tracked or untracked file, not an ignored
+    /// one; `None` when its files could not be read, or only some were listed and none of those are changes.
+    pub fn uncommitted(worktree: &Value) -> Option<bool> {
+        let changed = rows(&worktree["files"]).any(|file| file["kind"] != "ignored");
+        if worktree["files_unreadable"] == true {
+            None
+        } else if changed {
+            Some(true)
+        } else if worktree["more_files"].as_u64().unwrap_or(0) > 0 {
+            None
+        } else {
+            Some(false)
+        }
     }
 
     /// `run_setup`: how run `arguments.run` of the project at web path `base` was set up; a run the web does not
