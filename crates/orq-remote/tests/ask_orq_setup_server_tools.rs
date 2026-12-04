@@ -552,6 +552,34 @@ fn server_status_with_a_waiting_restart_never_says_no_run_is_active_over_a_run_i
 }
 
 #[test]
+fn run_setup_names_a_session_whose_transcript_cannot_be_read_instead_of_showing_no_closing_calls() {
+    let s = setup("setup-gone-transcript");
+    let alpha = git_repo(&s.scan, "alpha");
+    let project = project_id(&alpha);
+    add_run(
+        &s,
+        "r1",
+        &project,
+        1,
+        &[(
+            "stage.started",
+            Some("implement_and_review"),
+            json!({"session_id": "sess-gone"}),
+        )],
+    );
+    let chat = create_chat(&s, "alpha");
+
+    let shown = value(&call(&s, &chat, "run_setup", json!({"run": "r1"})));
+
+    let run = &shown["runs"][0];
+    assert_eq!(run["closing_run_tests"], json!([]), "{shown}");
+    assert_eq!(
+        run["missing_transcripts"][0]["session"], "sess-gone",
+        "an unread session is not a session with no closing calls: {shown}"
+    );
+}
+
+#[test]
 fn run_setup_says_when_a_run_recorded_no_mcp_setup() {
     let s = setup("no-setup");
     let alpha = git_repo(&s.scan, "alpha");

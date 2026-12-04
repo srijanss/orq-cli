@@ -945,7 +945,14 @@ mod explain {
             &format!("setup notes of {run}"),
             cut,
         );
-        let (calls, _) = session_calls(&events, worktree.as_deref(), &logs);
+        // A session whose transcript cannot be read is named, so its closing calls are not taken for none.
+        let (calls, mut missing) = session_calls(&events, worktree.as_deref(), &logs);
+        keep_newest(
+            &mut missing,
+            MOST_SWEEPS,
+            &format!("sessions of {run} whose transcript cannot be read"),
+            cut,
+        );
         let mut sweeps: Vec<Value> = calls
             .into_iter()
             .filter(|call| {
@@ -974,6 +981,7 @@ mod explain {
             "mcp_servers": servers,
             "setup_notes": notes,
             "closing_run_tests": sweeps,
+            "missing_transcripts": missing,
         });
         if setup.is_none() {
             shown["mcp_setup"] = json!(
