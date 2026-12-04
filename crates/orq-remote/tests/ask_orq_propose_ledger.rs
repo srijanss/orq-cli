@@ -596,3 +596,86 @@ fn propose_approve_with_queue_makes_the_drafts_pending_and_queues_them_in_order_
         "queued in the order given"
     );
 }
+
+/// Asserts that confirmed proposal `id`'s answer `(status, body)` refused it with an error ending `tail`, that
+/// the chat shows it refused, and that it cannot be confirmed again.
+fn assert_refused_once(s: &Setup, chat: &str, id: &str, (status, body): (u16, Value), tail: &str) {
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["proposal"]["state"], "refused", "{body}");
+    let error = body["proposal"]["outcome"]["error"].as_str().unwrap();
+    assert!(error.ends_with(tail), "{error}");
+    let shown = proposals(s, chat);
+    assert_eq!(shown[0]["state"], "refused", "{shown:?}");
+    let (again, body) = confirm(s, chat, id);
+    assert_eq!(again, 409, "{body}");
+    assert_eq!(
+        body["error"], "this proposal is refused; only a waiting one can be confirmed",
+        "{body}"
+    );
+}
+
+#[test]
+fn an_approval_whose_later_draft_is_no_longer_one_keeps_the_earlier_and_says_how_far_it_got() {
+    let s = setup("approve-partial");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("a-first", "draft"), ("b-second", "draft")]);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_approve",
+        json!({"features": ["a-first", "b-second"]}),
+    );
+    // Approved some other way between the proposal and its confirming.
+    write_ledger(&alpha, &[("a-first", "draft"), ("b-second", "pending")]);
+
+    let answer = confirm(&s, &chat, &id);
+
+    let error = answer.1["proposal"]["outcome"]["error"].to_string();
+    assert!(error.contains("b-second"), "{error}");
+    assert_refused_once(&s, &chat, &id, answer, "(after 1 of its 2 steps were done)");
+    let after = ledger(&alpha);
+    assert_eq!(
+        entry(&after, "a-first")["status"],
+        "pending",
+        "the first stays approved"
+    );
+    assert_eq!(entry(&after, "b-second")["status"], "pending");
+    assert!(queued(&s).is_empty());
+}
+
+#[test]
+fn an_approval_whose_queueing_is_refused_keeps_the_drafts_approved_and_says_how_far_it_got() {
+    let s = setup("approve-queue-refused");
+    let alpha = git_repo(&s.scan, "alpha");
+    write_ledger(&alpha, &[("a-first", "draft")]);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_approve",
+        json!({"features": ["a-first"], "queue": true}),
+    );
+    // Queued already, between the proposal and its confirming, while it was briefly approved.
+    write_ledger(&alpha, &[("a-first", "pending")]);
+    let (status, body) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/queue",
+        json!({"features": ["a-first"]}),
+    );
+    assert_eq!(status, 200, "{body}");
+    write_ledger(&alpha, &[("a-first", "draft")]);
+
+    let answer = confirm(&s, &chat, &id);
+
+    assert_refused_once(
+        &s,
+        &chat,
+        &id,
+        answer,
+        "those features are queued already (after 1 of its 2 steps were done)",
+    );
+    assert_eq!(entry(&ledger(&alpha), "a-first")["status"], "pending");
+    assert_eq!(queued(&s), [json!("a-first")], "queued once");
+}
