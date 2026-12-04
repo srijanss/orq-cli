@@ -1056,10 +1056,10 @@ mod explain {
         let status = provider
             .storage_status(project)?
             .ok_or_else(|| "this server cannot show the storage status".to_string())?;
-        let kept = provider.kept_worktrees()?.unwrap_or(Value::Null);
-        let all: Vec<Value> = rows(&kept["projects"])
-            .filter(|group| group["id"] == project)
-            .flat_map(|group| rows(&group["worktrees"]))
+        let all: Vec<Value> = provider
+            .kept_worktrees_of(project)?
+            .unwrap_or_default()
+            .iter()
             .map(listed_worktree)
             .collect();
         let mut cut = Vec::new();

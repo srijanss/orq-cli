@@ -712,6 +712,20 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
+    /// Project `id`'s kept worktrees, each as `kept_worktrees` lists it. A provider can look at that project
+    /// alone; by default it is picked out of every project's. `None` when this provider has none to show.
+    fn kept_worktrees_of(&self, id: &str) -> Result<Option<Vec<Value>>, String> {
+        Ok(self.kept_worktrees()?.map(|all| {
+            all["projects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|group| group["id"] == id)
+                .flat_map(|group| group["worktrees"].as_array().cloned().unwrap_or_default())
+                .collect()
+        }))
+    }
+
     /// The disk picture for project `id`'s runs: `{free_disk_gb, machine_min_free_disk_gb, projects: [{id,
     /// name, min_free_disk_gb}]}`, the free space where `id`'s worktrees go (one decimal, rounded down; null
     /// when it cannot be measured) and each project's minimum to start a run. `None` when this provider does

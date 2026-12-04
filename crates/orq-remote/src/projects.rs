@@ -4107,6 +4107,21 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
+    fn kept_worktrees_of(&self, id: &str) -> Result<Option<Vec<serde_json::Value>>, String> {
+        let Some(project) = discover(&self.scan_root)
+            .into_iter()
+            .find(|project| project.id == id)
+        else {
+            return Ok(Some(Vec::new()));
+        };
+        let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let redacted = |why: String| orq_core::redact::redact(&why);
+        let kept = orq_orchestrator::RunIndex::load(&store)
+            .and_then(|index| index.list(&store, &project.path))
+            .map_err(|why| redacted(why.to_string()))?;
+        Ok(Some(kept.iter().map(kept_worktree_json).collect()))
+    }
+
     fn storage_status(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
         let projects = discover(&self.scan_root);
         let Some(project) = projects.iter().find(|project| project.id == id) else {
