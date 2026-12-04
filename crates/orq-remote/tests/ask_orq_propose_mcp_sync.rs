@@ -625,6 +625,53 @@ fn a_release_no_pin_accepts_is_reported_and_not_synced() {
     assert!(proposals(&only_beta, &chat).is_empty());
 }
 
+#[test]
+fn a_confirm_syncs_only_the_versions_on_the_card_and_refuses_what_changed_since() {
+    let s = setup("stale");
+    let alpha_source = source(&s, "tdd-mcp", "0.7.2");
+    let alpha_toml = mcpctl_toml("alpha", "tdd-mcp", "^0.7.0", &alpha_source);
+    let alpha_lock = mcpctl_lock("tdd-mcp", "0.7.0", &alpha_source);
+    let alpha = project(&s, "alpha", Some(&alpha_toml), Some(&alpha_lock));
+    // Beta takes the same MCP from a source of its own.
+    let beta_source = s.base.join("other-sources").join("tdd-mcp");
+    std::fs::create_dir_all(&beta_source).unwrap();
+    std::fs::write(
+        beta_source.join("pyproject.toml"),
+        "[project]\nname = \"tdd-mcp\"\nversion = \"0.7.2\"\n",
+    )
+    .unwrap();
+    let beta_toml = mcpctl_toml("beta", "tdd-mcp", "^0.7.0", &beta_source);
+    let beta_lock = mcpctl_lock("tdd-mcp", "0.7.1", &beta_source);
+    let beta = project(&s, "beta", Some(&beta_toml), Some(&beta_lock));
+    // mcpctl resolves a release newer than the one the card names.
+    let (s, calls_file) = fake_mcpctl(s, &mcpctl_lock("tdd-mcp", "0.7.3", &alpha_source), None);
+    let chat = create_chat(&s);
+    let id = propose(&s, &chat, "propose_mcp_sync", json!({"mcp": "tdd-mcp"}));
+    // Alpha's source moves on between the card and the confirm.
+    source(&s, "tdd-mcp", "0.7.3");
+
+    let (status, confirmed) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "no project was synced: {confirmed}");
+    let outcome = &confirmed["proposal"]["outcome"]["projects"];
+    let moved = line(outcome, "alpha");
+    assert_eq!(moved["state"], "failed", "{confirmed}");
+    assert_eq!(
+        moved["error"],
+        "it would now go from 0.7.0 to 0.7.3, not to 0.7.2 as the card says; it was not synced"
+    );
+    let resolved = line(outcome, "beta");
+    assert_eq!(resolved["state"], "failed", "{confirmed}");
+    assert_eq!(
+        resolved["error"],
+        "mcpctl sync locked tdd-mcp at 0.7.3, not 0.7.2 as the card says; both files were put back"
+    );
+    assert_eq!(calls(&calls_file), vec![format!("{} sync", beta.display())]);
+    assert_eq!(read(&alpha.join(".mcpctl.lock")), alpha_lock);
+    assert_eq!(read(&beta.join(".mcpctl.lock")), beta_lock);
+    assert_eq!(read(&beta.join(".mcpctl.toml")), beta_toml);
+}
+
 /// The source of function `name` in the web's `main.jsx`, up to the next function.
 fn web_function(name: &str) -> String {
     let source = std::fs::read_to_string(format!(

@@ -2319,7 +2319,13 @@ pub mod mcp {
     /// The version each MCP server is locked at in `dir`'s lock; none when there is no lock to read.
     fn locked(dir: &Path) -> HashMap<String, String> {
         super::explain::read_file(&dir.join(LOCK), MAX_FILE, false)
-            .and_then(|text| tables(&text))
+            .map(|text| locked_in(&text))
+            .unwrap_or_default()
+    }
+
+    /// The version each MCP server is locked at in the lock text `text`; none when it is not TOML.
+    fn locked_in(text: &str) -> HashMap<String, String> {
+        tables(text)
             .unwrap_or_default()
             .iter()
             .filter_map(|table| Some((field(table, "name")?, field(table, "version")?)))
@@ -2599,52 +2605,87 @@ pub mod mcp {
         let mut releases = Releases::default();
         let (mut changes, mut reported) = (Vec::new(), Vec::new());
         for project in projects(provider)? {
-            let named = match manifest(&project.checkout) {
-                Ok(named) => named,
-                Err(why) => {
-                    reported.push(json!({ "project": project.id, "why": why }));
-                    continue;
-                }
-            };
-            let Some(entry) = named.iter().find(|named| named.name == mcp) else {
-                continue;
-            };
-            let from = locked(&project.checkout).remove(mcp);
-            let Some(newest) = releases.newest(&project.checkout, entry) else {
-                reported.push(json!({
-                    "project": project.id,
-                    "from": from,
-                    "why": "the newest release at its source cannot be read",
-                }));
-                continue;
-            };
-            let newer = match from.as_deref().and_then(version) {
-                Some(locked) => version(&newest).is_some_and(|newest| newest > locked),
-                None => true,
-            };
-            if !newer {
-                continue;
-            }
-            let pin = entry.pin.as_deref().unwrap_or("*");
-            match accepts(pin, &newest) {
-                Some(true) => {
-                    changes.push(json!({ "project": project.id, "from": from, "to": newest }))
-                }
-                Some(false) => reported.push(json!({
-                    "project": project.id,
-                    "from": from,
-                    "to": newest,
-                    "why": format!("its pin {pin} does not accept {newest}; the pin is not changed"),
-                })),
-                None => reported.push(json!({
-                    "project": project.id,
-                    "from": from,
-                    "to": newest,
-                    "why": format!("whether its pin {pin} accepts {newest} cannot be told"),
-                })),
+            match plan_project(&mut releases, &project, mcp) {
+                Some(Ok(change)) => changes.push(change),
+                Some(Err(line)) => reported.push(line),
+                None => {}
             }
         }
         Ok((changes, reported))
+    }
+
+    /// What a sync of `mcp` would do to `project` now: its change (`project`, `from`, `to`), or its reported line
+    /// (with `why`) when a newer release is not synced; `None` when it does not name `mcp` or is at the newest.
+    fn plan_project(
+        releases: &mut Releases,
+        project: &McpProject,
+        mcp: &str,
+    ) -> Option<Result<Value, Value>> {
+        let named = match manifest(&project.checkout) {
+            Ok(named) => named,
+            Err(why) => return Some(Err(json!({ "project": project.id, "why": why }))),
+        };
+        let entry = named.iter().find(|named| named.name == mcp)?;
+        let from = locked(&project.checkout).remove(mcp);
+        let Some(newest) = releases.newest(&project.checkout, entry) else {
+            return Some(Err(json!({
+                "project": project.id,
+                "from": from,
+                "why": "the newest release at its source cannot be read",
+            })));
+        };
+        let newer = match from.as_deref().and_then(version) {
+            Some(locked) => version(&newest).is_some_and(|newest| newest > locked),
+            None => true,
+        };
+        if !newer {
+            return None;
+        }
+        let pin = entry.pin.as_deref().unwrap_or("*");
+        Some(match accepts(pin, &newest) {
+            Some(true) => Ok(json!({ "project": project.id, "from": from, "to": newest })),
+            Some(false) => Err(json!({
+                "project": project.id,
+                "from": from,
+                "to": newest,
+                "why": format!("its pin {pin} does not accept {newest}; the pin is not changed"),
+            })),
+            None => Err(json!({
+                "project": project.id,
+                "from": from,
+                "to": newest,
+                "why": format!("whether its pin {pin} accepts {newest} cannot be told"),
+            })),
+        })
+    }
+
+    /// Whether `project` would still go from and to the versions of its card `line`; why not when it would not.
+    fn still_as_on_card(project: &McpProject, mcp: &str, line: &Value) -> Result<String, String> {
+        let shown = |value: &Value| value.as_str().unwrap_or("not locked").to_string();
+        let (card_from, card_to) = (&line["from"], &line["to"]);
+        let to = card_to
+            .as_str()
+            .ok_or("the card names no version to sync to; it was not synced")?;
+        match plan_project(&mut Releases::default(), project, mcp) {
+            Some(Ok(now)) if now["from"] == *card_from && now["to"] == *card_to => {
+                Ok(to.to_string())
+            }
+            Some(Ok(now)) => Err(format!(
+                "it would now go from {} to {}, not {}to {to} as the card says; it was not synced",
+                shown(&now["from"]),
+                shown(&now["to"]),
+                if now["from"] == *card_from {
+                    String::new()
+                } else {
+                    format!("from {} ", shown(card_from))
+                },
+            )),
+            Some(Err(now)) => Err(format!(
+                "{}; it was not synced",
+                now["why"].as_str().unwrap_or_default()
+            )),
+            None => Err("it no longer needs a sync; it was not synced".to_string()),
+        }
     }
 
     /// `propose_mcp_sync`: proposes syncing MCP server `mcp` in each project a newer release its pin accepts would
@@ -2733,13 +2774,13 @@ pub mod mcp {
                 let Some(project) = project else {
                     return failed("the project is not there any more".to_string());
                 };
-                match sync_project(roots, provider, project) {
-                    Ok(copied) => {
+                match sync_project(roots, provider, project, mcp, line) {
+                    Ok((to, copied)) => {
                         let mut synced = json!({
                             "project": id,
                             "state": "synced",
                             "from": line["from"],
-                            "to": locked(&project.checkout).remove(mcp),
+                            "to": to,
                             "worktrees": copied.len(),
                         });
                         let missed: Vec<&String> = project
@@ -2765,15 +2806,20 @@ pub mod mcp {
         (any, clean(outcome))
     }
 
-    /// Syncs `project`: waits on a run in setup, runs `mcpctl sync` in its main checkout, puts both files back
-    /// when that fails or changed the manifest, else copies them into its worktrees. The branches of the
-    /// worktrees updated, or why the project was left as it was.
+    /// Syncs `project` as its card `line` says: waits on a run in setup, refuses when `mcp` would no longer go
+    /// from and to the card's versions, runs `mcpctl sync` in its main checkout, puts both files back when that
+    /// fails, changed the manifest or locked `mcp` at another version than the card's, else copies them into its
+    /// worktrees. The version synced to and the branches of the worktrees updated, or why the project was left as
+    /// it was.
     fn sync_project(
         roots: &crate::storage::StorageRoots,
         provider: &dyn ProjectsProvider,
         project: &McpProject,
-    ) -> Result<Vec<String>, String> {
+        mcp: &str,
+        line: &Value,
+    ) -> Result<(String, Vec<String>), String> {
         wait_for_setup(provider, &project.id)?;
+        let to = still_as_on_card(project, mcp, line)?;
         let checkout = &project.checkout;
         let unread = |file: &str| format!("its {file} could not be read; it was not synced");
         let manifest_before = read_bytes(&checkout.join(MANIFEST))
@@ -2809,6 +2855,17 @@ pub mod mcp {
                 "its {LOCK} could not be read after mcpctl sync; its worktrees were not updated"
             )
         })?;
+        let locked_now = lock_after
+            .as_deref()
+            .and_then(|lock| std::str::from_utf8(lock).ok())
+            .map(locked_in)
+            .and_then(|mut versions| versions.remove(mcp));
+        if locked_now.as_deref() != Some(to.as_str()) {
+            return Err(put_back(format!(
+                "mcpctl sync locked {mcp} at {}, not {to} as the card says; both files were put back",
+                locked_now.as_deref().unwrap_or("no version")
+            )));
+        }
         let mut copied = Vec::new();
         for (branch, worktree) in &project.worktrees {
             let done = write_file(&worktree.join(MANIFEST), &manifest_before).is_ok()
@@ -2819,7 +2876,7 @@ pub mod mcp {
                 copied.push(branch.clone());
             }
         }
-        Ok(copied)
+        Ok((to, copied))
     }
 
     /// Waits while project `id` has a run setting up its MCP servers, at most the provider's wait.
