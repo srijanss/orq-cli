@@ -546,6 +546,61 @@ fn a_clean_confirmed_after_a_run_started_in_the_worktree_is_refused_and_the_buil
 }
 
 #[test]
+fn a_clean_confirmed_after_the_worktree_was_replaced_on_its_branch_is_refused_and_the_new_build_output_stays(
+) {
+    let s = setup("clean-replaced");
+    let alpha = git_repo(&s);
+    let path = worktree(&s, &alpha, "r-first", "fix--replaced", false);
+    let chat = create_chat(&s);
+    let id = propose(
+        &s,
+        &chat,
+        "propose_worktree_clean",
+        json!({"branch": "fix--replaced"}),
+    );
+    // Before the person confirms, that worktree is removed and a later run makes another on the same branch.
+    git(
+        &alpha,
+        &["worktree", "remove", "--force", path.to_str().unwrap()],
+    );
+    git(
+        &alpha,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            path.to_str().unwrap(),
+            "fix--replaced",
+        ],
+    );
+    std::fs::create_dir_all(path.join("target/debug")).unwrap();
+    std::fs::write(path.join("target/debug/alpha"), "the new run's build\n").unwrap();
+    add_run(
+        &s,
+        &alpha,
+        "r-second",
+        "fix--replaced",
+        &path,
+        &["worktree.kept"],
+    );
+
+    let (status, body) = confirm(&s, &chat, &id);
+
+    assert_eq!(status, 409, "{body}");
+    let proposal = &body["proposal"];
+    assert_eq!(proposal["state"], "refused", "{body}");
+    assert_eq!(
+        proposal["outcome"]["error"],
+        "the worktree on fix--replaced is not the one proposed; it is not cleaned",
+        "{body}"
+    );
+    assert!(
+        path.join("target/debug/alpha").is_file(),
+        "the new worktree's build output stays"
+    );
+}
+
+#[test]
 fn a_remove_confirmed_after_the_worktree_gained_uncommitted_work_is_refused_and_it_is_kept() {
     let s = setup("remove-dirtied");
     let alpha = git_repo(&s);

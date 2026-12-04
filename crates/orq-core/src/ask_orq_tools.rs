@@ -385,6 +385,7 @@ fn call(
                 "worktree_clean",
                 json!({
                     "branch": branch,
+                    "worktree": output["worktree"],
                     "folders": folders,
                     "bytes": output["bytes"],
                     "size": size,

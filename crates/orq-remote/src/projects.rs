@@ -2785,9 +2785,13 @@ impl StoreProjects {
         }
     }
 
-    /// Where project `id`'s kept worktree on `branch` is, as the run index lists it: none when there is no such
-    /// project or worktree, or an active run holds it.
-    fn kept_worktree_path(&self, id: &str, branch: &str) -> Result<Option<PathBuf>, String> {
+    /// Where project `id`'s kept worktree on `branch` is, as the run index lists it, with its identity (see
+    /// [`worktree_identity`]): none when there is no such project or worktree, or an active run holds it.
+    fn kept_worktree_path(
+        &self,
+        id: &str,
+        branch: &str,
+    ) -> Result<Option<(PathBuf, String)>, String> {
         let Some(project) = discover(&self.scan_root)
             .into_iter()
             .find(|project| project.id == id)
@@ -2801,7 +2805,10 @@ impl StoreProjects {
         Ok(kept
             .into_iter()
             .find(|worktree| worktree.branch == branch)
-            .map(|worktree| worktree.path))
+            .map(|worktree| {
+                let identity = worktree_identity(&worktree);
+                (worktree.path, identity)
+            }))
     }
 
     /// The id runs of project `id` are recorded under; none when the project is not there.
@@ -4381,7 +4388,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         id: &str,
         branch: &str,
     ) -> Result<Option<serde_json::Value>, String> {
-        let Some(path) = self.kept_worktree_path(id, branch)? else {
+        let Some((path, identity)) = self.kept_worktree_path(id, branch)? else {
             return Ok(None);
         };
         let folders = build_output_folders(&path);
@@ -4399,6 +4406,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "holding_source": holding_source,
             "bytes": bytes,
             "size": orq_core::retention::human_bytes(bytes),
+            "worktree": identity,
         })))
     }
 
@@ -4406,14 +4414,22 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         &self,
         id: &str,
         branch: &str,
+        worktree: &str,
         folders: &[&str],
     ) -> Result<Result<u64, String>, String> {
         // Only a worktree no active run holds is listed as kept, so a run that started since keeps its output.
-        let Some(path) = self.kept_worktree_path(id, branch)? else {
+        let Some((path, identity)) = self.kept_worktree_path(id, branch)? else {
             return Ok(Err(format!(
                 "there is no kept worktree on {branch} now, or a run is using it"
             )));
         };
+        // A worktree made on the branch since the card was shown is another one, whose output was not proposed;
+        // a card that named none (the identity is never empty) is refused too.
+        if worktree != identity {
+            return Ok(Err(format!(
+                "the worktree on {branch} is not the one proposed; it is not cleaned"
+            )));
+        }
         if folders.is_empty() {
             return Ok(Err(format!(
                 "no build output of {branch} was proposed for deletion"
@@ -6384,6 +6400,23 @@ fn kept_worktree_json(worktree: &orq_orchestrator::KeptWorktree) -> serde_json::
         "size": worktree.size.map(orq_core::retention::human_bytes),
         "version": worktree.version,
     })
+}
+
+/// Which kept worktree `worktree` is, so a later action can tell it from another made on the same branch since:
+/// the newest run recorded on it and its folder's identity on disk (device, inode and, where the disk keeps it,
+/// when it was made). Names no path.
+fn worktree_identity(worktree: &orq_orchestrator::KeptWorktree) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let run = worktree.run_id.as_deref().unwrap_or("-");
+    let Ok(meta) = std::fs::symlink_metadata(&worktree.path) else {
+        return format!("{run}:-");
+    };
+    let made = meta
+        .created()
+        .ok()
+        .and_then(|made| made.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or_else(|| "-".to_string(), |made| made.as_nanos().to_string());
+    format!("{run}:{}:{}:{made}", meta.dev(), meta.ino())
 }
 
 /// The build output folders in worktree `path` a clean deletes: `target` beside a `Cargo.toml` and
