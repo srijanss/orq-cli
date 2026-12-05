@@ -601,6 +601,109 @@ fn a_conversation_at_its_end_stays_there_when_the_composer_grows() {
     }
 }
 
+/// Before the app loads: a visual viewport the test moves itself (`window.__viewport` holds its height, offsetTop
+/// and scale), as a phone's keyboard, its page scroll and a pinch zoom move the real one.
+const FAKE_VIEWPORT: &str = r#"
+(function () {
+  var state = {width: 390, height: 844, offsetTop: 0, offsetLeft: 0, pageTop: 0, pageLeft: 0, scale: 1};
+  var viewport = new EventTarget();
+  Object.keys(state).forEach(function (key) {
+    Object.defineProperty(viewport, key, {get: function () { return state[key]; }});
+  });
+  window.__viewport = state;
+  Object.defineProperty(window, 'visualViewport', {configurable: true, get: function () { return viewport; }});
+})();
+"#;
+
+/// With the Tools menu open, moves the fake visual viewport through a keyboard opening, the page scrolled under
+/// it, a pinch zoom and back, and after each says where the panel, its head, the composer and the menu are.
+const VIEWPORT_MOVES: &str = r#"
+var state = window.__viewport;
+var panel = document.querySelector('[data-ask-panel]');
+function place() {
+  var sheet = panel.getBoundingClientRect();
+  var menu = document.querySelector('[data-ask-tools-menu]').getBoundingClientRect();
+  return {fake: window.visualViewport.height === state.height, height: state.height, offsetTop: state.offsetTop,
+    panelTop: Math.round(sheet.top), panelBottom: Math.round(sheet.bottom),
+    headBottom: Math.round(panel.querySelector('.ask-head').getBoundingClientRect().bottom),
+    composerTop: Math.round(panel.querySelector('[data-ask-composer]').getBoundingClientRect().top),
+    composerBottom: Math.round(panel.querySelector('[data-ask-composer]').getBoundingClientRect().bottom),
+    menuTop: Math.round(menu.top), menuBottom: Math.round(menu.bottom), viewport: innerHeight};
+}
+function move(change, event) {
+  Object.keys(change).forEach(function (key) { state[key] = change[key]; });
+  window.visualViewport.dispatchEvent(new Event(event));
+  return place();
+}
+return {
+  keyboard: move({height: 460}, 'resize'),
+  scrolled: move({offsetTop: 120}, 'scroll'),
+  zoomed: move({scale: 2, height: 422, offsetTop: 0}, 'resize'),
+  back: move({scale: 1, height: 460, offsetTop: 0}, 'resize')
+};
+"#;
+
+#[test]
+fn on_a_phone_the_panel_follows_the_visual_viewport_and_the_open_menu_stays_between_the_head_and_the_composer(
+) {
+    let Some(result) = open(
+        PHONE,
+        vec![read(long_chat())],
+        vec![
+            json!({"click": "[data-ask-tools-button]"}),
+            json!({"wait": "[data-ask-tools-menu] [data-ask-tool=propose_mcp_sync]"}),
+            json!({"eval": "moves", "js": VIEWPORT_MOVES}),
+        ],
+        FAKE_VIEWPORT,
+    ) else {
+        return;
+    };
+    let moves = eval(&result, "moves");
+    for state in ["keyboard", "scrolled", "back"] {
+        let at = &moves[state];
+        assert_eq!(
+            at["fake"], true,
+            "the page reads the test's visual viewport ({state}): {moves}"
+        );
+        let top = at["offsetTop"].as_i64().unwrap();
+        let bottom = top + at["height"].as_i64().unwrap();
+        assert_eq!(
+            at["panelTop"].as_i64(),
+            Some(top),
+            "the panel starts where the screen shows ({state}): {moves}"
+        );
+        assert_eq!(
+            at["panelBottom"].as_i64(),
+            Some(bottom),
+            "the panel ends above the keyboard ({state}): {moves}"
+        );
+        assert!(
+            (at["composerBottom"].as_i64().unwrap() - bottom).abs() <= 1,
+            "the composer stays at the panel's bottom ({state}): {moves}"
+        );
+        assert!(
+            at["menuTop"].as_i64() >= at["headBottom"].as_i64()
+                && at["menuBottom"].as_i64() <= at["composerTop"].as_i64(),
+            "the open menu stays between the head and the composer ({state}): {moves}"
+        );
+    }
+    let zoomed = &moves["zoomed"];
+    assert_eq!(
+        zoomed["panelTop"].as_i64(),
+        Some(0),
+        "a zoomed page's panel fills the window: {moves}"
+    );
+    assert_eq!(
+        zoomed["panelBottom"], zoomed["viewport"],
+        "a zoomed page's panel fills the window: {moves}"
+    );
+    assert!(
+        zoomed["menuTop"].as_i64() >= zoomed["headBottom"].as_i64()
+            && zoomed["menuBottom"].as_i64() <= zoomed["composerTop"].as_i64(),
+        "the open menu stays between the head and the composer while zoomed: {moves}"
+    );
+}
+
 #[test]
 fn test_acceptance_the_composer_stays_at_the_bottom_menus_fit_above_it_and_new_cards_are_seen() {
     let Some(pinned) = open(
