@@ -717,6 +717,60 @@ fn card_show_raw_shows_the_answer_as_json_and_a_long_card_starts_closed() {
 }
 
 #[test]
+fn test_acceptance_a_list_with_members_a_page_does_not_expect_shows_the_generic_view() {
+    let Some(result) = open(
+        vec![
+            card(
+                "list_runs",
+                "Runs",
+                json!({}),
+                json!({"runs": ["unexpected result"]}),
+            ),
+            card(
+                "queue_list",
+                "Queue",
+                json!({}),
+                json!({"queue": {"paused": null, "entries": [{"feature": "add-search", "state": "waiting", "run": null}, 5]}}),
+            ),
+            card(
+                "explain_run",
+                "Explain run",
+                json!({"run": RUN}),
+                json!({"run": {"run_id": RUN, "feature": "fix-login", "state": "failed", "step": "gate", "reason": "", "chain": []}, "steps": {"steps": ["odd step"], "setup_notes": []}}),
+            ),
+        ],
+        vec![json!({"eval": "cards", "js": CARDS})],
+    ) else {
+        return;
+    };
+    let shown = cards(&result);
+    for (tool, kept) in [
+        ("list_runs", "unexpected result"),
+        ("queue_list", "5"),
+        ("explain_run", "odd step"),
+    ] {
+        let card = card_of(&shown, tool);
+        assert!(
+            card["summary"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("as the tool gave them.")),
+            "{tool} shows the generic view: {card}"
+        );
+        assert!(
+            card["text"].as_str().unwrap().contains(kept),
+            "{tool} keeps {kept}: {card}"
+        );
+    }
+    assert!(
+        !card_of(&shown, "list_runs")["text"]
+            .as_str()
+            .unwrap()
+            .contains("No runs."),
+        "{result}"
+    );
+}
+
+#[test]
 fn test_acceptance_every_read_tools_card_reads_like_a_page_with_a_summary_and_headings_lists_or_tables(
 ) {
     let Some(result) = open(

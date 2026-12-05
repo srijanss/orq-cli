@@ -10994,7 +10994,17 @@ function AskProposalCard({ item, actions }) {
 // the exact time on hover) or {runState} (the app's pill).
 
 const askObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const askRows = (value) => (Array.isArray(value) ? value.filter(askObject) : null);
+// A list of objects, or null when it is not one: a list with any other member is a shape the page does not know,
+// so the card shows the generic view rather than dropping what it holds.
+const askRows = (value) => (Array.isArray(value) && value.every(askObject) ? value : null);
+
+// A list a page can do without: none when missing; a list of something else is a shape the page does not know.
+function askSomeRows(value) {
+  if (value === null || value === undefined) return [];
+  const rows = askRows(value);
+  if (rows === null) throw new Error("not a list of objects");
+  return rows;
+}
 const askText = (value) => (typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "");
 const askItem = (parts, children = null) => ({ parts: Array.isArray(parts) ? parts : [parts], children });
 
@@ -11018,8 +11028,13 @@ const askCount = (count, noun, nouns = noun + "s") => count + " " + (count === 1
 // A state or status as plain words: "in_progress" is "in progress".
 const askWords = (value) => askText(value).replace(/_/g, " ");
 
-// The non-empty texts of a list.
-const askTexts = (value) => (Array.isArray(value) ? value.map(askText).filter((text) => text !== "") : []);
+// The non-empty texts of a list a page can do without: none when missing; a list holding anything but texts and
+// numbers is a shape the page does not know.
+function askTexts(value) {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string" || typeof entry === "number")) throw new Error("not a list of texts");
+  return value.map(askText).filter((text) => text !== "");
+}
 
 // How long something took, from milliseconds: "5 s", "1 min", "2 min 5 s"; "" when not a number.
 function askDuration(ms) {
@@ -11092,7 +11107,7 @@ const ASK_TOOL_PAGES = {
       const all = worktrees.length === 1 ? "the 1 kept worktree" : "all " + worktrees.length + " kept worktrees";
       blocks.push({ p: [askSize(total) + " could be freed by removing " + all + "."] });
     }
-    const minimums = (askRows(answer.projects) || []).filter((project) => typeof project.min_free_disk_gb === "number");
+    const minimums = askSomeRows(answer.projects).filter((project) => typeof project.min_free_disk_gb === "number");
     if (minimums.length > 0) {
       blocks.push({ h: "Projects' minimums" });
       blocks.push({ list: minimums.map((project) => askItem((askText(project.name) || askText(project.id)) + ": " + project.min_free_disk_gb + " GB")) });
@@ -11127,7 +11142,7 @@ const ASK_TOOL_PAGES = {
     const state = askText(run.state) === "running" ? " is running" : " " + askWords(run.state);
     const reason = askText(run.reason);
     const blocks = [{ summary: [{ feature: run.feature }, state + (askText(run.step) !== "" ? " at " + askText(run.step) : "") + (reason !== "" ? ": " + reason : "") + "."] }];
-    const chain = askRows(run.chain) || [];
+    const chain = askSomeRows(run.chain);
     if (chain.length > 1) {
       blocks.push({ h: "Chain" });
       blocks.push({ list: chain.map((link) => askItem([{ run: link.run_id }, " · " + askWords(link.state) + (link.this_run === true ? " (this run)" : "")])) });
@@ -11138,7 +11153,7 @@ const ASK_TOOL_PAGES = {
       blocks.push({ h: "Setup notes" });
       blocks.push({ list: notes.map((note) => askItem(note)) });
     }
-    const done = askRows(steps.steps) || [];
+    const done = askSomeRows(steps.steps);
     if (done.length > 0) {
       blocks.push({ h: "Steps" });
       blocks.push({
@@ -11151,7 +11166,7 @@ const ASK_TOOL_PAGES = {
       });
     }
     const tests = askObject(answer.run_tests) ? answer.run_tests : {};
-    const calls = askRows(tests.calls) || [];
+    const calls = askSomeRows(tests.calls);
     if (calls.length > 0) {
       blocks.push({ h: "Test runs" });
       blocks.push({
@@ -11164,7 +11179,7 @@ const ASK_TOOL_PAGES = {
     }
     const missing = askTexts(tests.missing);
     if (missing.length > 0) blocks.push({ note: "No test log for: " + missing.join(", ") });
-    const rounds = askRows(askObject(answer.reviews) ? answer.reviews.rounds : null) || [];
+    const rounds = askSomeRows(askObject(answer.reviews) ? answer.reviews.rounds : null);
     if (rounds.length > 0) {
       blocks.push({ h: "Review rounds" });
       blocks.push({ list: rounds.map((round) => askItem("Round " + askText(round.round) + ": " + (askWords(round.decision) || "no decision"))) });
@@ -11192,8 +11207,8 @@ const ASK_TOOL_PAGES = {
     const blocks = [{ summary: [askCount(runs.length, "run") + ", " + askCount(notes, "setup note") + "."] }];
     runs.forEach((run) => {
       if (runs.length > 1) blocks.push({ h: askText(run.run_id) });
-      const servers = askRows(run.mcp_servers);
-      const closing = askRows(run.closing_run_tests) || [];
+      const servers = run.mcp_servers === null || run.mcp_servers === undefined ? null : askSomeRows(run.mcp_servers);
+      const closing = askSomeRows(run.closing_run_tests);
       const missing = askTexts(run.missing_transcripts);
       blocks.push({
         list: [
@@ -11224,7 +11239,7 @@ const ASK_TOOL_PAGES = {
       { summary: [summary] },
       { list: [...askField("Restart", askText(answer.restart)), ...askField("Running", running), ...askField("Installed", installed)] },
     ];
-    const active = askRows(answer.active_runs) || [];
+    const active = askSomeRows(answer.active_runs);
     if (active.length > 0) {
       blocks.push({ h: "Active runs" });
       blocks.push({ list: active.map((run) => askItem([askText(run.project) + ": ", { run: run.run, project: run.project }, " — " + askText(run.feature) + (askText(run.step) !== "" ? ", " + askText(run.step) : "")])) });
@@ -11235,7 +11250,7 @@ const ASK_TOOL_PAGES = {
   list_review_findings(answer) {
     const rounds = askRows(answer.rounds);
     if (rounds === null) return null;
-    const findings = rounds.flatMap((round) => (askRows(round.findings) || []).map((finding) => ({ finding, round: round.round })));
+    const findings = rounds.flatMap((round) => askSomeRows(round.findings).map((finding) => ({ finding, round: round.round })));
     const open = findings.filter(({ finding }) => finding.state === "open").length;
     if (findings.length === 0) return [{ summary: [rounds.length === 0 ? "No review rounds." : "No findings in " + askCount(rounds.length, "round") + "."] }].concat(askNotes(answer));
     const blocks = [{ summary: [askCount(findings.length, "finding") + " in " + askCount(rounds.length, "round") + ", " + open + " open."] }];
@@ -11266,7 +11281,7 @@ const ASK_TOOL_PAGES = {
     if (projects === null) return null;
     if (projects.length === 0) return [{ summary: ["No project to show."] }].concat(askNotes(answer));
     const behind = (mcp) => askText(mcp.locked) !== "" && askText(mcp.newest) !== "" && mcp.locked !== mcp.newest;
-    const count = projects.reduce((sum, project) => sum + (askRows(project.mcps) || []).filter(behind).length, 0);
+    const count = projects.reduce((sum, project) => sum + askSomeRows(project.mcps).filter(behind).length, 0);
     const blocks = [{ summary: [askCount(projects.length, "project") + "; " + (count === 0 ? "every MCP is on its newest version." : count === 1 ? "1 MCP is not on its newest version." : count + " MCPs are not on their newest version.")] }];
     // Projects that could not be read come first, then each project's MCPs behind their newest version.
     const ordered = [...projects.filter((project) => askText(project.error) !== ""), ...projects.filter((project) => askText(project.error) === "")];
@@ -11276,9 +11291,9 @@ const ASK_TOOL_PAGES = {
         blocks.push({ list: askField("Could not be read", askText(project.error)) });
         return;
       }
-      const mcps = askRows(project.mcps) || [];
+      const mcps = askSomeRows(project.mcps);
       const sorted = [...mcps.filter(behind), ...mcps.filter((mcp) => !behind(mcp))];
-      const worktrees = askRows(project.worktrees) || [];
+      const worktrees = askSomeRows(project.worktrees);
       blocks.push({
         list: [
           ...sorted.map((mcp) => {
@@ -11288,7 +11303,7 @@ const ASK_TOOL_PAGES = {
           }),
           ...(worktrees.length === 0
             ? []
-            : [askItem([{ label: "Worktrees" }], [{ list: worktrees.map((worktree) => askItem(askText(worktree.branch) + ": " + (askRows(worktree.mcps) || []).map((mcp) => askText(mcp.name) + " " + askText(mcp.locked)).join(", "))) }])]),
+            : [askItem([{ label: "Worktrees" }], [{ list: worktrees.map((worktree) => askItem(askText(worktree.branch) + ": " + askSomeRows(worktree.mcps).map((mcp) => askText(mcp.name) + " " + askText(mcp.locked)).join(", "))) }])]),
         ],
       });
     });
