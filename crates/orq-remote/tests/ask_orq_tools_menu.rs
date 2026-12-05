@@ -59,6 +59,42 @@ fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
+/// Mounts main.jsx's functions and components `functions` with React in jsdom and runs `scenario`, a module body
+/// after them that exports `async function run({ settle, listeners })`, and returns what `run` answered as JSON.
+/// `settle()` waits for React's work; `listeners(type)` counts the document's live listeners of event `type`. None
+/// on a machine without node, as the other web tests skip.
+fn mount_web_functions(functions: &[&str], scenario: &str) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
+    let mut program = String::from(
+        "import { useEffect, useRef, useState } from \"react\";\nimport { createRoot } from \"react-dom/client\";\n",
+    );
+    for name in functions {
+        program.push_str(&web_function(name));
+        program.push('\n');
+    }
+    program.push_str(scenario);
+    let dir = web_deps::private_temp_dir("ask-tools-menu-mount");
+    let entry = dir.join("entry.jsx");
+    std::fs::write(&entry, program).unwrap();
+    let output = Command::new("node")
+        .arg(format!(
+            "{}/tests/web_component_mount.mjs",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .arg(&entry)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
 /// The built bundle the server hands out.
 fn bundle() -> String {
     std::fs::read_to_string(format!("{}/web/app.react.js", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -533,10 +569,6 @@ fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
         menu.contains("askMenuKey("),
         "the menu's keys go through the check of where they were pressed: {menu}"
     );
-    assert!(
-        menu.contains("\"pointerdown\""),
-        "a press outside the composer closes the menu: {menu}"
-    );
     let composer = web_function("AskComposer");
     assert!(
         composer.contains("area={wrap}"),
@@ -585,6 +617,137 @@ fn the_tools_menu_takes_only_keys_and_clicks_in_its_composer() {
         "Enter on another control is that control's: {answer}"
     );
     assert_eq!(answer["noArea"], Value::Null, "{answer}");
+}
+
+#[test]
+fn the_mount_harness_renders_a_component_and_counts_the_documents_listeners() {
+    let Some(answer) = mount_web_functions(
+        &[],
+        r#"
+        function Listening({ label }) {
+          useEffect(() => {
+            const onKey = () => {};
+            document.addEventListener("keydown", onKey, true);
+            return () => document.removeEventListener("keydown", onKey, true);
+          });
+          return <p data-label>{label}</p>;
+        }
+        export async function run({ settle, listeners }) {
+          const host = document.createElement("div");
+          document.body.appendChild(host);
+          const root = createRoot(host);
+          root.render(<Listening label="first" />);
+          await settle();
+          const mounted = listeners("keydown");
+          root.render(<Listening label="second" />);
+          await settle();
+          const rerendered = listeners("keydown");
+          const text = host.querySelector("[data-label]").textContent;
+          root.unmount();
+          await settle();
+          return { mounted, rerendered, text, unmounted: listeners("keydown"), other: listeners("pointerdown") };
+        }
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        answer,
+        json!({"mounted": 1, "rerendered": 1, "text": "second", "unmounted": 0, "other": 0})
+    );
+}
+
+#[test]
+fn a_press_outside_the_composer_closes_the_mounted_menu_and_a_press_inside_does_not() {
+    let Some(answer) = mount_web_functions(
+        &[
+            "askTools",
+            "askActions",
+            "askActionsShown",
+            "askToolsShown",
+            "askMenuKey",
+            "AskToolsMenu",
+        ],
+        r#"
+        export async function run({ settle, listeners }) {
+          const outside = document.createElement("button");
+          document.body.appendChild(outside);
+          const host = document.createElement("div");
+          document.body.appendChild(host);
+          const closes = [];
+          function Composer() {
+            const wrap = useRef(null);
+            const box = useRef(null);
+            return (
+              <div ref={wrap} data-composer>
+                <textarea ref={box} />
+                <button type="button" data-send>Send</button>
+                <AskToolsMenu token="t" projectId="p" query="" onRun={() => {}} onClose={(...given) => closes.push(given)} area={wrap} input={box} />
+              </div>
+            );
+          }
+          // A press as a browser sends it, then how many times the menu has asked to close so far.
+          const press = async (node) => {
+            const Press = window.PointerEvent || window.MouseEvent;
+            node.dispatchEvent(new Press("pointerdown", { bubbles: true, cancelable: true }));
+            await settle();
+            return closes.length;
+          };
+          const root = createRoot(host);
+          root.render(<Composer />);
+          await settle();
+          const mounted = listeners("pointerdown");
+          const inBox = await press(host.querySelector("textarea"));
+          const onSend = await press(host.querySelector("[data-send]"));
+          const onOption = await press(host.querySelector("[data-ask-tool]"));
+          const onMenu = await press(host.querySelector("[data-ask-tools-menu]"));
+          const onOutside = await press(outside);
+          const onBody = await press(document.body);
+          const askedFocusBack = closes.some((given) => Boolean(given[0]));
+          root.unmount();
+          await settle();
+          const unmounted = listeners("pointerdown");
+          const afterUnmount = await press(outside);
+          return { mounted, inBox, onSend, onOption, onMenu, onOutside, onBody, askedFocusBack, unmounted, afterUnmount };
+        }
+        "#,
+    ) else {
+        return;
+    };
+    assert_eq!(
+        answer["mounted"], 1,
+        "the open menu listens for presses: {answer}"
+    );
+    assert_eq!(
+        answer["inBox"], 0,
+        "a press in the message box keeps the menu: {answer}"
+    );
+    assert_eq!(
+        answer["onSend"], 0,
+        "a press on the composer's own button keeps the menu: {answer}"
+    );
+    assert_eq!(
+        answer["onOption"], 0,
+        "a press on an option keeps the menu: {answer}"
+    );
+    assert_eq!(answer["onMenu"], 0, "{answer}");
+    assert_eq!(
+        answer["onOutside"], 1,
+        "a press outside the composer closes the menu: {answer}"
+    );
+    assert_eq!(answer["onBody"], 2, "{answer}");
+    assert_eq!(
+        answer["askedFocusBack"], false,
+        "a press outside does not pull the focus back to Tools: {answer}"
+    );
+    assert_eq!(
+        answer["unmounted"], 0,
+        "a closed menu stops listening: {answer}"
+    );
+    assert_eq!(
+        answer["afterUnmount"], 2,
+        "a press after the menu is gone closes nothing: {answer}"
+    );
 }
 
 #[test]
