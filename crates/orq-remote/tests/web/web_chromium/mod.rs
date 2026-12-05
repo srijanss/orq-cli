@@ -390,6 +390,20 @@ pub fn measure_within(
     init: &str,
     deadline: std::time::Duration,
 ) -> Measured {
+    measure_sized(chromium, (width, 800), path, replies, steps, init, deadline)
+}
+
+/// As `measure_within`, in a window `size` (width, height) px instead of `width` x 800.
+pub fn measure_sized(
+    chromium: &Path,
+    size: (u32, u32),
+    path: &str,
+    replies: &[Reply],
+    steps: Value,
+    init: &str,
+    deadline: std::time::Duration,
+) -> Measured {
+    let (width, height) = size;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let served = Arc::new(Served {
@@ -427,7 +441,7 @@ pub fn measure_within(
             "--disable-dev-shm-usage",
         ])
         .arg(format!("--user-data-dir={}", profile.display()))
-        .arg(format!("--window-size={width},800"))
+        .arg(format!("--window-size={width},{height}"))
         .arg("--virtual-time-budget=8000")
         .arg("--dump-dom")
         .arg(format!("http://127.0.0.1:{port}{path}"));

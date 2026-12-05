@@ -19,7 +19,7 @@ const LEDGER_RULE: &str = "Edit(/srv/alpha/.tdd-features.json)";
 /// of text chunks sent `after` ms apart and left open when `hold`. Every request goes into `window.__sent`
 /// as `{method, path, body}`. `session` signs the page in with a passkey session (no token); the passkey
 /// prompt is answered by a fake credential.
-const FAKE: &str = r#"
+pub(crate) const FAKE: &str = r#"
 (function () {
   var api = __API__;
   window.__sent = [];

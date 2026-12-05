@@ -9590,6 +9590,30 @@ function AskPanel({ token, path, projectId, chat, onChat, onClose }) {
     window.addEventListener(SETTINGS_CHANGED, changed);
     return () => window.removeEventListener(SETTINGS_CHANGED, changed);
   }, []);
+  // On a phone the panel fills what the screen shows (--ask-viewport-*), so an open keyboard keeps the composer just
+  // above it; while the page is zoomed it fills the whole window.
+  const panel = useRef(null);
+  useEffect(() => {
+    const viewport = window.visualViewport || null;
+    const element = panel.current;
+    if (viewport === null || element === null) return undefined;
+    const fit = () => {
+      if (Math.abs(viewport.scale - 1) > 0.01) {
+        element.style.removeProperty("--ask-viewport-height");
+        element.style.removeProperty("--ask-viewport-top");
+        return;
+      }
+      element.style.setProperty("--ask-viewport-height", viewport.height + "px");
+      element.style.setProperty("--ask-viewport-top", viewport.offsetTop + "px");
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+    };
+  }, []);
   const gate = askGate(useAskRead(API_SETTINGS, token, settingsReads).data);
   // A chat and a draft belong to the project they were opened in: moving to another project's page goes
   // to that project's chat list, and nothing of the last one is drawn or asked of the new one meanwhile.
@@ -9606,7 +9630,7 @@ function AskPanel({ token, path, projectId, chat, onChat, onClose }) {
     openChat("");
   }, [moved]);
   return (
-    <aside className="ask-panel" data-ask-panel aria-label="Ask orq">
+    <aside ref={panel} className="ask-panel" data-ask-panel aria-label="Ask orq">
       <div className="ask-head">
         {open ? (
           <button type="button" className="ask-back" data-ask-back aria-label="All chats" onClick={() => openChat("")}>
@@ -10054,28 +10078,56 @@ function withTurnEnds(items) {
   return drawn;
 }
 
-// Keeps the conversation scrolled to its newest item each time `changes` change, unless the person scrolled up.
-// The scroller is the conversation beside the page, or the whole sheet on a phone (where it does not scroll).
-function usePinnedToEnd(changes) {
+// Keeps the conversation (the panel's only scroller) at its newest item each time `changes` change, unless the person
+// scrolled up. A tool card, proposal card or refusal added once the chat is `ready` (first read) is followed only until
+// its top reaches the top of the conversation (below its scroll-padding-top), so a tall one is seen from its start; it
+// stays so until the person scrolls or sends another message.
+function usePinnedToEnd(changes, ready = true) {
   const ref = useRef(null);
   const pinned = useRef(true);
-  const scroller = () => {
-    const conversation = ref.current;
-    if (conversation === null) return null;
-    return getComputedStyle(conversation).overflowY === "visible" ? conversation.closest("[data-ask-panel]") : conversation;
+  // Where this hook last put the conversation, so its own scroll is not taken for the person's.
+  const shown = useRef(null);
+  // The newest card and the number of the person's messages when last drawn; undefined until the chat is ready.
+  const seen = useRef(undefined);
+  // The card followed only as far as its top, or null.
+  const held = useRef(null);
+  // Takes a position this hook did not set for the person's own scroll.
+  const look = (element) => {
+    if (shown.current !== null && Math.abs(element.scrollTop - shown.current) <= 1) return;
+    shown.current = null;
+    held.current = null;
+    pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
   };
   useEffect(() => {
-    const element = scroller();
+    const element = ref.current;
     if (element === null) return undefined;
-    const look = () => {
-      pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
-    };
-    element.addEventListener("scroll", look, { passive: true });
-    return () => element.removeEventListener("scroll", look);
+    const scrolled = () => look(element);
+    element.addEventListener("scroll", scrolled, { passive: true });
+    return () => element.removeEventListener("scroll", scrolled);
   }, []);
   useLayoutEffect(() => {
-    const element = scroller();
-    if (element !== null && pinned.current) element.scrollTop = element.scrollHeight;
+    const element = ref.current;
+    if (element === null) return;
+    // A scroll whose event has not come yet still counts.
+    if (shown.current !== null) look(element);
+    const cards = element.querySelectorAll("[data-ask-tool-card], [data-ask-proposal], [data-ask-refused]");
+    const card = cards.length === 0 ? null : cards[cards.length - 1];
+    const asked = element.querySelectorAll("[data-ask-item=user]").length;
+    const was = seen.current;
+    const following = pinned.current || held.current !== null;
+    if (ready) seen.current = { card, asked };
+    if (was !== undefined && asked !== was.asked) held.current = null;
+    if (following && was !== undefined && card !== null && card !== was.card) held.current = card;
+    if (held.current !== null && !held.current.isConnected) held.current = null;
+    if (!pinned.current && held.current === null) return;
+    let target = element.scrollHeight;
+    if (held.current !== null) {
+      const pad = parseFloat(getComputedStyle(element).scrollPaddingTop) || 0;
+      const top = held.current.getBoundingClientRect().top - element.getBoundingClientRect().top - pad;
+      target = Math.min(target, element.scrollTop + top);
+    }
+    element.scrollTop = target;
+    shown.current = element.scrollTop;
   }, changes);
   return ref;
 }
@@ -10100,6 +10152,8 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
   const [sending, setSending] = useState(false);
   const [sendNote, setSendNote] = useState("");
   const [items, setItems] = useState([]);
+  // Whether `items` hold the chat's first read yet: cards already in it are history, not new.
+  const [read, setRead] = useState(false);
   const [running, setRunning] = useState(false);
   const [since, setSince] = useState(() => Date.now());
   const [stopping, setStopping] = useState("idle");
@@ -10130,6 +10184,7 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
       if (at > stream.readAt) place(next, index, item);
     });
     setItems(next);
+    setRead(true);
     working(stream.runningAt > stream.readAt ? stream.running : data.running === true);
   }, [data]);
   useChatStream(path, token, (index, item) => {
@@ -10235,7 +10290,7 @@ function AskChat({ token, projectId, chatId, onAbout, onGone, gate = null }) {
     setReads((n) => n + 1);
     return reason;
   };
-  const conversation = usePinnedToEnd([items, running]);
+  const conversation = usePinnedToEnd([items, running], read);
   const greyed = askGreyedChips(items);
   return (
     <>
@@ -10340,17 +10395,46 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
     event.preventDefault();
     submit();
   };
+  // The tools menu and an action's form open above the composer row, never taller than the room between the panel's
+  // head and the row (--ask-room, less a small gap), measured when one opens, as the box grows and on resize.
+  const row = useRef(null);
+  const raised = query !== null || (action !== null && onAction !== null);
+  useLayoutEffect(() => {
+    if (!raised) return undefined;
+    const measure = () => {
+      const own = wrap.current;
+      const panel = own === null ? null : own.closest("[data-ask-panel]");
+      const head = panel === null ? null : panel.querySelector(".ask-head");
+      if (own === null || row.current === null || head === null) return;
+      const room = row.current.getBoundingClientRect().top - head.getBoundingClientRect().bottom - 12;
+      own.style.setProperty("--ask-room", Math.max(0, Math.floor(room)) + "px");
+    };
+    measure();
+    const viewport = window.visualViewport || null;
+    window.addEventListener("resize", measure);
+    if (viewport !== null) viewport.addEventListener("resize", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      if (viewport !== null) viewport.removeEventListener("resize", measure);
+    };
+  }, [raised, text]);
   return (
-    <div ref={wrap} className="ask-composer-wrap" style={{ position: "relative" }}>
+    <div ref={wrap} className="ask-composer-wrap">
       {note !== "" ? <p role="alert" className="ask-reason">{note}</p> : null}
       {toolNote !== "" ? <p role="alert" className="ask-reason" data-ask-tool-note>{toolNote}</p> : null}
       {busy !== null ? <p className="ask-reason" data-ask-box-reason>{busy}</p> : null}
-      {action !== null && onAction !== null ? <AskActionForm key={action.tool} entry={action} token={token} projectId={projectId} onSubmit={onAction} onClose={() => setAction(null)} /> : null}
-      {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} input={box} focusMenu={typedQuery === null} onAction={onAction === null ? null : openAction} /> : null}
-      <div className="ask-composer" data-ask-composer>
-        <button ref={tools} type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
-        <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
-        <button type="button" className="primary-button" data-ask-send disabled={sending || busy !== null || text.trim() === ""} onClick={submit}>Send</button>
+      <div className="ask-composer-anchor">
+        {action !== null && onAction !== null ? (
+          <div className="ask-raised ask-action-sheet" data-ask-action-sheet>
+            <AskActionForm key={action.tool} entry={action} token={token} projectId={projectId} onSubmit={onAction} onClose={() => setAction(null)} />
+          </div>
+        ) : null}
+        {query !== null ? <AskToolsMenu token={token} projectId={projectId} query={query} onRun={runTool} onClose={closeTools} area={wrap} input={box} focusMenu={typedQuery === null} onAction={onAction === null ? null : openAction} /> : null}
+        <div ref={row} className="ask-composer" data-ask-composer>
+          <button ref={tools} type="button" data-ask-tools-button aria-haspopup="listbox" aria-expanded={query !== null ? "true" : "false"} disabled={onTool === null} onClick={() => { if (query !== null) closeTools(); else setToolsOpen(true); }}><Icon name="sliders" size={16} />Tools</button>
+          <textarea ref={box} data-ask-input aria-label="Message orq" rows={1} value={text} disabled={sending || busy !== null} onKeyDown={key} onChange={(event) => { typed.current = true; setSlashClosed(false); setText(event.target.value); }} />
+          <button type="button" className="primary-button" data-ask-send disabled={sending || busy !== null || text.trim() === ""} onClick={submit}>Send</button>
+        </div>
       </div>
     </div>
   );
@@ -10521,9 +10605,24 @@ function AskToolsMenu({ token, projectId, query, onRun, onClose, area = null, in
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
   });
+  // The option picked with the keys scrolls into view inside the menu (the first one shows the menu's top too).
+  useEffect(() => {
+    const list = menu.current;
+    if (list === null) return;
+    const option = list.querySelectorAll("[role=option]")[active];
+    if (option === undefined) return;
+    if (active === 0) {
+      list.scrollTop = 0;
+      return;
+    }
+    const box = list.getBoundingClientRect();
+    const spot = option.getBoundingClientRect();
+    if (spot.top < box.top) list.scrollTop -= box.top - spot.top;
+    else if (spot.bottom > box.bottom) list.scrollTop += spot.bottom - box.bottom;
+  }, [active, asking]);
   const choose = (name) => (argument) => onRun(asking.tool, { [name]: argument });
   return (
-    <div ref={menu} className="project-list dropdown-list" data-ask-tools-menu tabIndex={-1} style={{ top: "auto", bottom: "calc(100% + 0.25rem)" }}>
+    <div ref={menu} className="project-list dropdown-list ask-raised" data-ask-tools-menu tabIndex={-1}>
       {asking !== null && asking.needs === "run" ? <AskRunPicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("run")} /> : null}
       {asking !== null && asking.needs === "feature" ? <AskFeaturePicker token={token} projectId={projectId} title={asking.title} active={active} onActive={setActive} onPick={choose("name")} /> : null}
       {asking === null ? (

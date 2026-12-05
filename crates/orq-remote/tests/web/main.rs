@@ -22,6 +22,7 @@ mod web_app_routes;
 mod web_app_shell;
 mod web_archive_design;
 mod web_archive_page;
+mod web_ask_orq_layout;
 mod web_ask_orq_tab;
 mod web_assets;
 mod web_audit_design;
