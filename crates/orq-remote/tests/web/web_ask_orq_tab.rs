@@ -2101,3 +2101,42 @@ fn deleting_a_chat_asks_first_says_why_when_refused_and_otherwise_goes_back_to_t
         "back to the list, the panel still open: {gone}"
     );
 }
+
+/// Where the focus is once a tool is picked from a menu the Tools button opened: `pick` runs in the page with the
+/// focus in the menu, then the menu and the Tools button are looked at.
+fn focus_after_picking(pick: &str) -> Option<Value> {
+    let state = format!(
+        "var menu = document.querySelector('[data-ask-tools-menu]'); var held = menu !== null && menu.contains(document.activeElement); {pick} var at = document.activeElement; return {{held: held, tools: at !== null && at.matches('[data-ask-tools-button]')}};"
+    );
+    let result = open(
+        1440,
+        "/projects/alpha/reviews",
+        vec![],
+        true,
+        vec![
+            json!({"click": ASK}),
+            json!({"click": "[data-ask-new]"}),
+            json!({"wait": "[data-ask-input]"}),
+            json!({"click": "[data-ask-tools-button]"}),
+            json!({"wait": "[data-ask-tools-menu]"}),
+            json!({"eval": "focus", "js": state}),
+        ],
+    )?;
+    Some(eval(&result, "focus").clone())
+}
+
+#[test]
+fn picking_a_read_tool_with_enter_from_the_tools_menu_gives_the_focus_back_to_the_tools_button() {
+    let enter = "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));";
+    let Some(focus) = focus_after_picking(enter) else {
+        return;
+    };
+    assert_eq!(
+        focus["held"], true,
+        "the Tools button put the focus in the menu: {focus}"
+    );
+    assert_eq!(
+        focus["tools"], true,
+        "running the tool closes the menu and the focus goes back to Tools: {focus}"
+    );
+}

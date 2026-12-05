@@ -648,6 +648,30 @@ fn enter_on_the_focused_send_or_tools_button_stays_the_buttons_while_the_menu_is
 }
 
 #[test]
+fn a_tool_or_action_picked_in_the_focused_menu_gives_the_focus_back_to_the_tools_button() {
+    let composer = web_function("AskComposer");
+    let start = |name: &str| {
+        let at = composer
+            .find(&format!("const {name} = "))
+            .unwrap_or_else(|| panic!("AskComposer has no {name}: {composer}"));
+        composer[at..].split("\n  };").next().unwrap().to_string()
+    };
+    assert!(
+        composer.contains(
+            "if (own !== null && own.contains(document.activeElement) && tools.current !== null) tools.current.focus();"
+        ),
+        "the focus goes back to Tools only when the menu holds it: {composer}"
+    );
+    for name in ["runTool", "openAction"] {
+        let body = start(name);
+        assert!(
+            body.contains("refocusFromMenu();"),
+            "{name} gives the focus back before the menu closes: {body}"
+        );
+    }
+}
+
+#[test]
 fn the_tools_button_moves_focus_into_the_menu_and_escape_there_gives_it_back() {
     let composer = web_function("AskComposer");
     assert!(

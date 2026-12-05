@@ -10293,7 +10293,14 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
     setSlashClosed(true);
     if (refocus === true && tools.current !== null) tools.current.focus();
   };
+  // A tool or action picked in the menu that holds the focus closes it: the focus goes back to the Tools button first,
+  // so it is not left on the page once the menu is gone.
+  const refocusFromMenu = () => {
+    const own = wrap.current === null ? null : wrap.current.querySelector("[data-ask-tools-menu]");
+    if (own !== null && own.contains(document.activeElement) && tools.current !== null) tools.current.focus();
+  };
   const runTool = async (tool, args) => {
+    refocusFromMenu();
     // The `/` and what followed it named the tool; they are not a message.
     if (typedQuery !== null) setText("");
     setToolsOpen(false);
@@ -10303,6 +10310,7 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
     if (reason !== null) setToolNote(reason);
   };
   const openAction = (entry) => {
+    refocusFromMenu();
     if (typedQuery !== null) setText("");
     setToolsOpen(false);
     setToolNote("");
