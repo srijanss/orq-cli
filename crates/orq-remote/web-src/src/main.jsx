@@ -11280,19 +11280,32 @@ const ASK_TOOL_PAGES = {
     const projects = askRows(answer.projects);
     if (projects === null) return null;
     if (projects.length === 0) return [{ summary: ["No project to show."] }].concat(askNotes(answer));
-    const behind = (mcp) => askText(mcp.locked) !== "" && askText(mcp.newest) !== "" && mcp.locked !== mcp.newest;
-    const count = projects.reduce((sum, project) => sum + askSomeRows(project.mcps).filter(behind).length, 0);
-    const blocks = [{ summary: [askCount(projects.length, "project") + "; " + (count === 0 ? "every MCP is on its newest version." : count === 1 ? "1 MCP is not on its newest version." : count + " MCPs are not on their newest version.")] }];
-    // Projects that could not be read come first, then each project's MCPs behind their newest version.
-    const ordered = [...projects.filter((project) => askText(project.error) !== ""), ...projects.filter((project) => askText(project.error) === "")];
+    // A version check that did not come back (a project with an error or no MCP list, an MCP whose locked or newest
+    // version is not known) is said as such: only a check that succeeded everywhere says every MCP is current.
+    const unreadable = (project) => askText(project.error) !== "" || !Array.isArray(project.mcps);
+    const unknown = (mcp) => askText(mcp.locked) === "" || askText(mcp.newest) === "";
+    const behind = (mcp) => !unknown(mcp) && mcp.locked !== mcp.newest;
+    const readable = projects.filter((project) => !unreadable(project));
+    const mcpsOf = (filter) => readable.reduce((sum, project) => sum + askSomeRows(project.mcps).filter(filter).length, 0);
+    const count = mcpsOf(behind);
+    const unknowns = mcpsOf(unknown);
+    const unread = projects.length - readable.length;
+    const said = [];
+    if (count > 0) said.push(count === 1 ? "1 MCP is not on its newest version" : count + " MCPs are not on their newest version");
+    if (unread > 0) said.push(askCount(unread, "project") + " could not be read");
+    if (unknowns > 0) said.push(unknowns === 1 ? "1 MCP has an unknown version" : unknowns + " MCPs have an unknown version");
+    const blocks = [{ summary: [askCount(projects.length, "project") + "; " + (said.length === 0 ? "every MCP is on its newest version" : said.join("; ")) + "."] }];
+    // Projects that could not be read come first, then each project's MCPs not known to be on their newest version.
+    const ordered = [...projects.filter(unreadable), ...readable];
     ordered.forEach((project) => {
       blocks.push({ h: askText(project.project) });
-      if (askText(project.error) !== "") {
-        blocks.push({ list: askField("Could not be read", askText(project.error)) });
+      if (unreadable(project)) {
+        blocks.push({ list: askField("Could not be read", askText(project.error) || "no MCP list") });
         return;
       }
       const mcps = askSomeRows(project.mcps);
-      const sorted = [...mcps.filter(behind), ...mcps.filter((mcp) => !behind(mcp))];
+      const problem = (mcp) => unknown(mcp) || behind(mcp);
+      const sorted = [...mcps.filter(problem), ...mcps.filter((mcp) => !problem(mcp))];
       const worktrees = askSomeRows(project.worktrees);
       blocks.push({
         list: [

@@ -771,6 +771,45 @@ fn test_acceptance_a_list_with_members_a_page_does_not_expect_shows_the_generic_
 }
 
 #[test]
+fn test_acceptance_mcp_versions_says_when_a_project_or_a_version_could_not_be_read() {
+    let mcp_versions = |projects: Value| {
+        vec![card(
+            "mcp_versions",
+            "MCP versions",
+            json!({}),
+            json!({ "projects": projects }),
+        )]
+    };
+    let summary = |items: Vec<Value>| -> Option<String> {
+        let result = open(items, vec![json!({"eval": "cards", "js": CARDS})])?;
+        let shown = cards(&result);
+        Some(
+            card_of(&shown, "mcp_versions")["summary"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
+    let Some(incomplete) = summary(mcp_versions(json!([
+        {"project": "alpha", "error": "no lock file"},
+        {"project": "beta", "mcps": [{"name": "x", "pin": "^1", "locked": null, "newest": "1.2.0", "pin_accepts_newest": true}], "worktrees": []},
+        {"project": "gamma", "mcps": [{"name": "y", "pin": "^1", "locked": "1.0.0", "newest": "1.0.0", "pin_accepts_newest": true}], "worktrees": []}
+    ]))) else {
+        return;
+    };
+    assert_eq!(
+        incomplete,
+        "3 projects; 1 project could not be read; 1 MCP has an unknown version."
+    );
+    let Some(current) = summary(mcp_versions(json!([
+        {"project": "gamma", "mcps": [{"name": "y", "pin": "^1", "locked": "1.0.0", "newest": "1.0.0", "pin_accepts_newest": true}], "worktrees": []}
+    ]))) else {
+        return;
+    };
+    assert_eq!(current, "1 project; every MCP is on its newest version.");
+}
+
+#[test]
 fn test_acceptance_every_read_tools_card_reads_like_a_page_with_a_summary_and_headings_lists_or_tables(
 ) {
     let Some(result) = open(
