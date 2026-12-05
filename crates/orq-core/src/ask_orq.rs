@@ -383,27 +383,32 @@ fn cards(conn: &Connection, chat: &str) -> Result<Vec<Card>, Response> {
 }
 
 /// The tool cards of chat `chat`, oldest first: all of them, or with `untold` only those its agent has not been
-/// given yet, so a chat's next turn reads only its new cards however long its history is.
+/// given yet, so a chat's next turn reads only its new cards however long its history is. The untold read names
+/// `told = 0` itself, so the `(chat_id, told, created_at)` index seeks straight to them past the given ones.
 fn cards_of(conn: &Connection, chat: &str, untold: bool) -> Result<Vec<Card>, Response> {
-    conn.prepare(
+    let sql = if untold {
         "SELECT id, turn, tool, arguments, result FROM ask_orq_cards
-         WHERE chat_id = ?1 AND (?2 = 0 OR told = 0) ORDER BY created_at, rowid",
-    )
-    .and_then(|mut statement| {
-        statement
-            .query_map(params![chat, untold], |row| {
-                let json = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
-                Ok(Card {
-                    id: row.get(0)?,
-                    turn: row.get(1)?,
-                    tool: row.get(2)?,
-                    arguments: json(row.get(3)?),
-                    result: json(row.get(4)?),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-    })
-    .map_err(|_| error(500, "the chat could not be read"))
+         WHERE chat_id = ?1 AND told = 0 ORDER BY created_at, rowid"
+    } else {
+        "SELECT id, turn, tool, arguments, result FROM ask_orq_cards
+         WHERE chat_id = ?1 ORDER BY created_at, rowid"
+    };
+    conn.prepare(sql)
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![chat], |row| {
+                    let json = |text: String| serde_json::from_str(&text).unwrap_or(Value::Null);
+                    Ok(Card {
+                        id: row.get(0)?,
+                        turn: row.get(1)?,
+                        tool: row.get(2)?,
+                        arguments: json(row.get(3)?),
+                        result: json(row.get(4)?),
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|_| error(500, "the chat could not be read"))
 }
 
 impl Card {
