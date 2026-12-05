@@ -565,6 +565,42 @@ fn on_a_phone_the_head_pads_the_status_area_on_a_solid_background_and_the_panel_
     );
 }
 
+/// How far the conversation is from its end, and whether its newest item is in view.
+const AT_END: &str = r#"
+var body = document.querySelector('[data-ask-conversation]');
+var items = body.querySelectorAll('[data-ask-item]');
+var last = items[items.length - 1].getBoundingClientRect();
+var seen = body.getBoundingClientRect();
+return {left: Math.round(body.scrollHeight - body.scrollTop - body.clientHeight), lastBottom: Math.round(last.bottom), bodyBottom: Math.round(seen.bottom)};
+"#;
+
+#[test]
+fn a_conversation_at_its_end_stays_there_when_the_composer_grows() {
+    for size in [PHONE, DESKTOP] {
+        let Some(result) = open(
+            size,
+            vec![read(long_chat())],
+            vec![
+                json!({"wait": "[data-ask-input]"}),
+                eight_lines(),
+                json!({"eval": "end", "js": AT_END}),
+            ],
+            "",
+        ) else {
+            return;
+        };
+        let end = eval(&result, "end");
+        assert!(
+            end["left"].as_i64().unwrap() <= 2,
+            "the conversation is still at its end at {size:?}: {end}"
+        );
+        assert!(
+            end["lastBottom"].as_i64() <= end["bodyBottom"].as_i64(),
+            "the newest item is above the grown composer at {size:?}: {end}"
+        );
+    }
+}
+
 #[test]
 fn test_acceptance_the_composer_stays_at_the_bottom_menus_fit_above_it_and_new_cards_are_seen() {
     let Some(pinned) = open(

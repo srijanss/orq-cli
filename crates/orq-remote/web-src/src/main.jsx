@@ -9554,6 +9554,9 @@ function Scoped({ token, onSignOut }) {
 const ASK_PARAM = "ask";
 // Sent on the window when the global settings were changed, so the Ask orq panel reads them again.
 const SETTINGS_CHANGED = "orq:settings-changed";
+// Sent up to the Ask panel when its parts change size without a render of the conversation: the composer grew or
+// shrank, or the panel was fitted to what the screen shows (a keyboard opened or closed).
+const ASK_RESIZED = "orq:ask-resized";
 const CHAT_ID = /^chat-[A-Za-z0-9_-]{1,64}$/;
 
 function askFromAddress() {
@@ -9601,10 +9604,11 @@ function AskPanel({ token, path, projectId, chat, onChat, onClose }) {
       if (Math.abs(viewport.scale - 1) > 0.01) {
         element.style.removeProperty("--ask-viewport-height");
         element.style.removeProperty("--ask-viewport-top");
-        return;
+      } else {
+        element.style.setProperty("--ask-viewport-height", viewport.height + "px");
+        element.style.setProperty("--ask-viewport-top", viewport.offsetTop + "px");
       }
-      element.style.setProperty("--ask-viewport-height", viewport.height + "px");
-      element.style.setProperty("--ask-viewport-top", viewport.offsetTop + "px");
+      element.dispatchEvent(new Event(ASK_RESIZED));
     };
     fit();
     viewport.addEventListener("resize", fit);
@@ -10098,12 +10102,39 @@ function usePinnedToEnd(changes, ready = true) {
     held.current = null;
     pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
   };
+  // Puts a followed conversation at its end, or at the held card's top when that comes first.
+  const follow = (element) => {
+    if (held.current !== null && !held.current.isConnected) held.current = null;
+    if (!pinned.current && held.current === null) return;
+    let target = element.scrollHeight;
+    if (held.current !== null) {
+      const pad = parseFloat(getComputedStyle(element).scrollPaddingTop) || 0;
+      const top = held.current.getBoundingClientRect().top - element.getBoundingClientRect().top - pad;
+      target = Math.min(target, element.scrollTop + top);
+    }
+    element.scrollTop = target;
+    shown.current = element.scrollTop;
+  };
   useEffect(() => {
     const element = ref.current;
     if (element === null) return undefined;
     const scrolled = () => look(element);
     element.addEventListener("scroll", scrolled, { passive: true });
-    return () => element.removeEventListener("scroll", scrolled);
+    // The conversation gets shorter as the composer grows or the keyboard opens: a followed one stays followed, and
+    // that change is not the person scrolling. The panel says so at once (ASK_RESIZED); the observer catches the rest.
+    const resized = () => {
+      if (shown.current !== null) look(element);
+      follow(element);
+    };
+    const panel = element.closest("[data-ask-panel]");
+    if (panel !== null) panel.addEventListener(ASK_RESIZED, resized);
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(resized) : null;
+    if (observer !== null) observer.observe(element);
+    return () => {
+      element.removeEventListener("scroll", scrolled);
+      if (panel !== null) panel.removeEventListener(ASK_RESIZED, resized);
+      if (observer !== null) observer.disconnect();
+    };
   }, []);
   useLayoutEffect(() => {
     const element = ref.current;
@@ -10118,16 +10149,7 @@ function usePinnedToEnd(changes, ready = true) {
     if (ready) seen.current = { card, asked };
     if (was !== undefined && asked !== was.asked) held.current = null;
     if (following && was !== undefined && card !== null && card !== was.card) held.current = card;
-    if (held.current !== null && !held.current.isConnected) held.current = null;
-    if (!pinned.current && held.current === null) return;
-    let target = element.scrollHeight;
-    if (held.current !== null) {
-      const pad = parseFloat(getComputedStyle(element).scrollPaddingTop) || 0;
-      const top = held.current.getBoundingClientRect().top - element.getBoundingClientRect().top - pad;
-      target = Math.min(target, element.scrollTop + top);
-    }
-    element.scrollTop = target;
-    shown.current = element.scrollTop;
+    follow(element);
   }, changes);
   return ref;
 }
@@ -10383,8 +10405,10 @@ function AskComposer({ sending, note, onSend, busy = null, initial = "", token =
   useLayoutEffect(() => {
     const area = box.current;
     if (area === null) return;
+    const was = area.style.height;
     area.style.height = "auto";
     area.style.height = area.scrollHeight + (area.offsetHeight - area.clientHeight) + "px";
+    if (area.style.height !== was) area.dispatchEvent(new Event(ASK_RESIZED, { bubbles: true }));
   }, [text]);
   const submit = async () => {
     if (text.trim() === "" || sending || busy !== null) return;
