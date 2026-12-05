@@ -10981,41 +10981,541 @@ function AskProposalCard({ item, actions }) {
   );
 }
 
-// A read tool's answer, as plain lines formatted for that tool; any other answer as its JSON.
-function askToolResultText(tool, result) {
-  const list = (value) => (Array.isArray(value) ? value.filter((row) => row !== null && typeof row === "object") : null);
-  const text = (value) => (typeof value === "string" ? value : "");
-  const lines = (rows, line, none) => (rows.length === 0 ? none : rows.map(line).join("\n"));
-  const answer = result !== null && typeof result === "object" ? result : {};
-  if (tool === "queue_list" && answer.queue !== null && typeof answer.queue === "object" && list(answer.queue.entries) !== null) {
-    const paused = text(answer.queue.paused) !== "" ? "Paused: " + answer.queue.paused + "\n" : "";
-    return paused + lines(list(answer.queue.entries), (entry) => text(entry.feature) + " · " + text(entry.state) + (text(entry.run) !== "" ? " · " + entry.run : ""), "The queue is empty.");
-  }
-  if (tool === "list_runs" && list(answer.runs) !== null) {
-    return lines(list(answer.runs), (run) => text(run.run_id) + " · " + text(run.feature) + " · " + text(run.state) + (text(run.reason) !== "" ? " — " + run.reason : ""), "No runs.");
-  }
-  if (tool === "list_features" && list(answer.features) !== null) {
-    return lines(list(answer.features), (feature) => text(feature.name) + " · " + text(feature.status) + (text(feature.description) !== "" ? " — " + feature.description : ""), "No features.");
-  }
-  if (tool === "list_todos" && list(answer.todos) !== null) {
-    return lines(list(answer.todos), (todo) => text(todo.name), "No todos.");
-  }
-  if (tool === "reviews_waiting" && list(answer.reviews) !== null) {
-    return lines(list(answer.reviews), (review) => text(review.run_id) + " · " + text(review.feature) + " · " + text(review.status), "No review is waiting.");
-  }
-  return JSON.stringify(result, null, 2);
+// A read tool's answer as a short page: a list of blocks of plain data built from the result, rendered as React
+// elements in the Markdown component's look. A value from the result is always text, so a name, a branch or an
+// error can never add a link, a heading or emphasis; only a feature's description, which is Markdown elsewhere
+// in the app, goes through the Markdown component. An answer no page knows (an unknown tool, a changed shape)
+// shows as the generic view: keys as labels, nested objects and lists as nested lists. The card's "Show raw"
+// toggle still shows the JSON.
+//
+// A block is {summary: parts}, {h: text}, {p: parts}, {note: text}, {list: [{parts, children?: blocks}]},
+// {table: {head: [text], rows: [[parts]]}} or {markdown: text}. A part is a text, or {code}, {label},
+// {run, text?, project?} (a link to the run's page), {feature} (a link to the feature's page), {time} (its age,
+// the exact time on hover) or {runState} (the app's pill).
+
+const askObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const askRows = (value) => (Array.isArray(value) ? value.filter(askObject) : null);
+const askText = (value) => (typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "");
+const askItem = (parts, children = null) => ({ parts: Array.isArray(parts) ? parts : [parts], children });
+
+// A size in bytes in MB or GB (decimal, as the disk's free space is given); `fallback` when it is not a number.
+function askSize(bytes, fallback = "") {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return askText(fallback);
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + " GB";
+  return (bytes >= 1e6 ? String(Math.round(bytes / 1e6)) : (bytes / 1e6).toFixed(1)) + " MB";
 }
 
-// A read tool the person ran from the tools menu: its plain name and arguments, and its answer, closed when long.
-function AskToolCard({ item, place }) {
+// The notes an answer gives of what was cut or could not be read, each as a quiet line.
+function askNotes(answer) {
+  const notes = Array.isArray(answer.cut) ? answer.cut.filter((note) => typeof note === "string" && note !== "") : [];
+  if (typeof answer.note === "string" && answer.note !== "") notes.push(answer.note);
+  return notes.map((note) => ({ note }));
+}
+
+// "2 runs", "1 run": a count with its noun.
+const askCount = (count, noun, nouns = noun + "s") => count + " " + (count === 1 ? noun : nouns);
+
+// A state or status as plain words: "in_progress" is "in progress".
+const askWords = (value) => askText(value).replace(/_/g, " ");
+
+// The non-empty texts of a list.
+const askTexts = (value) => (Array.isArray(value) ? value.map(askText).filter((text) => text !== "") : []);
+
+// How long something took, from milliseconds: "5 s", "1 min", "2 min 5 s"; "" when not a number.
+function askDuration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return seconds + " s";
+  const rest = seconds % 60;
+  return Math.floor(seconds / 60) + " min" + (rest > 0 ? " " + rest + " s" : "");
+}
+
+// "10 passed, 0 failed in 5 s": a test run's counts.
+function askTestCounts(call) {
+  const took = askDuration(call.durationMs);
+  return (typeof call.passed === "number" ? call.passed : 0) + " passed, " + (typeof call.failed === "number" ? call.failed : 0) + " failed" + (took !== "" ? " in " + took : "");
+}
+
+// A labelled item, "Label: value", or nothing when the value is empty.
+function askField(label, value) {
+  const parts = Array.isArray(value) ? value : [value];
+  if (parts.every((part) => part === "" || part === null || part === undefined)) return [];
+  return [askItem([{ label: label + ": " }, ...parts])];
+}
+
+// A step and its attempt: "gate (attempt 2)".
+const askStep = (row) => askText(row.step) + (typeof row.attempt === "number" ? " (attempt " + row.attempt + ")" : "");
+
+const ASK_SEVERITIES = ["critical", "high", "medium", "low"];
+
+const ASK_TOOL_PAGES = {
+  list_runs(answer) {
+    const runs = askRows(answer.runs);
+    if (runs === null) return null;
+    if (runs.length === 0) return [{ summary: ["No runs."] }];
+    const running = runs.filter((run) => run.state === "running").length;
+    return [
+      { summary: [askCount(runs.length, "run") + ", " + running + " running."] },
+      {
+        table: {
+          head: ["Run", "Feature", "State", "Step", "Why it ended"],
+          rows: runs.map((run) => [[{ run: run.run_id }], [{ feature: run.feature }], [{ runState: run.state }], [askText(run.stage)], [askText(run.reason)]]),
+        },
+      },
+    ];
+  },
+  storage_status(answer) {
+    const worktrees = askRows(answer.worktrees);
+    if (worktrees === null) return null;
+    const free = typeof answer.free_disk_gb === "number" ? answer.free_disk_gb + " GB free" : "Free space is not known";
+    const minimum = typeof answer.machine_min_free_disk_gb === "number" ? " (machine minimum " + answer.machine_min_free_disk_gb + " GB)" : "";
+    const blocks = [{ summary: [free + minimum] }];
+    if (worktrees.length === 0) {
+      blocks.push({ p: ["No worktrees are kept."] });
+    } else {
+      const yesNo = (value, yes, no) => (value === true ? yes : value === false ? no : "not known");
+      blocks.push({ h: "Kept worktrees" });
+      blocks.push({
+        table: {
+          head: ["Branch", "Run", "Size", "Merged", "Uncommitted changes", "Ended"],
+          rows: worktrees.map((worktree) => [
+            [{ run: worktree.run, text: askText(worktree.branch) }],
+            [{ run: worktree.run }],
+            [askSize(worktree.bytes, worktree.size)],
+            [yesNo(worktree.merged, "merged", "not merged")],
+            [yesNo(worktree.uncommitted, "yes", "none")],
+            [askText(worktree.ending)],
+          ]),
+        },
+      });
+      const total = worktrees.reduce((sum, worktree) => sum + (typeof worktree.bytes === "number" && worktree.bytes > 0 ? worktree.bytes : 0), 0);
+      const all = worktrees.length === 1 ? "the 1 kept worktree" : "all " + worktrees.length + " kept worktrees";
+      blocks.push({ p: [askSize(total) + " could be freed by removing " + all + "."] });
+    }
+    const minimums = (askRows(answer.projects) || []).filter((project) => typeof project.min_free_disk_gb === "number");
+    if (minimums.length > 0) {
+      blocks.push({ h: "Projects' minimums" });
+      blocks.push({ list: minimums.map((project) => askItem((askText(project.name) || askText(project.id)) + ": " + project.min_free_disk_gb + " GB")) });
+    }
+    return blocks.concat(askNotes(answer));
+  },
+  get_run(answer) {
+    const run = askObject(answer.run) ? answer.run : null;
+    if (run === null) return null;
+    const why = askText(run.ending_reason) || askText(run.reason);
+    const at = askText(run.stage) !== "" ? " at " + askText(run.stage) : "";
+    return [
+      { summary: ["Run of ", { feature: run.feature }, ", " + askWords(run.state) + at + (why !== "" ? ": " + why : "") + "."] },
+      {
+        list: [
+          ...askField("Run", { run: run.run_id }),
+          ...askField("State", askText(run.state) !== "" ? { runState: run.state } : ""),
+          ...askField("Step", askText(run.stage)),
+          ...askField("Target branch", askText(run.target_branch)),
+          ...askField("Delivery", askWords(run.delivery)),
+          ...askField("Ending", askWords(run.ending)),
+          ...askField("Why it ended", why),
+          ...askField("Started", validTime(run.started_at) !== null ? { time: run.started_at } : ""),
+          ...askField("Updated", validTime(run.updated_at) !== null ? { time: run.updated_at } : ""),
+        ],
+      },
+    ];
+  },
+  explain_run(answer) {
+    const run = askObject(answer.run) ? answer.run : null;
+    if (run === null) return null;
+    const state = askText(run.state) === "running" ? " is running" : " " + askWords(run.state);
+    const reason = askText(run.reason);
+    const blocks = [{ summary: [{ feature: run.feature }, state + (askText(run.step) !== "" ? " at " + askText(run.step) : "") + (reason !== "" ? ": " + reason : "") + "."] }];
+    const chain = askRows(run.chain) || [];
+    if (chain.length > 1) {
+      blocks.push({ h: "Chain" });
+      blocks.push({ list: chain.map((link) => askItem([{ run: link.run_id }, " · " + askWords(link.state) + (link.this_run === true ? " (this run)" : "")])) });
+    }
+    const steps = askObject(answer.steps) ? answer.steps : {};
+    const notes = askTexts(steps.setup_notes);
+    if (notes.length > 0) {
+      blocks.push({ h: "Setup notes" });
+      blocks.push({ list: notes.map((note) => askItem(note)) });
+    }
+    const done = askRows(steps.steps) || [];
+    if (done.length > 0) {
+      blocks.push({ h: "Steps" });
+      blocks.push({
+        list: done.map((step) => {
+          const why = askText(step.reason);
+          const parts = [askStep(step) + ": " + askWords(step.outcome) + (why !== "" ? " — " + why : "")];
+          if (validTime(step.at) !== null) parts.push(" · ", { time: step.at });
+          return askItem(parts);
+        }),
+      });
+    }
+    const tests = askObject(answer.run_tests) ? answer.run_tests : {};
+    const calls = askRows(tests.calls) || [];
+    if (calls.length > 0) {
+      blocks.push({ h: "Test runs" });
+      blocks.push({
+        list: calls.map((call) => {
+          const scope = askText(call.regressionScope) || askText(call.testFile);
+          const error = askText(call.error);
+          return askItem([askStep(call) + ": ", ...(scope !== "" ? [{ code: scope }, " — "] : []), askTestCounts(call) + (error !== "" ? " — " + error : "")]);
+        }),
+      });
+    }
+    const missing = askTexts(tests.missing);
+    if (missing.length > 0) blocks.push({ note: "No test log for: " + missing.join(", ") });
+    const rounds = askRows(askObject(answer.reviews) ? answer.reviews.rounds : null) || [];
+    if (rounds.length > 0) {
+      blocks.push({ h: "Review rounds" });
+      blocks.push({ list: rounds.map((round) => askItem("Round " + askText(round.round) + ": " + (askWords(round.decision) || "no decision"))) });
+    }
+    const gate = askObject(answer.gate) ? answer.gate : null;
+    if (gate !== null) {
+      const failing = askTexts(gate.failing_tests);
+      const more = typeof gate.failing_tests_more === "number" && gate.failing_tests_more > 0 ? gate.failing_tests_more : 0;
+      blocks.push({ h: "Gate" });
+      blocks.push({
+        list: [
+          ...askField("Why", askText(gate.reason)),
+          ...failing.map((test) => askItem([{ label: "Failed: " }, { code: test }])),
+          ...(more > 0 ? [askItem("and " + more + " more failed")] : []),
+        ],
+      });
+    }
+    return blocks.concat(askNotes(answer));
+  },
+  run_setup(answer) {
+    const runs = askRows(answer.runs);
+    if (runs === null) return null;
+    if (runs.length === 0) return [{ summary: ["No run to show."] }].concat(askNotes(answer));
+    const notes = runs.reduce((count, run) => count + askTexts(run.setup_notes).length, 0);
+    const blocks = [{ summary: [askCount(runs.length, "run") + ", " + askCount(notes, "setup note") + "."] }];
+    runs.forEach((run) => {
+      if (runs.length > 1) blocks.push({ h: askText(run.run_id) });
+      const servers = askRows(run.mcp_servers);
+      const closing = askRows(run.closing_run_tests) || [];
+      const missing = askTexts(run.missing_transcripts);
+      blocks.push({
+        list: [
+          ...askTexts(run.setup_notes).map((note) => askItem([{ label: "Setup note: " }, note])),
+          ...askField("Missing transcripts", missing.join(", ")),
+          servers === null
+            ? askItem([{ label: "MCP servers: " }, "not recorded"])
+            : askItem(
+                [{ label: "MCP servers" + (servers.length === 0 ? ": " : "") }, servers.length === 0 ? "none" : ""],
+                servers.length === 0 ? null : [{ list: servers.map((server) => askItem(askText(server.name) + " " + askText(server.version) + (askText(server.source) !== "" ? " (" + askText(server.source) + ")" : ""))) }],
+              ),
+          ...(closing.length === 0
+            ? []
+            : [askItem([{ label: "Closing test runs" }], [{ list: closing.map((call) => askItem([askText(call.step) + ": ", ...(askText(call.regressionScope) !== "" ? [{ code: call.regressionScope }, " — "] : []), askTestCounts(call)])) }])]),
+        ],
+      });
+    });
+    return blocks.concat(askNotes(answer));
+  },
+  server_status(answer) {
+    const running = askText(answer.running);
+    const installed = askText(answer.installed);
+    if (running === "") return null;
+    const summary = answer.newer_installed === true
+      ? "Running " + running + "; " + installed + " is installed" + (answer.restart_waiting === true ? " and waits for a restart." : ".")
+      : "Running " + running + ", the installed version.";
+    const blocks = [
+      { summary: [summary] },
+      { list: [...askField("Restart", askText(answer.restart)), ...askField("Running", running), ...askField("Installed", installed)] },
+    ];
+    const active = askRows(answer.active_runs) || [];
+    if (active.length > 0) {
+      blocks.push({ h: "Active runs" });
+      blocks.push({ list: active.map((run) => askItem([askText(run.project) + ": ", { run: run.run, project: run.project }, " — " + askText(run.feature) + (askText(run.step) !== "" ? ", " + askText(run.step) : "")])) });
+    }
+    if (typeof answer.active_runs_unreadable === "string" && answer.active_runs_unreadable !== "") blocks.push({ note: answer.active_runs_unreadable });
+    return blocks.concat(askNotes(answer));
+  },
+  list_review_findings(answer) {
+    const rounds = askRows(answer.rounds);
+    if (rounds === null) return null;
+    const findings = rounds.flatMap((round) => (askRows(round.findings) || []).map((finding) => ({ finding, round: round.round })));
+    const open = findings.filter(({ finding }) => finding.state === "open").length;
+    if (findings.length === 0) return [{ summary: [rounds.length === 0 ? "No review rounds." : "No findings in " + askCount(rounds.length, "round") + "."] }].concat(askNotes(answer));
+    const blocks = [{ summary: [askCount(findings.length, "finding") + " in " + askCount(rounds.length, "round") + ", " + open + " open."] }];
+    const severities = [...ASK_SEVERITIES];
+    findings.forEach(({ finding }) => {
+      const severity = askText(finding.severity);
+      if (!severities.includes(severity)) severities.push(severity);
+    });
+    severities.forEach((severity) => {
+      const group = findings.filter(({ finding }) => askText(finding.severity) === severity);
+      if (group.length === 0) return;
+      blocks.push({ h: severity === "" ? "No severity" : severity.charAt(0).toUpperCase() + severity.slice(1) });
+      blocks.push({
+        list: group.map(({ finding, round }) => {
+          const file = askText(finding.file);
+          const place = file !== "" && typeof finding.line === "number" ? file + ":" + finding.line : file;
+          return askItem([askText(finding.title) || askText(finding.id), ...(place !== "" ? [" — ", { code: place }] : []), " — " + askWords(finding.state) + (rounds.length > 1 ? " (round " + askText(round) + ")" : "")]);
+        }),
+      });
+    });
+    rounds.forEach((round) => {
+      if (typeof round.findings_more === "number" && round.findings_more > 0) blocks.push({ note: "Round " + askText(round.round) + " has " + askCount(round.findings_more, "more finding") + "." });
+    });
+    return blocks.concat(askNotes(answer));
+  },
+  mcp_versions(answer) {
+    const projects = askRows(answer.projects);
+    if (projects === null) return null;
+    if (projects.length === 0) return [{ summary: ["No project to show."] }].concat(askNotes(answer));
+    const behind = (mcp) => askText(mcp.locked) !== "" && askText(mcp.newest) !== "" && mcp.locked !== mcp.newest;
+    const count = projects.reduce((sum, project) => sum + (askRows(project.mcps) || []).filter(behind).length, 0);
+    const blocks = [{ summary: [askCount(projects.length, "project") + "; " + (count === 0 ? "every MCP is on its newest version." : count === 1 ? "1 MCP is not on its newest version." : count + " MCPs are not on their newest version.")] }];
+    // Projects that could not be read come first, then each project's MCPs behind their newest version.
+    const ordered = [...projects.filter((project) => askText(project.error) !== ""), ...projects.filter((project) => askText(project.error) === "")];
+    ordered.forEach((project) => {
+      blocks.push({ h: askText(project.project) });
+      if (askText(project.error) !== "") {
+        blocks.push({ list: askField("Could not be read", askText(project.error)) });
+        return;
+      }
+      const mcps = askRows(project.mcps) || [];
+      const sorted = [...mcps.filter(behind), ...mcps.filter((mcp) => !behind(mcp))];
+      const worktrees = askRows(project.worktrees) || [];
+      blocks.push({
+        list: [
+          ...sorted.map((mcp) => {
+            const pin = askText(mcp.pin);
+            const accepts = mcp.pin_accepts_newest === false ? ", which does not accept the newest" : "";
+            return askItem(askText(mcp.name) + ": locked " + (askText(mcp.locked) || "not known") + ", newest " + (askText(mcp.newest) || "not known") + (pin !== "" ? " (pin " + pin + accepts + ")" : ""));
+          }),
+          ...(worktrees.length === 0
+            ? []
+            : [askItem([{ label: "Worktrees" }], [{ list: worktrees.map((worktree) => askItem(askText(worktree.branch) + ": " + (askRows(worktree.mcps) || []).map((mcp) => askText(mcp.name) + " " + askText(mcp.locked)).join(", "))) }])]),
+        ],
+      });
+    });
+    return blocks.concat(askNotes(answer));
+  },
+  queue_list(answer) {
+    const queue = askObject(answer.queue) ? answer.queue : null;
+    const entries = queue === null ? null : askRows(queue.entries);
+    if (entries === null) return null;
+    const paused = askText(queue.paused) !== "" ? "Paused: " + askText(queue.paused) + ". " : "";
+    if (entries.length === 0) return [{ summary: [paused + "The queue is empty."] }];
+    const running = entries.filter((entry) => entry.state === "running").length;
+    return [
+      { summary: [paused + askCount(entries.length, "feature") + " in the queue, " + running + " running."] },
+      { table: { head: ["Feature", "State", "Run"], rows: entries.map((entry) => [[{ feature: entry.feature }], [{ runState: entry.state }], askText(entry.run) !== "" ? [{ run: entry.run }] : []]) } },
+    ];
+  },
+  list_features(answer) {
+    const features = askRows(answer.features);
+    if (features === null) return null;
+    if (features.length === 0) return [{ summary: ["No features."] }];
+    const statuses = [];
+    features.forEach((feature) => {
+      const status = askWords(feature.status) || "no status";
+      const seen = statuses.find((entry) => entry.status === status);
+      if (seen) seen.count += 1;
+      else statuses.push({ status, count: 1 });
+    });
+    return [
+      { summary: [askCount(features.length, "feature") + ": " + statuses.map((entry) => entry.count + " " + entry.status).join(", ") + "."] },
+      {
+        list: features.map((feature) => {
+          const after = askTexts(feature.depends_on);
+          const description = askText(feature.description);
+          return askItem([{ feature: feature.name }, " · " + askWords(feature.status) + (after.length > 0 ? " (after " + after.join(", ") + ")" : "")], description.trim() !== "" ? [{ markdown: description }] : null);
+        }),
+      },
+    ];
+  },
+  get_feature(answer) {
+    const feature = askObject(answer.feature) ? answer.feature : null;
+    if (feature === null) return null;
+    const kind = askText(feature.kind);
+    const description = askText(feature.description);
+    const after = askTexts(feature.depends_on);
+    const targets = askTexts(feature.targetFiles);
+    const blocks = [{ summary: [{ feature: feature.name }, " — " + (askWords(feature.status) || "no status") + (kind !== "" ? ", " + kind : "")] }];
+    if (description.trim() !== "") blocks.push({ h: "Description" }, { markdown: description });
+    blocks.push({
+      list: [
+        ...askField("Depends on", after.length > 0 ? after.join(", ") : "nothing"),
+        ...askField("Test file", askText(feature.testFile) !== "" ? { code: feature.testFile } : ""),
+        ...askField("Target files", targets.flatMap((file, at) => (at === 0 ? [{ code: file }] : [", ", { code: file }]))),
+      ],
+    });
+    return blocks;
+  },
+  reviews_waiting(answer) {
+    const reviews = askRows(answer.reviews);
+    if (reviews === null) return null;
+    if (reviews.length === 0) return [{ summary: ["No review is waiting."] }];
+    return [
+      { summary: [askCount(reviews.length, "review") + " waiting."] },
+      { table: { head: ["Run", "Feature", "Status"], rows: reviews.map((review) => [[{ run: review.run_id }], [{ feature: review.feature }], [askWords(review.status)]]) } },
+    ];
+  },
+  list_todos(answer) {
+    const todos = askRows(answer.todos);
+    if (todos === null) return null;
+    if (todos.length === 0) return [{ summary: ["No todos."] }];
+    return [
+      { summary: [askCount(todos.length, "todo") + "."] },
+      { list: todos.map((todo) => askItem([askText(todo.name), ...(validTime(todo.updated_at) !== null ? [" · ", { time: todo.updated_at }] : [])])) },
+    ];
+  },
+};
+
+// How deep the generic view goes into nested values before it stops with "…".
+const ASK_GENERIC_DEPTH = 6;
+
+// A plain value as words: a text as it is, a number, yes or no, or "none".
+function askScalar(value) {
+  if (value === null || value === undefined) return "none";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  return askText(value);
+}
+
+// An answer no page knows, as a list: each key a label with its value, a nested object or list as a nested list.
+function askGenericItems(value, depth) {
+  const entries = Array.isArray(value) ? value.map((entry, at) => [at + 1 + ".", entry]) : Object.entries(value);
+  return entries.map(([label, entry]) => {
+    if (entry === null || typeof entry !== "object") return askItem([{ label: label + ": " }, askScalar(entry)]);
+    if (depth >= ASK_GENERIC_DEPTH) return askItem([{ label: label + ": " }, "…"]);
+    const items = askGenericItems(entry, depth + 1);
+    return items.length === 0 ? askItem([{ label: label + ": " }, "none"]) : askItem([{ label }], [{ list: items }]);
+  });
+}
+
+function askGenericPage(result) {
+  if (result === null || typeof result !== "object") {
+    const shown = result === undefined ? "" : askScalar(result);
+    return [{ summary: [shown !== "" ? shown : "The answer is empty."] }];
+  }
+  const items = askGenericItems(result, 0);
+  if (items.length === 0) return [{ summary: ["The answer is empty."] }];
+  const count = Array.isArray(result) ? askCount(items.length, "entry", "entries") : askCount(items.length, "field");
+  return [{ summary: [count + ", as the tool gave them."] }, { list: items }];
+}
+
+// The page of read tool `tool`'s `result`: its own page when one knows its shape, the generic view otherwise.
+function askToolPage(tool, result) {
+  if (typeof tool === "string" && Object.hasOwn(ASK_TOOL_PAGES, tool) && askObject(result)) {
+    try {
+      const page = ASK_TOOL_PAGES[tool](result);
+      if (Array.isArray(page)) return page;
+    } catch (unexpected) {
+      // A shape the page did not expect shows as the generic view.
+    }
+  }
+  return askGenericPage(result);
+}
+
+// How many rows a page shows: a line for each paragraph, heading, list item and table row.
+function askPageRows(blocks) {
+  return blocks.reduce((rows, block) => {
+    if (Array.isArray(block.list)) return rows + block.list.reduce((items, item) => items + 1 + (Array.isArray(item.children) ? askPageRows(item.children) : 0), 0);
+    if (askObject(block.table)) return rows + block.table.rows.length + 1;
+    if (typeof block.markdown === "string") return rows + block.markdown.split("\n").filter((line) => line.trim() !== "").length;
+    return rows + 1;
+  }, 0);
+}
+
+// A link to a page of the app: a plain left click opens it in the app, a modified one is left to the browser.
+function AskAppLink({ href, children, ...rest }) {
+  return <a href={href} {...rest} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>{children}</a>;
+}
+
+function AskPart({ part, projectId }) {
+  if (typeof part === "string") return part;
+  if (!askObject(part)) return null;
+  if (part.code !== undefined) return <code>{askText(part.code)}</code>;
+  if (part.label !== undefined) return <span className="ask-tool-label">{askText(part.label)}</span>;
+  if (part.run !== undefined) {
+    const id = askText(part.run);
+    const shown = typeof part.text === "string" && part.text !== "" ? part.text : id;
+    if (shown === "") return null;
+    // A run of another project (the server's active runs) links to that project's page of it.
+    const project = typeof part.project === "string" && part.project !== "" ? part.project : projectId;
+    if (!RUN_ID.test(id) || typeof project !== "string" || !RUN_ID.test(project)) return <code>{shown}</code>;
+    return <AskAppLink href={runHref(project, id)} data-ask-tool-run={id}>{shown}</AskAppLink>;
+  }
+  if (part.time !== undefined) return validTime(part.time) !== null ? <Moment at={part.time} /> : askText(part.time);
+  if (part.feature !== undefined) {
+    const name = askText(part.feature);
+    if (name === "" || typeof projectId !== "string") return name;
+    return <AskAppLink href={featureHref(projectId, name)} data-ask-tool-feature={name}>{name}</AskAppLink>;
+  }
+  if (part.runState !== undefined) {
+    // A state the app has a pill for shows as that pill, any other as its plain words.
+    const state = askText(part.runState);
+    return Object.hasOwn(RUN_STATES, shownState(state)) ? <RunState state={state} /> : state;
+  }
+  return null;
+}
+
+function AskParts({ parts, projectId }) {
+  return parts.map((part, at) => <Fragment key={at}><AskPart part={part} projectId={projectId} /></Fragment>);
+}
+
+function AskBlocks({ blocks, projectId }) {
+  return blocks.map((block, at) => {
+    if (Array.isArray(block.summary)) return <p key={at} className="ask-tool-summary" data-ask-tool-summary><AskParts parts={block.summary} projectId={projectId} /></p>;
+    if (typeof block.h === "string") return <h4 key={at}>{block.h}</h4>;
+    if (Array.isArray(block.p)) return <p key={at}><AskParts parts={block.p} projectId={projectId} /></p>;
+    if (typeof block.note === "string") return <p key={at} className="ask-chat-meta">{block.note}</p>;
+    if (typeof block.markdown === "string") return <Markdown key={at} text={block.markdown} />;
+    if (Array.isArray(block.list)) {
+      return (
+        <ul key={at}>
+          {block.list.map((item, index) => (
+            <li key={index}>
+              <AskParts parts={item.parts} projectId={projectId} />
+              {Array.isArray(item.children) ? <AskBlocks blocks={item.children} projectId={projectId} /> : null}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    if (askObject(block.table)) {
+      return (
+        <div key={at} className="ask-tool-table">
+          <table>
+            <thead>
+              <tr>{block.table.head.map((name) => <th key={name} scope="col">{name}</th>)}</tr>
+            </thead>
+            <tbody>
+              {block.table.rows.map((row, index) => (
+                <tr key={index}>{row.map((cell, column) => <td key={column}><AskParts parts={cell} projectId={projectId} /></td>)}</tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+    return null;
+  });
+}
+
+// A read tool the person ran from the tools menu: its plain name and arguments, and its answer as a short page,
+// closed when long.
+function AskToolCard({ item, place, projectId }) {
   const args = item.arguments !== null && typeof item.arguments === "object" ? Object.entries(item.arguments) : [];
   const shown = args.map(([name, value]) => name + ": " + (typeof value === "string" ? value : JSON.stringify(value))).join(", ");
-  const body = askToolResultText(item.tool, item.result);
+  const page = useMemo(() => askToolPage(item.tool, item.result), [item.tool, item.result]);
   const label = (typeof item.title === "string" ? item.title : "Tool") + (shown !== "" ? " (" + shown + ")" : "");
+  // The answer as the tool gave it, for copying or debugging; hidden until asked for.
+  const [raw, setRaw] = useState(false);
   return (
     <div className="ask-item ask-tool" data-ask-tool-card={typeof item.tool === "string" ? item.tool : ""}>
-      <StepDetail place={place} kind="ask-tool-card" label={label} startOpen={body.split("\n").length <= 12}>
-        <pre className="ask-tool-body" data-ask-tool-card-body>{body}</pre>
+      <StepDetail place={place} kind="ask-tool-card" label={label} startOpen={askPageRows(page) <= 12}>
+        <div className="markdown ask-tool-page" data-ask-tool-card-body>
+          <AskBlocks blocks={page} projectId={projectId} />
+        </div>
+        <button type="button" className="ask-tool-raw-toggle" data-ask-tool-raw-toggle aria-pressed={raw ? "true" : "false"} onClick={() => setRaw(!raw)}>
+          {raw ? "Hide raw" : "Show raw"}
+        </button>
+        {raw ? <pre className="ask-tool-body" data-ask-tool-raw>{JSON.stringify(item.result, null, 2) ?? ""}</pre> : null}
       </StepDetail>
     </div>
   );
@@ -11081,7 +11581,7 @@ function AskChips({ item, greyed, actions }) {
 function AskItem({ item, place, actions, greyed = false }) {
   if (item === null || typeof item !== "object") return null;
   if (item.type === "chips") return <AskChips item={item} greyed={greyed} actions={actions} />;
-  if (item.type === "tool_card") return <AskToolCard item={item} place={place} />;
+  if (item.type === "tool_card") return <AskToolCard item={item} place={place} projectId={actions !== null && typeof actions === "object" ? actions.projectId : undefined} />;
   if (item.type === "tool" && item.status === "refused") return <AskRefused item={item} />;
   if (item.type === "proposal") return <AskProposalCard item={item} actions={actions} />;
   if (item.type === "turn-end") {

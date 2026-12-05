@@ -343,6 +343,16 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .ask-item.ask-user { align-self: flex-end; max-width: 85%; padding: 0.5rem 0.75rem; border-radius: 0.75rem; background: var(--status-running-bg); white-space: pre-wrap; }
 .ask-item pre, .ask-tool-body { max-width: 100%; overflow-x: auto; }
 .ask-tool-body { max-height: 16rem; overflow-y: auto; margin: 0.25rem 0 0; font-size: 0.8125rem; white-space: pre; }
+.ask-tool-page { margin-top: 0.25rem; font-size: 0.875rem; }
+.ask-tool-page h4 { margin: 0.75rem 0 0.25rem; font-size: 0.875rem; }
+.ask-tool-page ul, .ask-tool-page ol { margin: 0.25rem 0; padding-left: 1.25rem; }
+.ask-tool-page .ask-tool-summary { margin: 0 0 0.25rem; font-weight: 600; }
+.ask-tool-label { color: var(--text-muted); }
+.ask-tool-table { max-width: 100%; overflow-x: auto; }
+.ask-tool-table table { border-collapse: collapse; font-size: 0.8125rem; }
+.ask-tool-table th, .ask-tool-table td { padding: 0.25rem 0.5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; white-space: nowrap; }
+.ask-tool-table th { color: var(--text-muted); font-weight: 600; }
+.ask-tool-raw-toggle { margin-top: 0.375rem; padding: 0; border: 0; background: none; color: var(--text-muted); font-size: 0.8125rem; text-decoration: underline; cursor: pointer; }
 .ask-todo-card { display: inline-flex; align-items: center; gap: 0.375rem; max-width: 100%; box-sizing: border-box; margin-top: 0.25rem; padding: 0.375rem 0.625rem; border: 1px solid var(--border); border-radius: 0.5rem; color: var(--text); text-decoration: none; font-size: 0.875rem; }
 .ask-todo-card > span { min-width: 0; overflow-wrap: anywhere; }
 .ask-refused { border-left: 3px solid var(--status-failed); padding: 0.375rem 0.5rem; background: var(--status-failed-bg); border-radius: 0.375rem; display: flex; flex-direction: column; gap: 0.375rem; }

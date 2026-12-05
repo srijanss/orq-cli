@@ -24,6 +24,7 @@ mod web_archive_design;
 mod web_archive_page;
 mod web_ask_orq_layout;
 mod web_ask_orq_tab;
+mod web_ask_orq_tool_results;
 mod web_assets;
 mod web_audit_design;
 mod web_audit_reason_colour;
