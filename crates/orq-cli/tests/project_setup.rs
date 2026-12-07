@@ -198,7 +198,7 @@ fn a_rust_repo_gets_its_mcps_cargo_adapter_ledger_and_gitignore_lines() {
     );
     let config = setup.config();
     assert_eq!(config["adapter"], "cargo-adapter");
-    assert_eq!(config["defaultTestDir"], "tests/");
+    assert_eq!(config["defaultTestDir"], "--tests");
     assert_eq!(
         config["reviewers"]["maxRounds"], 2,
         "scaffold keys are kept"
@@ -230,7 +230,7 @@ fn a_rust_workspace_with_crates_tests_every_crate_and_sweeps_the_changed_scope()
 
     let config = setup.config();
     assert_eq!(config["adapter"], "cargo-adapter");
-    assert_eq!(config["defaultTestDir"], "crates/*/tests/");
+    assert_eq!(config["defaultTestDir"], "--workspace --tests");
     assert_eq!(config["regressionScopeDefault"], "changed");
 }
 
@@ -420,7 +420,7 @@ fn a_partly_set_up_repo_keeps_its_adapter_ledger_and_lines_and_only_fills_what_i
     let config = setup.config();
     assert_eq!(config["adapter"], "custom-adapter");
     assert_eq!(config["maxAdapterTimeoutSeconds"], 900);
-    assert_eq!(config["defaultTestDir"], "tests/");
+    assert_eq!(config["defaultTestDir"], "--tests");
     assert_eq!(config["reviewers"]["maxRounds"], 2);
     assert_eq!(setup.read(".tdd-features.json"), ledger);
     let gitignore = setup.read(".gitignore");

@@ -1,7 +1,8 @@
 //! `orq project new <name>`: makes a new project folder with a language starter and one passing
 //! test, sets it up for orq and commits it on `main`, with fake `mcpctl`, `cargo`, `uv`, `node`
 //! and `npm` on PATH that record their calls and write what the real ones would. Projects are
-//! made with `--no-check`: the adapter check at the end is `project_setup_check.rs`'s.
+//! made with `--no-check`, but for the acceptance test of the adapter check at the end; the
+//! check's other tests are `project_setup_check.rs`'s.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,9 +11,14 @@ use std::process::Output;
 use orq_test_support::{write_executable, TempDir};
 
 /// `mcpctl setup --all`: its config, its lock and a scaffolded `.tdd-config.json`.
-/// `FAKE_MCPCTL_FAIL` fails before writing anything.
+/// `FAKE_MCPCTL_FAIL` fails before writing anything. `mcpctl info <name>` prints
+/// `FAKE_MCPCTL_INFO`.
 const FAKE_MCPCTL: &str = r#"#!/bin/sh
 printf '%s|mcpctl %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
+if [ "$1" = info ]; then
+  printf '%s' "$FAKE_MCPCTL_INFO"
+  exit 0
+fi
 if [ -n "$FAKE_MCPCTL_FAIL" ]; then
   echo "error: catalog unreachable" >&2
   exit 1
@@ -108,6 +114,62 @@ fi
 "#;
 
 const FAKE_NODE: &str = "#!/bin/sh\nprintf '%s|node %s\\n' \"$(pwd)\" \"$*\" >> \"$FAKE_CALLS\"\n";
+
+/// A cargo adapter's `run.sh <target> <root>` that reads its target as the real one does: an
+/// option goes to cargo as it is, and any other token is a cargo test-name filter (the real one
+/// also maps an existing `.rs` file to its test binary, which nothing here passes). It counts
+/// the test functions in `tests/*.rs` whose line holds the filter, and with `--workspace` those
+/// in `crates/*/tests/*.rs` too. It records its own path with its call.
+const FAKE_CARGO_ADAPTER: &str = r#"#!/bin/sh
+printf '%s|%s %s\n' "$(pwd)" "$0" "$*" >> "$FAKE_CALLS"
+filter=
+workspace=
+set -f
+for token in $1; do
+  case "$token" in
+    --workspace) workspace=1 ;;
+    -*) ;;
+    *) filter=$token ;;
+  esac
+done
+set +f
+passed=0
+count() {
+  [ -f "$1" ] || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "fn "*) case "$line" in *"$filter"*) passed=$((passed + 1)) ;; esac ;;
+    esac
+  done < "$1"
+}
+for file in tests/*.rs; do count "$file"; done
+if [ -n "$workspace" ]; then
+  for file in crates/*/tests/*.rs; do count "$file"; done
+fi
+printf '{"passed": %s, "failed": 0, "duration_ms": 1, "failures": [], "raw_output": ""}\n' "$passed"
+"#;
+
+/// One installed version as `mcpctl info outside-in-tdd-mcp` prints it: every installed version
+/// in turn, oldest first, each with the folder it is installed in and the checkout it came from.
+fn info_block(version: &str, active: bool, install: &Path, source: &Path) -> String {
+    format!(
+        "name: outside-in-tdd-mcp\nversion: {version}\nruntime: python\nactive: {}\n\
+         install_path: {}\nsource: {}\nentrypoint: outside-in-tdd-mcp\npython: >=3.10\n\
+         installed_at: 2026-12-02T01:48:55Z\n",
+        if active { "yes" } else { "no" },
+        install.display(),
+        source.display()
+    )
+}
+
+/// Puts the fake cargo adapter under `adapters`, as `adapters/cargo-adapter/run.sh`.
+fn install_cargo_adapter(adapters: &Path) -> PathBuf {
+    let adapter = adapters.join("cargo-adapter");
+    fs::create_dir_all(&adapter).unwrap();
+    let script = adapter.join("run.sh");
+    write_executable(&script, FAKE_CARGO_ADAPTER);
+    script
+}
 
 /// A parent folder, a HOME, and a PATH holding only the given fake tools (and git).
 struct Fixture {
@@ -210,9 +272,24 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut all = vec!["--no-check"];
+        all.extend(args);
+        self.checking_command(&all)
+    }
+
+    /// `orq project new <args>` with its check at the end, `mcpctl info` printing `info`.
+    fn orq_checking(&self, args: &[&str], info: &str) -> Output {
+        self.checking_command(args)
+            .env("FAKE_MCPCTL_INFO", info)
+            .output()
+            .unwrap()
+    }
+
+    /// `orq project new <args>`, not yet started: the check runs unless `args` say otherwise.
+    fn checking_command(&self, args: &[&str]) -> std::process::Command {
         let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
         command
-            .args(["project", "new", "--no-check"])
+            .args(["project", "new"])
             .args(args)
             .env("PATH", self.bin.path())
             .env("HOME", self.home.path())
@@ -898,4 +975,85 @@ fn a_parent_inside_a_plain_python_project_leaves_its_pyproject_byte_for_byte() {
     );
     assert_eq!(names(&outer), ["demo", "pyproject.toml"]);
     assert_eq!(config(&outer.join("demo"))["adapter"], "pytest-adapter");
+}
+
+/// The adapter's calls among the fixture's, each `<folder>|<run.sh's path> <target> <root>`.
+fn adapter_calls(new: &Fixture) -> Vec<String> {
+    new.calls()
+        .into_iter()
+        .filter(|call| call.contains("/run.sh "))
+        .collect()
+}
+
+/// How many tests the fake cargo adapter at `script` runs for `target` in `project`.
+fn adapter_passes(script: &Path, target: &str, project: &Path) -> u64 {
+    let output = std::process::Command::new(script)
+        .arg(target)
+        .arg(project)
+        .current_dir(project)
+        .env("FAKE_CALLS", "/dev/null")
+        .output()
+        .unwrap();
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    result["passed"].as_u64().unwrap()
+}
+
+/// The check at the end of `orq project new --language rust`: with two installed versions, the
+/// older one listed first and both made from a checkout that has the adapter too, the active
+/// install's adapter runs, on a target that selects the starter's test.
+#[test]
+fn test_acceptance_a_new_rust_project_ends_ready_through_the_active_installs_adapter() {
+    let new = Fixture::all_tools();
+    let installs = TempDir::new("orq-new-installs");
+    let installs = installs.path().canonicalize().unwrap();
+    let checkout = installs.join("checkout");
+    let old = installs.join("0.8.0");
+    let active = installs.join("0.9.0");
+    install_cargo_adapter(&checkout.join("adapters"));
+    install_cargo_adapter(&old.join("source").join("adapters"));
+    let script = install_cargo_adapter(&active.join("source").join("adapters"));
+    let info = format!(
+        "{}{}",
+        info_block("0.8.0", false, &old, &checkout),
+        info_block("0.9.0", true, &active, &checkout)
+    );
+
+    let output = new.orq_checking(
+        &[
+            "demo-lib",
+            "--dir",
+            &new.parent_arg(),
+            "--language",
+            "rust",
+            "--yes",
+        ],
+        &info,
+    );
+
+    let out = succeeded(&output);
+    let project = new.parent().join("demo-lib");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.lines().last(),
+        Some("ready: 1 tests passed through cargo-adapter"),
+        "{out}"
+    );
+    let target = config(&project)["defaultTestDir"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        adapter_calls(&new),
+        vec![format!(
+            "{project}|{script} {target} {project}",
+            project = project.display(),
+            script = script.display()
+        )],
+        "only the active install's adapter runs, once"
+    );
+    assert_eq!(
+        adapter_passes(&script, "tests/", &project),
+        0,
+        "the folder's name is a test-name filter to cargo: it selects no test"
+    );
 }

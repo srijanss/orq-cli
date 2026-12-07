@@ -277,11 +277,15 @@ fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str, no_tests: NoTests) -
             ExitCode::SUCCESS
         }
         Ok(Proof::NoTests(test_dir)) if no_tests == NoTests::Note => {
-            println!("set up, no tests found under {}", printable(&test_dir));
+            println!(
+                "set up, no tests found running {} through {}",
+                printable(&test_dir),
+                printable(adapter)
+            );
             ExitCode::SUCCESS
         }
         Ok(Proof::NoTests(test_dir)) => fail(format!(
-            "no tests found under {test_dir} through {adapter}: the starter's test should run"
+            "no tests found running {test_dir} through {adapter}: the starter's test should run"
         )),
         Err(message) => fail(message),
     }
@@ -294,12 +298,12 @@ const TDD_MCP: &str = "outside-in-tdd-mcp";
 enum Proof {
     /// This many tests passed and none failed.
     Ready(u64),
-    /// No test ran under this test folder.
+    /// No test ran for this target, the project's `defaultTestDir`.
     NoTests(String),
 }
 
-/// Runs the project's adapter once, as outside-in-tdd does: the installed outside-in-tdd-mcp's
-/// `adapters/<adapter>/run.sh <defaultTestDir> <repo>`, reading the JSON result it prints.
+/// Runs the project's adapter once, as outside-in-tdd does: the `run.sh <defaultTestDir> <repo>`
+/// of the install `adapter_script` finds, reading the JSON result it prints.
 fn prove_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> Result<Proof, String> {
     let config = read_config(root)?;
     let test_dir = match config
@@ -508,8 +512,43 @@ fn shown(text: &str) -> String {
         .collect()
 }
 
-/// The installed outside-in-tdd-mcp's `adapters/<adapter>/run.sh`, found under a path
-/// `mcpctl info outside-in-tdd-mcp` prints.
+/// One installed version of outside-in-tdd-mcp, as `mcpctl info` describes it.
+struct Install {
+    version: String,
+    active: bool,
+    /// The folder it is installed in, when `mcpctl info` gave an absolute one.
+    path: Option<PathBuf>,
+}
+
+/// The installed versions `mcpctl info` printed, in turn: each starts at its `version:` line and
+/// has `active: yes` or `no` and the `install_path:` it is in. Its `source:` line, the checkout
+/// an install was made from, is never read: that is not the code the project runs.
+fn installs(info: &str) -> Vec<Install> {
+    let mut installs: Vec<Install> = Vec::new();
+    for line in info.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match (key.trim(), installs.last_mut()) {
+            ("version", _) => installs.push(Install {
+                version: value.to_string(),
+                active: false,
+                path: None,
+            }),
+            ("active", Some(install)) => install.active = value == "yes",
+            ("install_path", Some(install)) => {
+                install.path = Some(PathBuf::from(value)).filter(|path| path.is_absolute());
+            }
+            _ => {}
+        }
+    }
+    installs
+}
+
+/// The `source/adapters/<adapter>/run.sh` of the outside-in-tdd-mcp install `mcpctl run` starts
+/// for this project: the version its `.mcpctl.lock` pins, else the one
+/// `mcpctl info outside-in-tdd-mcp` marks active.
 fn adapter_script(mcpctl: &Path, root: &Path, adapter: &str) -> Result<PathBuf, String> {
     // The name comes from the repository's config: only a plain name, so the script found is
     // always one of the install's own adapters.
@@ -531,20 +570,54 @@ fn adapter_script(mcpctl: &Path, root: &Path, adapter: &str) -> Result<PathBuf, 
             &output,
         ));
     }
-    let relative = Path::new("adapters").join(adapter).join("run.sh");
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .filter_map(|line| line.split_once(':').map(|(_, value)| value))
-        .map(|value| value.trim().trim_end_matches(',').trim_matches('"'))
-        .filter(|value| value.starts_with('/'))
-        .map(|dir| Path::new(dir).join(&relative))
-        .find(|script| script.is_file())
-        .ok_or_else(|| {
-            format!(
-                "mcpctl info {TDD_MCP} names no install with {}",
-                relative.display()
-            )
-        })
+    let installs = installs(&String::from_utf8_lossy(&output.stdout));
+    // `mcpctl run` starts the version the project's lock pins, else the active one.
+    let pinned = locked_mcps(root)
+        .into_iter()
+        .find(|(name, _)| name == TDD_MCP)
+        .map(|(_, version)| version);
+    let (install, which) = match &pinned {
+        Some(version) => {
+            let install = installs
+                .iter()
+                .find(|install| &install.version == version)
+                .ok_or_else(|| {
+                    format!(
+                        "{TDD_MCP} {}, which {MCPCTL_LOCK} pins, is not installed: \
+                         mcpctl info {TDD_MCP} does not list it",
+                        printable(version)
+                    )
+                })?;
+            (install, format!("the version {MCPCTL_LOCK} pins"))
+        }
+        None => {
+            let install = installs
+                .iter()
+                .find(|install| install.active)
+                .ok_or_else(|| {
+                    format!("mcpctl info {TDD_MCP} marks no installed version active")
+                })?;
+            (install, "the active install".to_string())
+        }
+    };
+    let named = format!("{TDD_MCP} {}, {which},", printable(&install.version));
+    let Some(path) = &install.path else {
+        return Err(format!(
+            "{named} has no install_path in mcpctl info {TDD_MCP}"
+        ));
+    };
+    let script = path
+        .join("source")
+        .join("adapters")
+        .join(adapter)
+        .join("run.sh");
+    if !script.is_file() {
+        return Err(format!(
+            "{named} has no {adapter} adapter: {} is not a file",
+            printable(&script.display().to_string())
+        ));
+    }
+    Ok(script)
 }
 
 /// What a finished setup ends with, for its summary.
@@ -1147,9 +1220,13 @@ fn write_config(
     // A Rust workspace keeps each crate's tests beside it, and sweeps only what a change touches.
     let workspace = language == Language::Rust && root.join("crates").is_dir();
     let mut wanted = vec![("adapter", language.adapter())];
+    // To cargo a folder's name is a test-name filter that selects nothing; `--tests` runs every
+    // test target, the files added later too, and `--workspace` those of every crate.
     if workspace {
-        wanted.push(("defaultTestDir", "crates/*/tests/"));
+        wanted.push(("defaultTestDir", "--workspace --tests"));
         wanted.push(("regressionScopeDefault", "changed"));
+    } else if language == Language::Rust {
+        wanted.push(("defaultTestDir", "--tests"));
     } else {
         wanted.push(("defaultTestDir", "tests/"));
     }
@@ -1301,6 +1378,14 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// `name version` of each MCP in `.mcpctl.lock`.
 fn locked_versions(root: &Path) -> Vec<String> {
+    locked_mcps(root)
+        .into_iter()
+        .map(|(name, version)| printable(&format!("{name} {version}")))
+        .collect()
+}
+
+/// The name and version of each MCP `.mcpctl.lock` pins.
+fn locked_mcps(root: &Path) -> Vec<(String, String)> {
     let Ok(text) = std::fs::read_to_string(root.join(MCPCTL_LOCK)) else {
         return Vec::new();
     };
@@ -1314,7 +1399,7 @@ fn locked_versions(root: &Path) -> Vec<String> {
         .filter_map(|mcp| {
             let name = mcp.get("name")?.as_str()?;
             let version = mcp.get("version")?.as_str()?;
-            Some(printable(&format!("{name} {version}")))
+            Some((name.to_string(), version.to_string()))
         })
         .collect()
 }
