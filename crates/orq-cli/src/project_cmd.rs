@@ -572,10 +572,7 @@ fn adapter_script(mcpctl: &Path, root: &Path, adapter: &str) -> Result<PathBuf, 
     }
     let installs = installs(&String::from_utf8_lossy(&output.stdout));
     // `mcpctl run` starts the version the project's lock pins, else the active one.
-    let pinned = locked_mcps(root)
-        .into_iter()
-        .find(|(name, _)| name == TDD_MCP)
-        .map(|(_, version)| version);
+    let pinned = pinned_version(root, TDD_MCP)?;
     let (install, which) = match &pinned {
         Some(version) => {
             let install = installs
@@ -1382,6 +1379,96 @@ fn locked_versions(root: &Path) -> Vec<String> {
         .into_iter()
         .map(|(name, version)| printable(&format!("{name} {version}")))
         .collect()
+}
+
+/// The version `.mcpctl.lock` pins `mcp` to, read as `mcpctl run` reads the lock. Only a lock
+/// that is not there, or a well-formed one without `mcp`, pins nothing: one that cannot be
+/// read, is not TOML, is not lock version 1, or has an entry without a name and an exact
+/// version is an error, as mcpctl refuses it. (mcpctl also wants each entry's `source` and
+/// `manifest_digest`, which say nothing about the version and are not looked at here.)
+fn pinned_version(root: &Path, mcp: &str) -> Result<Option<String>, String> {
+    let text = match std::fs::read_to_string(root.join(MCPCTL_LOCK)) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("cannot read {MCPCTL_LOCK}: {err}")),
+    };
+    let malformed = |reason: &str| format!("{MCPCTL_LOCK} is malformed: {}", printable(reason));
+    // The error's first line says where: "TOML parse error at line 2, column 6".
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| malformed(err.to_string().lines().next().unwrap_or_default()))?;
+    if doc.get("version").and_then(|item| item.as_integer()) != Some(1) {
+        return Err(malformed("its lock version is not 1"));
+    }
+    // The list as `[[mcp]]` tables, or as one `mcp = [{..}]` array, which may be empty.
+    let mcps = doc.get("mcp");
+    let entries: Option<Vec<&dyn toml_edit::TableLike>> =
+        match mcps.and_then(|item| item.as_array_of_tables()) {
+            Some(tables) => Some(
+                tables
+                    .iter()
+                    .map(|table| table as &dyn toml_edit::TableLike)
+                    .collect(),
+            ),
+            None => mcps.and_then(|item| item.as_array()).and_then(|array| {
+                array
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_inline_table()
+                            .map(|table| table as &dyn toml_edit::TableLike)
+                    })
+                    .collect()
+            }),
+        };
+    let entries = entries.ok_or_else(|| malformed("its mcp is not a list of entries"))?;
+    let mut pinned = None;
+    for entry in entries {
+        let field = |key: &str| entry.get(key).and_then(|value| value.as_str());
+        let name = field("name").ok_or_else(|| malformed("an mcp entry has no name"))?;
+        let version = field("version")
+            .ok_or_else(|| malformed(&format!("the mcp entry {name} has no version")))?;
+        if !exact_version(version) {
+            return Err(malformed(&format!(
+                "{name} has the non-exact version {version}"
+            )));
+        }
+        // mcpctl takes the first entry of a name.
+        if pinned.is_none() && name == mcp {
+            pinned = Some(version.to_string());
+        }
+    }
+    Ok(pinned)
+}
+
+/// Whether `version` is one exact semantic version, as a lock's pins are: `1.2.3`, with an
+/// optional `-pre.release` and `+build`; never a range such as `^1.2` or `1.2`.
+fn exact_version(version: &str) -> bool {
+    let (version, build) = match version.split_once('+') {
+        Some((version, build)) => (version, Some(build)),
+        None => (version, None),
+    };
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let number = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    let identifiers = |text: &str| {
+        text.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    };
+    core.split('.').count() == 3
+        && core.split('.').all(number)
+        && pre.is_none_or(identifiers)
+        && build.is_none_or(identifiers)
 }
 
 /// The name and version of each MCP `.mcpctl.lock` pins.

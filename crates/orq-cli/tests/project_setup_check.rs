@@ -1250,6 +1250,144 @@ fn a_pinned_version_that_is_not_installed_fails_the_setup_naming_it() {
     );
 }
 
+/// The setup with three installs, 0.9.0 active, and `lock` as the project's `.mcpctl.lock`:
+/// what orq printed, after checking that it failed and ran no install's adapter.
+fn refused_with_the_lock(lock: &str) -> String {
+    let fixture = Fixture::new();
+    let (_installs, info) = three_installs("0.9.0");
+
+    let (_repo, out) = fixture.setup_with(
+        &[],
+        &result(3, 0, serde_json::json!([])),
+        &[
+            ("FAKE_MCPCTL_INFO", info.as_str()),
+            ("FAKE_MCPCTL_LOCK", lock),
+        ],
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
+    let out = text(&out);
+    assert!(!out.contains("ready:"), "{out}");
+    out
+}
+
+/// `mcpctl run` refuses a lock it cannot parse, so nothing would start in the project: the check
+/// does not treat such a lock as no pin and run the active install's adapter.
+#[test]
+fn a_lock_that_is_not_toml_fails_the_setup_instead_of_checking_the_active_install() {
+    let out = refused_with_the_lock("version = 1\n[[mcp\nname = \n");
+
+    assert!(
+        out.contains(".mcpctl.lock is malformed: TOML parse error at line 2"),
+        "{out}"
+    );
+}
+
+/// An entry mcpctl cannot read as a pin makes the whole lock one it refuses.
+#[test]
+fn a_lock_entry_without_a_version_fails_the_setup_instead_of_being_skipped() {
+    let out = refused_with_the_lock(
+        "version = 1\n\n[[mcp]]\nname = \"outside-in-tdd-mcp\"\nsource = \"../tdd\"\n",
+    );
+
+    assert!(
+        out.contains(".mcpctl.lock is malformed: the mcp entry outside-in-tdd-mcp has no version"),
+        "{out}"
+    );
+}
+
+/// A lock pins exact versions: mcpctl refuses one with a range, whichever MCP's entry has it.
+#[test]
+fn a_lock_entry_with_a_version_range_fails_the_setup() {
+    let out = refused_with_the_lock(
+        "version = 1\n\n[[mcp]]\nname = \"project-mcp\"\nversion = \"^1.3\"\n\n\
+         [[mcp]]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.8.0\"\n",
+    );
+
+    assert!(
+        out.contains(".mcpctl.lock is malformed: project-mcp has the non-exact version ^1.3"),
+        "{out}"
+    );
+}
+
+/// mcpctl reads only the lock format it knows, version 1: a lock of another version, or with
+/// none, is refused rather than read for its pins.
+#[test]
+fn a_lock_of_another_format_version_fails_the_setup() {
+    let out = refused_with_the_lock(
+        "version = 2\n\n[[mcp]]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.8.0\"\n",
+    );
+
+    assert!(
+        out.contains(".mcpctl.lock is malformed: its lock version is not 1"),
+        "{out}"
+    );
+}
+
+/// A lock's `mcp` is its list of pins: mcpctl refuses a lock where it is anything else, here one
+/// table, which a lenient reading would take for a lock that pins nothing.
+#[test]
+fn a_lock_whose_mcp_is_not_a_list_fails_the_setup() {
+    let out = refused_with_the_lock(
+        "version = 1\n\n[mcp]\nname = \"outside-in-tdd-mcp\"\nversion = \"0.8.0\"\n",
+    );
+
+    assert!(
+        out.contains(".mcpctl.lock is malformed: its mcp is not a list of entries"),
+        "{out}"
+    );
+}
+
+/// What mcpctl accepts is not refused: a pre-release with build metadata is an exact version,
+/// and the list may be written as one array.
+#[test]
+fn a_lock_written_as_one_array_with_a_pre_release_pin_is_read_for_its_pin() {
+    let fixture = Fixture::new();
+    let (_installs, info) = three_installs("0.9.0");
+    let lock =
+        "version = 1\nmcp = [\n  { name = \"project-mcp\", version = \"1.4.0-rc.1+build.7\" },\n  \
+                { name = \"outside-in-tdd-mcp\", version = \"0.8.0\" },\n]\n";
+
+    let (_repo, out) = fixture.setup_with(
+        &[],
+        &result(3, 0, serde_json::json!([])),
+        &[
+            ("FAKE_MCPCTL_INFO", info.as_str()),
+            ("FAKE_MCPCTL_LOCK", lock),
+        ],
+    );
+
+    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert_eq!(labelled_calls(&fixture), ["adapter of 0.8.0"]);
+}
+
+/// Only a lock that is not there pins nothing: one that is there and cannot be read stops
+/// `mcpctl run`, so it stops the check too.
+#[test]
+fn a_lock_that_cannot_be_read_fails_the_setup_instead_of_checking_the_active_install() {
+    let fixture = Fixture::new();
+    let (_installs, info) = three_installs("0.9.0");
+    let repo = GitFixture::new();
+    write(repo.root(), "Cargo.toml", "[package]\nname = \"repo\"\n");
+    // The repository's MCPs are set up already, so the setup itself does not read the lock.
+    write(repo.root(), ".mcpctl.toml", "[project]\nname = \"repo\"\n");
+    fs::create_dir(repo.root().join(".mcpctl.lock")).unwrap();
+    let root = canonical(repo.root());
+
+    let out = fixture.orq_with(
+        &["project", "setup", "--repo", root.as_str(), "--yes"],
+        &result(3, 0, serde_json::json!([])),
+        &[("FAKE_MCPCTL_INFO", info.as_str())],
+    );
+
+    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
+    let out = text(&out);
+    assert!(out.contains("cannot read .mcpctl.lock: "), "{out}");
+    assert!(!out.contains("ready:"), "{out}");
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
