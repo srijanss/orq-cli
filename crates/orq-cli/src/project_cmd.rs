@@ -1217,12 +1217,23 @@ fn write_config(
     // A Rust workspace keeps each crate's tests beside it, and sweeps only what a change touches.
     let workspace = language == Language::Rust && root.join("crates").is_dir();
     let mut wanted = vec![("adapter", language.adapter())];
+    // The adapter the tests will run through: the repository's own when it names one.
+    let cargo = match before.and_then(|before| before.get("adapter")) {
+        Some(adapter) => adapter.as_str() == Some(Language::Rust.adapter()),
+        None => language == Language::Rust,
+    };
     // To cargo a folder's name is a test-name filter that selects nothing; `--tests` runs every
-    // test target, the files added later too, and `--workspace` those of every crate.
+    // test target, the files added later too, and `--workspace` those of every crate. They are
+    // arguments for cargo: another adapter gets a folder.
     if workspace {
-        wanted.push(("defaultTestDir", "--workspace --tests"));
+        let every_crate = if cargo {
+            "--workspace --tests"
+        } else {
+            "crates/*/tests/"
+        };
+        wanted.push(("defaultTestDir", every_crate));
         wanted.push(("regressionScopeDefault", "changed"));
-    } else if language == Language::Rust {
+    } else if cargo {
         wanted.push(("defaultTestDir", "--tests"));
     } else {
         wanted.push(("defaultTestDir", "tests/"));

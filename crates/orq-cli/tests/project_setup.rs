@@ -234,6 +234,23 @@ fn a_rust_workspace_with_crates_tests_every_crate_and_sweeps_the_changed_scope()
     assert_eq!(config["regressionScopeDefault"], "changed");
 }
 
+/// `--workspace --tests` is an argument list for cargo. A workspace that names an adapter of
+/// its own keeps it, and gets the folders of its crates' tests for that adapter to run.
+#[test]
+fn a_rust_workspace_with_its_own_adapter_gets_folders_not_cargo_arguments() {
+    let setup = Setup::all_tools();
+    setup.write("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+    setup.write("crates/one/Cargo.toml", "[package]\nname = \"one\"\n");
+    setup.write(".tdd-config.json", "{\"adapter\": \"custom-adapter\"}\n");
+
+    succeeded(&setup.orq(&["--yes"]));
+
+    let config = setup.config();
+    assert_eq!(config["adapter"], "custom-adapter");
+    assert_eq!(config["defaultTestDir"], "crates/*/tests/");
+    assert_eq!(config["regressionScopeDefault"], "changed");
+}
+
 #[test]
 fn python_and_js_repos_get_the_pytest_and_vitest_adapters() {
     for (marker, adapter, language) in [
@@ -420,7 +437,8 @@ fn a_partly_set_up_repo_keeps_its_adapter_ledger_and_lines_and_only_fills_what_i
     let config = setup.config();
     assert_eq!(config["adapter"], "custom-adapter");
     assert_eq!(config["maxAdapterTimeoutSeconds"], 900);
-    assert_eq!(config["defaultTestDir"], "--tests");
+    // `--tests` is an argument for cargo: the repository's own adapter gets a folder.
+    assert_eq!(config["defaultTestDir"], "tests/");
     assert_eq!(config["reviewers"]["maxRounds"], 2);
     assert_eq!(setup.read(".tdd-features.json"), ledger);
     let gitignore = setup.read(".gitignore");
