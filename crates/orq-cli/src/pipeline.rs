@@ -519,6 +519,14 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
         if same_harness {
             orq_orchestrator::check_answer_reaches_session(&planned, options.answer)
                 .map_err(other)?;
+            // The answer of a run that ended with CI failing goes to a CI fix session, which only the wait on CI starts.
+            let answered = options.answer.is_some_and(|a| !a.trim().is_empty());
+            if answered && planned.skip_implement && !options.ci_check {
+                return Err(other(
+                    "this run's session already finished cleanly and --no-ci-check starts no CI fix session; \
+                     an answer cannot reach one",
+                ));
+            }
         }
         Some(planned)
     } else {
@@ -5315,6 +5323,11 @@ fn stages(
             provider: &provider,
             provider_cli,
             head: String::new(),
+            // An answer the resumed run's own implement session got is not repeated here.
+            answer: options
+                .answer
+                .map(str::trim)
+                .filter(|answer| !answer.is_empty() && implement_inherited_from.is_some()),
             config: &ci_config,
             ci_log: &ci_log,
             push_log: logs.join("push.log"),
@@ -6001,6 +6014,9 @@ struct PipelineCiSteps<'a> {
     provider_cli: &'a str,
     /// The commit whose CI was last waited for: the one a failure log is about.
     head: String,
+    /// What the person who resumed a run that ended with CI failing answered: it opens each
+    /// failure log, since the fix sessions are the only ones it can reach.
+    answer: Option<&'a str>,
     config: &'a CiWaitConfig,
     ci_log: &'a Path,
     push_log: PathBuf,
@@ -6055,7 +6071,13 @@ impl CiFixSteps for PipelineCiSteps<'_> {
             &self.head,
             CI_JOB_LOG_TIMEOUT,
         );
-        ci_failure_text(self.provider_cli, failing, &logs)
+        let failure = ci_failure_text(self.provider_cli, failing, &logs);
+        match self.answer {
+            Some(answer) => {
+                format!("The person who resumed this run answered:\n{answer}\n\n{failure}")
+            }
+            None => failure,
+        }
     }
 
     fn fix_session(

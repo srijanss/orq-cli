@@ -11,6 +11,7 @@ use crate::run_status::{summarize_run, RunPhase};
 use crate::store::{Event, RunRecord, RunStore, StoreError};
 
 const IMPLEMENT_STAGE: &str = "implement_and_review";
+const CI_STAGE: &str = "ci";
 const REBASE_CARRIED: &str = "run.rebase_carried";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +31,9 @@ pub struct ResumePlan {
     pub mid_rebase: bool,
     /// Why the session is started or inherited, as `run.resumed` records it.
     pub session_why: String,
+    /// The run ended with its CI red: the last wait on CI found failing checks. A resumed run
+    /// whose CI fails again starts CI fix sessions, which an answer can reach.
+    pub ci_failed: bool,
 }
 
 impl ResumePlan {
@@ -47,9 +51,10 @@ impl ResumePlan {
 }
 
 /// An answer given with a resume must reach a session: a resume that inherits the finished session
-/// refuses it rather than dropping it.
+/// refuses it rather than dropping it, unless the run ended with CI failing, where the answer goes
+/// to the CI fix session.
 pub fn check_answer_reaches_session(plan: &ResumePlan, answer: Option<&str>) -> Result<(), String> {
-    if plan.skip_implement && answer.is_some_and(|a| !a.trim().is_empty()) {
+    if plan.skip_implement && !plan.ci_failed && answer.is_some_and(|a| !a.trim().is_empty()) {
         return Err(
             "this run's session already finished cleanly; an answer cannot reach it".to_string(),
         );
@@ -686,7 +691,28 @@ fn plan(
         finished_by_hand,
         mid_rebase,
         session_why,
+        ci_failed: matches!(summary.phase, RunPhase::Blocked | RunPhase::Failed)
+            && ci_ended_failing(&events),
     })
+}
+
+/// The run's last wait on CI ended with failing checks (not passed, skipped, timed out or
+/// unreadable).
+fn ci_ended_failing(events: &[Event]) -> bool {
+    let mut failing = false;
+    for event in events
+        .iter()
+        .filter(|e| e.stage.as_deref() == Some(CI_STAGE))
+    {
+        match event.kind.as_str() {
+            "stage.failed" => {
+                failing = event.payload.get("result").and_then(|r| r.as_str()) == Some("failed");
+            }
+            "stage.started" | "stage.completed" | "stage.skipped" => failing = false,
+            _ => {}
+        }
+    }
+    failing
 }
 
 /// When a run began (its first event; RFC 3339 UTC text sorts by time), then its id with number
