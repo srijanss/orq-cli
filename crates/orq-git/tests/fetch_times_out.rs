@@ -200,6 +200,65 @@ fn test_a_pull_from_a_silent_remote_is_a_failed_fetch_and_leaves_the_checkout() 
 }
 
 #[test]
+fn test_a_fetch_that_goes_silent_after_listing_times_out_and_the_next_pull_succeeds() {
+    let name = "test_a_fetch_that_goes_silent_after_listing_times_out_and_the_next_pull_succeeds";
+    if in_own_process_with_env(name, &[(TIMEOUT_VAR, OsStr::new("2"))]) {
+        return;
+    }
+    let dir = scratch("fetch-phase-times-out");
+    let project = project_with_ssh_remote(&dir);
+    let head = git(&project, &["rev-parse", "HEAD"]);
+    // The origin is one commit ahead of the project.
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "merged"]);
+    let merged = git(&project, &["rev-parse", "HEAD"]);
+    let origin = dir.join("origin.git");
+    git(
+        &dir,
+        &["clone", "-q", "--bare", "project", origin.to_str().unwrap()],
+    );
+    git(&project, &["reset", "-q", "--hard", &head]);
+    // Serves the origin, except the second connection (the first fetch), which goes silent.
+    let silent = SilentSsh::new(&dir);
+    let ssh = dir.join("ssh-silent-once");
+    write_executable(
+        &ssh,
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = -G ] && exit 1\n\
+             if [ -e '{dir}/listed' ] && [ ! -e '{dir}/hung' ]; then\n\
+             touch '{dir}/hung'\nexec '{silent}'\nfi\n\
+             touch '{dir}/listed'\nexec git upload-pack '{origin}'\n",
+            dir = dir.display(),
+            silent = silent.script.display(),
+            origin = origin.display(),
+        ),
+    );
+    std::env::set_var("GIT_SSH_COMMAND", &ssh);
+    let pull = || {
+        let project = project.clone();
+        within_10_seconds(move || pull_target(&project, "origin", "main"))
+    };
+
+    let pulled = pull();
+
+    let PullOutcome::FetchFailed { message } = pulled else {
+        panic!("{pulled:?}");
+    };
+    assert!(
+        message.contains("`git fetch` timed out after 2 s"),
+        "{message}"
+    );
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), head);
+    silent.assert_gone();
+    assert_eq!(
+        pull(),
+        PullOutcome::FastForwarded {
+            from: head.clone(),
+            to: merged
+        }
+    );
+}
+
+#[test]
 fn test_a_limit_of_zero_or_nonsense_is_not_a_limit_that_cuts_the_fetch_short() {
     let name = "test_a_limit_of_zero_or_nonsense_is_not_a_limit_that_cuts_the_fetch_short";
     if in_own_process_with_env(name, &[]) {
