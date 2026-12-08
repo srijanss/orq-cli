@@ -555,12 +555,15 @@ fn finish_within(child: &mut Child, limit: Duration) -> std::io::Result<Option<O
     else {
         return Ok(None);
     };
+    // A read error is returned before `try_wait`, which may reap the child: the caller kills the
+    // group of a child that failed here.
+    let (stdout, stderr) = (stdout?, stderr?);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Some(Output {
                 status,
-                stdout: stdout?,
-                stderr: stderr?,
+                stdout,
+                stderr,
             }));
         }
         if left().is_zero() {
@@ -608,5 +611,29 @@ fn git_command(repo: &Path, args: &[&str]) -> Command {
 fn unrunnable(err: std::io::Error) -> FetchError {
     FetchError::Git {
         message: err.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::OwnedFd;
+    use std::process::ChildStdout;
+
+    #[test]
+    fn a_pipe_that_cannot_be_read_leaves_the_child_unreaped_for_its_group_to_be_killed() {
+        let mut child = Command::new("true").stderr(Stdio::piped()).spawn().unwrap();
+        // Reading a descriptor opened only for writing fails.
+        let unreadable = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/null")
+            .unwrap();
+        child.stdout = Some(ChildStdout::from(OwnedFd::from(unreadable)));
+
+        finish_within(&mut child, Duration::from_secs(10)).unwrap_err();
+
+        // Its pid, and so its group's id, is still its own: it is gone only once waited for.
+        assert!(Path::new(&format!("/proc/{}", child.id())).exists());
+        child.wait().unwrap();
     }
 }
