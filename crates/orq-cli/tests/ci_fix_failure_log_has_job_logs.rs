@@ -419,3 +419,117 @@ fn a_failed_github_run_puts_the_failing_jobs_log_in_the_fix_sessions_failure_log
         "a job that passed has no section: {log}"
     );
 }
+
+#[test]
+fn the_second_fix_attempts_failure_log_holds_the_job_logs_of_the_commit_the_first_fix_pushed() {
+    const SECOND_CAUSE: &str = "E501 line too long (120 > 100 characters)";
+    let w = world("second-attempt");
+    let api = |endpoint: String| {
+        ["api", "--hostname", "forge.example"]
+            .map(String::from)
+            .into_iter()
+            .chain([endpoint])
+            .collect::<Vec<_>>()
+    };
+    let project = project(&w);
+    // The pipeline 4 is the first commit's and the pipeline 5 the fix's: each has its own job.
+    let provider = gitlab()
+        .reply(
+            &words(&failed_jobs_call(&w)),
+            "[{\"id\":912,\"name\":\"rspec\",\"status\":\"failed\"}]\n",
+        )
+        .reply(&words(&trace_call(&w)), &format!("{CAUSE}\n"))
+        .reply(
+            &words(&api(format!(
+                "projects/{project}/pipelines/5/jobs?scope[]=failed&per_page=100"
+            ))),
+            "[{\"id\":913,\"name\":\"lint\",\"status\":\"failed\"}]\n",
+        )
+        .reply(
+            &words(&api(format!("projects/{project}/jobs/913/trace"))),
+            &format!("{SECOND_CAUSE}\n"),
+        )
+        .build();
+    // A `glab` that answers the pipeline listing for the commit it is asked about: the failed
+    // pipeline 4 for the first commit asked about, the failed pipeline 5 for any later one.
+    let quote = |p: &Path| p.display().to_string().replace('\'', "'\\''");
+    std::fs::write(
+        w.bin.join("glab"),
+        format!(
+            "#!/bin/sh\nall=\"$*\"\ncase \"$all\" in\n  *'pipelines?sha='*)\n    sha=${{all##*pipelines?sha=}}\n    sha=${{sha%%&*}}\n    [ -f '{seen}'/first-sha ] || printf '%s' \"$sha\" > '{seen}'/first-sha\n    if [ \"$sha\" = \"$(cat '{seen}'/first-sha)\" ]; then id=4; else id=5; fi\n    printf '[{{\"id\":%s,\"sha\":\"%s\",\"status\":\"failed\"}}]\\n' \"$id\" \"$sha\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
+            seen = quote(&w.seen),
+            fake = quote(&provider.glab()),
+        ),
+    )
+    .unwrap();
+    make_executable(&w.bin.join("glab"));
+    // The first fix session commits a fix, which orq pushes; the second reports the failure as
+    // unrelated, which ends the run. Each keeps the failure log of its own attempt.
+    let implement = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let fix = FakeAgent::builder()
+        .write_file("fix.txt", "fixed\n")
+        .commit("fix: what CI found")
+        .build();
+    std::fs::write(
+        w.bin.join("claude"),
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in *'orq run of this worktree has failed'*) exit 0;; esac\n\
+             if [ -z \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then exec '{implement}' \"$@\"; fi\n\
+             n=$(ls '{seen}' | grep -c '^argv-')\n\
+             n=$((n + 1))\n\
+             printf '%s\\n' \"$@\" > '{seen}'/argv-$n\n\
+             cat .claude/orq-run/ci-failure-$n.log > '{seen}'/ci-log-$n 2>/dev/null\n\
+             if [ $n = 1 ]; then exec '{fix}' \"$@\"; fi\n\
+             echo 'not this run' > \"$ORQ_UNRELATED_FAILURE_FILE\"\n",
+            implement = quote(implement.path()),
+            fix = quote(fix.path()),
+            seen = quote(&w.seen),
+        ),
+    )
+    .unwrap();
+    make_executable(&w.bin.join("claude"));
+    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+
+    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+        .args(["run", "--repo"])
+        .arg(w.repo.root())
+        .args([
+            "--feature",
+            "COM-01",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+        ])
+        .env("XDG_CONFIG_HOME", &w.config)
+        .env("XDG_STATE_HOME", &w.state)
+        .env("ORQ_FORGE", "glab")
+        .env("GIT_SSH_COMMAND", &w.ssh)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .env_remove("HERDR_ACTIVE_PANE_CWD")
+        .output()
+        .unwrap();
+
+    let first = seen(&w, "ci-log-1", &output);
+    assert!(first.contains(CAUSE), "{first}");
+    let pushed = git(&w.remote, &["log", "--format=%s", RUN_BRANCH]);
+    assert!(
+        pushed.contains("fix: what CI found"),
+        "the first fix was pushed: {pushed}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let second = seen(&w, "ci-log-2", &output);
+    assert!(
+        second.contains("== Failing job: lint (id 913)") && second.contains(SECOND_CAUSE),
+        "the second log holds the job log of the fix's pipeline: {second}"
+    );
+    assert!(
+        !second.contains(CAUSE) && !second.contains("rspec"),
+        "nothing of the first commit's pipeline is in the second log: {second}"
+    );
+}
