@@ -2,19 +2,43 @@
 // header on each request. A copy is kept in this tab's sessionStorage only, so a refresh does not
 // ask again and closing the tab forgets it; it goes nowhere else (no address, no other storage).
 // Every string from the API is rendered as text.
-import { Fragment, cloneElement, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, cloneElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Shell, showChosenRow, typedChoice, usePageRefresh, usePhone } from "./shell.jsx";
-import { Badge, PILLS, StatusPill } from "./badge.jsx";
+import { Shell, usePhone } from "./shell.jsx";
+import { PILLS, StatusPill } from "./badge.jsx";
 import { Icon } from "./icons.jsx";
 import { Markdown } from "./markdown.jsx";
 import { ThemeChoice, ThemeToggle } from "./theme.jsx";
 import { readPins, writePins } from "./pins.js";
 import { UNREACHABLE, authStatus, endAllSessions, listPasskeys, passkeyBlocker, passkeysAvailable, registerPasskey, removePasskey, renamePasskey, listSessions, revokeSession, rotateToken, signInWithPasskey, signOutOfSession, stepUpWithPasskey } from "./passkey.js";
-import { API_SERVER_RESTART, SESSION, actionRequest, blobPart, controlPath, deleteRequest, get, jsonOrNull, passkeyAnswer, pushRequest, pushTargetPath, runPath, todoSend, uploadRequest, whenSignedOut } from "./api.js";
+import { API_SERVER_RESTART, SESSION, actionRequest, blobPart, controlPath, deleteRequest, get, jsonOrNull, passkeyAnswer, pushRequest, runPath, todoSend, uploadRequest, whenSignedOut } from "./api.js";
 import { applyUpdate, startWorker } from "./worker.js";
 import { currentPath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
+import { SETTING_FIELDS, effortsOf, keptEffort, parseOptions, roleIcon } from "./lib/agents.js";
+import { reportConnection } from "./lib/connection.js";
+import { parseFeatures } from "./lib/features.js";
+import { API_PROJECTS, API_SETTINGS, RUN_ID, featureHref, runHref, safeHttpsLink } from "./lib/paths.js";
+import { isCount, parseProjects, projectLabel, startBlockedOf } from "./lib/projects.js";
+import { isTextList, reasonOf } from "./lib/replies.js";
+import { isOrchestration, parseOrchestrations } from "./lib/runs.js";
+import { UTC_TIME, epochTime, spanText, validTime, whenOf } from "./lib/time.js";
+import { pillWord, sentenceWord } from "./lib/words.js";
+import { Confirm, toneClass, useTabInside } from "./components/dialogs.jsx";
+import { AWAITING_DELIVERY, FEATURE_GROUPS, FeatureLink, FeatureState } from "./components/feature-state.jsx";
+import { FrontendBadge, KindFilter, kindOf, matchesKind, useKindFilter } from "./components/kind-filter.jsx";
+import { Loaded, NotFound } from "./components/loaded.jsx";
+import { Moment, useClock } from "./components/moment.jsx";
+import { PageHeader } from "./components/page-header.jsx";
+import { Pager, PagerBar } from "./components/pager.jsx";
+import { FloatingQuestion, MenuContext, MoreMenu, itemProps } from "./components/popups.jsx";
+import { ProjectChooser, ProjectSelect } from "./components/project-select.jsx";
+import { Unpushed } from "./components/push.jsx";
+import { BlockedNote, OpenRun, RunAction, blockedOf, withWarning } from "./components/run-action.jsx";
+import { RUN_STATES, RunState, shownState } from "./components/run-state.jsx";
+import { SettingsHead, SettingsNotes } from "./components/settings.jsx";
+import { StepDetail } from "./components/step-detail.jsx";
+import { useEveryProject } from "./components/use-every-project.js";
 
 const API_REVIEWS = "/api/reviews";
 // One message for every failed sign-in, so it never says which part failed.
@@ -24,66 +48,8 @@ const UNVERIFIED_MARKER = "unverified, could not be checked";
 const DETAIL_PREFIX = "/reviews/";
 // Places the sidebar offers that have no page yet; they say so instead of showing the inbox.
 const UNBUILT_DESTINATIONS = ["/projects"];
-const API_SETTINGS = "/api/settings";
 const API_AUDIT = "/api/audit";
-const API_PROJECTS = "/api/projects";
-// The same plain identifiers the server accepts, checked before one is put in a
-// path or an address.
-const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DETAIL_SECTIONS = ["summary", "risks", "files", "tests", "rounds"];
-
-// The server sends the time as plain UTC text; anything else is not shown.
-const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
-
-function validTime(at) {
-  if (typeof at !== "string" || !UTC_TIME.test(at)) return null;
-  const when = new Date(at);
-  return Number.isNaN(when.getTime()) ? null : when;
-}
-
-// "5 minutes ago"; a time ahead of this clock counts as just now rather than as the future.
-function relativeTime(when, now = Date.now()) {
-  const seconds = Math.max(0, Math.floor((now - when.getTime()) / 1000));
-  if (seconds < 60) return "just now";
-  const units = [["day", 86400], ["hour", 3600], ["minute", 60]];
-  const [name, size] = units.find(([, size]) => seconds >= size);
-  const count = Math.floor(seconds / size);
-  return count + " " + name + (count === 1 ? "" : "s") + " ago";
-}
-
-// One shared clock re-renders every mounted time, so a shown age keeps growing even when no reply
-// arrives. It runs only while a time is on the page.
-const CLOCK_MS = 20000;
-const clockListeners = new Set();
-let clockTimer = null;
-
-function useClock() {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const listener = () => setTick((n) => n + 1);
-    clockListeners.add(listener);
-    if (clockTimer === null) clockTimer = setInterval(() => clockListeners.forEach((run) => run()), CLOCK_MS);
-    return () => {
-      clockListeners.delete(listener);
-      if (clockListeners.size === 0 && clockTimer !== null) {
-        clearInterval(clockTimer);
-        clockTimer = null;
-      }
-    };
-  }, []);
-}
-
-// A time is shown relative to now, with the absolute local time in its title.
-function Moment({ at }) {
-  useClock();
-  const when = validTime(at);
-  if (when === null) return null;
-  return (
-    <time dateTime={at} title={when.toLocaleString([], { dateStyle: "medium", timeStyle: "medium" })}>
-      {relativeTime(when)}
-    </time>
-  );
-}
 
 // A labelled time; nothing at all when the time is missing or odd.
 function Stamp({ label, at }) {
@@ -112,27 +78,9 @@ function parseRuns(data) {
   return data && Array.isArray(data.reviews) && data.reviews.every(isRun) ? data.reviews : null;
 }
 
-function isTextList(value) {
-  return Array.isArray(value) && value.every((item) => typeof item === "string");
-}
-
 function parseDetail(data) {
   const ok = data !== null && typeof data === "object" && typeof data.stale === "boolean" && DETAIL_SECTIONS.every((key) => isTextList(data[key]));
   return ok ? data : null;
-}
-
-// A provider link is offered only when it is a plain https address without
-// credentials.
-function safeHttpsLink(value) {
-  if (typeof value !== "string" || !value.startsWith("https://")) {
-    return null;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.username === "" && url.password === "" && url.hostname !== "" ? url.href : null;
-  } catch (invalid) {
-    return null;
-  }
 }
 
 // The failure note is drawn by the sign-in card, so it stays when the card turns to the token.
@@ -345,7 +293,6 @@ const REVIEW_FILTERS = [
 
 // A filter option names its filter, then the value in words ("Status: Merged", "Risk: High"), so a picked
 // option still says what it filters; a value the pills do not know is itself in sentence case.
-const pillWord = (kind, value) => (Object.hasOwn(PILLS, kind) ? PILLS[kind].label : value);
 const RISK_WORDS = { resolved: "Fixed" };
 const riskWord = (value) => {
   const key = value.trim().toLowerCase();
@@ -732,168 +679,6 @@ function ReviewsPage({ token, reloads, onRefresh, api, listPath, open, showProje
   );
 }
 
-// Reads one page of data. Only a refused token (401) asks for the token again. A server
-// that cannot be reached shows a Disconnected banner, any other failed or unreadable reply an
-// error banner, both with a retry and both keeping what was already loaded, marked Outdated.
-// 404 and 403 give the same generic Not found screen. A slow answer for a page that is no
-// longer showing is dropped.
-
-function NotFound({ back = "/dashboard" }) {
-  return (
-    <div className="card not-found">
-      <h2>Not found</h2>
-      <p>This page does not exist or is not available to you.</p>
-      <button type="button" onClick={() => navigate(back)}>
-        {back === "/dashboard" ? "Back to the dashboard" : "Back to the list"}
-      </button>
-    </div>
-  );
-}
-
-const REFRESH_MS = 30000;
-
-function checkedTime() {
-  return new Date().toISOString().replace(/\.\d+Z$/, "Z");
-}
-
-// Whether the server answered the last request any page made, and when. Every page header shows it,
-// so moving between pages keeps the last known state instead of each page knowing its own.
-let connection = null;
-const connectionListeners = new Set();
-
-function reportConnection(next) {
-  connection = next;
-  connectionListeners.forEach((listener) => listener());
-}
-
-function subscribeToConnection(listener) {
-  connectionListeners.add(listener);
-  return () => connectionListeners.delete(listener);
-}
-
-function Loaded({ token, path, loading, parse, draw, reloads = 0, header = null, back = "/dashboard" }) {
-  const [state, setState] = useState({ kind: "loading", data: null });
-  const [attempt, setAttempt] = useState(0);
-  // True while a request of this page is waiting, so a refresh never starts on top of it.
-  const busy = useRef(false);
-  // About every 30 seconds, and as soon as the tab is shown again, ask once more; a hidden tab or a
-  // request still waiting is left alone. Leaving the page stops it.
-  useEffect(() => {
-    const refresh = () => {
-      if (document.visibilityState === "visible" && !busy.current) setAttempt((count) => count + 1);
-    };
-    const timer = setInterval(refresh, REFRESH_MS);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
-  useEffect(() => {
-    let current = true;
-    busy.current = true;
-    // Leaving the page (or asking again) cancels the request, so nothing outlives its screen.
-    const controller = new AbortController();
-    const fail = (kind) => {
-      const checked = checkedTime();
-      if (kind === "disconnected") reportConnection({ online: false, checked });
-      setState((previous) => ({ kind, data: previous.data, checked }));
-    };
-    setState((previous) => (previous.data === null ? { kind: "loading", data: null } : previous));
-    (async () => {
-      try {
-        const response = await get(path, token, controller.signal);
-        if (!current) return;
-        if (response.status === 401) return;
-        if (response.status === 404 || response.status === 403) {
-          setState({ kind: "notfound", data: null });
-          return;
-        }
-        if (!response.ok) {
-          fail("error");
-          return;
-        }
-        let data = null;
-        try {
-          data = parse(await response.json());
-        } catch (unreadable) {
-          data = null;
-        }
-        if (!current) return;
-        if (data === null) fail("error");
-        else {
-          const checked = checkedTime();
-          reportConnection({ online: true, checked });
-          setState({ kind: "ready", data, checked });
-        }
-      } catch (failure) {
-        if (current) fail("disconnected");
-      } finally {
-        if (current) busy.current = false;
-      }
-    })();
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [token, path, attempt, reloads]);
-  const body = (() => {
-  if (state.kind === "notfound") {
-    return <NotFound back={back} />;
-  }
-  if (state.kind === "loading") {
-    return (
-      <div className="skeleton" role="status" aria-busy="true">
-        <span className="skeleton-bar" aria-hidden="true" />
-        <span className="skeleton-bar" aria-hidden="true" />
-        <span className="sr-only">{loading}</span>
-      </div>
-    );
-  }
-  if (state.kind === "ready") {
-    return (
-      <>
-        <Fragment key="data">{draw(state.data)}</Fragment>
-      </>
-    );
-  }
-  return (
-    <>
-      <div className="banner error-banner" role="alert">
-        <Icon name="alert" size={18} />
-        {state.kind === "disconnected" ? <p>Disconnected. Last checked <Moment at={state.checked} /></p> : <p>This page could not be read just now.</p>}
-        {state.data !== null ? <Badge kind="freshness-outdated" /> : null}
-        <button type="button" onClick={() => setAttempt(attempt + 1)}>
-          Try again
-        </button>
-      </div>
-      {state.data !== null ? <Fragment key="data">{draw(state.data)}</Fragment> : null}
-    </>
-  );
-  })();
-  return header !== null ? <>{header(state)}{body}</> : body;
-}
-
-function isCount(value) {
-  return value === null || (Number.isInteger(value) && value >= 0);
-}
-
-function isProject(project) {
-  const limit = project && project.max_active_runs;
-  const blocked = project && project.start_blocked;
-  return project !== null && typeof project === "object" && typeof project.id === "string" && RUN_ID.test(project.id) && typeof project.name === "string" && typeof project.available === "boolean" && ["features", "active_runs", "reviews_waiting", "failed_runs"].every((key) => isCount(project[key]))
-    && (limit === undefined || limit === null || (Number.isInteger(limit) && limit > 0)) && (blocked === undefined || blocked === null || typeof blocked === "string");
-}
-
-// Why the project's settings refuse a run start now (its run limit or disk floor), or null when a start may go.
-function startBlockedOf(project) {
-  return project && typeof project.start_blocked === "string" && project.start_blocked !== "" ? project.start_blocked : null;
-}
-
-function parseProjects(data) {
-  return data && Array.isArray(data.projects) && data.projects.every(isProject) ? data.projects : null;
-}
-
 // This machine's run limits as the listing gives them (its active runs, [runs] limits and free disk),
 // or null when no machine limit is set or the answer is not one.
 function parseMachine(machine) {
@@ -944,224 +729,6 @@ function queuedCount(queue) {
 function waitingCleanups(list) {
   if (!Array.isArray(list)) return [];
   return list.filter((waiting) => waiting !== null && typeof waiting === "object" && typeof waiting.run === "string" && RUN_ID.test(waiting.run) && typeof waiting.feature === "string" && typeof waiting.review === "string");
-}
-
-// The commits on a project's target its remote does not have: how many, and the newest subjects. Given
-// `push` ({token, projectId}), a GitHub project's line offers Push <target>; any other
-// project's says to deliver by MR review instead, and one with neither forge to push from the machine. Once the push is done the line gives way to what it did,
-// until a refresh brings other commits not pushed (another target tip): then those, with their own Push,
-// come back. A refresh with nothing waiting ends the note.
-function Unpushed({ unpushed, subjects = false, push = null }) {
-  const [pushed, setPushed] = useState(null);
-  const waiting = unpushed !== null && typeof unpushed === "object" && typeof unpushed.message === "string";
-  useEffect(() => {
-    if (!waiting) setPushed(null);
-  }, [waiting]);
-  if (!waiting) return null;
-  const shown = typeof unpushed.sha === "string" ? unpushed.sha : JSON.stringify([unpushed.target, unpushed.count, unpushed.message, unpushed.subjects]);
-  if (pushed !== null && pushed.of === shown) return <p className="run-action-note" role="status" data-push-done>{pushed.text}</p>;
-  const listed = subjects && Array.isArray(unpushed.subjects) ? unpushed.subjects.filter((subject) => typeof subject === "string") : [];
-  const target = typeof unpushed.target === "string" && unpushed.target !== "" ? unpushed.target : null;
-  return (
-    <div className="unpushed" role="note" data-unpushed>
-      {listed.length > 0 ? (
-        <details className="unpushed-details" data-unpushed-details>
-          <summary className="unpushed-warning"><Icon name="alert" size={16} /><span>{unpushed.message}</span><Icon name="chevronDown" size={16} /></summary>
-          <ul className="unpushed-subjects">{listed.map((subject, at) => <li key={at}>{subject}</li>)}</ul>
-        </details>
-      ) : <p className="unpushed-warning"><Icon name="alert" size={16} /><span>{unpushed.message}</span></p>}
-      {push === null || target === null ? null : unpushed.provider === "github"
-        ? <PushTarget key={shown} target={target} push={push} onPushed={(text) => setPushed({ text, of: shown })} />
-        : unpushed.provider === "gitlab" ? <p className="muted" data-push-gitlab>GitLab: deliver by MR review</p>
-        : <p className="muted" data-push-elsewhere>No GitHub or GitLab remote: push from the machine</p>}
-    </div>
-  );
-}
-
-// While `active`, Tab and Shift+Tab wrap around inside `box`, so the page under a popup is out of reach.
-function useTabInside(box, active = true) {
-  useEffect(() => {
-    if (!active) return undefined;
-    const keepFocus = (event) => {
-      if (event.key !== "Tab" || box.current === null) return;
-      const stops = [...box.current.querySelectorAll("button, input, textarea, select, a[href]")].filter((el) => !el.disabled && el.tabIndex >= 0);
-      if (stops.length === 0) {
-        // Everything inside is off (a send is out): the focus rests on the popup itself.
-        event.preventDefault();
-        box.current.focus();
-        return;
-      }
-      const first = stops[0];
-      const last = stops[stops.length - 1];
-      const at = document.activeElement;
-      // The popup itself holding the focus (a send moved it there) is an edge both ways.
-      const edge = at === box.current || !box.current.contains(at);
-      if (event.shiftKey && (at === first || edge)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (at === last || edge)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", keepFocus);
-    return () => document.removeEventListener("keydown", keepFocus);
-  }, [active]);
-}
-
-// Most commits a push confirmation lists before "and N more".
-const PUSH_LISTED = 50;
-
-// Push <target>: reads what a push would send and why it may not, then asks with the remote, the branch, the
-// range and each commit (its run, or not from orq), and sends the commit it showed. Only a passkey session
-// may push, so signed in with the token the button is off and says so.
-function PushTarget({ target, push, onPushed }) {
-  const [phase, setPhase] = useState("idle");
-  const [state, setState] = useState(null);
-  const [note, setNote] = useState("");
-  const path = pushTargetPath(push.projectId);
-  const session = push.token === SESSION;
-  const ask = async () => {
-    setNote("");
-    setPhase("checking");
-    try {
-      const response = await get(path, push.token);
-      if (response.status === 401) return;
-      const body = await jsonOrNull(response);
-      if (response.ok && body !== null && typeof body === "object") {
-        setState(body);
-        setPhase("asking");
-        return;
-      }
-      setNote(body !== null && typeof body.error === "string" ? body.error : "The push could not be checked.");
-    } catch (unreachable) {
-      setNote("The server could not be reached.");
-    }
-    setPhase("idle");
-  };
-  const send = async () => {
-    setPhase("sending");
-    let text = "The push could not be completed.";
-    try {
-      const response = await actionRequest(path, push.token, { sha: state.sha });
-      if (response.status === 401) return;
-      const body = await jsonOrNull(response);
-      if (response.ok && body !== null && isCount(body.count)) {
-        onPushed("Pushed " + body.count + (body.count === 1 ? " commit" : " commits") + " to " + state.remote + "/" + target + ".");
-        return;
-      }
-      if (response.status === 403) text = body !== null && typeof body.error === "string" ? body.error : "Not allowed.";
-      else if (body !== null && typeof body.error === "string") text = body.error;
-    } catch (unreachable) {
-      text = "The server could not be reached.";
-    }
-    setNote(text);
-    setPhase("asking");
-  };
-  const cancel = () => {
-    setPhase("idle");
-    setState(null);
-    setNote("");
-  };
-  const open = (phase === "asking" || phase === "sending") && state !== null;
-  const busy = phase === "sending";
-  useEffect(() => {
-    if (!open || busy) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key === "Escape" && !event.defaultPrevented) cancel();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, busy]);
-  // Opening moves the focus to Cancel, Tab stays inside the popup, and closing gives it back to Push.
-  const box = useRef(null);
-  const button = useRef(null);
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      const cancelButton = box.current === null ? null : box.current.querySelector("[data-cancel]");
-      if (cancelButton !== null) cancelButton.focus();
-    } else if (!open && wasOpen.current && button.current !== null && button.current.isConnected) {
-      button.current.focus();
-    }
-    wasOpen.current = open;
-  }, [open]);
-  // Sending turns off the focused Push N commits: the focus moves to the popup rather than the page.
-  useEffect(() => {
-    if (!busy || box.current === null) return;
-    const at = document.activeElement;
-    if (at === null || !box.current.contains(at) || at.disabled) box.current.focus();
-  }, [busy]);
-  useTabInside(box, open);
-  const error =note !== "" ? <span role="status" className="run-action-note error-text" data-push-error>{note}</span> : null;
-  // The confirmation is a popup over the page, so the card or line the button sits in keeps its size.
-  return (
-    <div className="push-target">
-      <button type="button" className="primary-button" ref={button} data-push-target disabled={!session || phase !== "idle"} onClick={ask}>{phase === "checking" ? <span className="spinner" aria-hidden="true" data-push-checking /> : <Icon name="arrowUp" size={16} />}{"Push " + target}</button>
-      {session ? null : <p className="muted" data-push-needs-passkey>Pushing needs a passkey sign-in.</p>}
-      {phase === "checking" ? <span role="status" className="sr-only">Checking…</span> : null}
-      {open ? (
-        <div className="feature-modal" data-push-modal onClick={(event) => { if (event.target === event.currentTarget && !busy) cancel(); }}>
-          <div className="feature-modal-box" ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={"Push " + target}>
-            <div className="feature-modal-head">
-              <h2>{"Push " + target}</h2>
-              <button type="button" className="icon-button" data-modal-close aria-label="Close" disabled={busy} onClick={cancel}><Icon name="close" size={18} /></button>
-            </div>
-            <PushConfirm state={state} target={target} projectId={push.projectId} busy={busy} onConfirm={send} onCancel={cancel} />
-            {error}
-          </div>
-        </div>
-      ) : error}
-    </div>
-  );
-}
-
-// What a push would send, and Push N commits; or why it is off, with only Cancel.
-function PushConfirm({ state, target, projectId, busy, onConfirm, onCancel }) {
-  const remote = typeof state.remote === "string" && state.remote !== "" ? state.remote : "origin";
-  const commits = Array.isArray(state.commits) ? state.commits.filter((commit) => commit !== null && typeof commit === "object" && typeof commit.short === "string" && typeof commit.subject === "string") : [];
-  const shown = commits.slice(0, PUSH_LISTED);
-  const more = (isCount(state.more) ? state.more : 0) + (commits.length - shown.length);
-  const reason = state.remote_actions !== true ? "Remote actions are off on this server." : typeof state.reason === "string" && state.reason !== "" ? state.reason : typeof state.sha !== "string" || shown.length === 0 ? "Nothing is waiting to be pushed." : null;
-  const count = isCount(state.count) ? state.count : commits.length;
-  const commitCount = count + (count === 1 ? " commit" : " commits");
-  const runHref = (run) => "/projects/" + encodeURIComponent(projectId) + "/orchestrations/" + encodeURIComponent(run);
-  return (
-    <div className="confirm push-confirm" role="group" aria-label={"Push " + target + " to " + remote} data-push-confirm>
-      <p className="confirm-question">{"Push " + target + " to " + remote + "/" + target + "?"}</p>
-      <p className="muted">{"Remote: " + remote + ", branch: " + target + ", range: " + remote + "/" + target + ".." + target}</p>
-      {shown.length > 0 ? (
-        <ul className="push-commits">
-          {shown.map((commit, at) => (
-            <li key={at} data-push-commit>
-              <code>{commit.short}</code>
-              <span>{" " + commit.subject + " "}</span>
-              {typeof commit.run === "string" && RUN_ID.test(commit.run)
-                ? <a href={runHref(commit.run)} data-push-commit-run onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); onCancel(); navigate(runHref(commit.run)); } }}>{commit.run}</a>
-                : <em className="muted">not from orq</em>}
-            </li>
-          ))}
-          {more > 0 ? <li className="muted">{"and " + more + " more"}</li> : null}
-        </ul>
-      ) : null}
-      {reason !== null ? <p className="error-text" role="note" data-push-reason>{reason}</p> : null}
-      <div className="confirm-actions">
-        {reason === null ? (
-          <button type="button" className="primary-button" data-push-send disabled={busy} aria-busy={busy} onClick={onConfirm}>
-            {busy ? <><span className="spinner" aria-hidden="true" data-push-sending />Pushing…</> : "Push " + commitCount}
-          </button>
-        ) : null}
-        <button type="button" data-cancel disabled={busy} onClick={onCancel}>Cancel</button>
-        {busy ? <span role="status">{"Pushing " + commitCount + " to " + remote + "/" + target + "…"}</span> : null}
-      </div>
-    </div>
-  );
-}
-
-// A project's name is its path from the scan root ("group/alpha"); the web shows only its folder.
-function projectLabel(project) {
-  const name = typeof project.name === "string" ? project.name : "";
-  return name.split("/").filter((part) => part !== "").pop() || project.id;
 }
 
 function ProjectCard({ project, selected = false, pinned = false, onPin = null, push = null }) {
@@ -1235,11 +802,6 @@ function isTodo(item) {
 
 function parseTodos(data) {
   return data && Array.isArray(data.todos) && data.todos.every(isTodo) ? { items: data.todos, actions: data.remote_actions === true } : null;
-}
-
-// Seconds since the epoch as the UTC time a Moment shows.
-function epochTime(seconds) {
-  return new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
 // A name and a description as the Todo list keeps them.
@@ -1799,61 +1361,6 @@ function TodosPage({ projects, token, todo = null, onTodoChanged = () => {} }) {
     </>
   );
 }
-
-function refreshButton(onRefresh) {
-  return onRefresh ? (
-    <button type="button" className="icon-button" data-refresh aria-label="Refresh" title="Refresh" onClick={onRefresh}>
-      <Icon name="refresh" />
-    </button>
-  ) : null;
-}
-
-// The right side of every page's first row: whether the server answered the last request, and when
-// it last did. Nothing is shown until the first answer (or failure) after signing in.
-function ConnectionStatus() {
-  const known = useSyncExternalStore(subscribeToConnection, () => connection);
-  if (known === null) return null;
-  const when = new Date(known.checked);
-  return (
-    <>
-      <p className={known.online ? "connection" : "connection offline"}>
-        <span className="dot" aria-hidden="true" />
-        {known.online ? "Connected" : "Disconnected"}
-      </p>
-      <span className="last-updated" title={when.toLocaleString()}>
-        Last updated: <time dateTime={known.checked}>{when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
-      </span>
-    </>
-  );
-}
-
-// On a phone the page's Refresh sits in the top bar instead of here. With `actions`, the header keeps an
-// empty place for the page's own actions, such as project settings' Edit, which the page draws into.
-function PageHeader({ title, subtitle, onRefresh, badge = null, back = null, actions = false }) {
-  const phone = usePhone();
-  usePageRefresh(phone ? onRefresh : null);
-  return (
-    <header className="page-header">
-      <div className={back === null ? undefined : "has-back"}>
-        {back !== null ? (
-          <button type="button" className="back-arrow" data-back="page" onClick={() => navigate(back.path)}>
-            <Icon name="arrowLeft" size={22} />
-            <span className="sr-only">{back.label}</span>
-          </button>
-        ) : null}
-        {badge === null ? <h1>{title}</h1> : <div className="page-title"><h1>{title}</h1>{badge}</div>}
-        <p className="subtitle">{subtitle}</p>
-      </div>
-      <div className="header-status">
-        <ConnectionStatus />
-        {phone ? null : refreshButton(onRefresh)}
-        {actions ? <div className="page-header-actions" data-page-actions /> : null}
-      </div>
-    </header>
-  );
-}
-
-const SETTING_FIELDS = [["Harness", "harness"], ["Model", "model"], ["Effort", "effort"]];
 
 function isAgent(agent) {
   return agent === null || (typeof agent === "object" && SETTING_FIELDS.every(([, key]) => agent[key] === null || typeof agent[key] === "string"));
@@ -2753,29 +2260,6 @@ function AuditView({ lines }) {
   );
 }
 
-// The icon of an agent's settings card: the implementer writes code, the reviewer looks it over.
-function roleIcon(role) {
-  return role === "implementer" ? "code" : role === "reviewer" ? "eye" : "cpu";
-}
-
-// A settings card's title row: a line icon beside a bold title.
-function SettingsHead({ icon, children, action = null }) {
-  if (action !== null) {
-    return (
-      <div className="settings-card-top">
-        <SettingsHead icon={icon}>{children}</SettingsHead>
-        {action}
-      </div>
-    );
-  }
-  return (
-    <h2 className="settings-card-head">
-      <Icon name={icon} size={18} />
-      {children}
-    </h2>
-  );
-}
-
 const ACTIONS_OFF_QUESTION = "Turn remote actions off? Start, Pause, Resume and the other actions disappear until they are turned on again.";
 const ACTIONS_ON_QUESTION = "Turn remote actions on? Your passkey confirms it.";
 
@@ -2859,36 +2343,6 @@ function RemoteActionsSwitch({ on, version, token, onChanged }) {
       <SettingsNotes sending={phase === "sending"} note={note} conflict={conflict} onReload={reload} />
     </>
   );
-}
-
-// What a settings change says while it is sent and after a refusal, with Reload for a stale version.
-function SettingsNotes({ sending, sendingText = "Sending…", note, conflict, onReload }) {
-  if (!sending && note === "" && !conflict) return null;
-  return (
-    <div className="settings-block settings-notes">
-      {sending ? <span role="status">{sendingText}</span> : null}
-      {note !== "" ? <span role="status" className="run-action-note error-text">{note}</span> : null}
-      {conflict ? <button type="button" data-settings-reload onClick={onReload}>Reload</button> : null}
-    </div>
-  );
-}
-
-// The options as the server lists them: a harness, the models it allows and, when it has any, the effort
-// levels it takes; nothing else drawn.
-function parseOptions(data) {
-  const options = data && data.options;
-  const ok = (option) => option !== null && typeof option === "object" && typeof option.harness === "string" && isTextList(option.models) && (option.efforts === undefined || isTextList(option.efforts));
-  return Array.isArray(options) && options.every(ok) ? options.filter((option) => option.models.length > 0) : null;
-}
-
-// The effort levels a harness option takes; none when it lists none.
-function effortsOf(option) {
-  return option && Array.isArray(option.efforts) ? option.efforts : [];
-}
-
-// An effort kept for `option`: the level when it takes it, else not set ("").
-function keptEffort(option, effort) {
-  return typeof effort === "string" && effortsOf(option).includes(effort) ? effort : "";
 }
 
 // What an editor starts on: the role's own harness, model and effort when they are offered, else the first.
@@ -3008,16 +2462,6 @@ function AgentEditor({ title, role, agent, version, token, onChanged, harnesses 
 function parsePreview(data) {
   const counts = ["files", "bytes", "runs", "metadata"];
   return data !== null && typeof data === "object" && isTextList(data.lines) && counts.every((key) => Number.isInteger(data[key])) && typeof data.size === "string" && typeof data.hash === "string" ? data : null;
-}
-
-// A refused reply's reason in the server's words, or `fallback` when it gives none.
-async function reasonOf(response, fallback) {
-  try {
-    const reply = await response.json();
-    return reply !== null && typeof reply.error === "string" ? reply.error : fallback;
-  } catch (unreadable) {
-    return fallback;
-  }
 }
 
 function StorageCleanup({ token }) {
@@ -3414,17 +2858,7 @@ function SettingsView({ settings, reloads, token, onChanged }) {
   );
 }
 
-const FEATURE_GROUPS = ["draft", "pending", "in_progress", "awaiting_delivery", "completed", "abandoned"];
-
-// A feature built on a run's branch, waiting for the run to deliver it: its chip and its word in the state filter.
-const AWAITING_DELIVERY = { label: "Built, awaiting delivery", filter: "Awaiting delivery", icon: "check", tone: "status-waiting" };
 const featureStateWord = (status) => (status === "awaiting_delivery" ? AWAITING_DELIVERY.filter : pillWord(status, sentenceWord(status)));
-
-// A word the pills do not know, as a label: "on_hold" reads "On hold".
-function sentenceWord(word) {
-  const text = String(word).replace(/_/g, " ").trim();
-  return text === "" ? "Unknown" : text[0].toUpperCase() + text.slice(1);
-}
 
 // The work still to do comes first: in progress, then awaiting delivery, pending, then drafts; then completed,
 // abandoned, and any state the list does not know. Within a state the ledger's own order holds.
@@ -3434,14 +2868,6 @@ const featureRank = (feature) => {
   return at === -1 ? FEATURE_PRIORITY.length : at;
 };
 const unfinishedFirst = (features) => [...features].sort((a, b) => featureRank(a) - featureRank(b));
-
-function isFeature(feature) {
-  return feature !== null && typeof feature === "object" && typeof feature.name === "string" && typeof feature.status === "string" && (feature.description === null || typeof feature.description === "string") && isTextList(feature.depends_on);
-}
-
-function parseFeatures(data) {
-  return data && Array.isArray(data.features) && data.features.every(isFeature) ? { rows: data.features, actions: data.remote_actions === true, startBlocked: typeof data.start_blocked === "string" && data.start_blocked !== "" ? data.start_blocked : null, restartPending: data.restart_pending === true } : null;
-}
 
 // A feature's dependencies: a link to the feature's own page for each one in this ledger, a marker
 // for one that is not.
@@ -3458,195 +2884,6 @@ function Dependencies({ names, known, hrefFor }) {
         </li>
       ))}
     </ul>
-  );
-}
-
-// With a check, the button first reads that path and asks question(reply), which says the question or null
-// when the reply does not answer it; a refused check shows its reason and asks nothing. done(run, reply)
-// says what happened.
-
-// A button in the design system's tone: "primary" moves work forward, "danger" ends or throws it away.
-function toneClass(tone) {
-  return tone === "primary" ? "primary-button" : tone === "danger" ? "danger-button" : undefined;
-}
-
-// Set inside an open-able ⋯ menu (a wide screen): { anchor } is its ⋯ button, which a question one of its items
-// asks floats at. Null anywhere else, a phone's row included.
-const MenuContext = createContext(null);
-
-// A ⋯ menu's item: a plain row, its label in the danger text colour for an action that ends or throws work
-// away; elsewhere the button in its tone.
-function itemProps(inMenu, tone) {
-  if (inMenu === null) return { className: toneClass(tone) };
-  return { role: "menuitem", className: "menu-item" + (tone === "danger" ? " menu-item-danger" : "") };
-}
-
-// A question as its own block: any choices, the sentence, then the answer in the action's tone and Cancel beside it.
-// blocked holds back only the answer, such as until a name is typed back, while Cancel stays open. While busy
-// (its request is out) both are disabled and the answer says it is busy, so it cannot be sent twice.
-function Confirm({ question, detail = null, answer, tone, busy = false, blocked = false, onConfirm, onCancel, children }) {
-  return (
-    <div className="confirm" role="group" aria-label={question}>
-      {children ? <div className="confirm-fields">{children}</div> : null}
-      <p className="confirm-question">{question}{detail !== null ? <span className="confirm-detail muted">{detail}</span> : null}</p>
-      <div className="confirm-actions">
-        <button type="button" className={toneClass(tone === "danger" ? "danger" : "primary")} data-confirm disabled={busy || blocked} aria-busy={busy ? "true" : undefined} onClick={onConfirm}>{answer}</button>
-        <button type="button" data-cancel disabled={busy} onClick={onCancel}>Cancel</button>
-      </div>
-    </div>
-  );
-}
-
-// The link a start's confirmation carries to the new run's orchestration page, or nothing for an empty or
-// unroutable run id.
-// A start's confirmation with the server's warning about it, such as the run not seeing commits only the
-// local target branch has, when the reply carries one.
-function withWarning(text, body) {
-  return body !== null && typeof body.warning === "string" && body.warning !== "" ? text + " Warning: " + body.warning + "." : text;
-}
-
-function OpenRun({ projectId, run }) {
-  if (!RUN_ID.test(run)) return null;
-  const href = "/projects/" + encodeURIComponent(projectId) + "/orchestrations/" + encodeURIComponent(run);
-  return <a data-open-run={run} href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>Open run</a>;
-}
-
-// Why a start is held back, beside its disabled button; nothing when it is not.
-function BlockedNote({ reason }) {
-  return reason === null ? null : <span role="status" className="run-action-note muted" data-start-blocked>{reason}</span>;
-}
-
-// The reason a control's project refuses a run start now, or null.
-function blockedOf(control) {
-  return control !== null && typeof control.startBlocked === "string" && control.startBlocked !== "" ? control.startBlocked : null;
-}
-
-// opensIn: the project whose orchestration page the run the action started is linked to, or null for an
-// action that starts no run. blocked: why the button is disabled now, shown beside it, or null.
-// float: in a run table's row on a wide screen, the question floats in a panel anchored to the button (see
-// FloatingQuestion) so the row keeps its size; on a phone it opens in the row as everywhere else.
-// With `answers`, its question carries a field for an answer the resumed session is given; a blank one is not sent.
-// With a `decision` the run stopped at, the question shows it above the field, and a blank answer asks once more
-// before the action is sent.
-const REASK_DECISION = "Resume without answering? The session will stop at the same decision.";
-
-function RunAction({ kind, label, question, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
-  const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
-  const inMenu = useContext(MenuContext);
-  // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
-  const phone = usePhone();
-  const floating = (float || inMenu !== null) && !phone;
-  const button = useRef(null);
-  // In a ⋯ menu the question floats at the ⋯ button, as the menu closes when it opens.
-  const anchor = inMenu !== null ? inMenu.anchor : button;
-  // A floating question closed by another one opening while its answer is being sent: only hidden, so the
-  // action stays sending (its button disabled) until the answer arrives.
-  const [hidden, setHidden] = useState(false);
-  const [note, setNote] = useState("");
-  const [run, setRun] = useState("");
-  const [asked, setAsked] = useState(typeof question === "string" ? question : "");
-  const [answer, setAnswer] = useState("");
-  // Set once a blank answer to a decision was confirmed: the question asks again, and the next confirm sends.
-  const [warned, setWarned] = useState(false);
-  const field = answers ? (
-    <>
-      {decision !== null ? <p className="confirm-decision" data-decision>{decision}</p> : null}
-      <label className="field">
-        <span>{decision !== null ? "Your answer to the decision" : "Answer for the session (optional)"}</span>
-        <textarea data-answer rows={decision !== null ? 4 : 2} value={answer} maxLength={8000} onChange={(event) => setAnswer(event.target.value)} />
-      </label>
-    </>
-  ) : null;
-  const posed = warned ? REASK_DECISION : asked;
-  const confirm = () => {
-    if (answers && decision !== null && !warned && answer.trim() === "") {
-      setWarned(true);
-      return;
-    }
-    send();
-  };
-  const ask = async () => {
-    setNote("");
-    setHidden(false);
-    setWarned(false);
-    if (check === undefined) {
-      setPhase("asking");
-      return;
-    }
-    setPhase("checking");
-    let text = "The run could not be checked.";
-    try {
-      const response = await get(check, token);
-      if (response.status === 401) return;
-      const body = await jsonOrNull(response);
-      const posed = response.ok && body !== null ? question(body) : null;
-      if (typeof posed === "string") {
-        setAsked(posed);
-        setPhase("asking");
-        return;
-      }
-      if (response.status === 403) text = "Not allowed.";
-      else if (!response.ok && body !== null && typeof body.error === "string") text = body.error;
-    } catch (unreachable) {
-      text = "The server could not be reached.";
-    }
-    setNote(text);
-    setPhase("idle");
-  };
-  const send = async () => {
-    setPhase("sending");
-    let text = "The action could not be completed.";
-    const answered = answer.trim() !== "";
-    try {
-      const response = await actionRequest(path, token, answered ? { ...sent, answer: answer.trim() } : sent);
-      if (response.status === 401) return;
-      const body = await jsonOrNull(response);
-      if (response.ok) {
-        // Done for good: the control stays closed while the list is read again, so the same action cannot be sent twice.
-        const started = body !== null && typeof body.run === "string" ? body.run : "";
-        setNote(done(started, body ?? {}, answered));
-        setRun(started);
-        setPhase("done");
-        onDone();
-        return;
-      } else if (response.status === 403) text = "Not allowed.";
-      else if (body !== null && typeof body.error === "string") text = body.error;
-    } catch (unreachable) {
-      text = "The server could not be reached.";
-    }
-    setNote(text);
-    setPhase("idle");
-  };
-  const cancel = () => (onCancel === null ? setPhase("idle") : onCancel());
-  if (floating) {
-    // The button stays in its row while the question is open, so the row keeps its size.
-    const open = phase === "asking" || phase === "sending";
-    return (
-      <div className="run-action">
-        {phase !== "done" ? <button type="button" ref={button} {...itemProps(inMenu, tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null || phase === "checking" || phase === "sending"} aria-expanded={open ? "true" : "false"} title={blocked ?? undefined} onClick={open ? cancel : ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
-        {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
-        {phase === "checking" ? <span role="status" className="sr-only">Checking…</span> : null}
-        {phase === "sending" ? <span role="status" className="sr-only">Sending…</span> : null}
-        {open && !hidden ? (
-          <FloatingQuestion anchor={anchor} busy={phase === "sending"} onClose={phase === "sending" ? () => setHidden(true) : cancel}>
-            <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm>
-          </FloatingQuestion>
-        ) : null}
-        {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
-        {phase === "done" && opensIn !== null ? <OpenRun projectId={opensIn} run={run} /> : null}
-      </div>
-    );
-  }
-  return (
-    <div className="run-action">
-      {phase === "idle" ? <button type="button" className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
-      {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
-      {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" || phase === "sending" ? <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
-      {phase === "sending" ? <span role="status">Sending…</span> : null}
-      {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
-      {phase === "done" && opensIn !== null ? <OpenRun projectId={opensIn} run={run} /> : null}
-    </div>
   );
 }
 
@@ -4016,21 +3253,6 @@ function LaunchAction({ feature, control }) {
   );
 }
 
-function featureHref(projectId, name) {
-  return "/projects/" + encodeURIComponent(projectId) + "/features/" + encodeURIComponent(name);
-}
-
-// A run's feature as a link to its page: a plain left click opens it in the app, a modified one is left to the browser.
-function FeatureLink({ projectId, name, className = undefined, children }) {
-  const href = featureHref(projectId, name);
-  return <a className={className} data-run-feature href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>{children}</a>;
-}
-
-function whenOf(text) {
-  const at = typeof text === "string" ? Date.parse(text) : NaN;
-  return Number.isNaN(at) ? 0 : at;
-}
-
 // What the project's runs say about a feature: the stage of its latest run, and when it last moved
 // (the latest run activity or the ledger entry, whichever is newer).
 function featureFacts(feature, runs) {
@@ -4067,164 +3289,9 @@ function useFeatureRuns(token, projectId, reloads, enabled) {
   return runs;
 }
 
-// The app's project picker: a button showing the chosen project (or the placeholder, muted) with a chevron, that
-// opens a listbox of `choices` ({ id, name }); the chosen one is aria-selected. `buttonProps` adds the button's own
-// data attributes; its data-value is the chosen id. Enter, Space or Down opens the list, Up and Down move, Enter
-// picks; Escape (taken before a popup's own Escape, which then leaves it be) and a press outside close the list.
-function ProjectChooser({ choices, value, onChoose, label = "Project", placeholder = "", disabled = false, onOpen = null, buttonProps = {} }) {
-  const [open, setOpen] = useState(false);
-  // The option the keyboard is on, -1 when none.
-  const [active, setActive] = useState(-1);
-  const box = useRef(null);
-  const button = useRef(null);
-  const list = useRef(null);
-  const close = () => {
-    setOpen(false);
-    setActive(-1);
-  };
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      close();
-      if (box.current && box.current.contains(document.activeElement) && button.current) button.current.focus();
-    };
-    const onPress = (event) => {
-      if (box.current && !box.current.contains(event.target)) close();
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("pointerdown", onPress);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("pointerdown", onPress);
-    };
-  }, [open]);
-  useEffect(() => {
-    if (open) showChosenRow(list.current);
-  }, [open]);
-  useEffect(() => {
-    if (!open || active < 0 || list.current === null) return;
-    const option = list.current.querySelectorAll("[role=option]")[active];
-    if (option) option.focus();
-  }, [open, active]);
-  const chosen = choices.findIndex((choice) => choice.id === value);
-  const current = chosen < 0 ? null : choices[chosen];
-  const show = () => {
-    if (onOpen !== null) onOpen();
-    setOpen(true);
-  };
-  const choose = (choice) => {
-    close();
-    onChoose(choice.id);
-    if (button.current) button.current.focus();
-  };
-  const onKeyDown = (event) => {
-    const last = choices.length - 1;
-    if (!open) {
-      if (event.target === button.current && (event.key === "Enter" || event.key === " " || event.key === "ArrowDown")) {
-        event.preventDefault();
-        show();
-        setActive(choices.length === 0 ? -1 : Math.max(chosen, 0));
-      }
-      return;
-    }
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (choices.length === 0) return;
-      const from = active < 0 ? chosen : active;
-      setActive(event.key === "ArrowDown" ? Math.min(from + 1, last) : Math.max(from < 0 ? last : from - 1, 0));
-    } else if ((event.key === "Enter" || event.key === " ") && choices[active] !== undefined) {
-      event.preventDefault();
-      choose(choices[active]);
-    } else if (event.key === "Tab") {
-      close();
-    } else {
-      const next = typedChoice(choices.map((choice) => choice.name), active < 0 ? chosen : active, event);
-      if (next >= 0) {
-        event.preventDefault();
-        setActive(next);
-      }
-    }
-  };
-  // Space clicks a button when it is let go; the keydown above already acted on it.
-  const onKeyUp = (event) => {
-    if (event.key === " ") event.preventDefault();
-  };
-  return (
-    <div className="project-chooser" ref={box} onKeyDown={onKeyDown} onKeyUp={onKeyUp}>
-      <button type="button" ref={button} className="project-switcher" {...buttonProps} data-value={value ?? ""} aria-label={label} aria-haspopup="listbox" aria-expanded={open ? "true" : "false"} disabled={disabled} onClick={() => { if (open) close(); else show(); }}>
-        <span className={current === null ? "project-switcher-text muted" : "project-switcher-text"}>{current === null ? placeholder : current.name}</span>
-        <Icon name="chevronDown" size={18} />
-      </button>
-      <ul className="project-list dropdown-list" ref={list} role="listbox" aria-label={label} hidden={!open}>
-        {choices.map((choice) => (
-          <li key={choice.id ?? ""} role="presentation">
-            <button type="button" role="option" tabIndex={-1} data-project-choice={choice.id ?? ""} aria-selected={choice.id === value ? "true" : "false"} onClick={() => choose(choice)}>{choice.name}</button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
-// The project chooser at the top of the page; choosing one opens that project's same section.
-function ProjectSelect({ projects, projectId, section = "features", onOpen = null }) {
-  if ((projects === null || projects.length === 0) && onOpen === null) return null;
-  const known = projectId === null || projects.some((project) => project.id === projectId);
-  const choices = [{ id: null, name: "All projects" }, ...(known ? [] : [{ id: projectId, name: projectId }]), ...projects];
-  const open = (id) => navigate(id === null ? "/" + section : "/projects/" + encodeURIComponent(id) + "/" + section);
-  return (
-    <div className="project-picker">
-      <span className="project-switch-prefix">Project:</span>
-      <ProjectChooser choices={choices} value={projectId} onChoose={open} onOpen={onOpen} buttonProps={{ "data-project-select": true }} />
-      {section === "settings" ? null : <SettingsLink projectId={projectId} />}
-    </div>
-  );
-}
-
-// The cog beside the picker: the chosen project's Settings page, or this machine's while All projects is chosen.
-function SettingsLink({ projectId }) {
-  const href = projectId === null ? "/settings" : "/projects/" + encodeURIComponent(projectId) + "/settings";
-  return (
-    <a className="project-settings-link" data-settings-link href={href} aria-label={projectId === null ? "Settings" : "Project settings"} title={projectId === null ? "Settings" : "Project settings"} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>
-      <Icon name="gear" size={18} />
-    </a>
-  );
-}
-
-
-// A feature's state in words ("In progress", not "in_progress"); a state the page does not know is
-// itself in sentence case, neutral.
-function FeatureState({ status }) {
-  if (status === "awaiting_delivery") return <StatusPill label={AWAITING_DELIVERY.label} icon={AWAITING_DELIVERY.icon} tone={AWAITING_DELIVERY.tone} className="feature-awaiting-delivery" data-feature-state={status} />;
-  const known = FEATURE_GROUPS.includes(status);
-  return <StatusPill kind={known ? status : String(status ?? "")} tone={known ? undefined : "neutral"} icon={known ? undefined : "flag"} data-feature-state={known ? status : "other"} />;
-}
-
 // Each feature is a card that opens its own page. Search, state, stage and sort narrow the list;
 // the newest activity comes first.
 const FEATURES_PER_PAGE = 10;
-
-// The one pager every paged list uses: where it is, then Previous and Next side by side with their chevrons.
-// prev and next are {attrs, onClick} or null when there is no page that way.
-function PagerBar({ status, prev, next, label = "Pagination" }) {
-  return (
-    <nav className="pager" aria-label={label}>
-      <span className="pager-status">{status}</span>
-      <span className="pager-buttons">
-        <button type="button" {...prev.attrs} disabled={prev.onClick === null} onClick={prev.onClick ?? undefined}><Icon name="chevronLeft" size={16} />Previous</button>
-        <button type="button" {...next.attrs} disabled={next.onClick === null} onClick={next.onClick ?? undefined}>Next<Icon name="chevronRight" size={16} /></button>
-      </span>
-    </nav>
-  );
-}
-
-// Previous and Next under a list longer than one page.
-function Pager({ at, pages, onPage }) {
-  if (pages <= 1) return null;
-  return <PagerBar status={"Page " + (at + 1) + " of " + pages} prev={{ attrs: { "data-page-prev": "" }, onClick: at === 0 ? null : () => onPage(at - 1) }} next={{ attrs: { "data-page-next": "" }, onClick: at === pages - 1 ? null : () => onPage(at + 1) }} />;
-}
 
 // "in alpha" for the every-project list's buttons and questions, so each names the project it sends to.
 const placeSuffix = (place) => (place === null ? "" : " in " + place);
@@ -5514,48 +4581,6 @@ function FeatureAction({ feature, control, asking = false, onCancel = null, bloc
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
 
-// A feature is frontend or standard; a missing or unknown kind is standard.
-function kindOf(kind) {
-  return kind === "frontend" ? "frontend" : "standard";
-}
-
-// The kind filter's choice, kept in the URL as ?kind=frontend|standard so a link or a reload keeps it; All is no
-// kind in the URL, and anything else there reads as All.
-function useKindFilter() {
-  const [kind, setKind] = useState(() => {
-    const asked = new URLSearchParams(window.location.search).get("kind");
-    return asked === "frontend" || asked === "standard" ? asked : "all";
-  });
-  const choose = (next) => {
-    setKind(next);
-    const params = new URLSearchParams(window.location.search);
-    if (next === "all") params.delete("kind");
-    else params.set("kind", next);
-    const search = params.toString();
-    window.history.replaceState(window.history.state, "", window.location.pathname + (search === "" ? "" : "?" + search) + window.location.hash);
-  };
-  return [kind, choose];
-}
-
-function matchesKind(filter, kind) {
-  return filter === "all" || kindOf(kind) === filter;
-}
-
-// The kind filter: one select, on a phone as on a wide screen.
-function KindFilter({ value, onChange, attribute }) {
-  return (
-    <select {...{ [attribute]: "" }} aria-label="Kind" value={value} onChange={(event) => onChange(event.target.value)}>
-      <option value="all">Kind: All</option>
-      <option value="frontend">Frontend</option>
-      <option value="standard">Standard</option>
-    </select>
-  );
-}
-
-function FrontendBadge({ kind }) {
-  return kindOf(kind) === "frontend" ? <StatusPill label="Frontend" icon="monitor" tone="status-running" data-frontend-badge /> : null;
-}
-
 function FeatureList({ features, showProject = false, control = null, scope = null }) {
   const [query, setQuery] = useState("");
   const [state, setState] = useState("all");
@@ -5977,41 +5002,6 @@ function tagged(rows, projectId, projectName) {
   return rows.map((feature) => ({ ...feature, projectId, projectName }));
 }
 
-// Reads one list from every readable project side by side; toRows turns a project's parsed reply
-// into rows, and a project that cannot be read is counted (and named in `failed`) rather than shown.
-function useEveryProject({ token, projects, reloads, part, parse, toRows }) {
-  const [state, setState] = useState({ loading: true, rows: [], read: 0, unread: 0, failed: [] });
-  const readable = projects.filter((project) => project.available !== false);
-  const key = readable.map((project) => project.id).join("\n");
-  useEffect(() => {
-    let current = true;
-    const controller = new AbortController();
-    (async () => {
-      const results = await Promise.all(readable.map(async (project) => {
-        try {
-          const response = await get("/api/projects/" + encodeURIComponent(project.id) + "/" + part, token, controller.signal);
-          if (response.status === 401) return "signed-out";
-          if (!response.ok) return null;
-          const parsed = parse(await response.json());
-          return parsed === null ? null : toRows(parsed, project);
-        } catch (unreadable) {
-          return null;
-        }
-      }));
-      if (!current) return;
-      if (results.includes("signed-out")) return;
-      const read = results.filter((rows) => rows !== null);
-      const failed = readable.filter((project, at) => results[at] === null).map((project) => project.id);
-      setState({ loading: false, rows: read.flat(), read: read.length, unread: results.length - read.length, failed });
-    })();
-    return () => {
-      current = false;
-      controller.abort();
-    };
-  }, [token, key, reloads, part]);
-  return state;
-}
-
 // Each row carries its own project's control, so a project that allows actions offers them here too.
 function AllFeatures({ token, projects, reloads, onRefresh, onRows }) {
   const toRows = (parsed, project) => {
@@ -6242,25 +5232,8 @@ function FeaturesPage({ token, projectId, projects, name, reloads, onRefresh }) 
   );
 }
 
-const RUN_STATES = { running: "Running", accepting: "Accepting", completed: "Completed", failed: "Failed", blocked: "Blocked", needs_review: "Needs review", pause_requested: "Pause requested", paused: "Paused", resumed: "Resumed", design_files_needed: "Design files needed" };
-
-function isOrchestration(run) {
-  const text = (value) => value === null || typeof value === "string";
-  return run !== null && typeof run === "object" && typeof run.run_id === "string" && typeof run.feature === "string" && typeof run.state === "string" && text(run.stage) && text(run.started_at) && text(run.updated_at) && text(run.target_branch);
-}
-
-function parseOrchestrations(data) {
-  return data && Array.isArray(data.runs) && data.runs.every(isOrchestration) ? { rows: data.runs, actions: data.remote_actions === true } : null;
-}
-
 // The states a run is shown in, needs-attention first, as the state filter offers them.
 const STATE_ORDER = ["running", "accepting", "pause_requested", "paused", "needs_review", "blocked", "design_files_needed", "failed", "completed", "resumed"];
-
-// The state a run is shown, filtered and grouped in. A run merged by hand finished like a completed
-// one, so it is Completed; how it was delivered is said beside the pill, never in it.
-function shownState(state) {
-  return state === "merged" ? "completed" : state;
-}
 
 // By when each run last moved (its update, else its start), newest first or oldest first. The sort
 // is stable, so runs with the same time keep the server's order.
@@ -6268,9 +5241,6 @@ function byUpdated(runs, order) {
   const when = (run) => whenOf(run.updated_at ?? run.started_at ?? null);
   return [...runs].sort((a, b) => (order === "asc" ? when(a) - when(b) : when(b) - when(a)));
 }
-
-// A run's state as a coloured pill. A state the page does not know is "Unknown", never a success.
-const RUN_ICONS = { running: "play", accepting: "clock", completed: "check", failed: "close", blocked: "close", needs_review: "doc", pause_requested: "clock", paused: "clock", resumed: "rotate", design_files_needed: "doc" };
 
 // How a completed run that was delivered without a review was delivered: pushed, or merged into its base.
 const DELIVERED = { pushed: "Pushed", merged: "Merged locally" };
@@ -6296,13 +5266,6 @@ function endingOf(run) {
   return run.state === "completed" && typeof run.ending === "string" && Object.hasOwn(DELIVERED, run.ending) ? DELIVERED[run.ending].toLowerCase() : null;
 }
 
-function RunState({ state }) {
-  const shown = shownState(state);
-  const known = Object.hasOwn(RUN_STATES, shown);
-  // The run-<state> class is a hook for layout and tests only; the pill's look comes from its tone.
-  return <StatusPill kind={known ? shown : undefined} label={known ? RUN_STATES[shown] : "Unknown"} icon={known ? RUN_ICONS[shown] : "flag"} className={"run-state run-" + (known ? shown : "unknown")} />;
-}
-
 // The pill beside the Orchestrations title: how many of the listed runs are running now.
 function runningBadge(rows) {
   if (!Array.isArray(rows)) return null;
@@ -6325,10 +5288,6 @@ function inProgressBadge(rows) {
       <StatusPill label={built + " awaiting delivery"} icon={AWAITING_DELIVERY.icon} tone={AWAITING_DELIVERY.tone} className="running-badge" data-awaiting-delivery-count />
     </>
   );
-}
-
-function runHref(projectId, runId) {
-  return "/projects/" + encodeURIComponent(projectId) + "/orchestrations/" + encodeURIComponent(runId);
 }
 
 // The runs a resume joined this one to: the run that continued it, and the run it continued. Each is a link
@@ -7252,172 +6211,6 @@ function RowActions({ run, control, menu = false }) {
   return <span className="run-actions">{all[0]}<MoreMenu label={"More actions for " + run.run_id}>{all.slice(1)}</MoreMenu></span>;
 }
 
-// A ⋯ button that opens its actions next to it, placed against the window (see placeMenu) so the run table's
-// sideways scroll cannot cut them or a question they ask off. It is a menu of plain rows: focus moves to the first
-// on opening, Up/Down move (round the ends), Home/End jump, and Escape, Tab or a press elsewhere close it, the keys
-// putting focus back on ⋯. A question an item asks floats at ⋯ (MenuContext). On a phone the stylesheet lays the
-// actions in the row instead, as buttons. The actions stay mounted while it is closed.
-function MoreMenu({ label, children }) {
-  const [open, setOpen] = useState(false);
-  const phone = usePhone();
-  const box = useRef(null);
-  const toggle = useRef(null);
-  const menu = useRef(null);
-  const items = () => (menu.current === null ? [] : [...menu.current.querySelectorAll("[role=menuitem]:not([disabled])")]);
-  const shut = () => {
-    setOpen(false);
-    if (toggle.current !== null) toggle.current.focus();
-  };
-  useOnlyOpen(open, () => setOpen(false));
-  useAnchored(open, toggle, menu);
-  useEffect(() => {
-    if (!open) return undefined;
-    const first = items()[0];
-    if (first !== undefined) first.focus();
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") shut();
-    };
-    const onPress = (event) => {
-      if (box.current && !box.current.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPress);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("pointerdown", onPress);
-    };
-  }, [open]);
-  const onMenuKeyDown = (event) => {
-    // A question an item asks is drawn elsewhere (a portal) but its keys still bubble here: they are its own.
-    if (menu.current === null || !menu.current.contains(event.target)) return;
-    if (event.key === "Tab") {
-      event.preventDefault();
-      shut();
-      return;
-    }
-    const all = items();
-    if (all.length === 0) return;
-    const at = all.indexOf(document.activeElement);
-    let next = null;
-    if (event.key === "ArrowDown") next = all[(at + 1) % all.length];
-    else if (event.key === "ArrowUp") next = all[at <= 0 ? all.length - 1 : at - 1];
-    else if (event.key === "Home") next = all[0];
-    else if (event.key === "End") next = all[all.length - 1];
-    if (next === null) return;
-    event.preventDefault();
-    next.focus();
-  };
-  return (
-    <span className={"run-more" + (open ? " open" : "")} ref={box}>
-      <button type="button" ref={toggle} className="run-more-toggle" data-run-more aria-label={label} title="More actions" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} onClick={() => setOpen(!open)}><Icon name="dots" size={18} /></button>
-      <span className="run-more-menu" ref={menu} role={phone ? undefined : "menu"} aria-label={phone ? undefined : label} onKeyDown={phone ? undefined : onMenuKeyDown}>
-        <MenuContext.Provider value={phone ? null : { anchor: toggle }}>{children}</MenuContext.Provider>
-      </span>
-    </span>
-  );
-}
-
-// The ⋯ menu or floating question open now, as a ref to what closes it: opening another closes it first, so
-// only one is ever open.
-let openPopup = null;
-function useOnlyOpen(open, close) {
-  const closer = useRef(close);
-  closer.current = close;
-  useEffect(() => {
-    if (!open) return undefined;
-    if (openPopup !== null && openPopup !== closer) openPopup.current();
-    openPopup = closer;
-    return () => {
-      if (openPopup === closer) openPopup = null;
-    };
-  }, [open]);
-}
-
-// Keeps the fixed element `floating` at its `anchor` button while `open` (see placeMenu). It is measured at the
-// window's top left: an auto-width fixed element shrinks to the room on its right, so only there is it its own
-// width, whatever its place or where it was put last. What it holds may change its size (a question an action
-// in a ⋯ menu asks), so it is placed again whenever that changes, and it follows its button when the page or
-// the run table scrolls (captured: a scroll does not bubble) or the window changes size.
-function useAnchored(open, anchor, floating) {
-  useLayoutEffect(() => {
-    if (!open || anchor.current === null || floating.current === null) return undefined;
-    const place = () => {
-      if (anchor.current === null || floating.current === null) return;
-      floating.current.style.top = "0px";
-      floating.current.style.left = "0px";
-      const at = placeMenu(anchor.current.getBoundingClientRect(), floating.current.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight });
-      floating.current.style.top = at.top + "px";
-      floating.current.style.left = at.left + "px";
-    };
-    place();
-    const changes = new MutationObserver(place);
-    changes.observe(floating.current, { childList: true, subtree: true, characterData: true });
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
-    return () => {
-      changes.disconnect();
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
-    };
-  }, [open]);
-}
-
-// A run table row's question in a panel outside the table, anchored to its action's button like a ⋯ menu,
-// so the row and its columns keep their size. Focus moves to its first button; Cancel or Escape closes it
-// and puts focus back on the action's button; a press anywhere else closes it. Opening it closes any other
-// open panel or ⋯ menu. It is drawn in the page's content, outside the table, so its sideways scroll cannot
-// cut it off.
-function FloatingQuestion({ anchor, busy, onClose, children }) {
-  const panel = useRef(null);
-  const close = (refocus) => {
-    onClose();
-    if (refocus && anchor.current !== null) anchor.current.focus();
-  };
-  useOnlyOpen(true, () => close(false));
-  useAnchored(true, anchor, panel);
-  useEffect(() => {
-    const first = panel.current === null ? null : panel.current.querySelector("button:not([disabled])");
-    if (first !== null) first.focus();
-  }, []);
-  useEffect(() => {
-    if (busy) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") close(true);
-    };
-    const onPress = (event) => {
-      const inside = (ref) => ref.current !== null && ref.current.contains(event.target);
-      if (!inside(panel) && !inside(anchor)) close(false);
-    };
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPress, true);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("pointerdown", onPress, true);
-    };
-  });
-  // Cancel unmounts the panel, so focus would fall to the page: it goes back to the action's button instead.
-  const onClick = (event) => {
-    if (event.target.closest("[data-cancel]") !== null && anchor.current !== null) anchor.current.focus();
-  };
-  const host = (anchor.current !== null && anchor.current.closest(".content")) || document.body;
-  return createPortal(<div className="run-action-float" data-run-action-float ref={panel} onClick={onClick}>{children}</div>, host);
-}
-
-// Where an open ⋯ menu goes in a window `view`: just under its button, right edges together, or just above the
-// button when it would run past the window's bottom there and fits above; never past the window's edges, even
-// when that means covering the button.
-const MENU_GAP = 4;
-const MENU_EDGE = 8;
-function placeMenu(button, menu, view) {
-  const below = button.bottom + MENU_GAP;
-  const above = button.top - MENU_GAP - menu.height;
-  const fitsBelow = below + menu.height <= view.height - MENU_EDGE;
-  const left = Math.max(MENU_EDGE, Math.min(button.right - menu.width, view.width - MENU_EDGE - menu.width));
-  const side = fitsBelow || above < MENU_EDGE ? below : above;
-  const top = Math.max(MENU_EDGE, Math.min(side, view.height - MENU_EDGE - menu.height));
-  return { top, left };
-}
-
 // The popup's question before Discard, with what the branch would lose when the server says, or before Clear.
 function discardQuestion(run, reply) {
   if (typeof reply.warning !== "string") return null;
@@ -8068,11 +6861,6 @@ function stepDuration(events) {
   return spanText(seconds);
 }
 
-// A span of whole seconds as "12s", "3m 4s" or "1h 2m".
-function spanText(seconds) {
-  return seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m " + (seconds % 60) + "s" : Math.floor(seconds / 3600) + "h " + Math.floor((seconds % 3600) / 60) + "m";
-}
-
 function StepTime({ events }) {
   const text = stepDuration(events);
   return text === null ? null : <span className="attempt-time">{text}</span>;
@@ -8135,32 +6923,6 @@ function formatReverted(events) {
     .flatMap((event) => event.format_reverted)
     .filter((file) => typeof file === "string" && file !== "");
   return [...new Set(files)];
-}
-
-// Whether each step detail was opened or closed, by run, step and kind, kept while the page lives so new
-// events (which redraw the steps) never close a detail someone opened; a reload starts them as they start.
-const shownDetails = new Map();
-
-// One closed line under a step, with a chevron, that opens its detail in place. Its button is marked
-// data-step-<kind>-toggle. `startOpen` is how it is shown until someone opens or closes it, so a run
-// that turns failed on a refresh opens the step it failed on.
-function StepDetail({ place, kind, label, startOpen = false, children }) {
-  const key = place + "\n" + kind;
-  const [choice, setChoice] = useState(() => (shownDetails.has(key) ? shownDetails.get(key) : null));
-  const open = choice === null ? startOpen : choice;
-  const toggle = () => {
-    shownDetails.set(key, !open);
-    setChoice(!open);
-  };
-  return (
-    <div className="run-step-undeclared run-step-detail">
-      <button type="button" className="link-button run-step-undeclared-toggle" {...{ ["data-step-" + kind + "-toggle"]: "" }} aria-expanded={open ? "true" : "false"} onClick={toggle}>
-        <Icon name={open ? "chevronDown" : "chevronRight"} size={14} />
-        <span>{label}</span>
-      </button>
-      {open ? children : null}
-    </div>
-  );
 }
 
 // A failed step's named tests behind one closed line, "Failed tests: N": opened, each name with its output
