@@ -1,0 +1,412 @@
+//! `failing_job_logs`: orq fetches the log of each failing job of a commit's CI itself, with the
+//! provider's CLI, for the fix session that cannot run it.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::{Duration, Instant};
+
+use orq_orchestrator::{failing_job_logs, RunRecord, RunStore};
+use orq_test_support::{FakeProvider, FakeProviderBuilder};
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const JOB_URL: &str = "https://gitlab.example/g/p/-/jobs/912";
+/// How long a provider call may take, where the test is not about that.
+const WAIT: Duration = Duration::from_secs(30);
+
+struct World {
+    store: RunStore,
+}
+
+/// A run of `provider` whose worktree has `remote_url` as its origin.
+fn world(tag: &str, provider: &str, remote_url: &str) -> World {
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-ci-job-logs-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let worktree = root.join("worktree");
+    fs::create_dir_all(&worktree).unwrap();
+    for args in [
+        vec!["init", "-q", "-b", "main"],
+        vec!["remote", "add", "origin", remote_url],
+    ] {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&worktree)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+    }
+    let store = RunStore::new(&root.join("state"));
+    store
+        .create(&RunRecord {
+            delivery: Default::default(),
+            run_id: "run-1".to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            remote: "origin".to_string(),
+            provider: provider.to_string(),
+            target_branch: "main".to_string(),
+            base_sha: "0".repeat(40),
+            branch: "fix--COM-02".to_string(),
+            worktree,
+            repository: String::new(),
+            profiles: BTreeMap::new(),
+        })
+        .unwrap();
+    World { store }
+}
+
+fn gitlab_api(endpoint: &str) -> Vec<String> {
+    ["api", "--hostname", "gitlab.example", endpoint]
+        .map(String::from)
+        .to_vec()
+}
+
+fn words(call: &[String]) -> Vec<&str> {
+    call.iter().map(String::as_str).collect()
+}
+
+/// A GitLab whose commit `SHA` has the failed pipeline 4 with the one failed job 912, `rspec`.
+fn gitlab_with_a_failed_job() -> FakeProviderBuilder {
+    FakeProvider::builder()
+        .reply(
+            &words(&gitlab_api(&format!(
+                "projects/g%2Fp/pipelines?sha={SHA}&per_page=30"
+            ))),
+            &format!("[{{\"id\":4,\"sha\":\"{SHA}\",\"status\":\"failed\"}}]\n"),
+        )
+        .reply(
+            &words(&gitlab_api(
+                "projects/g%2Fp/pipelines/4/jobs?scope[]=failed&per_page=100",
+            )),
+            &format!(
+                "[{{\"id\":912,\"name\":\"rspec\",\"status\":\"failed\",\"web_url\":\"{JOB_URL}\"}}]\n"
+            ),
+        )
+}
+
+fn trace_call() -> Vec<String> {
+    gitlab_api("projects/g%2Fp/jobs/912/trace")
+}
+
+#[test]
+fn a_failed_gitlab_job_has_its_trace_under_its_name_id_and_url() {
+    let w = world("gitlab", "gitlab", "https://gitlab.example/g/p.git");
+    let provider = gitlab_with_a_failed_job()
+        .reply(
+            &words(&trace_call()),
+            "$ rspec\nFailure: expected 1, got 2\nERROR: Job failed: exit code 1\n",
+        )
+        .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+    assert!(logs.complete, "{}", logs.text);
+    assert!(
+        logs.text.contains("Failure: expected 1, got 2"),
+        "{}",
+        logs.text
+    );
+    let heading = logs.text.lines().next().unwrap_or_default();
+    assert!(heading.contains("rspec"), "{heading}");
+    assert!(heading.contains("912"), "{heading}");
+    assert!(heading.contains(JOB_URL), "{heading}");
+}
+
+#[test]
+fn a_job_whose_trace_cannot_be_fetched_says_so_with_the_clis_error_and_the_next_job_is_still_read()
+{
+    let w = world("fetch-fails", "gitlab", "https://gitlab.example/g/p.git");
+    let provider = FakeProvider::builder()
+        .reply(
+            &words(&gitlab_api(&format!(
+                "projects/g%2Fp/pipelines?sha={SHA}&per_page=30"
+            ))),
+            &format!("[{{\"id\":4,\"sha\":\"{SHA}\",\"status\":\"failed\"}}]\n"),
+        )
+        .reply(
+            &words(&gitlab_api(
+                "projects/g%2Fp/pipelines/4/jobs?scope[]=failed&per_page=100",
+            )),
+            "[{\"id\":912,\"name\":\"rspec\",\"status\":\"failed\"},{\"id\":913,\"name\":\"lint\",\"status\":\"failed\"}]\n",
+        )
+        .fail(&words(&trace_call()), 1, "glab: 404 Job Not Found\n")
+        .reply(
+            &words(&gitlab_api("projects/g%2Fp/jobs/913/trace")),
+            "lint: unused import\n",
+        )
+        .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+    assert!(!logs.complete, "a log is missing: {}", logs.text);
+    let (rspec, lint) = logs
+        .text
+        .split_once("== Failing job: lint")
+        .unwrap_or_else(|| panic!("both jobs have a section: {}", logs.text));
+    assert!(rspec.contains("== Failing job: rspec (id 912)"), "{rspec}");
+    assert!(rspec.contains("could not be fetched"), "{rspec}");
+    assert!(rspec.contains("404 Job Not Found"), "{rspec}");
+    assert!(lint.contains("lint: unused import"), "{lint}");
+}
+
+#[test]
+fn a_trace_that_takes_longer_than_the_time_a_call_may_take_is_given_up_and_the_section_says_so() {
+    let w = world("slow", "gitlab", "https://gitlab.example/g/p.git");
+    let provider = gitlab_with_a_failed_job()
+        .reply_slowly(&words(&trace_call()), "too late\n", 60_000)
+        .build();
+
+    let started = Instant::now();
+    let logs = failing_job_logs(
+        &w.store,
+        "run-1",
+        &provider.glab(),
+        SHA,
+        Duration::from_secs(2),
+    );
+
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the call is not waited out"
+    );
+    assert!(!logs.complete, "{}", logs.text);
+    assert!(logs.text.contains("== Failing job: rspec"), "{}", logs.text);
+    assert!(
+        logs.text.contains("could not be fetched: glab timed out"),
+        "{}",
+        logs.text
+    );
+    assert!(!logs.text.contains("too late"), "{}", logs.text);
+}
+
+/// A GitLab whose commit `SHA` has the failed pipeline 4 with the failed jobs `jobs` (json).
+fn gitlab_with_failed_jobs(jobs: &str) -> FakeProviderBuilder {
+    FakeProvider::builder()
+        .reply(
+            &words(&gitlab_api(&format!(
+                "projects/g%2Fp/pipelines?sha={SHA}&per_page=30"
+            ))),
+            &format!("[{{\"id\":4,\"sha\":\"{SHA}\",\"status\":\"failed\"}}]\n"),
+        )
+        .reply(
+            &words(&gitlab_api(
+                "projects/g%2Fp/pipelines/4/jobs?scope[]=failed&per_page=100",
+            )),
+            jobs,
+        )
+}
+
+#[test]
+fn a_failed_pipeline_with_no_failed_job_to_read_says_so_and_is_not_complete() {
+    let w = world("no-jobs", "gitlab", "https://gitlab.example/g/p.git");
+    let provider = gitlab_with_failed_jobs("[]\n").build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+    assert!(!logs.complete, "{}", logs.text);
+    assert!(logs.text.contains("no failing job"), "{}", logs.text);
+}
+
+#[test]
+fn a_gitlab_job_that_is_allowed_to_fail_did_not_fail_the_pipeline_and_is_not_fetched() {
+    let w = world("allowed", "gitlab", "https://gitlab.example/g/p.git");
+    let provider = gitlab_with_failed_jobs(
+        "[{\"id\":911,\"name\":\"flaky-lint\",\"status\":\"failed\",\"allow_failure\":true},\
+         {\"id\":912,\"name\":\"rspec\",\"status\":\"failed\",\"allow_failure\":false}]\n",
+    )
+    .reply(&words(&trace_call()), "Failure: expected 1, got 2\n")
+    .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+    assert!(logs.complete, "{}", logs.text);
+    assert!(logs.text.contains("== Failing job: rspec"), "{}", logs.text);
+    assert!(!logs.text.contains("flaky-lint"), "{}", logs.text);
+    let asked: Vec<String> = provider
+        .calls()
+        .iter()
+        .map(|call| call.args.join(" "))
+        .collect();
+    assert!(
+        !asked.iter().any(|call| call.contains("jobs/911")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn only_the_first_ten_failing_jobs_are_fetched_and_the_rest_are_named_as_not_fetched() {
+    let w = world("many", "gitlab", "https://gitlab.example/g/p.git");
+    let jobs: Vec<String> = (901..=912)
+        .map(|id| format!("{{\"id\":{id},\"name\":\"job-{id}\",\"status\":\"failed\"}}"))
+        .collect();
+    let mut provider = gitlab_with_failed_jobs(&format!("[{}]\n", jobs.join(",")));
+    for id in 901..=910 {
+        provider = provider.reply(
+            &words(&gitlab_api(&format!("projects/g%2Fp/jobs/{id}/trace"))),
+            &format!("trace of {id}\n"),
+        );
+    }
+    let provider = provider.build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+    assert!(!logs.complete, "two logs are missing: {}", logs.text);
+    assert!(logs.text.contains("trace of 910"), "{}", logs.text);
+    for id in [911, 912] {
+        let section = logs
+            .text
+            .split_once(&format!("== Failing job: job-{id} (id {id}) ==\n"))
+            .unwrap_or_else(|| panic!("job {id} is named: {}", logs.text))
+            .1;
+        assert!(
+            section.starts_with("This job's log was not fetched"),
+            "{section}"
+        );
+    }
+    let traces = provider
+        .calls()
+        .iter()
+        .filter(|call| call.args.iter().any(|arg| arg.ends_with("/trace")))
+        .count();
+    assert_eq!(traces, 10);
+}
+
+/// The logs of the GitLab job 912 whose trace is `trace`.
+fn logs_of_the_trace(tag: &str, trace: &str) -> String {
+    let w = world(tag, "gitlab", "https://gitlab.example/g/p.git");
+    let provider = gitlab_with_a_failed_job()
+        .reply(&words(&trace_call()), trace)
+        .build();
+    let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+    assert!(logs.complete, "{}", &logs.text[..logs.text.len().min(600)]);
+    logs.text
+}
+
+#[test]
+fn a_trace_is_kept_as_plain_text_without_terminal_codes_or_secrets() {
+    let text = logs_of_the_trace(
+        "plain",
+        "section_start:1700000000:step_script\r\x1b[0K\x1b[32;1m$ deploy\x1b[0;m\r\n\
+         \x1b[31;1mERROR: login failed\x1b[0;m\twith glpat-abcdefghijklmnopqrstuv\x07\n",
+    );
+
+    assert!(text.contains("$ deploy\n"), "{text:?}");
+    assert!(text.contains("ERROR: login failed\twith "), "{text:?}");
+    assert!(
+        !text.contains(|c: char| c.is_control() && c != '\n' && c != '\t'),
+        "{text:?}"
+    );
+    assert!(!text.contains("[31;1m"), "{text:?}");
+    assert!(!text.contains("glpat-"), "{text:?}");
+}
+
+const KEPT: usize = 64 * 1024;
+
+#[test]
+fn a_trace_past_64_kib_keeps_the_last_whole_lines_that_fit_and_says_how_many_bytes_were_left_out() {
+    // 3000 lines of 100 bytes each: the last 64 KiB starts inside line 2344.
+    let trace: String = (0..3000)
+        .map(|n| format!("line {n:06} {}\n", "x".repeat(87)))
+        .collect();
+    assert_eq!(trace.len(), 300_000);
+
+    let text = logs_of_the_trace("long", &trace);
+
+    let lines_kept = KEPT / 100;
+    let first = 3000 - lines_kept;
+    assert!(
+        text.contains(&format!("\nline {first:06} ")),
+        "line {first}"
+    );
+    assert!(!text.contains(&format!("line {:06} ", first - 1)));
+    assert!(!text.contains("\nxxx"), "no part of a line is kept");
+    assert!(text
+        .trim_end()
+        .ends_with(&format!("line 002999 {}", "x".repeat(87))));
+    let said = text
+        .lines()
+        .find(|line| line.contains("left out"))
+        .expect("the section says the log was cut");
+    let left_out = trace.len() - lines_kept * 100;
+    assert!(said.contains(&format!("{left_out} bytes")), "{said}");
+}
+
+#[test]
+fn a_trace_whose_last_line_alone_is_past_64_kib_keeps_the_end_of_that_line() {
+    let trace = format!("first line\n{}THE-END\n", "y".repeat(100_000));
+
+    let text = logs_of_the_trace("one-line", &trace);
+
+    assert!(text.trim_end().ends_with("yyyyTHE-END"), "the end is kept");
+    assert!(!text.contains("first line"));
+    let said = text
+        .lines()
+        .find(|line| line.contains("left out"))
+        .expect("the section says the log was cut");
+    assert!(
+        said.contains(&format!("{} bytes", trace.len() - KEPT)),
+        "{said}"
+    );
+}
+
+/// A GitHub whose commit `SHA` has the workflow runs 76 (passed) and 77 (failed).
+fn github_with_a_failed_run() -> FakeProviderBuilder {
+    FakeProvider::builder().reply(
+        &[
+            "run",
+            "list",
+            "-R",
+            "github.example/o/r",
+            "--commit",
+            SHA,
+            "--json",
+            "databaseId,conclusion",
+            "--limit",
+            "100",
+        ],
+        "[{\"databaseId\":76,\"conclusion\":\"success\"},{\"databaseId\":77,\"conclusion\":\"failure\"}]\n",
+    )
+}
+
+#[test]
+fn a_failed_github_job_has_the_log_of_its_failed_steps_and_a_passed_job_has_no_section() {
+    let w = world("github", "github", "https://github.example/o/r.git");
+    let provider = github_with_a_failed_run()
+        .reply(
+            &["run", "view", "77", "--json", "jobs", "-R", "github.example/o/r"],
+            "{\"jobs\":[\
+             {\"databaseId\":5011,\"name\":\"lint\",\"conclusion\":\"success\",\"url\":\"https://github.example/o/r/actions/runs/77/job/5011\"},\
+             {\"databaseId\":5012,\"name\":\"test\",\"conclusion\":\"failure\",\"url\":\"https://github.example/o/r/actions/runs/77/job/5012\"}]}\n",
+        )
+        .reply(
+            &[
+                "run",
+                "view",
+                "77",
+                "--log-failed",
+                "--job",
+                "5012",
+                "-R",
+                "github.example/o/r",
+            ],
+            "test\tRun tests\tFailure: expected 1, got 2\n",
+        )
+        .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    assert!(logs.complete, "{}", logs.text);
+    assert!(
+        logs.text.contains("Failure: expected 1, got 2"),
+        "{}",
+        logs.text
+    );
+    let heading = logs.text.lines().next().unwrap_or_default();
+    assert!(heading.contains("test"), "{heading}");
+    assert!(
+        heading.contains("https://github.example/o/r/actions/runs/77/job/5012"),
+        "{heading}"
+    );
+    assert!(!logs.text.contains("5011"), "{}", logs.text);
+}

@@ -4,17 +4,304 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::ci_wait::CiOutcome;
+use crate::ci_wait::{address, github_failed_runs, gitlab_failed_pipeline, CiOutcome, GITLAB_PAGE};
 use crate::gate::Gate;
 use crate::gate_fix::{clear_report, read_report, FixSessionSpec, UNRELATED_FAILURE_FILE};
 use crate::gate_stage::{run_gate_attempt, GateOutcome};
 use crate::implement::{next_event_id, now_rfc3339, run_session_stage, ImplementSession};
 use crate::push_stage::PushOutcome;
-use crate::store::{Event, RunStore, StoreError};
+use crate::review_draft::{run_captured, run_tail, DraftSession, Kept, SessionFailure};
+use crate::review_request::{provider_environment, repository_url};
+use crate::store::{Event, RunRecord, RunStore, StoreError};
 
 const FIX_STAGE: &str = "ci_fix";
 const CI_STAGE: &str = "ci";
+/// How much of the end of a job's log is kept.
+const JOB_LOG_BYTES: usize = 64 * 1024;
+/// How many failing jobs' logs are fetched: what a fix session waits for and reads stays bounded.
+const MAX_JOB_LOGS: usize = 10;
+/// One page of a pipeline's failed jobs.
+const JOB_PAGE: usize = 100;
+/// A job's name and url are the provider's text: bounded, like a check's name.
+const MAX_JOB_TEXT_CHARS: usize = 300;
+
+/// The logs of the failing jobs of a commit's CI, as text a fix session reads: a session cannot
+/// run the provider's CLI itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailingJobLogs {
+    /// A section per failing job: its name, its id and url, and its log or why there is none.
+    pub text: String,
+    /// Whether every failing job's log is in `text`.
+    pub complete: bool,
+}
+
+/// A failing job, and the provider call that prints its log.
+struct FailingJob {
+    name: String,
+    id: u64,
+    url: Option<String>,
+    log_call: Vec<String>,
+}
+
+/// Fetch the log of every failing job of `head_sha`'s CI with the provider CLI at `program`,
+/// each call given `timeout`. Nothing here fails the run: a job that cannot be listed or read
+/// says so in the text.
+pub fn failing_job_logs(
+    store: &RunStore,
+    run_id: &str,
+    program: &Path,
+    head_sha: &str,
+    timeout: Duration,
+) -> FailingJobLogs {
+    let unlisted = |why: String| FailingJobLogs {
+        text: format!("The failing jobs could not be listed: {why}\n"),
+        complete: false,
+    };
+    let record = match store.load(run_id) {
+        Ok(record) => record,
+        Err(err) => return unlisted(format!("{err:?}")),
+    };
+    let session = |args: Vec<String>| DraftSession {
+        program: program.to_string_lossy().into_owned(),
+        args,
+        env: provider_environment(),
+        cwd: record.worktree.clone(),
+    };
+    let call = |args: Vec<String>| {
+        run_captured(&session(args), timeout).map_err(|failure| describe(program, &failure))
+    };
+    let jobs = match failing_jobs(&record, head_sha, &call) {
+        Ok(jobs) if jobs.is_empty() => {
+            return unlisted("the provider lists no failing job of the commit".to_string())
+        }
+        Ok(jobs) => jobs,
+        Err(why) => return unlisted(why),
+    };
+    let mut text = String::new();
+    let mut complete = true;
+    for (nth, job) in jobs.iter().enumerate() {
+        let place = match &job.url {
+            Some(url) => format!("id {}, {url}", job.id),
+            None => format!("id {}", job.id),
+        };
+        text.push_str(&format!("== Failing job: {} ({place}) ==\n", job.name));
+        if nth >= MAX_JOB_LOGS {
+            complete = false;
+            text.push_str(&format!(
+                "This job's log was not fetched: only the first {MAX_JOB_LOGS} failing jobs' logs are.\n\n"
+            ));
+            continue;
+        }
+        // One byte more than is kept, which tells whether the kept part starts a line.
+        match run_tail(&session(job.log_call.clone()), timeout, JOB_LOG_BYTES + 1) {
+            Ok(log) => text.push_str(&log_end(&log)),
+            Err(failure) => {
+                complete = false;
+                let why = describe(program, &failure);
+                text.push_str(&format!("This job's log could not be fetched: {why}"));
+            }
+        }
+        text.push_str("\n\n");
+    }
+    FailingJobLogs { text, complete }
+}
+
+/// The end of a job's log: all of it when it fits in `JOB_LOG_BYTES`, else its last lines that
+/// do, under a line saying how much was left out.
+fn log_end(log: &Kept) -> String {
+    if log.total <= JOB_LOG_BYTES {
+        return plain_text(&log.bytes);
+    }
+    // The kept part starts after the first line break; a last line too long to fit is cut instead.
+    let start = log
+        .bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map(|at| at + 1)
+        .filter(|start| *start < log.bytes.len())
+        .unwrap_or(1);
+    let end = &log.bytes[start.min(log.bytes.len())..];
+    format!(
+        "(the first {} bytes of this log were left out; its last {} bytes follow)\n{}",
+        log.total - end.len(),
+        end.len(),
+        plain_text(end)
+    )
+}
+
+/// A log as plain text: a terminal's colour and cursor codes and other control characters are
+/// dropped (a line break and a tab stay), and so are secrets.
+fn plain_text(log: &[u8]) -> String {
+    let text = String::from_utf8_lossy(log);
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.peek() == Some(&'[') {
+            // A control sequence ends at its first character from `@` to `~`.
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else if !c.is_control() || c == '\n' || c == '\t' {
+            plain.push(c);
+        }
+    }
+    orq_core::redact::redact(plain.trim_end())
+}
+
+/// The failing jobs of `head_sha`'s CI, as the provider lists them.
+fn failing_jobs(
+    record: &RunRecord,
+    head_sha: &str,
+    call: &dyn Fn(Vec<String>) -> Result<String, String>,
+) -> Result<Vec<FailingJob>, String> {
+    let repo = repository_url(record).map_err(|err| format!("{err:?}"))?;
+    let (host, path) = address(&repo, head_sha)
+        .ok_or_else(|| "the repository or commit cannot be addressed safely".to_string())?;
+    match record.provider.as_str() {
+        "github" => github_failing_jobs(&format!("{host}/{path}"), head_sha, call),
+        "gitlab" => gitlab_failing_jobs(host, path, head_sha, call),
+        other => Err(format!("the provider {other} has no CI job logs")),
+    }
+}
+
+/// The text of a field of a provider's json row, cleaned.
+fn text_field(row: &serde_json::Value, name: &str) -> Option<String> {
+    row.get(name).and_then(|v| v.as_str()).map(clean_text)
+}
+
+/// The failed jobs of each failed workflow run of the commit; a job's log is that of its failed
+/// steps.
+fn github_failing_jobs(
+    repo: &str,
+    head_sha: &str,
+    call: &dyn Fn(Vec<String>) -> Result<String, String>,
+) -> Result<Vec<FailingJob>, String> {
+    let gh = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let listed = call(gh(&[
+        "run",
+        "list",
+        "-R",
+        repo,
+        "--commit",
+        head_sha,
+        "--json",
+        "databaseId,conclusion",
+        "--limit",
+        "100",
+    ]))?;
+    let mut jobs = Vec::new();
+    for run in github_failed_runs(&listed)? {
+        let run = run.to_string();
+        let viewed = call(gh(&["run", "view", &run, "--json", "jobs", "-R", repo]))?;
+        let rows = serde_json::from_str::<serde_json::Value>(viewed.trim())
+            .ok()
+            .and_then(|view| view.get("jobs").and_then(|jobs| jobs.as_array()).cloned())
+            .ok_or_else(|| format!("the jobs of workflow run {run} are not a json list"))?;
+        for row in &rows {
+            let conclusion = row.get("conclusion").and_then(|c| c.as_str());
+            if !matches!(
+                conclusion,
+                Some("failure" | "timed_out" | "startup_failure")
+            ) {
+                continue;
+            }
+            let id = row
+                .get("databaseId")
+                .and_then(|id| id.as_u64())
+                .ok_or_else(|| "a failing job has no readable id".to_string())?;
+            jobs.push(FailingJob {
+                name: text_field(row, "name").unwrap_or_else(|| "unnamed job".to_string()),
+                id,
+                url: text_field(row, "url"),
+                log_call: gh(&[
+                    "run",
+                    "view",
+                    &run,
+                    "--log-failed",
+                    "--job",
+                    &id.to_string(),
+                    "-R",
+                    repo,
+                ]),
+            });
+        }
+    }
+    Ok(jobs)
+}
+
+/// The failed jobs of the commit's latest pipeline; a job's log is its trace.
+fn gitlab_failing_jobs(
+    host: &str,
+    path: &str,
+    head_sha: &str,
+    call: &dyn Fn(Vec<String>) -> Result<String, String>,
+) -> Result<Vec<FailingJob>, String> {
+    let project = path.replace('/', "%2F");
+    let api = |endpoint: String| {
+        vec![
+            "api".to_string(),
+            "--hostname".to_string(),
+            host.to_string(),
+            endpoint,
+        ]
+    };
+    let pipelines = call(api(format!(
+        "projects/{project}/pipelines?sha={head_sha}&per_page={GITLAB_PAGE}"
+    )))?;
+    let pipeline = gitlab_failed_pipeline(&pipelines, head_sha)?;
+    let listed = call(api(format!(
+        "projects/{project}/pipelines/{pipeline}/jobs?scope[]=failed&per_page={JOB_PAGE}"
+    )))?;
+    let Ok(serde_json::Value::Array(rows)) =
+        serde_json::from_str::<serde_json::Value>(listed.trim())
+    else {
+        return Err("the job listing is not a json array".to_string());
+    };
+    rows.iter()
+        // A job allowed to fail did not fail the pipeline.
+        .filter(|row| row.get("allow_failure").and_then(|a| a.as_bool()) != Some(true))
+        .map(|row| {
+            let id = row
+                .get("id")
+                .and_then(|id| id.as_u64())
+                .ok_or_else(|| "a failing job has no readable id".to_string())?;
+            Ok(FailingJob {
+                name: text_field(row, "name").unwrap_or_else(|| "unnamed job".to_string()),
+                id,
+                url: text_field(row, "web_url"),
+                log_call: api(format!("projects/{project}/jobs/{id}/trace")),
+            })
+        })
+        .collect()
+}
+
+/// Why a provider call gave nothing, in the CLI's own words where it said any.
+fn describe(program: &Path, failure: &SessionFailure) -> String {
+    let cli = program
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "the provider CLI".to_string());
+    let reason = failure.reason.replace("the drafting session", &cli);
+    let said = failure.stderr.trim();
+    orq_core::redact::redact(&if said.is_empty() {
+        reason
+    } else {
+        format!("{reason}: {said}")
+    })
+}
+
+/// The provider's text for a name or a url: stripped of control characters and bounded.
+fn clean_text(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_JOB_TEXT_CHARS)
+        .collect()
+}
 
 /// What the loop needs from the outside world. The orchestrator owns the order of events;
 /// the caller owns talking to the CI provider, pushing, and describing failures.

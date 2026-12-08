@@ -225,20 +225,52 @@ pub(crate) fn run_captured(
         bytes: Mutex::new(Vec::new()),
         done: AtomicBool::new(true),
     });
-    run_session(session, timeout, &sink, MAX_LISTING_BYTES, true, &|_| {}).map_err(|reason| {
-        // The session's group is dead, so its stderr pipe is closing; give the reader a moment.
-        let wait = Instant::now() + Duration::from_secs(1);
-        while !sink.done.load(Ordering::Acquire) && Instant::now() < wait {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let bytes = sink.bytes.lock().map(|b| b.clone()).unwrap_or_default();
-        SessionFailure {
-            reason,
-            stderr: String::from_utf8_lossy(&bytes).into_owned(),
-        }
-    })
+    run_session(session, timeout, &sink, MAX_LISTING_BYTES, true, &|_| {})
+        .map_err(|reason| failure(&sink, reason))
 }
 
+/// Like `run_captured`, but the output may be any length: its last `limit` bytes are kept.
+pub(crate) fn run_tail(
+    session: &DraftSession,
+    timeout: Duration,
+    limit: usize,
+) -> Result<Kept, SessionFailure> {
+    let sink = Arc::new(StderrSink {
+        bytes: Mutex::new(Vec::new()),
+        done: AtomicBool::new(true),
+    });
+    capture(session, timeout, &sink, Keep::End(limit), &|_| {})
+        .map_err(|reason| failure(&sink, reason))
+}
+
+/// A failed session's reason, with what it wrote to stderr.
+fn failure(sink: &StderrSink, reason: String) -> SessionFailure {
+    // The session's group is dead, so its stderr pipe is closing; give the reader a moment.
+    let wait = Instant::now() + Duration::from_secs(1);
+    while !sink.done.load(Ordering::Acquire) && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bytes = sink.bytes.lock().map(|b| b.clone()).unwrap_or_default();
+    SessionFailure {
+        reason,
+        stderr: String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+/// Which end of a session's stdout is kept, and how many bytes of it.
+#[derive(Clone, Copy)]
+enum Keep {
+    Start(usize),
+    End(usize),
+}
+
+/// The kept part of a session's stdout, and how many bytes the session wrote in all.
+pub(crate) struct Kept {
+    pub bytes: Vec<u8>,
+    pub total: usize,
+}
+
+/// The first `limit` bytes of the session's stdout; with `strict`, more than that is a failure.
 fn run_session(
     session: &DraftSession,
     timeout: Duration,
@@ -247,6 +279,22 @@ fn run_session(
     strict: bool,
     on_start: &dyn Fn(u32),
 ) -> Result<String, String> {
+    let kept = capture(session, timeout, stderr_sink, Keep::Start(limit), on_start)?;
+    if strict && kept.total > limit {
+        return Err(format!(
+            "the provider's answer was larger than {limit} bytes"
+        ));
+    }
+    Ok(String::from_utf8_lossy(&kept.bytes).into_owned())
+}
+
+fn capture(
+    session: &DraftSession,
+    timeout: Duration,
+    stderr_sink: &Arc<StderrSink>,
+    keep: Keep,
+    on_start: &dyn Fn(u32),
+) -> Result<Kept, String> {
     // The human-only merge rule: no provider call that merges or approves is ever started.
     if let Some(why) = orq_core::no_merge::forbidden_provider_call(&session.program, &session.args)
     {
@@ -296,19 +344,33 @@ fn run_session(
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut kept = Vec::new();
-        let mut overflowed = false;
+        let mut total = 0usize;
         let mut chunk = [0u8; 8192];
         loop {
             match stdout.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let room = limit.saturating_sub(kept.len());
-                    overflowed |= n > room;
-                    kept.extend_from_slice(&chunk[..n.min(room)]);
+                    total = total.saturating_add(n);
+                    match keep {
+                        Keep::Start(limit) => {
+                            let room = limit.saturating_sub(kept.len());
+                            kept.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                        Keep::End(limit) => {
+                            kept.extend_from_slice(&chunk[..n]);
+                            // The start is dropped a limit at a time, not once per chunk.
+                            if kept.len() >= limit.saturating_mul(2) {
+                                kept.drain(..kept.len() - limit);
+                            }
+                        }
+                    }
                 }
             }
         }
-        let _ = sender.send((kept, overflowed));
+        if let Keep::End(limit) = keep {
+            kept.drain(..kept.len().saturating_sub(limit));
+        }
+        let _ = sender.send(Kept { bytes: kept, total });
     });
 
     let deadline = Instant::now() + timeout;
@@ -339,15 +401,9 @@ fn run_session(
     let remaining = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_secs(1));
-    let (bytes, overflowed) = receiver
+    receiver
         .recv_timeout(remaining)
-        .map_err(|_| "the drafting output could not be read".to_string())?;
-    if strict && overflowed {
-        return Err(format!(
-            "the provider's answer was larger than {limit} bytes"
-        ));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|_| "the drafting output could not be read".to_string())
 }
 
 /// Kill the session's whole process group, then reap it.

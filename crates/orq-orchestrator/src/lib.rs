@@ -74,7 +74,9 @@ pub use checkpoint::{
     record_rebase_finished_by_hand, validate_checkpoint, Checkpoint,
 };
 pub use child_groups::end_children_with_this_process;
-pub use ci_fix::{run_ci_fix_loop, CiFixConfig, CiFixOutcome, CiFixSteps};
+pub use ci_fix::{
+    failing_job_logs, run_ci_fix_loop, CiFixConfig, CiFixOutcome, CiFixSteps, FailingJobLogs,
+};
 pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitConfig};
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};

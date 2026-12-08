@@ -17,7 +17,7 @@ const STAGE: &str = "ci";
 const PAGE: usize = 100;
 /// A GitLab pipeline row carries urls and timestamps, so a smaller page keeps the whole
 /// listing well inside the output cap of one provider call.
-const GITLAB_PAGE: usize = 30;
+pub(crate) const GITLAB_PAGE: usize = 30;
 /// Keeps only what the verdict reads; a full page of raw check runs would not fit the output cap.
 const CHECK_RUN_FIELDS: &str =
     "{total_count, check_runs: [.check_runs[] | {name, status, conclusion}]}";
@@ -320,7 +320,7 @@ fn poll_calls(kind: Kind, repo: &str, head_sha: &str) -> Option<Vec<Vec<String>>
 }
 
 /// The host and project path of `repo`, once they and `head_sha` are checked safe to put in a request.
-fn address<'a>(repo: &'a str, head_sha: &str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn address<'a>(repo: &'a str, head_sha: &str) -> Option<(&'a str, &'a str)> {
     let sha_ok =
         (40..=64).contains(&head_sha.len()) && head_sha.chars().all(|c| c.is_ascii_hexdigit());
     let (_, rest) = repo.split_once("://")?;
@@ -479,7 +479,7 @@ fn poll_sessions(
 }
 
 /// The ids of the failed workflow runs in a `gh run list --json databaseId,conclusion` answer.
-fn github_failed_runs(text: &str) -> Result<Vec<u64>, String> {
+pub(crate) fn github_failed_runs(text: &str) -> Result<Vec<u64>, String> {
     let Ok(serde_json::Value::Array(rows)) = serde_json::from_str::<serde_json::Value>(text.trim())
     else {
         return Err("the workflow run listing is not a json array".to_string());
@@ -502,7 +502,7 @@ fn github_failed_runs(text: &str) -> Result<Vec<u64>, String> {
 }
 
 /// The id of the commit's latest pipeline, when it failed.
-fn gitlab_failed_pipeline(text: &str, head_sha: &str) -> Result<u64, String> {
+pub(crate) fn gitlab_failed_pipeline(text: &str, head_sha: &str) -> Result<u64, String> {
     match latest_pipeline(text, head_sha)? {
         Some((id, "failed" | "canceled")) => Ok(id),
         Some((id, status)) => Err(format!(
