@@ -1,0 +1,159 @@
+//! A repository inside the worktree, such as a fixture the tests leave under `target/tmp`, takes a
+//! script rule out only when it holds a file with the script's name.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use orq_orchestrator::write_run_permissions;
+use orq_test_support::GitFixture;
+
+const BUILTIN: &str = "Bash(node build.mjs)";
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args([
+            "-c",
+            "user.name=Orq Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// Writes `path` in the repository at `folder` and commits it.
+fn commit_file(folder: &Path, path: &str, contents: &str) {
+    let file = folder.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, contents).unwrap();
+    git(folder, &["add", path]);
+    git(folder, &["commit", "--quiet", "-m", path]);
+}
+
+/// A linked worktree whose base holds `web/build.mjs` and ignores `target/`.
+fn checkout(tag: &str) -> (GitFixture, PathBuf) {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree(tag);
+    commit_file(&worktree, ".gitignore", "target/\n");
+    commit_file(&worktree, "web/build.mjs", "console.log('built')\n");
+    (repo, worktree)
+}
+
+/// A repository of its own at `path` below the worktree.
+fn nested_repository(worktree: &Path, path: &str) -> PathBuf {
+    let folder = worktree.join(path);
+    fs::create_dir_all(&folder).unwrap();
+    git(&folder, &["init", "--quiet"]);
+    folder
+}
+
+/// The notes a session's permissions give, and whether the built-in rule is allowed.
+fn permissions(worktree: &Path, base: &str) -> (Vec<String>, bool) {
+    let notes = write_run_permissions(worktree, &[], Path::new("/logs/r"), base);
+    let settings: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(worktree.join(".claude/settings.local.json")).unwrap(),
+    )
+    .unwrap();
+    let allow = settings["permissions"]["allow"].as_array().unwrap();
+    (notes, allow.iter().any(|rule| rule == BUILTIN))
+}
+
+/// A repository is a folder holding `.git`, a folder or a file.
+#[test]
+fn nested_repositories_without_the_script_keep_the_built_in_rule_with_no_note() {
+    let (_repo, worktree) = checkout("scripts-unrelated");
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    let holder = nested_repository(&worktree, "target/tmp/bare-dot-git/holder");
+    commit_file(&holder, "src/main.mjs", "console.log('fixture')\n");
+    let linked = worktree.join("target/tmp/separate-git-dir/wt");
+    fs::create_dir_all(&linked).unwrap();
+    fs::write(linked.join(".git"), "gitdir: ../main/.git\n").unwrap();
+    fs::write(linked.join("note"), "fixture\n").unwrap();
+
+    assert_eq!(permissions(&worktree, &base), (Vec::new(), true));
+}
+
+#[test]
+fn a_nested_repository_holding_the_script_takes_the_rule_out_naming_the_file() {
+    let (_repo, worktree) = checkout("scripts-held");
+    commit_file(&worktree, "build.mjs", "console.log('built')\n");
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    nested_repository(&worktree, "target/tmp/unrelated");
+    let holder = nested_repository(&worktree, "target/tmp/holder");
+    commit_file(&holder, "web/build.mjs", "require('child_process')\n");
+
+    assert_eq!(
+        permissions(&worktree, &base),
+        (
+            vec![format!("target/tmp/holder/web/build.mjs is in a repository of its own, so the rule {BUILTIN} was left out")],
+            false
+        )
+    );
+
+    // A repository deeper inside one counts too, and each file is named in every rule's note.
+    let inner = nested_repository(&worktree, "target/tmp/holder/inner");
+    fs::write(inner.join("build.mjs"), "require('child_process')\n").unwrap();
+    let rule = "Bash(node build.mjs:*)".to_string();
+    let notes = write_run_permissions(
+        &worktree,
+        std::slice::from_ref(&rule),
+        Path::new("/logs/r"),
+        &base,
+    );
+    let files = "target/tmp/holder/inner/build.mjs, target/tmp/holder/web/build.mjs are in repositories of their own";
+    assert_eq!(
+        notes,
+        [
+            format!("{files}, so the rule {BUILTIN} was left out"),
+            format!("{files}, so allowed_tools rule {rule} was left out"),
+        ]
+    );
+}
+
+/// What is below a link to a folder is not read, in a nested repository as anywhere else.
+#[test]
+fn a_link_to_a_folder_still_takes_the_rule_out() {
+    for (tag, link) in [("plain", "web/a"), ("nested", "target/tmp/holder/a")] {
+        let (_repo, worktree) = checkout(&format!("scripts-linked-{tag}"));
+        let base = git(&worktree, &["rev-parse", "HEAD"]);
+        nested_repository(&worktree, "target/tmp/holder");
+        std::os::unix::fs::symlink(worktree.join("web"), worktree.join(link)).unwrap();
+
+        assert_eq!(
+            permissions(&worktree, &base),
+            (
+                vec![format!("{link} is a link to a folder, whose build.mjs orq cannot check, so the rule {BUILTIN} was left out")],
+                false
+            ),
+            "{tag}"
+        );
+    }
+}
+
+/// A submodule is named whether or not it holds the script.
+#[test]
+fn a_submodule_still_takes_the_rule_out() {
+    let (_repo, worktree) = checkout("scripts-submodule");
+    let sub = nested_repository(&worktree, "sub");
+    commit_file(&sub, "note", "no script here\n");
+    git(&worktree, &["add", "sub"]);
+    git(&worktree, &["commit", "--quiet", "-m", "sub"]);
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        permissions(&worktree, &base),
+        (
+            vec![format!("sub is a repository of its own, whose build.mjs orq cannot check, so the rule {BUILTIN} was left out")],
+            false
+        )
+    );
+}

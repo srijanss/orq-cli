@@ -601,12 +601,13 @@ fn session_script(rule: &str) -> Option<Option<&str>> {
 /// What the worktree holds of the files at the relative path `script` below any folder (`script`
 /// itself, `web/script`, ...), each of which a command running it from that folder runs, against
 /// the commit `base`.
-#[derive(Clone)]
 enum NamedScripts {
     /// `base` holds no such file, or one that is not a regular file, or git cannot tell.
     Absent,
-    /// Repositories inside the worktree (submodules or not), whose files the worktree's git does not see.
+    /// Submodules, whose files the worktree's git does not see.
     Nested(Vec<String>),
+    /// The files that lie in a repository of their own inside the worktree, no submodule.
+    InRepository(Vec<String>),
     /// Links to folders, whose files a check of the script's path does not see.
     Linked(Vec<String>),
     /// The files that differ from what `base` holds: changed, added or removed in a commit of the
@@ -620,8 +621,12 @@ struct Inventory {
     /// The base's entries for files named like one of the scripts: the path, and whether it is a
     /// regular file.
     held: Vec<(String, bool)>,
-    /// What hides files from the check: repositories of their own, else links to folders. `None` when nothing does.
-    hidden: Option<NamedScripts>,
+    /// The submodules of the base or the index.
+    submodules: Vec<String>,
+    /// The files named like one of the scripts in a folder holding `.git`, or below one.
+    in_repositories: Vec<String>,
+    /// The links to folders.
+    linked: Vec<String>,
     /// The files named like one of the scripts that differ from the base's, untracked or ignored
     /// ones included.
     differing: Vec<String>,
@@ -673,7 +678,7 @@ impl Inventory {
             })
             .collect();
         // A submodule at the base or in the index.
-        let mut nested: Vec<String> = tree
+        let mut submodules: Vec<String> = tree
             .split('\0')
             .chain(staged.split('\0'))
             .filter(|line| line.starts_with("160000 "))
@@ -693,14 +698,16 @@ impl Inventory {
             .collect();
         let mut linked = Vec::new();
         let mut untracked = Vec::new();
+        let mut in_repositories = Vec::new();
         // Every file in the worktree, tracked, untracked or ignored, read folder by folder: each entry
         // comes with its type, so a plain file is passed over with no further look and only a link is
         // followed, to see whether it leads to a folder. A folder holding `.git` is a repository of its
-        // own, however deep in an untracked or ignored folder it lies, and nothing in it is read; a link
-        // to a folder, inside the worktree or out, gives what is below it a path no check sees.
-        let mut folders = vec![(worktree.to_path_buf(), String::new())];
-        while let Some((folder, relative)) = folders.pop() {
-            let (mut inner, mut files, mut repository) = (Vec::new(), Vec::new(), false);
+        // own, however deep in an untracked or ignored folder it lies, and the worktree's git does not
+        // see what it or a folder below it holds; a link to a folder, inside the worktree or out, gives
+        // what is below it a path no check sees.
+        let mut folders = vec![(worktree.to_path_buf(), String::new(), false)];
+        while let Some((folder, relative, within)) = folders.pop() {
+            let (mut inner, mut files, mut repository) = (Vec::new(), Vec::new(), within);
             for entry in std::fs::read_dir(&folder).ok()? {
                 let entry = entry.ok()?;
                 let name = entry.file_name();
@@ -712,7 +719,7 @@ impl Inventory {
                     format!("{relative}/{text}")
                 };
                 if name == ".git" {
-                    repository = !relative.is_empty();
+                    repository |= !relative.is_empty();
                     continue;
                 }
                 let kind = entry.file_type().ok()?;
@@ -722,33 +729,38 @@ impl Inventory {
                     && std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir())
                 {
                     linked.push(path);
-                } else if named(&path) && !indexed.contains(&path.as_str()) {
+                } else if named(&path) {
                     files.push(path);
                 }
             }
+            folders.extend(
+                inner
+                    .into_iter()
+                    .map(|(folder, path)| (folder, path, repository)),
+            );
             if repository {
-                nested.push(relative);
+                in_repositories.extend(files);
             } else {
-                folders.extend(inner);
-                untracked.extend(files);
+                untracked.extend(
+                    files
+                        .into_iter()
+                        .filter(|path| !indexed.contains(&path.as_str())),
+                );
             }
         }
         untracked.sort();
         let listed: HashSet<&String> = differing.iter().collect();
         untracked.retain(|path| !listed.contains(path));
         differing.extend(untracked);
-        for found in [&mut nested, &mut linked] {
+        for found in [&mut submodules, &mut in_repositories, &mut linked] {
             found.sort();
             found.dedup();
         }
-        let hidden = match (nested.is_empty(), linked.is_empty()) {
-            (false, _) => Some(NamedScripts::Nested(nested)),
-            (true, false) => Some(NamedScripts::Linked(linked)),
-            (true, true) => None,
-        };
         Some(Self {
             held,
-            hidden,
+            submodules,
+            in_repositories,
+            linked,
             differing,
         })
     }
@@ -768,10 +780,26 @@ impl Inventory {
         if held.peek().is_none() || !held.all(|(_, regular)| *regular) {
             return NamedScripts::Absent;
         }
-        if let Some(hidden) = &self.hidden {
-            return hidden.clone();
+        if !self.submodules.is_empty() {
+            return NamedScripts::Nested(self.submodules.clone());
+        }
+        let in_repositories: Vec<String> =
+            self.in_repositories.iter().filter(names).cloned().collect();
+        if !in_repositories.is_empty() {
+            return NamedScripts::InRepository(in_repositories);
+        }
+        if !self.linked.is_empty() {
+            return NamedScripts::Linked(self.linked.clone());
         }
         NamedScripts::Changed(self.differing.iter().filter(names).cloned().collect())
+    }
+}
+
+fn in_repository_what(files: &[String]) -> &'static str {
+    if files.len() == 1 {
+        "is in a repository of its own"
+    } else {
+        "are in repositories of their own"
     }
 }
 
@@ -788,8 +816,8 @@ fn linked_what(links: &[String]) -> &'static str {
 /// asking, publishing is refused, and `logs` is writable so the session can leave its exit marker.
 /// Anything else the session is refused. An added rule that would publish is left out; an
 /// interpreter is kept only to run a script the run's `base` commit holds and the run has not
-/// changed since, nor any other file its path names when run from another folder, with no repository
-/// of its own nor link to a folder in the worktree to hide such a file; a rule left out is
+/// changed since, nor any other file its path names when run from another folder, none of those in a
+/// repository of its own, with no submodule nor link to a folder to hide such a file; a rule left out is
 /// also taken out of an allow list an earlier call wrote. Other
 /// keys and earlier entries are kept, and nothing is listed twice. Returns notes, never fails the run.
 pub fn write_run_permissions(
@@ -894,6 +922,14 @@ fn apply_run_permissions(
                 ));
                 withdrawn.push(rule);
             }
+            NamedScripts::InRepository(files) => {
+                notes.push(format!(
+                    "{} {}, so the rule {rule} was left out",
+                    files.join(", "),
+                    in_repository_what(&files)
+                ));
+                withdrawn.push(rule);
+            }
             NamedScripts::Linked(links) => {
                 notes.push(format!(
                     "{} {}, whose {name} orq cannot check, so the rule {rule} was left out",
@@ -935,6 +971,7 @@ fn apply_run_permissions(
                     let what = if repositories.len() == 1 { "is a repository of its own" } else { "are repositories of their own" };
                     Some(format!("{} {what}, whose {script} orq cannot check, so {source} rule {rule} was left out", repositories.join(", ")))
                 }
+                NamedScripts::InRepository(files) => Some(format!("{} {}, so {source} rule {rule} was left out", files.join(", "), in_repository_what(&files))),
                 NamedScripts::Linked(links) => Some(format!("{} {}, whose {script} orq cannot check, so {source} rule {rule} was left out", links.join(", "), linked_what(&links))),
                 NamedScripts::Changed(changed) => (!changed.is_empty()).then(|| format!("{} was changed by this run, so {source} rule {rule} was left out", changed.join(", "))),
             },

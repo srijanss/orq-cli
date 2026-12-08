@@ -449,8 +449,8 @@ fn the_built_in_build_script_rule_is_kept_only_while_every_build_mjs_is_the_base
     }
 }
 
-/// A repository inside the worktree, a submodule or not, keeps its files from the worktree's own git,
-/// so a `build.mjs` in it cannot be checked: the built-in rule is left out, naming the repository.
+/// A repository inside the worktree keeps its files from the worktree's own git, so a `build.mjs` in
+/// it cannot be checked: the built-in rule is left out, naming the file, or a submodule itself.
 #[test]
 fn the_built_in_build_script_rule_is_left_out_beside_a_nested_repository() {
     let builtin = "Bash(node build.mjs)".to_string();
@@ -477,7 +477,16 @@ fn the_built_in_build_script_rule_is_left_out_beside_a_nested_repository() {
 
         let notes = write_run_permissions(&worktree, &[], Path::new("/logs/r"), &base);
 
-        assert_eq!(notes, [format!("sub is a repository of its own, whose build.mjs orq cannot check, so the rule {builtin} was left out")], "{tag}");
+        let why = if tag == "untracked" {
+            "sub/build.mjs is in a repository of its own"
+        } else {
+            "sub is a repository of its own, whose build.mjs orq cannot check"
+        };
+        assert_eq!(
+            notes,
+            [format!("{why}, so the rule {builtin} was left out")],
+            "{tag}"
+        );
         assert!(
             !allowed(&worktree).contains(&builtin),
             "{tag}: {:?}",
@@ -487,7 +496,7 @@ fn the_built_in_build_script_rule_is_left_out_beside_a_nested_repository() {
 }
 
 /// git lists a folder nothing of which is tracked as the folder alone, so a repository deeper in it
-/// is found all the same: the built-in rule is left out, naming the repository, not the folder.
+/// is found all the same: the built-in rule is left out, naming the script it holds.
 #[test]
 fn the_built_in_build_script_rule_is_left_out_beside_a_repository_inside_an_untracked_folder() {
     let builtin = "Bash(node build.mjs)".to_string();
@@ -502,7 +511,7 @@ fn the_built_in_build_script_rule_is_left_out_beside_a_repository_inside_an_untr
 
     let notes = write_run_permissions(&worktree, &[], Path::new("/logs/r"), &base);
 
-    assert_eq!(notes, [format!("vendor/sub is a repository of its own, whose build.mjs orq cannot check, so the rule {builtin} was left out")]);
+    assert_eq!(notes, [format!("vendor/sub/build.mjs is in a repository of its own, so the rule {builtin} was left out")]);
     assert!(
         !allowed(&worktree).contains(&builtin),
         "{:?}",
@@ -951,7 +960,8 @@ fn a_script_repository_or_folder_link_git_ignores_counts_like_an_untracked_one()
             "repository" => {
                 fs::create_dir_all(deep.join("sub")).unwrap();
                 git(&deep.join("sub"), &["init", "--quiet"]);
-                format!("dist/deep/sub is a repository of its own, whose build.mjs orq cannot check, so the rule {builtin} was left out")
+                fs::write(deep.join("sub/build.mjs"), "require('child_process')\n").unwrap();
+                format!("dist/deep/sub/build.mjs is in a repository of its own, so the rule {builtin} was left out")
             }
             _ => {
                 fs::create_dir_all(worktree.join("payload")).unwrap();
