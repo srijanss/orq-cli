@@ -489,3 +489,102 @@ fn a_failed_github_job_has_the_log_of_its_failed_steps_and_a_passed_job_has_no_s
     );
     assert!(!logs.text.contains("5011"), "{}", logs.text);
 }
+
+/// A GitHub whose commit `SHA` has the one workflow run 77, ended `conclusion`, with `jobs` (json).
+fn github_with_the_run(conclusion: &str, jobs: &str) -> FakeProviderBuilder {
+    FakeProvider::builder()
+        .reply(
+            &["run", "list", "-R", "github.example/o/r", "--commit", SHA],
+            &format!("[{{\"databaseId\":77,\"conclusion\":\"{conclusion}\"}}]\n"),
+        )
+        .reply(
+            &[
+                "run",
+                "view",
+                "77",
+                "--json",
+                "jobs",
+                "-R",
+                "github.example/o/r",
+            ],
+            &format!("{{\"jobs\":[{jobs}]}}\n"),
+        )
+}
+
+/// What the provider was asked, a line per call.
+fn asked(provider: &FakeProvider) -> Vec<String> {
+    provider
+        .calls()
+        .iter()
+        .map(|call| call.args.join(" "))
+        .collect()
+}
+
+#[test]
+fn a_github_job_cancelled_beside_a_failed_one_is_named_as_not_fetched_and_the_logs_are_not_complete(
+) {
+    let w = world("github-mixed", "github", "https://github.example/o/r.git");
+    let provider = github_with_the_run(
+        "failure",
+        "{\"databaseId\":5012,\"name\":\"test (1)\",\"conclusion\":\"failure\"},\
+         {\"databaseId\":5013,\"name\":\"test (2)\",\"conclusion\":\"cancelled\"}",
+    )
+    .reply(
+        &["run", "view", "77", "--log-failed", "--job", "5012"],
+        "test (1)\tRun tests\tFailure: expected 1, got 2\n",
+    )
+    .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    assert!(!logs.complete, "a cancelled job's log is not in it");
+    assert!(
+        logs.text.contains("Failure: expected 1, got 2"),
+        "{}",
+        logs.text
+    );
+    let cancelled = logs
+        .text
+        .split_once("== Failing job: test (2) (id 5013) ==\n")
+        .unwrap_or_else(|| panic!("the cancelled job is named: {}", logs.text))
+        .1;
+    assert!(
+        cancelled.starts_with("This job's log was not fetched: the job was cancelled"),
+        "{cancelled}"
+    );
+    let asked = asked(&provider);
+    assert!(!asked.iter().any(|call| call.contains("5013")), "{asked:?}");
+}
+
+#[test]
+fn a_github_run_whose_jobs_were_only_cancelled_has_the_end_of_each_cancelled_jobs_whole_log() {
+    let w = world(
+        "github-cancelled",
+        "github",
+        "https://github.example/o/r.git",
+    );
+    // A cancelled job has no failed step, so `--log-failed` prints nothing of it.
+    let provider = github_with_the_run(
+        "cancelled",
+        "{\"databaseId\":5012,\"name\":\"test\",\"conclusion\":\"cancelled\"}",
+    )
+    .reply(
+        &["run", "view", "77", "--log", "--job", "5012"],
+        "test\tRun tests\twaiting for the database...\n",
+    )
+    .build();
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    assert!(logs.complete, "{}", logs.text);
+    assert!(
+        logs.text.starts_with("== Failing job: test (id 5012) ==\n"),
+        "{}",
+        logs.text
+    );
+    assert!(
+        logs.text.contains("waiting for the database..."),
+        "{}",
+        logs.text
+    );
+}

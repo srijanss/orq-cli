@@ -40,12 +40,12 @@ pub struct FailingJobLogs {
     pub complete: bool,
 }
 
-/// A failing job, and the provider call that prints its log.
+/// A failing job, and the provider call that prints its log, or why its log is not fetched.
 struct FailingJob {
     name: String,
     id: u64,
     url: Option<String>,
-    log_call: Vec<String>,
+    log_call: Result<Vec<String>, String>,
 }
 
 /// Fetch the log of every failing job of `head_sha`'s CI with the provider CLI at `program`,
@@ -84,21 +84,31 @@ pub fn failing_job_logs(
     };
     let mut text = String::new();
     let mut complete = true;
-    for (nth, job) in jobs.iter().enumerate() {
+    let mut fetched = 0;
+    for job in &jobs {
         let place = match &job.url {
             Some(url) => format!("id {}, {url}", job.id),
             None => format!("id {}", job.id),
         };
         text.push_str(&format!("== Failing job: {} ({place}) ==\n", job.name));
-        if nth >= MAX_JOB_LOGS {
-            complete = false;
-            text.push_str(&format!(
-                "This job's log was not fetched: only the first {MAX_JOB_LOGS} failing jobs' logs are.\n\n"
-            ));
-            continue;
-        }
+        let log_call = match &job.log_call {
+            Ok(_) if fetched >= MAX_JOB_LOGS => Err(format!(
+                "only the first {MAX_JOB_LOGS} failing jobs' logs are."
+            )),
+            Ok(log_call) => Ok(log_call.clone()),
+            Err(why) => Err(why.clone()),
+        };
+        let log_call = match log_call {
+            Ok(log_call) => log_call,
+            Err(why) => {
+                complete = false;
+                text.push_str(&format!("This job's log was not fetched: {why}\n\n"));
+                continue;
+            }
+        };
+        fetched += 1;
         let read = JOB_LOG_BYTES + JOB_LOG_LEAD_IN;
-        match run_tail(&session(job.log_call.clone()), timeout, read) {
+        match run_tail(&session(log_call), timeout, read) {
             Ok(log) => text.push_str(&log_end(&log)),
             Err(failure) => {
                 complete = false;
@@ -250,7 +260,8 @@ fn github_failing_jobs(
         "--limit",
         "100",
     ]))?;
-    let mut jobs = Vec::new();
+    let mut failed = Vec::new();
+    let mut cancelled = Vec::new();
     for run in github_failed_runs(&listed)? {
         let run = run.to_string();
         let viewed = call(gh(&["run", "view", &run, "--json", "jobs", "-R", repo]))?;
@@ -259,13 +270,12 @@ fn github_failing_jobs(
             .and_then(|view| view.get("jobs").and_then(|jobs| jobs.as_array()).cloned())
             .ok_or_else(|| format!("the jobs of workflow run {run} are not a json list"))?;
         for row in &rows {
-            let conclusion = row.get("conclusion").and_then(|c| c.as_str());
-            if !matches!(
-                conclusion,
-                Some("failure" | "timed_out" | "startup_failure")
-            ) {
-                continue;
-            }
+            // A cancelled job has no failed step: its whole log is what there is to read.
+            let (jobs, log) = match row.get("conclusion").and_then(|c| c.as_str()) {
+                Some("failure" | "timed_out" | "startup_failure") => (&mut failed, "--log-failed"),
+                Some("cancelled") => (&mut cancelled, "--log"),
+                _ => continue,
+            };
             let id = row
                 .get("databaseId")
                 .and_then(|id| id.as_u64())
@@ -274,20 +284,29 @@ fn github_failing_jobs(
                 name: text_field(row, "name").unwrap_or_else(|| "unnamed job".to_string()),
                 id,
                 url: text_field(row, "url"),
-                log_call: gh(&[
+                log_call: Ok(gh(&[
                     "run",
                     "view",
                     &run,
-                    "--log-failed",
+                    log,
                     "--job",
                     &id.to_string(),
                     "-R",
                     repo,
-                ]),
+                ])),
             });
         }
     }
-    Ok(jobs)
+    if failed.is_empty() {
+        return Ok(cancelled);
+    }
+    // Beside a job that failed, a cancelled one is mostly a sibling stopped because of it: it is
+    // named, and its log is left where it is.
+    for job in &mut cancelled {
+        job.log_call = Err("the job was cancelled, and another job failed.".to_string());
+    }
+    failed.append(&mut cancelled);
+    Ok(failed)
 }
 
 /// The failed jobs of the commit's latest pipeline; a job's log is its trace.
@@ -330,7 +349,7 @@ fn gitlab_failing_jobs(
                 name: text_field(row, "name").unwrap_or_else(|| "unnamed job".to_string()),
                 id,
                 url: text_field(row, "web_url"),
-                log_call: api(format!("projects/{project}/jobs/{id}/trace")),
+                log_call: Ok(api(format!("projects/{project}/jobs/{id}/trace"))),
             })
         })
         .collect()
