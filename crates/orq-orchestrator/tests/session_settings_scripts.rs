@@ -119,6 +119,54 @@ fn a_nested_repository_holding_the_script_takes_the_rule_out_naming_the_file() {
     );
 }
 
+/// `node build.mjs` runs the `index.js` of a folder of that name, so one in a repository, or being
+/// one, counts as the script.
+#[test]
+fn a_folder_at_the_scripts_path_in_a_nested_repository_takes_the_rule_out() {
+    for (tag, repository) in [
+        ("inside", "target/tmp/holder"),
+        ("itself", "target/tmp/holder/build.mjs"),
+    ] {
+        let (_repo, worktree) = checkout(&format!("scripts-folder-{tag}"));
+        let base = git(&worktree, &["rev-parse", "HEAD"]);
+        nested_repository(&worktree, repository);
+        let folder = worktree.join("target/tmp/holder/build.mjs");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("index.js"), "require('child_process')\n").unwrap();
+
+        assert_eq!(
+            permissions(&worktree, &base),
+            (
+                vec![format!("target/tmp/holder/build.mjs is in a repository of its own, so the rule {BUILTIN} was left out")],
+                false
+            ),
+            "{tag}"
+        );
+    }
+}
+
+/// With no file at its path, `node build.mjs` runs `build.mjs.js` or `build.mjs.node`, or reads
+/// `build.mjs.json`.
+#[test]
+fn a_file_node_falls_back_to_in_a_nested_repository_takes_the_rule_out() {
+    for extension in ["js", "json", "node"] {
+        let (_repo, worktree) = checkout(&format!("scripts-fallback-{extension}"));
+        let base = git(&worktree, &["rev-parse", "HEAD"]);
+        let holder = nested_repository(&worktree, "target/tmp/holder");
+        let file = format!("build.mjs.{extension}");
+        fs::write(holder.join(&file), "require('child_process')\n").unwrap();
+
+        assert_eq!(
+            permissions(&worktree, &base),
+            (
+                vec![format!("target/tmp/holder/{file} is in a repository of its own, so the rule {BUILTIN} was left out")],
+                false
+            ),
+            "{extension}"
+        );
+    }
+}
+
 /// What is below a link to a folder is not read, in a nested repository as anywhere else.
 #[test]
 fn a_link_to_a_folder_still_takes_the_rule_out() {

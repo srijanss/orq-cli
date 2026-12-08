@@ -623,7 +623,8 @@ struct Inventory {
     held: Vec<(String, bool)>,
     /// The submodules of the base or the index.
     submodules: Vec<String>,
-    /// The files named like one of the scripts in a folder holding `.git`, or below one.
+    /// What running one of the scripts could run in a folder holding `.git`, or below one: files
+    /// and folders named like it, and the files `node` falls back to.
     in_repositories: Vec<String>,
     /// The links to folders.
     linked: Vec<String>,
@@ -729,7 +730,7 @@ impl Inventory {
                     && std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir())
                 {
                     linked.push(path);
-                } else if named(&path) {
+                } else if node_paths(&path).any(named) {
                     files.push(path);
                 }
             }
@@ -739,12 +740,16 @@ impl Inventory {
                     .map(|(folder, path)| (folder, path, repository)),
             );
             if repository {
+                // A folder at a script's path is run through its `index.js` or the like.
+                if named(&relative) {
+                    in_repositories.push(relative);
+                }
                 in_repositories.extend(files);
             } else {
                 untracked.extend(
                     files
                         .into_iter()
-                        .filter(|path| !indexed.contains(&path.as_str())),
+                        .filter(|path| named(path) && !indexed.contains(&path.as_str())),
                 );
             }
         }
@@ -775,7 +780,8 @@ impl Inventory {
     /// What the worktree holds of the files `script` names below any folder.
     fn named(&self, script: &str) -> NamedScripts {
         let below = format!("/{script}");
-        let names = |path: &&String| *path == script || path.ends_with(&below);
+        let at = |path: &str| path == script || path.ends_with(&below);
+        let names = |path: &&String| at(path);
         let mut held = self.held.iter().filter(|(path, _)| names(&path)).peekable();
         if held.peek().is_none() || !held.all(|(_, regular)| *regular) {
             return NamedScripts::Absent;
@@ -783,8 +789,12 @@ impl Inventory {
         if !self.submodules.is_empty() {
             return NamedScripts::Nested(self.submodules.clone());
         }
-        let in_repositories: Vec<String> =
-            self.in_repositories.iter().filter(names).cloned().collect();
+        let in_repositories: Vec<String> = self
+            .in_repositories
+            .iter()
+            .filter(|path| node_paths(path).any(at))
+            .cloned()
+            .collect();
         if !in_repositories.is_empty() {
             return NamedScripts::InRepository(in_repositories);
         }
@@ -793,6 +803,16 @@ impl Inventory {
         }
         NamedScripts::Changed(self.differing.iter().filter(names).cloned().collect())
     }
+}
+
+/// The paths whose command can run the file at `path`: its own, and the one `node` falls back from
+/// when no file is there, as `build.mjs` for `build.mjs.js`.
+fn node_paths(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(path).chain(
+        [".js", ".json", ".node"]
+            .into_iter()
+            .filter_map(|extension| path.strip_suffix(extension)),
+    )
 }
 
 fn in_repository_what(files: &[String]) -> &'static str {
