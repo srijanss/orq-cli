@@ -24,6 +24,7 @@ mod ask_orq_api;
 mod authorization;
 mod design_package_upload;
 mod draft_with_claude;
+mod failed_run_merged_mr_lands;
 mod passkey_server;
 mod passkey_session;
 mod passkey_token_policy;

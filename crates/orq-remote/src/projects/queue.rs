@@ -1527,6 +1527,7 @@ fn unlanded_of<'f>(
 /// Why the work of run `run`, followed through the runs it was continued as, has not landed yet in
 /// the project whose main checkout is `root`; `None` once it has. A run delivered for review has
 /// landed once the newest MR `store` holds for it merged and the local target holds that MR's head.
+/// So has a failed or blocked run that got as far as an MR on a forge: it may merge all the same.
 fn landing(store: Option<&Store>, runs: &RunStore, root: &Path, run: &str) -> Option<String> {
     let mut run = run.to_string();
     for _ in 0..CONTINUATIONS_FOLLOWED {
@@ -1546,6 +1547,9 @@ fn landing(store: Option<&Store>, runs: &RunStore, root: &Path, run: &str) -> Op
             | RunPhase::PauseRequested
             | RunPhase::Paused
             | RunPhase::Accepting => Some("running".to_string()),
+            RunPhase::Failed | RunPhase::Blocked if has_forge_mr(store, &run) => {
+                mr_landing(store, runs, root, &run, &events)
+            }
             RunPhase::Failed | RunPhase::Blocked => Some("failed".to_string()),
             RunPhase::NeedsReview => Some("in review".to_string()),
             RunPhase::DesignFilesNeeded => Some("waiting for design files".to_string()),
@@ -1558,8 +1562,16 @@ fn landing(store: Option<&Store>, runs: &RunStore, root: &Path, run: &str) -> Op
     Some("running".to_string())
 }
 
-/// Why run `run`, delivered for review, has not landed yet, from the newest MR `store` holds for it
-/// and the run's `events`.
+/// Whether `store` holds an MR on a forge for run `run`.
+fn has_forge_mr(store: Option<&Store>, run: &str) -> bool {
+    use orq_core::review_lifecycle::LOCAL_PROVIDER;
+    store
+        .and_then(|store| store.lifecycles_for_run(run).ok())
+        .is_some_and(|all| all.iter().any(|mr| mr.provider != LOCAL_PROVIDER))
+}
+
+/// Why run `run`, delivered for review or ended after its MR was opened, has not landed yet, from the
+/// newest MR `store` holds for it and the run's `events`.
 fn mr_landing(
     store: Option<&Store>,
     runs: &RunStore,

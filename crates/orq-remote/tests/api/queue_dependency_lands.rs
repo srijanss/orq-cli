@@ -36,19 +36,19 @@ impl RunLauncher for Launcher {
     }
 }
 
-struct Setup {
+pub(super) struct Setup {
     scan: PathBuf,
-    roots: StorageRoots,
+    pub(super) roots: StorageRoots,
     launcher: Arc<Launcher>,
     /// The project's main checkout, a clone of `origin`.
-    repo: PathBuf,
+    pub(super) repo: PathBuf,
     /// Another clone of the project's origin, standing for the forge merging MRs.
     forge: PathBuf,
 }
 
 /// A project `alpha`, cloned from a bare origin and delivered by `delivery` with no run limit, whose
 /// ledger holds DEP-A completed and DEP-B, which depends on it, approved; DEP-B is queued.
-fn setup(label: &str, delivery: Delivery) -> Setup {
+pub(super) fn setup(label: &str, delivery: Delivery) -> Setup {
     let base = web_deps::private_temp_dir(label);
     let roots = StorageRoots {
         data: base.join("data"),
@@ -124,7 +124,7 @@ fn provider(s: &Setup) -> StoreProjects {
     StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone())
 }
 
-fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+pub(super) fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
     let config = RemoteConfig {
         token: "tok".into(),
     };
@@ -147,7 +147,7 @@ fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
 }
 
 /// DEP-B's entry as the queue page reads it.
-fn entry_b(s: &Setup) -> Value {
+pub(super) fn entry_b(s: &Setup) -> Value {
     let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
     assert_eq!(status, 200, "{body}");
     body["queue"]["entries"]
@@ -160,18 +160,18 @@ fn entry_b(s: &Setup) -> Value {
 }
 
 /// One round of the queue at noon, with no restart pending.
-fn round(s: &Setup) {
+pub(super) fn round(s: &Setup) {
     provider(s).queue_round(&QueueRound {
         minute_of_day: 12 * 60,
         restart_pending: false,
     });
 }
 
-fn started(s: &Setup) -> Vec<String> {
+pub(super) fn started(s: &Setup) -> Vec<String> {
     s.launcher.started.lock().unwrap().clone()
 }
 
-fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
+pub(super) fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
     let record = store.load(run).unwrap();
     let n = store.events(run).unwrap().len();
     store
@@ -212,7 +212,7 @@ fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
 }
 
 /// A run `run` of DEP-A, going.
-fn run_a(s: &Setup, run: &str) {
+pub(super) fn run_a(s: &Setup, run: &str) {
     seed_run(&s.roots.state, &s.repo, run, "DEP-A");
 }
 
@@ -226,9 +226,8 @@ fn end_run(s: &Setup, run: &str, ending: &str) {
     );
 }
 
-/// DEP-A's run `run` commits its work on its branch, pushes it and ends delivered for review, with an
-/// MR in `state` on that head. The head's sha.
-fn deliver_a(s: &Setup, run: &str, state: ProviderState) -> String {
+/// DEP-A's run `run` commits its work on its branch and pushes it. The head's sha.
+pub(super) fn push_a(s: &Setup, run: &str) -> String {
     let branch = format!("orq/{run}");
     git(&s.repo, &["checkout", "-q", "-b", &branch, "main"]);
     std::fs::write(s.repo.join("dep-a.txt"), "dep a\n").unwrap();
@@ -237,13 +236,20 @@ fn deliver_a(s: &Setup, run: &str, state: ProviderState) -> String {
     let head = git(&s.repo, &["rev-parse", "HEAD"]);
     git(&s.repo, &["checkout", "-q", "main"]);
     git(&s.repo, &["push", "-q", "origin", &branch]);
+    head
+}
+
+/// DEP-A's run `run` pushes its work and ends delivered for review, with an MR in `state` on that
+/// head. The head's sha.
+fn deliver_a(s: &Setup, run: &str, state: ProviderState) -> String {
+    let head = push_a(s, run);
     end_run(s, run, "review_ready");
     mr(s, run, &head, state);
     head
 }
 
 /// Saves the newest MR of `run`, on `head`, in `state`.
-fn mr(s: &Setup, run: &str, head: &str, state: ProviderState) {
+pub(super) fn mr(s: &Setup, run: &str, head: &str, state: ProviderState) {
     let mut lifecycle = ReviewLifecycle::associate(
         "gitlab",
         "12",
@@ -259,7 +265,7 @@ fn mr(s: &Setup, run: &str, head: &str, state: ProviderState) {
 }
 
 /// The forge merges `run`'s branch into origin's `main`, with a merge commit.
-fn merge_on_origin(s: &Setup, run: &str) {
+pub(super) fn merge_on_origin(s: &Setup, run: &str) {
     git(&s.forge, &["fetch", "-q", "origin"]);
     git(
         &s.forge,
@@ -276,7 +282,7 @@ fn merge_on_origin(s: &Setup, run: &str) {
 }
 
 /// Runs git in `dir` and gives back what it printed, trimmed.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args([
             "-c",
