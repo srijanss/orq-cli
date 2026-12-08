@@ -231,7 +231,8 @@ fn a_test_finds_a_function_of_the_web_source_whether_or_not_its_file_exports_it(
         .lines()
         .map(|line| {
             let rest = line.strip_prefix("export ").unwrap_or(line);
-            let declared = ["function ", "async function ", "const "]
+            // lib/connection.js exports a `let`, which reads as a plain one too.
+            let declared = ["function ", "async function ", "const ", "let "]
                 .iter()
                 .any(|declared| rest.starts_with(declared));
             format!("{}\n", if declared { rest } else { line })
