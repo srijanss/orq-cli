@@ -350,6 +350,85 @@ fn a_trace_whose_last_line_alone_is_past_64_kib_keeps_the_end_of_that_line() {
     );
 }
 
+/// A private key block whose body is `lines` lines of 65 bytes, each holding `KEYBODY`.
+fn private_key(lines: usize) -> String {
+    let body: String = (0..lines).map(|n| format!("KEYBODY{n:057}\n")).collect();
+    format!("-----BEGIN RSA PRIVATE KEY-----\n{body}-----END RSA PRIVATE KEY-----\n")
+}
+
+/// A trace past 64 KiB whose kept end starts 1036 bytes before the end of `key`, inside its body.
+fn trace_cut_inside(key: &str) -> String {
+    let before: String = (0..1000)
+        .map(|n| format!("before {n:06} {}\n", "x".repeat(85)))
+        .collect();
+    let after: String = (0..645)
+        .map(|n| format!("after {n:06} {}\n", "x".repeat(86)))
+        .collect();
+    assert_eq!(after.len(), KEPT - 1036);
+    format!("{before}{key}{after}")
+}
+
+#[test]
+fn a_private_key_the_cut_falls_inside_is_not_in_the_kept_end_of_the_trace() {
+    // The block's BEGIN line is left out with the start of the log: only the key's last lines
+    // and its END line are in the last 64 KiB.
+    let text = logs_of_the_trace("cut-key", &trace_cut_inside(&private_key(40)));
+
+    assert!(!text.contains("KEYBODY"), "the key's body is kept");
+    assert!(
+        text.contains("\nafter 000000 "),
+        "what follows the key stays"
+    );
+    assert!(text
+        .trim_end()
+        .ends_with(&format!("after 000644 {}", "x".repeat(86))));
+    assert!(
+        text.contains("left out"),
+        "the section says the log was cut"
+    );
+}
+
+#[test]
+fn a_private_key_that_starts_far_before_the_cut_is_not_in_the_kept_end_either() {
+    // 39 KiB of key: its BEGIN line is further before the kept end than orq reads.
+    let text = logs_of_the_trace("cut-long-key", &trace_cut_inside(&private_key(600)));
+
+    assert!(!text.contains("KEYBODY"), "the key's body is kept");
+    assert!(!text.contains("PRIVATE KEY"), "the key's END line is kept");
+    assert!(
+        text.contains("\nafter 000000 "),
+        "what follows the key stays"
+    );
+    assert!(
+        text.contains("left out"),
+        "the section says the log was cut"
+    );
+}
+
+#[test]
+fn a_token_the_cut_of_one_long_line_falls_inside_is_not_kept_in_part() {
+    // One line past 64 KiB is cut where the last 64 KiB starts: 16 characters into the token.
+    let token = "glpat-ABCDEFGHIJKLMNOPQRSTUVWXYZabcd";
+    let trace = format!(
+        "first line\n{} {token} {}\n",
+        "y".repeat(50_000),
+        "z".repeat(KEPT - 22)
+    );
+
+    let text = logs_of_the_trace("cut-token", &trace);
+
+    assert!(
+        !text.contains(&token[16..]),
+        "the token's end is kept: {}",
+        &text[..text.len().min(300)]
+    );
+    assert!(text.trim_end().ends_with("zzzz"), "the line's end is kept");
+    assert!(
+        text.contains("left out"),
+        "the section says the log was cut"
+    );
+}
+
 /// A GitHub whose commit `SHA` has the workflow runs 76 (passed) and 77 (failed).
 fn github_with_a_failed_run() -> FakeProviderBuilder {
     FakeProvider::builder().reply(

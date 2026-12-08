@@ -20,6 +20,9 @@ const FIX_STAGE: &str = "ci_fix";
 const CI_STAGE: &str = "ci";
 /// How much of the end of a job's log is kept.
 const JOB_LOG_BYTES: usize = 64 * 1024;
+/// How much of a log before its kept end is read too: it tells whether the end starts a line,
+/// and a secret the cut falls inside is only recognised whole.
+const JOB_LOG_LEAD_IN: usize = 16 * 1024;
 /// How many failing jobs' logs are fetched: what a fix session waits for and reads stays bounded.
 const MAX_JOB_LOGS: usize = 10;
 /// One page of a pipeline's failed jobs.
@@ -94,8 +97,8 @@ pub fn failing_job_logs(
             ));
             continue;
         }
-        // One byte more than is kept, which tells whether the kept part starts a line.
-        match run_tail(&session(job.log_call.clone()), timeout, JOB_LOG_BYTES + 1) {
+        let read = JOB_LOG_BYTES + JOB_LOG_LEAD_IN;
+        match run_tail(&session(job.log_call.clone()), timeout, read) {
             Ok(log) => text.push_str(&log_end(&log)),
             Err(failure) => {
                 complete = false;
@@ -109,31 +112,84 @@ pub fn failing_job_logs(
 }
 
 /// The end of a job's log: all of it when it fits in `JOB_LOG_BYTES`, else its last lines that
-/// do, under a line saying how much was left out.
+/// do, under a line saying how much was left out. `log` holds the lead-in before that end too.
 fn log_end(log: &Kept) -> String {
     if log.total <= JOB_LOG_BYTES {
         return plain_text(&log.bytes);
     }
-    // The kept part starts after the first line break; a last line too long to fit is cut instead.
-    let start = log
-        .bytes
+    // The kept part starts after the first line break from the byte before the last
+    // `JOB_LOG_BYTES`; a last line too long to fit is cut there instead.
+    let cut = log.bytes.len().saturating_sub(JOB_LOG_BYTES);
+    let from = cut.saturating_sub(1);
+    let start = log.bytes[from..]
         .iter()
         .position(|byte| *byte == b'\n')
-        .map(|at| at + 1)
+        .map(|at| from + at + 1)
         .filter(|start| *start < log.bytes.len())
-        .unwrap_or(1);
-    let end = &log.bytes[start.min(log.bytes.len())..];
+        .unwrap_or(cut);
+    let (lead_in, end) = log.bytes.split_at(start);
     format!(
         "(the first {} bytes of this log were left out; its last {} bytes follow)\n{}",
         log.total - end.len(),
         end.len(),
-        plain_text(end)
+        cut_end(lead_in, end, log.total > log.bytes.len())
     )
+}
+
+/// The kept `end` of a cut log as plain text. Its secrets are those found reading it together
+/// with the `lead_in` before it: one the cut falls inside is not recognised by its end alone.
+/// `mid_log` says the lead-in does not start the log.
+fn cut_end(lead_in: &[u8], end: &[u8], mid_log: bool) -> String {
+    let end = unstyled(end);
+    let alone = orq_core::redact::redact(end.trim_end());
+    let mut read = format!("{}{end}", unstyled(lead_in));
+    if mid_log && starts_inside_a_private_key(&read) {
+        // The block's BEGIN line was not read: one stands in for it, so the block is recognised.
+        read.insert_str(0, "-----BEGIN PRIVATE KEY-----\n");
+    }
+    let whole = orq_core::redact::redact(read.trim_end());
+    // What both readings end with is the end as the whole reading has it: a secret that starts
+    // before the cut is gone from it.
+    let shared: usize = alone
+        .chars()
+        .rev()
+        .zip(whole.chars().rev())
+        .take_while(|(alone, whole)| alone == whole)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    if shared == alone.len() {
+        return alone;
+    }
+    format!(
+        "{}{}",
+        orq_core::redact::REDACTED,
+        &alone[alone.len() - shared..]
+    )
+}
+
+/// Whether `text` has the END line of a private key block before any BEGIN line of one: it
+/// starts inside the block.
+fn starts_inside_a_private_key(text: &str) -> bool {
+    // Both lines end alike, so the first such ending is the first of either.
+    let Some(at) = text.find("PRIVATE KEY-----") else {
+        return false;
+    };
+    let Some(dashes) = text[..at].rfind("-----") else {
+        return false;
+    };
+    let label = &text[dashes + "-----".len()..at];
+    label.starts_with("END ") && label.chars().all(|c| c.is_ascii_uppercase() || c == ' ')
 }
 
 /// A log as plain text: a terminal's colour and cursor codes and other control characters are
 /// dropped (a line break and a tab stay), and so are secrets.
 fn plain_text(log: &[u8]) -> String {
+    orq_core::redact::redact(unstyled(log).trim_end())
+}
+
+/// A log without a terminal's colour and cursor codes and other control characters; a line
+/// break and a tab stay.
+fn unstyled(log: &[u8]) -> String {
     let text = String::from_utf8_lossy(log);
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -150,7 +206,7 @@ fn plain_text(log: &[u8]) -> String {
             plain.push(c);
         }
     }
-    orq_core::redact::redact(plain.trim_end())
+    plain
 }
 
 /// The failing jobs of `head_sha`'s CI, as the provider lists them.
