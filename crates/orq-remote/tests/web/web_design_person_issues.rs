@@ -553,7 +553,8 @@ fn the_form_lets_each_issue_text_hold_what_the_server_takes_and_no_more() {
     }
 
     // The page's source, whichever of its files holds the form: it runs to the next function or its file's end.
-    let code = orq_test_support::web_source();
+    // Read without its exports, so the form ends at the next function whether or not that one is exported.
+    let code = orq_test_support::web_source_without_exports();
     let form = code
         .split("function DesignIssuesAction(")
         .nth(1)

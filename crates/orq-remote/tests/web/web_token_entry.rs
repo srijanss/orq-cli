@@ -15,14 +15,18 @@ fn script() -> String {
 }
 
 /// The source without comments, so a remark about a forbidden thing is not
-/// mistaken for using it.
+/// mistaken for using it. Each file's `// file:` line stays: it says where one file ends.
 fn code() -> String {
     script()
         .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+        .filter(|line| line.starts_with("// file: ") || !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// Where a file of the page's source ends: at the next file's line. A function cut out of the code
+/// ends at the next function or here, whichever comes first.
+const FILE_END: &str = "\n// file: ";
 
 /// The code with the web-push helper's own request forms masked: `pushRequest` is the one other
 /// fetch, to fixed `/api/push/` paths, and its callers alone name PUT, DELETE and their POSTs.
@@ -87,6 +91,9 @@ fn upload_masked(code: &str) -> String {
         .split("async function uploadRequest(")
         .nth(1)
         .expect("uploadRequest")
+        .split(FILE_END)
+        .next()
+        .unwrap()
         .split("\nfunction ")
         .next()
         .unwrap();
@@ -107,6 +114,9 @@ fn upload_masked(code: &str) -> String {
         .split("async function blobPart(")
         .nth(1)
         .expect("blobPart")
+        .split(FILE_END)
+        .next()
+        .unwrap()
         .split("\nfunction ")
         .next()
         .unwrap();
@@ -155,6 +165,9 @@ fn ask_masked(code: &str) -> String {
             .split(name)
             .nth(1)
             .expect(name)
+            .split(FILE_END)
+            .next()
+            .unwrap()
             .split("\nfunction ")
             .next()
             .unwrap();
@@ -238,6 +251,9 @@ fn kind_filter_masked(code: &str) -> String {
         .split("function useKindFilter(")
         .nth(1)
         .expect("useKindFilter")
+        .split(FILE_END)
+        .next()
+        .unwrap()
         .split("\nfunction ")
         .next()
         .unwrap();
@@ -277,6 +293,9 @@ fn stats_masked(code: &str) -> String {
             .split(name)
             .nth(1)
             .expect(name)
+            .split(FILE_END)
+            .next()
+            .unwrap()
             .split("\nfunction ")
             .next()
             .unwrap();
@@ -495,7 +514,7 @@ fn no_page_signs_out_or_fetches_by_hand_the_api_helpers_do() {
         .split("\nfunction App() {")
         .nth(1)
         .expect("the app shell")
-        .split("\n// file: ")
+        .split(FILE_END)
         .next()
         .unwrap()
         .split("\nfunction ")

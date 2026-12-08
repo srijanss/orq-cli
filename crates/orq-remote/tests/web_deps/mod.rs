@@ -113,7 +113,8 @@ pub fn is_page_file(name: &str) -> bool {
 }
 
 /// The page's own code as one text, each file after its `// file: <path>` line: what main.jsx alone
-/// held before its pages and components moved to their own files.
+/// held before its pages and components moved to their own files. Each declaration reads without its
+/// `export`, so a test finds `function name(`, and the end of the function before it, as it did there.
 pub fn page_source() -> String {
     let files: Vec<(String, String)> = orq_test_support::web_source_files()
         .into_iter()
@@ -123,5 +124,5 @@ pub fn page_source() -> String {
         files.iter().any(|(name, _)| name == "main.jsx"),
         "the web source has no main.jsx"
     );
-    orq_test_support::web_source_text(&files)
+    orq_test_support::without_exports(&orq_test_support::web_source_text(&files))
 }

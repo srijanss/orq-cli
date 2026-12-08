@@ -125,6 +125,122 @@ fn the_web_feature_view_rule_and_its_check_read_the_web_source_not_main_jsx_alon
     );
 }
 
+/// The function `name` of `source` as the tests that search the page's code cut it out: from its
+/// `function` line to the next function or its file's end.
+fn function_text<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("\nfunction {name}("))
+        .unwrap_or_else(|| panic!("no function {name}"));
+    let rest = &source[start + 1..];
+    let rest = &rest[..rest.find("\n// file: ").unwrap_or(rest.len())];
+    &rest[..rest.find("\nfunction ").unwrap_or(rest.len())]
+}
+
+#[test]
+fn an_exported_declaration_reads_as_a_plain_one_and_nothing_else_changes() {
+    let files = [
+        (
+            "components/badge.jsx".to_string(),
+            // A file that starts with an exported function and ends with one.
+            "export function Badge(props) {\n  return props.text;\n}\n\nexport function Dot() {\n  return \".\";\n}\n".to_string(),
+        ),
+        (
+            "lib/ask.js".to_string(),
+            "import { get } from \"../api.js\";\n\nexport const ASK_KEY = \"orq.ask\";\nexport let asked = 0;\n\nexport async function ask(token) {\n  return get(token);\n}\n\nexport class Asked {}\n".to_string(),
+        ),
+        (
+            "main.jsx".to_string(),
+            "function helper() {\n  const text = \"export function inText() {}\";\n  return text;\n}\n\nexport default function App() {\n  return helper();\n}\n\nexport default async function load() {}\n".to_string(),
+        ),
+        (
+            "pages/runs.jsx".to_string(),
+            // What is no declaration keeps its `export`: a list of names, a re-export, a default value,
+            // a line that is not at the top level, and a name that only starts like a keyword.
+            "function Runs() {}\nexport { Runs };\nexport * from \"./more.js\";\nexport default Runs;\n  export function inner() {}\nexport functional;\nexport constant;\n".to_string(),
+        ),
+    ];
+    let source = orq_test_support::web_source_text(&files);
+
+    let plain = orq_test_support::without_exports(&source);
+
+    assert_eq!(
+        plain,
+        "// file: components/badge.jsx\n\
+         function Badge(props) {\n  return props.text;\n}\n\nfunction Dot() {\n  return \".\";\n}\n\
+         // file: lib/ask.js\n\
+         import { get } from \"../api.js\";\n\nconst ASK_KEY = \"orq.ask\";\nlet asked = 0;\n\nasync function ask(token) {\n  return get(token);\n}\n\nclass Asked {}\n\
+         // file: main.jsx\n\
+         function helper() {\n  const text = \"export function inText() {}\";\n  return text;\n}\n\nfunction App() {\n  return helper();\n}\n\nasync function load() {}\n\
+         // file: pages/runs.jsx\n\
+         function Runs() {}\nexport { Runs };\nexport * from \"./more.js\";\nexport default Runs;\n  export function inner() {}\nexport functional;\nexport constant;\n"
+    );
+    // So a test cuts out an exported function as it does a plain one: the first of its file, the last
+    // of its file, and one between two others.
+    assert_eq!(
+        function_text(&plain, "Badge"),
+        "function Badge(props) {\n  return props.text;\n}\n"
+    );
+    assert_eq!(
+        function_text(&plain, "Dot"),
+        "function Dot() {\n  return \".\";\n}"
+    );
+    assert_eq!(
+        function_text(&plain, "helper"),
+        "function helper() {\n  const text = \"export function inText() {}\";\n  return text;\n}\n"
+    );
+
+    // A text that does not end its last line keeps that: no newline is added.
+    assert_eq!(
+        orq_test_support::without_exports("export const A = 1;\nexport function b() {}"),
+        "const A = 1;\nfunction b() {}"
+    );
+    assert_eq!(orq_test_support::without_exports(""), "");
+}
+
+/// A test that finds a function by `\nfunction Name(` finds it whether or not its file exports it: a
+/// component moved out of main.jsx is exported from its new file.
+#[test]
+fn a_test_finds_a_function_of_the_web_source_whether_or_not_its_file_exports_it() {
+    let source = orq_test_support::web_source();
+    let plain = orq_test_support::web_source_without_exports();
+
+    assert!(
+        plain.contains("\nfunction Shell(props) {"),
+        "shell.jsx's exported Shell reads as a plain function"
+    );
+    assert!(
+        plain.contains("\nfunction App() {"),
+        "main.jsx's App, not exported, reads as it did"
+    );
+    for exported in [
+        "export function ",
+        "export async function ",
+        "export const ",
+    ] {
+        assert!(
+            source.lines().any(|line| line.starts_with(exported)),
+            "the web source has a line that starts with `{exported}`"
+        );
+        assert!(
+            !plain.lines().any(|line| line.starts_with(exported)),
+            "no declaration keeps its `export`: {exported}"
+        );
+    }
+    // Nothing else changes: taking each `export ` off a line's start in the source gives the same text.
+    let expected: String = source
+        .lines()
+        .map(|line| {
+            let rest = line.strip_prefix("export ").unwrap_or(line);
+            let declared = ["function ", "async function ", "const "]
+                .iter()
+                .any(|declared| rest.starts_with(declared));
+            format!("{}\n", if declared { rest } else { line })
+        })
+        .collect();
+    assert_eq!(plain, expected);
+    assert_eq!(file_lines(&plain), file_lines(&source));
+}
+
 #[test]
 fn test_acceptance_web_source_reads_every_file() {
     let source = orq_test_support::web_source();

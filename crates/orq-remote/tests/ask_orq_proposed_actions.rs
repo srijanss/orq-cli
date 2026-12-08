@@ -1163,7 +1163,8 @@ fn a_confirm_hands_its_assertion_to_the_step_up_check() {
 /// The source of function `name` in the web source, whichever file holds it: from its line to the next
 /// top-level function, or to its file's end.
 fn web_function(name: &str) -> String {
-    let source = orq_test_support::web_source();
+    // Read without its exports: a function a file exports is found, and ends, as a plain one.
+    let source = orq_test_support::web_source_without_exports();
     let start = source
         .find(&format!("\nfunction {name}("))
         .unwrap_or_else(|| panic!("the web source has no function {name}"));

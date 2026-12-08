@@ -444,7 +444,8 @@ fn web_file(relative: &str) -> String {
 #[test]
 fn a_refused_call_in_the_web_shows_its_refusal_text_and_no_allow_buttons() {
     // The page's source, whichever of its files holds AskRefused: it runs to the next function or its file's end.
-    let source = orq_test_support::web_source();
+    // Read without its exports, so the function before the next one ends there whether or not that one is exported.
+    let source = orq_test_support::web_source_without_exports();
     let start = source
         .find("function AskRefused(")
         .expect("AskRefused in the web source");

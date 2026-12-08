@@ -341,6 +341,38 @@ pub fn web_source() -> String {
     web_source_text(&web_source_files())
 }
 
+/// `web_source` with the `export` taken off each declaration (see `without_exports`). A test that finds
+/// a function or a constant by the start of its line (`\nfunction Name(`), or cuts a function out up to
+/// the next `\nfunction `, reads this: it finds the code whether or not its file exports it, as it did
+/// when all of it was in main.jsx.
+pub fn web_source_without_exports() -> String {
+    without_exports(&web_source())
+}
+
+/// `source` with `export ` (and `export default `) taken off each line that starts with it and declares
+/// a function, an async function, a class, a `const` or a `let`. Nothing else changes: a list of names
+/// (`export { a };`), a re-export, a default value and a line that is not at the top level stay as
+/// they are.
+pub fn without_exports(source: &str) -> String {
+    const DECLARED: [&str; 5] = ["function ", "async function ", "class ", "const ", "let "];
+    let declares = |rest: &str, kinds: &[&str]| kinds.iter().any(|kind| rest.starts_with(kind));
+    source
+        .split_inclusive('\n')
+        .map(|line| {
+            let Some(rest) = line.strip_prefix("export ") else {
+                return line;
+            };
+            // Only a function or a class can be the default: `export default const` is not JavaScript.
+            match rest.strip_prefix("default ") {
+                Some(default) if declares(default, &DECLARED[..3]) => default,
+                Some(_) => line,
+                None if declares(rest, &DECLARED) => rest,
+                None => line,
+            }
+        })
+        .collect()
+}
+
 /// `files` (each a path and its text) as one text: each file's text after its `// file: <path>` line.
 /// A text that does not end its last line gets the newline, so the next file's line starts a line.
 pub fn web_source_text(files: &[(String, String)]) -> String {

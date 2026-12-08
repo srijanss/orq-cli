@@ -15,7 +15,9 @@ mod web_deps;
 
 /// The web page's source, every file of it.
 fn web_source() -> String {
-    orq_test_support::web_source()
+    // Without its exports: a function or constant a file exports is found, and ends, as a plain one,
+    // and runs as one in node.
+    orq_test_support::web_source_without_exports()
 }
 
 /// The source of the web source's top-level function `name`, whichever file holds it, up to the next one or
