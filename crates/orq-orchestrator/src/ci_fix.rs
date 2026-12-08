@@ -75,13 +75,17 @@ pub fn failing_job_logs(
     let call = |args: Vec<String>| {
         run_captured(&session(args), timeout).map_err(|failure| describe(program, &failure))
     };
-    let jobs = match failing_jobs(&record, head_sha, &call) {
-        Ok(jobs) if jobs.is_empty() => {
-            return unlisted("the provider lists no failing job of the commit".to_string())
-        }
-        Ok(jobs) => jobs,
+    let Listing { jobs, unread } = match failing_jobs(&record, head_sha, &call) {
+        Ok(listing) => listing,
         Err(why) => return unlisted(why),
     };
+    if jobs.is_empty() {
+        let none = "the provider lists no failing job of the commit";
+        return unlisted(match unread {
+            Some(unread) => format!("{none}. {unread}"),
+            None => none.to_string(),
+        });
+    }
     let mut text = String::new();
     let mut complete = true;
     let mut fetched = 0;
@@ -117,6 +121,10 @@ pub fn failing_job_logs(
             }
         }
         text.push_str("\n\n");
+    }
+    if let Some(unread) = unread {
+        complete = false;
+        text.push_str(&format!("{unread}\n"));
     }
     FailingJobLogs { text, complete }
 }
@@ -219,18 +227,25 @@ fn unstyled(log: &[u8]) -> String {
     plain
 }
 
+/// The failing jobs found of a commit's CI, and what of that CI was not looked at for more.
+struct Listing {
+    jobs: Vec<FailingJob>,
+    unread: Option<String>,
+}
+
 /// The failing jobs of `head_sha`'s CI, as the provider lists them.
 fn failing_jobs(
     record: &RunRecord,
     head_sha: &str,
     call: &dyn Fn(Vec<String>) -> Result<String, String>,
-) -> Result<Vec<FailingJob>, String> {
+) -> Result<Listing, String> {
     let repo = repository_url(record).map_err(|err| format!("{err:?}"))?;
     let (host, path) = address(&repo, head_sha)
         .ok_or_else(|| "the repository or commit cannot be addressed safely".to_string())?;
     match record.provider.as_str() {
         "github" => github_failing_jobs(&format!("{host}/{path}"), head_sha, call),
-        "gitlab" => gitlab_failing_jobs(host, path, head_sha, call),
+        "gitlab" => gitlab_failing_jobs(host, path, head_sha, call)
+            .map(|jobs| Listing { jobs, unread: None }),
         other => Err(format!("the provider {other} has no CI job logs")),
     }
 }
@@ -246,7 +261,7 @@ fn github_failing_jobs(
     repo: &str,
     head_sha: &str,
     call: &dyn Fn(Vec<String>) -> Result<String, String>,
-) -> Result<Vec<FailingJob>, String> {
+) -> Result<Listing, String> {
     let gh = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     let listed = call(gh(&[
         "run",
@@ -262,7 +277,15 @@ fn github_failing_jobs(
     ]))?;
     let mut failed = Vec::new();
     let mut cancelled = Vec::new();
-    for run in github_failed_runs(&listed)? {
+    let runs = github_failed_runs(&listed)?;
+    let mut looked_at = 0;
+    for run in &runs {
+        // Looking at a run is a provider call: no more runs are looked at than jobs' logs are
+        // fetched, and none once that many failed jobs are found.
+        if looked_at == MAX_JOB_LOGS || failed.len() >= MAX_JOB_LOGS {
+            break;
+        }
+        looked_at += 1;
         let run = run.to_string();
         let viewed = call(gh(&["run", "view", &run, "--json", "jobs", "-R", repo]))?;
         let rows = serde_json::from_str::<serde_json::Value>(viewed.trim())
@@ -297,8 +320,18 @@ fn github_failing_jobs(
             });
         }
     }
+    let unread = match runs.len() - looked_at {
+        0 => None,
+        1 => Some("1 more failed workflow run of the commit was not looked at.".to_string()),
+        more => Some(format!(
+            "{more} more failed workflow runs of the commit were not looked at."
+        )),
+    };
     if failed.is_empty() {
-        return Ok(cancelled);
+        return Ok(Listing {
+            jobs: cancelled,
+            unread,
+        });
     }
     // Beside a job that failed, a cancelled one is mostly a sibling stopped because of it: it is
     // named, and its log is left where it is.
@@ -306,7 +339,10 @@ fn github_failing_jobs(
         job.log_call = Err("the job was cancelled, and another job failed.".to_string());
     }
     failed.append(&mut cancelled);
-    Ok(failed)
+    Ok(Listing {
+        jobs: failed,
+        unread,
+    })
 }
 
 /// The failed jobs of the commit's latest pipeline; a job's log is its trace.

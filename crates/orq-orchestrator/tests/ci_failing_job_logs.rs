@@ -588,3 +588,94 @@ fn a_github_run_whose_jobs_were_only_cancelled_has_the_end_of_each_cancelled_job
         logs.text
     );
 }
+
+/// A GitHub whose commit `SHA` has the failed workflow runs `runs`, each with as many failed
+/// jobs as `jobs_of` says; the job `n` of the run `r` has the id `r * 100 + n`.
+fn github_with_failed_runs(
+    runs: std::ops::RangeInclusive<u64>,
+    jobs_of: impl Fn(u64) -> u64,
+) -> FakeProvider {
+    let listed: Vec<String> = runs
+        .clone()
+        .map(|run| format!("{{\"databaseId\":{run},\"conclusion\":\"failure\"}}"))
+        .collect();
+    let mut provider = FakeProvider::builder().reply(
+        &["run", "list", "-R", "github.example/o/r", "--commit", SHA],
+        &format!("[{}]\n", listed.join(",")),
+    );
+    for run in runs {
+        let ids: Vec<u64> = (1..=jobs_of(run)).map(|n| run * 100 + n).collect();
+        let jobs: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!("{{\"databaseId\":{id},\"name\":\"job-{id}\",\"conclusion\":\"failure\"}}")
+            })
+            .collect();
+        provider = provider.reply(
+            &["run", "view", &run.to_string(), "--json", "jobs"],
+            &format!("{{\"jobs\":[{}]}}\n", jobs.join(",")),
+        );
+        for id in ids {
+            provider = provider.reply(
+                &[
+                    "run",
+                    "view",
+                    &run.to_string(),
+                    "--log-failed",
+                    "--job",
+                    &id.to_string(),
+                ],
+                &format!("log of {id}\n"),
+            );
+        }
+    }
+    provider.build()
+}
+
+/// The workflow runs whose jobs the provider was asked for.
+fn runs_looked_at(provider: &FakeProvider) -> Vec<String> {
+    provider
+        .calls()
+        .iter()
+        .filter(|call| call.args.iter().any(|arg| arg == "jobs"))
+        .map(|call| call.args[2].clone())
+        .collect()
+}
+
+#[test]
+fn only_the_first_ten_failed_github_runs_are_looked_at_and_the_log_says_how_many_were_not() {
+    let w = world("github-runs", "github", "https://github.example/o/r.git");
+    let provider = github_with_failed_runs(101..=112, |_| 1);
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    let looked_at = runs_looked_at(&provider);
+    assert_eq!(looked_at.len(), 10, "{looked_at:?}");
+    assert!(logs.text.contains("log of 11001"), "{}", logs.text);
+    assert!(!logs.complete, "two runs were not looked at");
+    assert!(
+        logs.text
+            .contains("2 more failed workflow runs of the commit were not looked at"),
+        "{}",
+        logs.text
+    );
+}
+
+#[test]
+fn once_ten_failing_jobs_are_found_no_further_failed_github_run_is_looked_at() {
+    let w = world("github-enough", "github", "https://github.example/o/r.git");
+    // The first run alone has as many failed jobs as orq fetches logs of.
+    let provider = github_with_failed_runs(101..=103, |run| if run == 101 { 10 } else { 1 });
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    assert_eq!(runs_looked_at(&provider), ["101"]);
+    assert!(logs.text.contains("log of 10110"), "{}", logs.text);
+    assert!(!logs.complete, "two runs were not looked at");
+    assert!(
+        logs.text
+            .contains("2 more failed workflow runs of the commit were not looked at"),
+        "{}",
+        logs.text
+    );
+}
