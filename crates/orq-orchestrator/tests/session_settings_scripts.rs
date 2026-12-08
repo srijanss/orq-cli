@@ -203,23 +203,74 @@ fn a_file_node_falls_back_to_outside_a_repository_takes_the_rule_out() {
 /// `index.js`, or whatever its `package.json` names.
 #[test]
 fn a_folder_at_the_scripts_path_outside_a_repository_takes_the_rule_out() {
-    for (tag, held) in [("index", "index.js"), ("main", "lib/entry.js")] {
+    let package = ("package.json", "{\"main\": \"lib/entry.js\"}\n");
+    let index = ("index.js", "require('child_process')\n");
+    let entry = ("lib/entry.js", "require('child_process')\n");
+    for (tag, held) in [("index", vec![index]), ("main", vec![entry, package])] {
         let (_repo, worktree) = checkout(&format!("scripts-plain-folder-{tag}"));
         let base = git(&worktree, &["rev-parse", "HEAD"]);
-        let file = format!("target/tmp/build.mjs/{held}");
-        fs::create_dir_all(worktree.join(&file).parent().unwrap()).unwrap();
-        fs::write(worktree.join(&file), "require('child_process')\n").unwrap();
+        let mut files = Vec::new();
+        for (name, contents) in held {
+            let file = format!("target/tmp/build.mjs/{name}");
+            fs::create_dir_all(worktree.join(&file).parent().unwrap()).unwrap();
+            fs::write(worktree.join(&file), contents).unwrap();
+            files.push(file);
+        }
+        let files = files.join(", ");
 
         assert_eq!(
             permissions(&worktree, &base),
             (
                 vec![format!(
-                    "{file} was changed by this run, so the rule {BUILTIN} was left out"
+                    "{files} was changed by this run, so the rule {BUILTIN} was left out"
                 )],
                 false
             ),
             "{tag}"
         );
+    }
+}
+
+/// A folder the base holds at the script's path keeps the rule until the run changes its
+/// `package.json` or what that names.
+#[test]
+fn a_change_to_a_folder_the_base_holds_at_the_scripts_path_takes_the_rule_out() {
+    for name in ["package.json", "lib/entry.js"] {
+        for how in ["unstaged", "staged", "committed"] {
+            let tag = format!("{}-{how}", name.replace('/', "-"));
+            let (_repo, worktree) = checkout(&format!("scripts-held-folder-{tag}"));
+            commit_file(
+                &worktree,
+                "tools/build.mjs/package.json",
+                "{\"main\": \"lib/entry.js\"}\n",
+            );
+            commit_file(&worktree, "tools/build.mjs/lib/entry.js", "// built\n");
+            let base = git(&worktree, &["rev-parse", "HEAD"]);
+            assert_eq!(
+                permissions(&worktree, &base),
+                (Vec::new(), true),
+                "{tag} unchanged"
+            );
+            let file = format!("tools/build.mjs/{name}");
+            fs::write(worktree.join(&file), "{\"main\": \"other.js\"}\n").unwrap();
+            if how != "unstaged" {
+                git(&worktree, &["add", &file]);
+            }
+            if how == "committed" {
+                git(&worktree, &["commit", "--quiet", "-m", "change"]);
+            }
+
+            assert_eq!(
+                permissions(&worktree, &base),
+                (
+                    vec![format!(
+                        "{file} was changed by this run, so the rule {BUILTIN} was left out"
+                    )],
+                    false
+                ),
+                "{tag}"
+            );
+        }
     }
 }
 
