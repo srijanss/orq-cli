@@ -794,14 +794,18 @@ impl Inventory {
         if !self.submodules.is_empty() {
             return NamedScripts::Nested(self.submodules.clone());
         }
-        let in_repositories: Vec<String> = self
+        let found: HashSet<&str> = self
             .in_repositories
             .iter()
-            .filter(|path| node_paths(path).any(at))
-            .cloned()
+            .map(String::as_str)
+            .filter(|path| run_paths(path).any(at))
             .collect();
-        if !in_repositories.is_empty() {
-            return NamedScripts::InRepository(in_repositories);
+        if !found.is_empty() {
+            // A folder that is listed stands for what it holds. The list stays in its sorted order.
+            let listed = self.in_repositories.iter().filter(|path| {
+                found.contains(path.as_str()) && !folders_of(path).any(|f| found.contains(f))
+            });
+            return NamedScripts::InRepository(listed.cloned().collect());
         }
         if !self.linked.is_empty() {
             return NamedScripts::Linked(self.linked.clone());
@@ -830,10 +834,15 @@ fn node_paths(path: &str) -> impl Iterator<Item = &str> {
     )
 }
 
+/// The folders `path` lies in, outermost first.
+fn folders_of(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(end, _)| &path[..end])
+}
+
 /// [`node_paths`] of `path`, and the folders it lies in: a command naming a folder runs what it
 /// holds, as `node` does its `index.js` or the file its `package.json` names.
 fn run_paths(path: &str) -> impl Iterator<Item = &str> {
-    node_paths(path).chain(path.match_indices('/').map(|(end, _)| &path[..end]))
+    node_paths(path).chain(folders_of(path))
 }
 
 fn in_repository_what(files: &[String]) -> &'static str {

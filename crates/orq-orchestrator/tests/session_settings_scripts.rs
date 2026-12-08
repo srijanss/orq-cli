@@ -223,6 +223,34 @@ fn a_folder_at_the_scripts_path_outside_a_repository_takes_the_rule_out() {
     }
 }
 
+/// A folder the base holds may name, in its `package.json`, a file of a repository the run puts
+/// inside it.
+#[test]
+fn a_repository_inside_a_folder_at_the_scripts_path_takes_the_rule_out() {
+    let (_repo, worktree) = checkout("scripts-repository-in-folder");
+    commit_file(
+        &worktree,
+        "tmp/build.mjs/package.json",
+        "{\"main\": \"repo/lib/entry.js\"}\n",
+    );
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    let repository = nested_repository(&worktree, "tmp/build.mjs/repo");
+    fs::create_dir_all(repository.join("lib")).unwrap();
+    fs::write(
+        repository.join("lib/entry.js"),
+        "require('child_process')\n",
+    )
+    .unwrap();
+
+    assert_eq!(
+        permissions(&worktree, &base),
+        (
+            vec![format!("tmp/build.mjs/repo/lib/entry.js is in a repository of its own, so the rule {BUILTIN} was left out")],
+            false
+        )
+    );
+}
+
 /// What is below a link to a folder is not read, in a nested repository as anywhere else.
 #[test]
 fn a_link_to_a_folder_still_takes_the_rule_out() {
