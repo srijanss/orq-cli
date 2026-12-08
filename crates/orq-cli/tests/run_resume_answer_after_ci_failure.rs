@@ -123,12 +123,14 @@ fn world(tag: &str, gate: &str) -> World {
         )
         .build();
     let bin = base.join("bin");
-    // A `glab` ahead of the fake on PATH: the pipeline of whatever commit is asked about failed.
+    // A `glab` ahead of the fake on PATH: the pipeline of whatever commit is asked about failed,
+    // until `seen/ci-status` names another status for it.
     std::fs::write(
         bin.join("glab"),
         format!(
-            "#!/bin/sh\nall=\"$*\"\ncase \"$all\" in\n  *'pipelines?sha='*)\n    sha=${{all##*pipelines?sha=}}\n    sha=${{sha%%&*}}\n    printf '[{{\"id\":4,\"sha\":\"%s\",\"status\":\"failed\"}}]\\n' \"$sha\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
+            "#!/bin/sh\nall=\"$*\"\ncase \"$all\" in\n  *'pipelines?sha='*)\n    sha=${{all##*pipelines?sha=}}\n    sha=${{sha%%&*}}\n    status=failed\n    if [ -f '{status}' ]; then status=$(cat '{status}'); fi\n    printf '[{{\"id\":4,\"sha\":\"%s\",\"status\":\"%s\"}}]\\n' \"$sha\" \"$status\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
             fake = quote(&provider.glab()),
+            status = quote(&base.join("seen/ci-status")),
         ),
     )
     .unwrap();
@@ -410,6 +412,114 @@ fn the_answered_resume_has_a_fresh_set_of_fix_attempts_and_each_fix_session_gets
     assert!(
         ended.contains(&"CI is still failing after 2 fix attempt(s)".to_string()),
         "the resumed run counts its own attempts: {ended:?}"
+    );
+    assert!(
+        !ended
+            .iter()
+            .any(|reason| reason.contains("reached no session")),
+        "an answer the fix sessions got is not said to be lost: {ended:?}"
+    );
+}
+
+const UNDELIVERED: &str =
+    "the answer this run was resumed with reached no session: no CI fix session started";
+
+/// The reason the run's ending recorded, if it has ended with one.
+fn ending_reason(w: &World, run: &str) -> String {
+    events_of(w, run)
+        .iter()
+        .filter(|e| e["type"] == "run.completed")
+        .filter_map(|e| e["payload"]["reason"].as_str().map(str::to_string))
+        .next_back()
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_answered_resume_whose_ci_passes_says_at_its_ending_that_the_answer_reached_no_session() {
+    let w = world("passes", "true");
+    let run_id = failed_run(&w);
+    let before = sessions(&w);
+    std::fs::write(w.seen.join("ci-status"), "success").unwrap();
+
+    let resumed = resume(&w, &run_id, &["--answer", ANSWER]);
+
+    let stderr = text(&resumed.stderr);
+    assert!(
+        text(&resumed.stdout).contains("state: review_ready"),
+        "CI passed, so the review is ready: {}\n{stderr}",
+        text(&resumed.stdout)
+    );
+    assert_eq!(sessions(&w), before, "no session was started: {stderr}");
+    assert!(stderr.contains(UNDELIVERED), "the run says so: {stderr}");
+    let next = resumed_run(&w, &run_id);
+    let reason = ending_reason(&w, &next);
+    assert!(
+        reason.contains(UNDELIVERED),
+        "and its ending records it: {reason}"
+    );
+}
+
+#[test]
+fn an_answered_resume_whose_ci_cannot_be_read_says_that_the_answer_reached_no_session() {
+    let w = world("unreadable", "true");
+    let run_id = failed_run(&w);
+    let before = sessions(&w);
+    std::fs::write(w.seen.join("ci-status"), "no-such-state").unwrap();
+
+    let resumed = resume(&w, &run_id, &["--answer", ANSWER]);
+
+    let stderr = text(&resumed.stderr);
+    assert!(
+        text(&resumed.stdout).contains("state: failed"),
+        "CI could not be read, so the run failed: {}\n{stderr}",
+        text(&resumed.stdout)
+    );
+    let next = resumed_run(&w, &run_id);
+    let stages = stage_events(&w, &next);
+    assert!(
+        stages.contains(&("ci".to_string(), "stage.failed".to_string())),
+        "the run got as far as its wait on CI: {stages:?}"
+    );
+    assert_eq!(sessions(&w), before, "no session was started: {stderr}");
+    assert!(stderr.contains(UNDELIVERED), "the run says so: {stderr}");
+    let reason = ending_reason(&w, &next);
+    assert!(
+        reason.contains(UNDELIVERED),
+        "and its ending records it: {reason}"
+    );
+}
+
+#[test]
+fn an_answered_resume_that_stops_at_the_gate_before_ci_says_that_the_answer_reached_no_session() {
+    let w = world("gate-later", "true");
+    let run_id = failed_run(&w);
+    std::fs::write(w.repo.root().join(".orq/run.toml"), "gate = [\"false\"]\n").unwrap();
+
+    let resumed = resume(&w, &run_id, &["--answer", ANSWER]);
+
+    let stderr = text(&resumed.stderr);
+    assert!(
+        text(&resumed.stdout).contains("state: failed"),
+        "the gate failed: {}\n{stderr}",
+        text(&resumed.stdout)
+    );
+    let next = resumed_run(&w, &run_id);
+    let stages = stage_events(&w, &next);
+    assert!(
+        !stages.iter().any(|(stage, _)| stage == "ci"),
+        "the run stopped before its wait on CI: {stages:?}"
+    );
+    let after = sessions(&w);
+    assert_eq!(
+        after.iter().filter(|s| *s == "ci-fix").count(),
+        2,
+        "no CI fix session was started: {after:?}"
+    );
+    assert!(stderr.contains(UNDELIVERED), "the run says so: {stderr}");
+    let reason = ending_reason(&w, &next);
+    assert!(
+        reason.contains(UNDELIVERED),
+        "and its ending records it: {reason}"
     );
 }
 

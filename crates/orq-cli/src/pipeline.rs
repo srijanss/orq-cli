@@ -1252,6 +1252,12 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     if let Some(note) = tasks_for_you_note(&store, &report.run_id) {
         add_note(&mut report, note);
     }
+    // With the session inherited, the answer was for the CI fix sessions: a run that started none says so.
+    if answer.is_some() && inherited.is_some() {
+        if let Some(note) = undelivered_answer_note(&store, &report.run_id) {
+            add_note(&mut report, note);
+        }
+    }
     if matches!(report.ending, Ending::Merged | Ending::ReviewReady) {
         if let Some(note) = flaky_note(&store, &report.run_id) {
             add_note(&mut report, note);
@@ -3044,6 +3050,25 @@ fn features_in_events(
         }
     }
     Ok(added)
+}
+
+/// The ending's note on an answer that only a CI fix session could take, when the run started none
+/// (its CI did not fail, or it stopped before the wait on CI): the answer is never dropped unsaid.
+fn undelivered_answer_note(store: &RunStore, run_id: &str) -> Option<String> {
+    let events = match store.events(run_id) {
+        Ok(events) => events,
+        Err(err) => {
+            eprintln!("orq: cannot read whether a session of {run_id} got the answer: {err:?}");
+            return None;
+        }
+    };
+    let fix_session_started = events
+        .iter()
+        .any(|e| e.stage.as_deref() == Some("ci_fix") && e.kind == "stage.started");
+    (!fix_session_started).then(|| {
+        "the answer this run was resumed with reached no session: no CI fix session started"
+            .to_string()
+    })
 }
 
 /// The ending's note on failures reported unrelated that passed on a re-run, so a delivered run still
