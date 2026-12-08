@@ -167,6 +167,62 @@ fn a_file_node_falls_back_to_in_a_nested_repository_takes_the_rule_out() {
     }
 }
 
+/// The same fallback in an ordinary folder, untracked or ignored, or committed by the run.
+#[test]
+fn a_file_node_falls_back_to_outside_a_repository_takes_the_rule_out() {
+    for extension in ["js", "json", "node"] {
+        for (tag, folder) in [
+            ("ignored", "target/tmp"),
+            ("untracked", "tmp"),
+            ("committed", "tools"),
+        ] {
+            let (_repo, worktree) = checkout(&format!("scripts-plain-{tag}-{extension}"));
+            let base = git(&worktree, &["rev-parse", "HEAD"]);
+            let file = format!("{folder}/build.mjs.{extension}");
+            fs::create_dir_all(worktree.join(folder)).unwrap();
+            fs::write(worktree.join(&file), "require('child_process')\n").unwrap();
+            if tag == "committed" {
+                commit_file(&worktree, &file, "require('child_process')\n// again\n");
+            }
+
+            assert_eq!(
+                permissions(&worktree, &base),
+                (
+                    vec![format!(
+                        "{file} was changed by this run, so the rule {BUILTIN} was left out"
+                    )],
+                    false
+                ),
+                "{tag} {extension}"
+            );
+        }
+    }
+}
+
+/// A folder of the script's name in an ordinary folder is run through what it holds: its
+/// `index.js`, or whatever its `package.json` names.
+#[test]
+fn a_folder_at_the_scripts_path_outside_a_repository_takes_the_rule_out() {
+    for (tag, held) in [("index", "index.js"), ("main", "lib/entry.js")] {
+        let (_repo, worktree) = checkout(&format!("scripts-plain-folder-{tag}"));
+        let base = git(&worktree, &["rev-parse", "HEAD"]);
+        let file = format!("target/tmp/build.mjs/{held}");
+        fs::create_dir_all(worktree.join(&file).parent().unwrap()).unwrap();
+        fs::write(worktree.join(&file), "require('child_process')\n").unwrap();
+
+        assert_eq!(
+            permissions(&worktree, &base),
+            (
+                vec![format!(
+                    "{file} was changed by this run, so the rule {BUILTIN} was left out"
+                )],
+                false
+            ),
+            "{tag}"
+        );
+    }
+}
+
 /// What is below a link to a folder is not read, in a nested repository as anywhere else.
 #[test]
 fn a_link_to_a_folder_still_takes_the_rule_out() {

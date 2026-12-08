@@ -611,7 +611,8 @@ enum NamedScripts {
     /// Links to folders, whose files a check of the script's path does not see.
     Linked(Vec<String>),
     /// The files that differ from what `base` holds: changed, added or removed in a commit of the
-    /// run or in the worktree, untracked or ignored ones included. Empty when none does.
+    /// run or in the worktree, untracked or ignored ones included. Those `node` falls back to, and
+    /// those in a folder at the script's path, count as well. Empty when none does.
     Changed(Vec<String>),
 }
 
@@ -628,8 +629,8 @@ struct Inventory {
     in_repositories: Vec<String>,
     /// The links to folders.
     linked: Vec<String>,
-    /// The files named like one of the scripts that differ from the base's, untracked or ignored
-    /// ones included.
+    /// The files running one of the scripts could run (see [`run_paths`]) that differ from the
+    /// base's, untracked or ignored ones included.
     differing: Vec<String>,
 }
 
@@ -656,9 +657,11 @@ impl Inventory {
                 .then(|| String::from_utf8(output.stdout).ok())
                 .flatten()
         };
-        let file_name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
-        let names: Vec<String> = scripts.iter().map(|script| file_name(script)).collect();
-        let named = |path: &str| names.contains(&file_name(path));
+        let names: Vec<&str> = scripts.iter().map(|script| file_name(script)).collect();
+        // Asked of every file in the worktree and each folder it lies in: nothing is copied.
+        let named = |path: &str| names.iter().any(|name| *name == file_name(path));
+        // Whether running one of the scripts could run the file at `path`.
+        let runs = |path: &str| run_paths(path).any(named);
         let entry = |line: &str| {
             line.split_once('\t')
                 .map(|(meta, path)| (meta.to_string(), path.to_string()))
@@ -688,14 +691,14 @@ impl Inventory {
             .collect();
         let mut differing: Vec<String> = changed
             .split('\0')
-            .filter(|path| !path.is_empty() && named(path))
+            .filter(|path| !path.is_empty() && runs(path))
             .map(str::to_string)
             .collect();
         let indexed: HashSet<&str> = staged
             .split('\0')
             .filter_map(|line| line.split_once('\t'))
             .map(|(_, path)| path)
-            .filter(|path| named(path))
+            .filter(|path| runs(path))
             .collect();
         let mut linked = Vec::new();
         let mut untracked = Vec::new();
@@ -733,7 +736,7 @@ impl Inventory {
                     && std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir())
                 {
                     linked.push(path);
-                } else if node_paths(&path).any(named) {
+                } else if runs(&path) {
                     files.push(path);
                 }
             }
@@ -752,7 +755,7 @@ impl Inventory {
                 untracked.extend(
                     files
                         .into_iter()
-                        .filter(|path| named(path) && !indexed.contains(&path.as_str())),
+                        .filter(|path| !indexed.contains(&path.as_str())),
                 );
             }
         }
@@ -784,8 +787,7 @@ impl Inventory {
     fn named(&self, script: &str) -> NamedScripts {
         let below = format!("/{script}");
         let at = |path: &str| path == script || path.ends_with(&below);
-        let names = |path: &&String| at(path);
-        let mut held = self.held.iter().filter(|(path, _)| names(&path)).peekable();
+        let mut held = self.held.iter().filter(|(path, _)| at(path)).peekable();
         if held.peek().is_none() || !held.all(|(_, regular)| *regular) {
             return NamedScripts::Absent;
         }
@@ -804,8 +806,18 @@ impl Inventory {
         if !self.linked.is_empty() {
             return NamedScripts::Linked(self.linked.clone());
         }
-        NamedScripts::Changed(self.differing.iter().filter(names).cloned().collect())
+        let differing = self.differing.iter();
+        NamedScripts::Changed(
+            differing
+                .filter(|path| run_paths(path).any(at))
+                .cloned()
+                .collect(),
+        )
     }
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The paths whose command can run the file at `path`: its own, and the one `node` falls back from
@@ -816,6 +828,12 @@ fn node_paths(path: &str) -> impl Iterator<Item = &str> {
             .into_iter()
             .filter_map(|extension| path.strip_suffix(extension)),
     )
+}
+
+/// [`node_paths`] of `path`, and the folders it lies in: a command naming a folder runs what it
+/// holds, as `node` does its `index.js` or the file its `package.json` names.
+fn run_paths(path: &str) -> impl Iterator<Item = &str> {
+    node_paths(path).chain(path.match_indices('/').map(|(end, _)| &path[..end]))
 }
 
 fn in_repository_what(files: &[String]) -> &'static str {
@@ -839,8 +857,9 @@ fn linked_what(links: &[String]) -> &'static str {
 /// asking, publishing is refused, and `logs` is writable so the session can leave its exit marker.
 /// Anything else the session is refused. An added rule that would publish is left out; an
 /// interpreter is kept only to run a script the run's `base` commit holds and the run has not
-/// changed since, nor any other file its path names when run from another folder, none of those in a
-/// repository of its own, with no submodule nor link to a folder to hide such a file; a rule left out is
+/// changed since, nor any other file its path runs from another folder (those `node` falls back to
+/// and those in a folder of that name included), none of those in a repository of its own, with no
+/// submodule nor link to a folder to hide such a file; a rule left out is
 /// also taken out of an allow list an earlier call wrote. Other
 /// keys and earlier entries are kept, and nothing is listed twice. Returns notes, never fails the run.
 pub fn write_run_permissions(
