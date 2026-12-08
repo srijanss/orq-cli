@@ -884,6 +884,27 @@ fn only_the_first_ten_failed_github_runs_are_looked_at_and_the_log_says_how_many
 }
 
 #[test]
+fn failed_github_runs_with_no_failing_job_are_looked_at_no_further_than_the_tenth_either() {
+    let w = world("github-no-jobs", "github", "https://github.example/o/r.git");
+    // No run has a failed job, so it is not the jobs found that end the looking.
+    let provider = github_with_failed_runs(101..=112, |_| 0);
+
+    let logs = failing_job_logs(&w.store, "run-1", &provider.gh(), SHA, WAIT);
+
+    assert_eq!(
+        runs_looked_at(&provider),
+        ["101", "102", "103", "104", "105", "106", "107", "108", "109", "110"]
+    );
+    assert!(!logs.complete, "two runs were not looked at");
+    assert!(
+        logs.text
+            .contains("2 more failed workflow runs of the commit were not looked at"),
+        "{}",
+        logs.text
+    );
+}
+
+#[test]
 fn once_ten_failing_jobs_are_found_no_further_failed_github_run_is_looked_at() {
     let w = world("github-enough", "github", "https://github.example/o/r.git");
     // The first run alone has as many failed jobs as orq fetches logs of.
