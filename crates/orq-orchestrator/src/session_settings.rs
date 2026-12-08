@@ -725,7 +725,10 @@ impl Inventory {
                 }
                 let kind = entry.file_type().ok()?;
                 if kind.is_dir() {
-                    inner.push((entry.path(), path));
+                    // A submodule takes every script rule out whatever it holds: it is not read.
+                    if !submodules.contains(&path) {
+                        inner.push((entry.path(), path));
+                    }
                 } else if kind.is_symlink()
                     && std::fs::metadata(entry.path()).is_ok_and(|target| target.is_dir())
                 {

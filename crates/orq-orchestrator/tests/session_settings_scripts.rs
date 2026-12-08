@@ -187,6 +187,52 @@ fn a_link_to_a_folder_still_takes_the_rule_out() {
     }
 }
 
+/// A submodule takes the rule out whatever it holds, so none of it is read: a name there that is
+/// not UTF-8, which would leave the worktree unread, does not lose the submodule's note.
+#[test]
+fn what_a_submodule_holds_is_not_read() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_repo, worktree) = checkout("scripts-submodule-unread");
+    let sub = nested_repository(&worktree, "sub");
+    commit_file(&sub, "note", "no script here\n");
+    git(&worktree, &["add", "sub"]);
+    git(&worktree, &["commit", "--quiet", "-m", "sub"]);
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    fs::create_dir_all(sub.join("deep")).unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"not-utf8-\xff");
+    fs::write(sub.join("deep").join(name), "").unwrap();
+
+    assert_eq!(
+        permissions(&worktree, &base),
+        (
+            vec![format!("sub is a repository of its own, whose build.mjs orq cannot check, so the rule {BUILTIN} was left out")],
+            false
+        )
+    );
+}
+
+/// A submodule the run has only staged is one too.
+#[test]
+fn what_a_submodule_only_in_the_index_holds_is_not_read() {
+    use std::os::unix::ffi::OsStrExt;
+    let (_repo, worktree) = checkout("scripts-submodule-staged");
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    let sub = nested_repository(&worktree, "vendor/sub");
+    commit_file(&sub, "note", "no script here\n");
+    git(&worktree, &["add", "vendor/sub"]);
+    fs::create_dir_all(sub.join("deep")).unwrap();
+    let name = std::ffi::OsStr::from_bytes(b"not-utf8-\xff");
+    fs::write(sub.join("deep").join(name), "").unwrap();
+
+    assert_eq!(
+        permissions(&worktree, &base),
+        (
+            vec![format!("vendor/sub is a repository of its own, whose build.mjs orq cannot check, so the rule {BUILTIN} was left out")],
+            false
+        )
+    );
+}
+
 /// A submodule is named whether or not it holds the script.
 #[test]
 fn a_submodule_still_takes_the_rule_out() {
