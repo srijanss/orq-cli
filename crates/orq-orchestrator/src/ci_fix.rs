@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::ci_wait::{address, github_failed_runs, gitlab_failed_pipeline, CiOutcome, GITLAB_PAGE};
@@ -112,8 +113,11 @@ pub fn failing_job_logs(
         };
         fetched += 1;
         let read = JOB_LOG_BYTES + JOB_LOG_LEAD_IN;
-        match run_tail(&session(log_call), timeout, read) {
-            Ok(log) => text.push_str(&log_end(&log)),
+        let start = Arc::new(Mutex::new(LogStart::default()));
+        let dropped = Arc::clone(&start);
+        let dropped = Box::new(move |bytes: &[u8]| unpoisoned(&dropped).read(bytes));
+        match run_tail(&session(log_call), timeout, read, dropped) {
+            Ok(log) => text.push_str(&log_end(&log, &unpoisoned(&start).stand_in())),
             Err(failure) => {
                 complete = false;
                 let why = describe(program, &failure);
@@ -129,9 +133,186 @@ pub fn failing_job_logs(
     FailingJobLogs { text, complete }
 }
 
+/// What is known of the start of a log, held while another thread reads it; a reader that
+/// panicked leaves what it had read.
+fn unpoisoned(start: &Mutex<LogStart>) -> MutexGuard<'_, LogStart> {
+    start.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What the label of a private key block's BEGIN or END line ends with, before its last dashes.
+const KEY_LABEL: &[u8] = b"PRIVATE KEY";
+/// How many dashes a private key block's BEGIN or END line starts and ends with.
+const KEY_DASHES: usize = 5;
+
+/// A line a private key block starts or ends with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyLine {
+    Begin,
+    End,
+}
+
+impl KeyLine {
+    /// What the line starts with, after its dashes.
+    fn word(self) -> &'static [u8] {
+        match self {
+            KeyLine::Begin => b"BEGIN ",
+            KeyLine::End => b"END ",
+        }
+    }
+}
+
+/// How far into a BEGIN or END line of a private key block a text ends.
+enum KeyLinePart {
+    /// So many dashes in a row, counted up to those a line starts with.
+    Dashes(usize),
+    /// The line's first dashes, and so many bytes of its word.
+    Word(KeyLine, usize),
+    /// The line up to its label: the label's last bytes, as many as `KEY_LABEL` has.
+    Label(KeyLine, Vec<u8>),
+    /// The line up to a label ending in `KEY_LABEL`, and so many of its last dashes.
+    LastDashes(KeyLine, usize),
+}
+
+/// The start of a job's log that is not kept, read a piece at a time as it is dropped. The
+/// redactor takes a private key block to run from its BEGIN line to its END line, or to the end
+/// of the text (`orq_core::redact`), so whether the kept bytes start inside one is known only
+/// from all that is before them.
+struct LogStart {
+    /// Whether what was read ends inside a private key block.
+    in_key: bool,
+    /// How far into a BEGIN or END line what was read ends.
+    line: KeyLinePart,
+    /// What is no text that what was read ends inside.
+    code: CodePart,
+}
+
+/// How far into what `unstyled` drops of a log a text ends: the redactor reads the log
+/// without it, so a BEGIN or END line is one whatever of it is inside the line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodePart {
+    /// The text ends in text.
+    None,
+    /// An escape character: a control character, or the start of a control sequence.
+    Escape,
+    /// A control sequence, before its last character.
+    Sequence,
+    /// The first byte of a control character of two bytes.
+    Control,
+}
+
+impl CodePart {
+    /// The bytes read of it.
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            CodePart::None => b"",
+            CodePart::Escape => b"\x1b",
+            CodePart::Sequence => b"\x1b[",
+            CodePart::Control => b"\xc2",
+        }
+    }
+}
+
+impl Default for LogStart {
+    fn default() -> Self {
+        LogStart {
+            in_key: false,
+            line: KeyLinePart::Dashes(0),
+            code: CodePart::None,
+        }
+    }
+}
+
+impl LogStart {
+    /// Read `bytes`, the next of the log. A line of a block is all ASCII, so no other
+    /// character needs to be put together from its bytes: any of them is in no such line.
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match (self.code, byte) {
+                (CodePart::Sequence, b'@'..=b'~') => self.code = CodePart::None,
+                (CodePart::Sequence, _) => {}
+                (CodePart::Escape, b'[') => self.code = CodePart::Sequence,
+                (CodePart::Control, 0x80..=0x9f) => self.code = CodePart::None,
+                (code, _) => {
+                    if code == CodePart::Control {
+                        // The byte before starts no control character: it is text.
+                        self.line = KeyLinePart::Dashes(0);
+                    }
+                    self.code = match byte {
+                        0x1b => CodePart::Escape,
+                        0xc2 => CodePart::Control,
+                        _ => CodePart::None,
+                    };
+                    let kept = !byte.is_ascii_control() || byte == b'\n' || byte == b'\t';
+                    if self.code == CodePart::None && kept {
+                        self.line = self.next(byte);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How far into a BEGIN or END line the text ends once `byte` follows it.
+    fn next(&mut self, byte: u8) -> KeyLinePart {
+        use KeyLinePart::*;
+        match (std::mem::replace(&mut self.line, Dashes(0)), byte) {
+            (Dashes(n), b'-') => Dashes((n + 1).min(KEY_DASHES)),
+            (Dashes(KEY_DASHES), b'B') => Word(KeyLine::Begin, 1),
+            (Dashes(KEY_DASHES), b'E') => Word(KeyLine::End, 1),
+            (Word(line, n), byte) if byte == line.word()[n] && n + 1 == line.word().len() => {
+                Label(line, Vec::new())
+            }
+            (Word(line, n), byte) if byte == line.word()[n] => Word(line, n + 1),
+            (Label(line, mut label), b'A'..=b'Z' | b' ') => {
+                label.push(byte);
+                let more = label.len().saturating_sub(KEY_LABEL.len());
+                label.drain(..more);
+                Label(line, label)
+            }
+            (Label(line, label), b'-') if label == KEY_LABEL => LastDashes(line, 1),
+            (LastDashes(line, n), b'-') if n + 1 < KEY_DASHES => LastDashes(line, n + 1),
+            // The line is whole. A BEGIN line inside a block and an END line outside one are
+            // text like any other: their last dashes may be the first of the next line.
+            (LastDashes(line, _), b'-') if self.in_key == (line == KeyLine::Begin) => {
+                Dashes(KEY_DASHES)
+            }
+            (LastDashes(line, _), b'-') => {
+                // The line starts or ends a block: its dashes are its own.
+                self.in_key = line == KeyLine::Begin;
+                Dashes(0)
+            }
+            (_, b'-') => Dashes(1),
+            _ => Dashes(0),
+        }
+    }
+
+    /// A short text the redactor reads as it would all that was read: put before the kept
+    /// bytes, a private key block they start inside, or whose BEGIN or END line they start
+    /// inside, is recognised.
+    fn stand_in(&self) -> Vec<u8> {
+        let mut text = Vec::new();
+        if self.in_key {
+            text.extend_from_slice(b"-----BEGIN PRIVATE KEY-----\n");
+        }
+        // The line as far as it was read: its dashes, its word, its label, its last dashes.
+        let (first, word, label, last): (usize, &[u8], &[u8], usize) = match &self.line {
+            KeyLinePart::Dashes(n) => (*n, b"", b"", 0),
+            KeyLinePart::Word(line, n) => (KEY_DASHES, &line.word()[..*n], b"", 0),
+            KeyLinePart::Label(line, label) => (KEY_DASHES, line.word(), label, 0),
+            KeyLinePart::LastDashes(line, n) => (KEY_DASHES, line.word(), KEY_LABEL, *n),
+        };
+        text.extend(std::iter::repeat_n(b'-', first));
+        text.extend_from_slice(word);
+        text.extend_from_slice(label);
+        text.extend(std::iter::repeat_n(b'-', last));
+        text.extend_from_slice(self.code.bytes());
+        text
+    }
+}
+
 /// The end of a job's log: all of it when it fits in `JOB_LOG_BYTES`, else its last lines that
-/// do, under a line saying how much was left out. `log` holds the lead-in before that end too.
-fn log_end(log: &Kept) -> String {
+/// do, under a line saying how much was left out. `log` holds the lead-in before that end too,
+/// and `before` stands in for what of the log is before `log`.
+fn log_end(log: &Kept, before: &[u8]) -> String {
     if log.total <= JOB_LOG_BYTES {
         return plain_text(&log.bytes);
     }
@@ -146,35 +327,28 @@ fn log_end(log: &Kept) -> String {
         .filter(|start| *start < log.bytes.len())
         .unwrap_or(cut);
     let (lead_in, end) = log.bytes.split_at(start);
+    let lead_in = &[before, lead_in].concat();
     format!(
         "(the first {} bytes of this log were left out; its last {} bytes follow)\n{}",
         log.total - end.len(),
         end.len(),
-        cut_end(lead_in, end, log.total > log.bytes.len())
+        cut_end(lead_in, end)
     )
 }
 
 /// The kept `end` of a cut log as plain text. Its secrets are those found reading it together
 /// with the `lead_in` before it: one the cut falls inside is not recognised by its end alone.
-/// `mid_log` says the lead-in does not start the log.
-fn cut_end(lead_in: &[u8], end: &[u8], mid_log: bool) -> String {
+fn cut_end(lead_in: &[u8], end: &[u8]) -> String {
+    // Both are read as one text: a terminal code the cut falls inside is one only so, and the
+    // end is what that text and the end read alone both end with.
+    let read = unstyled(&[lead_in, end].concat());
     let end = unstyled(end);
+    let end = &end[end.len() - shared_end(&end, &read)..];
     let alone = orq_core::redact::redact(end.trim_end());
-    let mut read = format!("{}{end}", unstyled(lead_in));
-    if mid_log && starts_inside_a_private_key(&read) {
-        // The block's BEGIN line was not read: one stands in for it, so the block is recognised.
-        read.insert_str(0, "-----BEGIN PRIVATE KEY-----\n");
-    }
     let whole = orq_core::redact::redact(read.trim_end());
     // What both readings end with is the end as the whole reading has it: a secret that starts
     // before the cut is gone from it.
-    let shared: usize = alone
-        .chars()
-        .rev()
-        .zip(whole.chars().rev())
-        .take_while(|(alone, whole)| alone == whole)
-        .map(|(c, _)| c.len_utf8())
-        .sum();
+    let shared = shared_end(&alone, &whole);
     if shared == alone.len() {
         return alone;
     }
@@ -185,18 +359,14 @@ fn cut_end(lead_in: &[u8], end: &[u8], mid_log: bool) -> String {
     )
 }
 
-/// Whether `text` has the END line of a private key block before any BEGIN line of one: it
-/// starts inside the block.
-fn starts_inside_a_private_key(text: &str) -> bool {
-    // Both lines end alike, so the first such ending is the first of either.
-    let Some(at) = text.find("PRIVATE KEY-----") else {
-        return false;
-    };
-    let Some(dashes) = text[..at].rfind("-----") else {
-        return false;
-    };
-    let label = &text[dashes + "-----".len()..at];
-    label.starts_with("END ") && label.chars().all(|c| c.is_ascii_uppercase() || c == ' ')
+/// How many bytes two texts end with alike.
+fn shared_end(one: &str, other: &str) -> usize {
+    one.chars()
+        .rev()
+        .zip(other.chars().rev())
+        .take_while(|(one, other)| one == other)
+        .map(|(c, _)| c.len_utf8())
+        .sum()
 }
 
 /// A log as plain text: a terminal's colour and cursor codes and other control characters are

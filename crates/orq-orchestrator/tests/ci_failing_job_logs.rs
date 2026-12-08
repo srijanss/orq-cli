@@ -405,6 +405,228 @@ fn a_private_key_that_starts_far_before_the_cut_is_not_in_the_kept_end_either() 
     );
 }
 
+/// 100 KiB of log lines before a private key.
+fn lines_before_a_key() -> String {
+    (0..1024)
+        .map(|n| format!("before {n:06} {}\n", "x".repeat(85)))
+        .collect()
+}
+
+#[test]
+fn a_private_key_left_open_before_all_that_is_read_of_a_trace_is_not_in_its_kept_end() {
+    // The block has no END line, and its BEGIN line is 130 KiB before the end of the trace:
+    // nothing orq keeps of the trace names a private key.
+    let body: String = (0..2048).map(|n| format!("KEYBODY{n:057}\n")).collect();
+    let trace = format!(
+        "{}-----BEGIN RSA PRIVATE KEY-----\n{body}",
+        lines_before_a_key()
+    );
+
+    let text = logs_of_the_trace("open-key", &trace);
+
+    assert!(!text.contains("KEYBODY"), "the key's body is kept");
+    assert!(
+        text.contains("left out"),
+        "the section says the log was cut"
+    );
+    assert!(
+        text.contains("[REDACTED]"),
+        "the section says a secret was removed"
+    );
+}
+
+/// How much of the end of a trace orq reads: the 64 KiB it keeps, and 16 KiB before them.
+const READ: usize = KEPT + 16 * 1024;
+
+#[test]
+fn a_private_key_whose_begin_line_is_only_read_in_part_is_not_in_the_kept_end() {
+    let w = world("split-begin", "gitlab", "https://gitlab.example/g/p.git");
+    let begin = "-----BEGIN RSA PRIVATE KEY-----\n";
+    let body: String = (0..2048).map(|n| format!("KEYBODY{n:057}\n")).collect();
+    // What orq reads of the trace starts `split` bytes into the BEGIN line.
+    for split in 0..=begin.len() {
+        let trace = format!(
+            "{}{begin}{}",
+            lines_before_a_key(),
+            &body[..READ + split - begin.len()]
+        );
+        let provider = gitlab_with_a_failed_job()
+            .reply(&words(&trace_call()), &trace)
+            .build();
+
+        let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+        assert!(
+            !logs.text.contains("KEYBODY"),
+            "the key's body is kept, read from {split} bytes into its BEGIN line"
+        );
+        assert!(
+            logs.text.contains("[REDACTED]"),
+            "no secret is said to be removed, read from {split} bytes into the BEGIN line"
+        );
+    }
+}
+
+/// The log in the section of a job whose log was cut: what follows the line that says so.
+fn kept_end(text: &str) -> &str {
+    let (_, said) = text
+        .split_once("left out")
+        .expect("the section says the log was cut");
+    said.split_once('\n').map_or("", |(_, log)| log).trim_end()
+}
+
+#[test]
+fn a_private_key_block_before_what_is_read_of_a_trace_ends_where_the_redactor_ends_it() {
+    let w = world("key-ends", "gitlab", "https://gitlab.example/g/p.git");
+    // 130 KiB after the block: more than orq reads of the trace.
+    let after: String = (0..1300)
+        .map(|n| format!("after {n:06} {}\n", "x".repeat(86)))
+        .collect();
+    let begin = "-----BEGIN RSA PRIVATE KEY-----";
+    let end = "-----END RSA PRIVATE KEY-----";
+    // What is before the lines after it, and whether it leaves a private key block open.
+    let cases = [
+        (private_key(40), false),
+        // A BEGIN line inside a block starts none; its last dashes are an END line's first.
+        (
+            format!("{begin}\nKEYBODY\n{begin}END RSA PRIVATE KEY-----\n"),
+            false,
+        ),
+        // An END line outside a block ends none; its last dashes are a BEGIN line's first.
+        (format!("{end}BEGIN RSA PRIVATE KEY-----\n"), true),
+        // A BEGIN line's last dashes are its own: no END line starts with them.
+        (format!("{begin}END RSA PRIVATE KEY-----\n"), true),
+    ];
+    for (case, (key, open)) in cases.iter().enumerate() {
+        let trace = format!("{}{key}{after}", lines_before_a_key());
+        let provider = gitlab_with_a_failed_job()
+            .reply(&words(&trace_call()), &trace)
+            .build();
+
+        let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+        let kept = kept_end(&logs.text);
+        let shown = &kept[..kept.len().min(200)];
+        // The whole trace, as the redactor reads it, says what its end is.
+        let whole = orq_core::redact::redact(trace.trim_end());
+        assert!(whole.ends_with(kept), "case {case}: {shown}");
+        if *open {
+            assert_eq!(kept, "[REDACTED]", "case {case}");
+        } else {
+            assert!(kept.starts_with("after 000645 "), "case {case}: {shown}");
+        }
+    }
+}
+
+#[test]
+fn the_end_line_of_a_private_key_that_no_begin_line_is_before_hides_nothing_of_a_cut_trace() {
+    // No block starts anywhere in the trace: the END line in its kept end is text like any other.
+    let lines = |name: &str| -> String {
+        (0..300)
+            .map(|n| format!("{name} {n:06} {}\n", "x".repeat(86)))
+            .collect()
+    };
+    let trace = format!(
+        "{}{}-----END RSA PRIVATE KEY-----\n{}",
+        lines_before_a_key(),
+        lines("shown"),
+        lines("after")
+    );
+
+    let text = logs_of_the_trace("stray-end", &trace);
+
+    let kept = kept_end(&text);
+    assert!(kept.contains("\nshown 000000 "), "the lines before it stay");
+    assert!(kept.contains("\n-----END RSA PRIVATE KEY-----\nafter 000000 "));
+    assert!(!kept.contains("[REDACTED]"), "nothing is a secret");
+    assert!(trace.trim_end().ends_with(kept), "the end is as it was");
+}
+
+#[test]
+fn a_begin_line_with_terminal_codes_in_it_before_what_is_read_is_one_as_the_redactor_reads_it() {
+    let w = world("styled-begin", "gitlab", "https://gitlab.example/g/p.git");
+    let body: String = (0..2048).map(|n| format!("KEYBODY{n:057}\n")).collect();
+    // The redactor reads a log without its terminal codes and control characters. With each
+    // line: whether orq reads the trace from each byte of it too, not only from after it, and
+    // whether it starts a block.
+    let cases = [
+        (
+            "-----BEGIN \u{1b}[1mRSA\u{85} PRIVATE KEY\u{1b}[0m-----\n",
+            true,
+            true,
+        ),
+        ("-----BEGIN RSA PRIV\rATE\u{1b} KEY-----\n", false, true),
+        // A no-break space is no control character: this is no BEGIN line.
+        ("-----BEGIN RSA\u{a0} PRIVATE KEY-----\n", false, false),
+    ];
+    for (begin, from_each_byte, open) in cases {
+        let first = if from_each_byte { 0 } else { begin.len() };
+        for split in first..=begin.len() {
+            let trace = format!(
+                "{}{begin}{}",
+                lines_before_a_key(),
+                &body[..READ + split - begin.len()]
+            );
+            let provider = gitlab_with_a_failed_job()
+                .reply(&words(&trace_call()), &trace)
+                .build();
+
+            let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+
+            let kept = kept_end(&logs.text);
+            let shown = &kept[..kept.len().min(200)];
+            if open {
+                assert_eq!(kept, "[REDACTED]", "{begin:?} from {split}: {shown}");
+            } else {
+                assert!(kept.starts_with("KEYBODY"), "{begin:?}: {shown}");
+                assert!(!kept.contains("[REDACTED]"), "{begin:?}: {shown}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_terminal_code_the_cut_of_one_long_line_falls_inside_is_read_as_one_code() {
+    let w = world("cut-code", "gitlab", "https://gitlab.example/g/p.git");
+    // One line past 64 KiB is cut where the last 64 KiB starts: at each byte of `marked`, the
+    // text before the line's long end, in turn. Gives what is kept of each cut.
+    let kept_ends = |marked: &str, long_end: &str| -> Vec<String> {
+        (0..=marked.len())
+            .map(|into| {
+                let trace = format!(
+                    "first line\n{} {marked}{}\n",
+                    "y".repeat(50_000),
+                    &long_end[..KEPT - into]
+                );
+                let provider = gitlab_with_a_failed_job()
+                    .reply(&words(&trace_call()), &trace)
+                    .build();
+                let logs = failing_job_logs(&w.store, "run-1", &provider.glab(), SHA, WAIT);
+                kept_end(&logs.text).to_string()
+            })
+            .collect()
+    };
+
+    // A BEGIN line is one with a code in it, so the key after it is not kept.
+    let key = "KEYBODY ".repeat(KEPT / 8);
+    for kept in kept_ends("-----BEGIN RSA \u{1b}[1mPRIVATE KEY-----", &key) {
+        assert!(
+            !kept.contains("KEYBODY"),
+            "the key is kept: {}",
+            &kept[..kept.len().min(200)]
+        );
+    }
+
+    // A code that is cut hides nothing, and nothing of it is kept.
+    for kept in kept_ends("plain \u{1b}[31mred text ", &"z".repeat(KEPT)) {
+        assert!(
+            "plain red text ".ends_with(kept.trim_end_matches('z')) && kept.ends_with("zzzz"),
+            "not the line's end without its code: {}",
+            &kept[..kept.len().min(200)]
+        );
+    }
+}
+
 #[test]
 fn a_token_the_cut_of_one_long_line_falls_inside_is_not_kept_in_part() {
     // One line past 64 KiB is cut where the last 64 KiB starts: 16 characters into the token.

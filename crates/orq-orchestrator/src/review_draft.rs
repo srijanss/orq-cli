@@ -229,19 +229,24 @@ pub(crate) fn run_captured(
         .map_err(|reason| failure(&sink, reason))
 }
 
-/// Like `run_captured`, but the output may be any length: its last `limit` bytes are kept.
+/// Like `run_captured`, but the output may be any length: its last `limit` bytes are kept, and
+/// `dropped` is given all that is before them, in order, a piece at a time.
 pub(crate) fn run_tail(
     session: &DraftSession,
     timeout: Duration,
     limit: usize,
+    dropped: OnDropped,
 ) -> Result<Kept, SessionFailure> {
     let sink = Arc::new(StderrSink {
         bytes: Mutex::new(Vec::new()),
         done: AtomicBool::new(true),
     });
-    capture(session, timeout, &sink, Keep::End(limit), &|_| {})
+    capture(session, timeout, &sink, Keep::End(limit, dropped), &|_| {})
         .map_err(|reason| failure(&sink, reason))
 }
+
+/// Given each piece of a session's stdout that is not kept, as it is dropped.
+pub(crate) type OnDropped = Box<dyn FnMut(&[u8]) + Send>;
 
 /// A failed session's reason, with what it wrote to stderr.
 fn failure(sink: &StderrSink, reason: String) -> SessionFailure {
@@ -257,11 +262,11 @@ fn failure(sink: &StderrSink, reason: String) -> SessionFailure {
     }
 }
 
-/// Which end of a session's stdout is kept, and how many bytes of it.
-#[derive(Clone, Copy)]
+/// Which end of a session's stdout is kept, and how many bytes of it; the end is kept with what
+/// reads the bytes before it.
 enum Keep {
     Start(usize),
-    End(usize),
+    End(usize, OnDropped),
 }
 
 /// The kept part of a session's stdout, and how many bytes the session wrote in all.
@@ -343,6 +348,7 @@ fn capture(
 
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut keep = keep;
         let mut kept = Vec::new();
         let mut total = 0usize;
         let mut chunk = [0u8; 8192];
@@ -351,24 +357,24 @@ fn capture(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     total = total.saturating_add(n);
-                    match keep {
+                    match &mut keep {
                         Keep::Start(limit) => {
                             let room = limit.saturating_sub(kept.len());
                             kept.extend_from_slice(&chunk[..n.min(room)]);
                         }
-                        Keep::End(limit) => {
+                        Keep::End(limit, dropped) => {
                             kept.extend_from_slice(&chunk[..n]);
                             // The start is dropped a limit at a time, not once per chunk.
                             if kept.len() >= limit.saturating_mul(2) {
-                                kept.drain(..kept.len() - limit);
+                                drop_start(&mut kept, *limit, dropped);
                             }
                         }
                     }
                 }
             }
         }
-        if let Keep::End(limit) = keep {
-            kept.drain(..kept.len().saturating_sub(limit));
+        if let Keep::End(limit, dropped) = &mut keep {
+            drop_start(&mut kept, *limit, dropped);
         }
         let _ = sender.send(Kept { bytes: kept, total });
     });
@@ -404,6 +410,15 @@ fn capture(
     receiver
         .recv_timeout(remaining)
         .map_err(|_| "the drafting output could not be read".to_string())
+}
+
+/// Keep the last `limit` bytes of `kept`; `dropped` is given the bytes before them.
+fn drop_start(kept: &mut Vec<u8>, limit: usize, dropped: &mut OnDropped) {
+    let before = kept.len().saturating_sub(limit);
+    if before > 0 {
+        dropped(&kept[..before]);
+        kept.drain(..before);
+    }
 }
 
 /// Kill the session's whole process group, then reap it.
