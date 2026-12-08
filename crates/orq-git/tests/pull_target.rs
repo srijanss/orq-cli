@@ -391,6 +391,7 @@ fn only_fetching_reading_and_fast_forward_commands_are_run() {
         "{ran:#?}"
     );
     let reading = [
+        "config --get core.sshCommand",
         "remote get-url",
         "ls-remote",
         "check-ref-format",

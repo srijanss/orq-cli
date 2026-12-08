@@ -2,8 +2,12 @@
 //! at. Only remote-tracking refs are written: the checkout's HEAD, index and
 //! working tree are never used or touched.
 
+use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FetchError {
@@ -66,7 +70,7 @@ pub fn fetch_target_base(repo: &Path, remote: &str, branch: &str) -> Result<Stri
     }
 
     let head_ref = format!("refs/heads/{branch}");
-    let listed = git(
+    let listed = git_remote(
         repo,
         &[
             "ls-remote",
@@ -90,7 +94,7 @@ pub fn fetch_target_base(repo: &Path, remote: &str, branch: &str) -> Result<Stri
 
     let tracking = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+{head_ref}:{tracking}");
-    let fetched = git(
+    let fetched = git_remote(
         repo,
         &[
             "fetch",
@@ -479,7 +483,116 @@ pub fn redact_urls(text: &str) -> String {
     out
 }
 
+/// Runs a git call that only reads or writes the local repository, however long it takes.
 fn git(repo: &Path, args: &[&str]) -> Result<Output, FetchError> {
+    git_command(repo, args).output().map_err(unrunnable)
+}
+
+extern "C" {
+    fn killpg(group: i32, signal: i32) -> i32;
+}
+
+const SIGKILL: i32 = 9;
+
+/// The ssh git is given: it gives up on a connection that has gone silent, well before the time
+/// limit does.
+const SSH_COMMAND: &str =
+    "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20";
+
+/// Runs a git call that talks to a remote (`args[0]` is its subcommand), within the time limit.
+/// When that runs out, git and everything it started (its process group, so ssh too) is killed.
+fn git_remote(repo: &Path, args: &[&str]) -> Result<Output, FetchError> {
+    let limit = network_timeout();
+    let mut command = git_command(repo, args);
+    // The person's own choice of ssh is left alone; the time limit still covers it.
+    if !ssh_chosen(repo)? {
+        command.env("GIT_SSH_COMMAND", SSH_COMMAND);
+    }
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(unrunnable)?;
+    let finished = finish_within(&mut child, limit);
+    if !matches!(finished, Ok(Some(_))) {
+        // SAFETY: killpg only signals the group the child leads. The child is not reaped yet, so
+        // the group's id cannot have been reused.
+        unsafe { killpg(child.id() as i32, SIGKILL) };
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    finished
+        .map_err(unrunnable)?
+        .ok_or_else(|| FetchError::Git {
+            message: format!("`git {}` timed out after {} s", args[0], limit.as_secs()),
+        })
+}
+
+/// Whether the person chose which ssh git runs in `repo`: `GIT_SSH_COMMAND`, `GIT_SSH`, or a
+/// `core.sshCommand` in any config git reads there.
+fn ssh_chosen(repo: &Path) -> Result<bool, FetchError> {
+    if ["GIT_SSH_COMMAND", "GIT_SSH"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        return Ok(true);
+    }
+    // Exit 1 is git saying the key is not set. Anything else leaves ssh alone.
+    let configured = git(repo, &["config", "--get", "core.sshCommand"])?;
+    Ok(configured.status.code() != Some(1))
+}
+
+/// What `child` printed and how it ended, or `None` once `limit` has passed. `child` is reaped only
+/// when this returns its output.
+fn finish_within(child: &mut Child, limit: Duration) -> std::io::Result<Option<Output>> {
+    let started = Instant::now();
+    let left = || limit.saturating_sub(started.elapsed());
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    // The pipes first: they close once git and all it started are done with them.
+    let (Ok(stdout), Ok(stderr)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left()))
+    else {
+        return Ok(None);
+    };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(Output {
+                status,
+                stdout: stdout?,
+                stderr: stderr?,
+            }));
+        }
+        if left().is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Reads `pipe` to its end on a thread of its own, so neither pipe fills while the other is read.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = pipe.map_or(Ok(0), |mut pipe| pipe.read_to_end(&mut bytes));
+        let _ = sender.send(read.map(|_| bytes));
+    });
+    receiver
+}
+
+/// The time limit for a git call that talks to a remote. Tests shorten it with
+/// `ORQ_GIT_NETWORK_TIMEOUT_SECS`.
+fn network_timeout() -> Duration {
+    let secs = std::env::var("ORQ_GIT_NETWORK_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|secs| *secs >= 1)
+        .unwrap_or(120);
+    Duration::from_secs(secs)
+}
+
+fn git_command(repo: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.arg("-C").arg(repo).args(args);
     for name in crate::REPOSITORY_SELECTION_VARS {
@@ -488,9 +601,12 @@ fn git(repo: &Path, args: &[&str]) -> Result<Output, FetchError> {
     command
         // A missing credential fails the fetch instead of waiting on a prompt.
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| FetchError::Git {
-            message: err.to_string(),
-        })
+        .stdin(Stdio::null());
+    command
+}
+
+fn unrunnable(err: std::io::Error) -> FetchError {
+    FetchError::Git {
+        message: err.to_string(),
+    }
 }
