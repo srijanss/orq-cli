@@ -212,11 +212,8 @@ fn the_stylesheet_shows_the_list_only_on_wide_screens_while_a_report_is_open() {
 
 #[test]
 fn one_report_component_serves_every_report_page() {
-    let src = std::fs::read_to_string(format!(
-        "{}/web-src/src/main.jsx",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
+    // The page's source, every file of it: the one component is counted wherever it lives.
+    let src = orq_test_support::web_source();
     assert_eq!(src.matches("function Detail(").count(), 1);
     assert_eq!(
         src.matches("<Detail ").count(),

@@ -457,9 +457,13 @@ fn a_chore_run_is_reviewed_gated_and_delivered_as_a_tdd_run_and_its_run_page_sho
         );
     }
 
+    // The page's source, whichever of its files holds the run page, and the bundle built from it.
     let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../orq-remote");
-    for file in ["web-src/src/main.jsx", "web/app.react.js"] {
-        let text = std::fs::read_to_string(format!("{web}/{file}")).unwrap();
+    let bundle = std::fs::read_to_string(format!("{web}/web/app.react.js")).unwrap();
+    for (file, text) in [
+        ("the web source", orq_test_support::web_source()),
+        ("web/app.react.js", bundle),
+    ] {
         assert!(
             text.contains("data-run-ledger-kind"),
             "{file}: the run page shows the kind"

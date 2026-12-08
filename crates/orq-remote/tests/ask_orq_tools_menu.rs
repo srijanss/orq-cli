@@ -13,27 +13,25 @@ use serde_json::{json, Value};
 
 mod web_deps;
 
-/// The web page's source, main.jsx.
+/// The web page's source, every file of it.
 fn web_source() -> String {
-    std::fs::read_to_string(format!(
-        "{}/web-src/src/main.jsx",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
+    orq_test_support::web_source()
 }
 
-/// The source of main.jsx's top-level function `name`, up to the next one.
+/// The source of the web source's top-level function `name`, whichever file holds it, up to the next one or
+/// its file's end.
 fn web_function(name: &str) -> String {
     let source = web_source();
     let start = source
         .find(&format!("\nfunction {name}("))
-        .unwrap_or_else(|| panic!("main.jsx has no function {name}"));
+        .unwrap_or_else(|| panic!("the web source has no function {name}"));
     let rest = &source[start + 1..];
+    let rest = &rest[..rest.find("\n// file: ").unwrap_or(rest.len())];
     let end = rest.find("\nfunction ").unwrap_or(rest.len());
     rest[..end].to_string()
 }
 
-/// Runs `script` in node after main.jsx's plain functions `functions` (no JSX in them), and returns what the
+/// Runs `script` in node after the web source's plain functions `functions` (no JSX in them), and returns what the
 /// script printed as JSON; None on a machine without node, as the other web tests skip.
 fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
     if !web_deps::ready() {
@@ -59,7 +57,7 @@ fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
     Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
-/// Mounts main.jsx's functions and components `functions` with React in jsdom and runs `scenario`, a module body
+/// Mounts the web source's functions and components `functions` with React in jsdom and runs `scenario`, a module body
 /// after them that exports `async function run({ settle, listeners })`, and returns what `run` answered as JSON.
 /// `settle()` waits for React's work; `listeners(type)` counts the document's live listeners of event `type`. None
 /// on a machine without node, as the other web tests skip.

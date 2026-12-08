@@ -158,9 +158,8 @@ fn the_tokens_make_primary_the_accent_blue_in_every_theme_and_secondary_is_globa
         css.contains(":focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }"),
         "the focus ring stays"
     );
-    let main =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .unwrap();
+    // The page's source, every file of it.
+    let main = orq_test_support::web_source();
     assert!(
         !main.contains("\"primary-button secondary-button\""),
         "a secondary button is not also primary"

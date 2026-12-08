@@ -333,6 +333,70 @@ pub fn process_temp_dir() -> PathBuf {
         .clone()
 }
 
+/// The web's source as one text: every `.js` and `.jsx` file under crates/orq-remote/web-src/src and
+/// its folders, in path order, each after a `// file: <path from src>` line. The service worker
+/// (`sw.js`) is left out: it is built on its own. A test that searches the page's code reads this, so
+/// the check holds whichever file the code lives in.
+pub fn web_source() -> String {
+    web_source_text(&web_source_files())
+}
+
+/// `files` (each a path and its text) as one text: each file's text after its `// file: <path>` line.
+/// A text that does not end its last line gets the newline, so the next file's line starts a line.
+pub fn web_source_text(files: &[(String, String)]) -> String {
+    let mut source = String::new();
+    for (name, text) in files {
+        source.push_str(&format!("// file: {name}\n{text}"));
+        if !text.is_empty() && !text.ends_with('\n') {
+            source.push('\n');
+        }
+    }
+    source
+}
+
+/// The files `web_source` joins, each as its path from the source folder and its text.
+pub fn web_source_files() -> Vec<(String, String)> {
+    // This crate sits at crates/orq-test-support, two folders under the workspace root.
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    web_source_files_in(&workspace.join("crates/orq-remote/web-src/src"))
+}
+
+/// The `.js` and `.jsx` files under `src` and its folders, but for `src`'s own `sw.js`: each as its
+/// path from `src` (with `/` between the parts) and its text, in path order.
+pub fn web_source_files_in(src: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut folders = vec![src.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let entries = fs::read_dir(&folder)
+            .unwrap_or_else(|err| panic!("read the web source folder {folder:?}: {err}"));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|err| panic!("read an entry of {folder:?}: {err}"));
+            let path = entry.path();
+            // A symlink is neither: nothing outside the folder is read, and no loop is followed.
+            let kind = entry
+                .file_type()
+                .unwrap_or_else(|err| panic!("read the kind of {path:?}: {err}"));
+            if kind.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let name = path
+                .strip_prefix(src)
+                .expect("an entry is under the folder it was listed in")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let is_module = name.ends_with(".js") || name.ends_with(".jsx");
+            if kind.is_file() && is_module && name != "sw.js" {
+                let text = fs::read_to_string(&path)
+                    .unwrap_or_else(|err| panic!("read the web source file {path:?}: {err}"));
+                files.push((name, text));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 /// A throwaway Git repository in a unique temp directory, removed on drop.
 pub struct GitFixture {
     base: PathBuf,

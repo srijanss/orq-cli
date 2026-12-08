@@ -81,7 +81,8 @@ fn the_page_centres_a_wide_card_and_the_primary_button_fills_it() {
 #[test]
 fn the_passkey_button_carries_a_passkey_icon() {
     let dir = env!("CARGO_MANIFEST_DIR");
-    let main = std::fs::read_to_string(format!("{dir}/web-src/src/main.jsx")).unwrap();
+    // The page's source, whichever of its files holds the sign-in page.
+    let main = orq_test_support::web_source();
     let icons = std::fs::read_to_string(format!("{dir}/web-src/src/icons.jsx")).unwrap();
     assert!(icons.contains("  passkey: \""), "the icon is drawn");
     let start = main.find("Sign in with a passkey").unwrap();

@@ -271,9 +271,8 @@ fn a_refused_token_asks_again_and_the_project_id_is_encoded_in_the_request() {
         1,
         "{out}"
     );
-    let source =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .unwrap();
+    // The page's source, whichever of its files holds the Features tab.
+    let source = orq_test_support::web_source();
     assert!(
         source.contains("\"/api/projects/\" + encodeURIComponent(projectId) + \"/features\""),
         "the project id is encoded"

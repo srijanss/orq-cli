@@ -10,7 +10,7 @@ The gate fails on these; a failed gate costs a gate-fix session and about 13 min
   `orq remote passkey` command, must be in the CLI's usage line. Change a flag, a command or the setting names
   `remote_control` / `ORQ_REMOTE_CONTROL` and the guide together.
   Enforced by crates/orq-cli/tests/remote_docs.rs.
-- Web feature view: crates/orq-remote/web-src/src/main.jsx and the built bundle crates/orq-remote/web/app.react.js
+- Web feature view: the web source (crates/orq-remote/web-src/src, any file) and the built bundle crates/orq-remote/web/app.react.js
   both keep `data-ledger-kind`, `data-field-kind` and `ledger_kind`, and the draft editor offers the kinds
   `tdd`, `refactor`, `chore` and `investigate`. After editing the source, rebuild the bundle with `node build.mjs` in crates/orq-remote/web-src.
   Enforced by crates/orq-cli/tests/feature_kind.rs.

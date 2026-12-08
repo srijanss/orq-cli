@@ -443,12 +443,15 @@ fn web_file(relative: &str) -> String {
 
 #[test]
 fn a_refused_call_in_the_web_shows_its_refusal_text_and_no_allow_buttons() {
-    let source = web_file("web-src/src/main.jsx");
+    // The page's source, whichever of its files holds AskRefused: it runs to the next function or its file's end.
+    let source = orq_test_support::web_source();
     let start = source
         .find("function AskRefused(")
-        .expect("AskRefused in main.jsx");
-    let end = source[start + 1..]
-        .find("\nfunction ")
+        .expect("AskRefused in the web source");
+    let end = ["\nfunction ", "\n// file: "]
+        .iter()
+        .filter_map(|stop| source[start + 1..].find(stop))
+        .min()
         .map_or(source.len(), |at| start + 1 + at);
     let refused = &source[start..end];
     assert!(refused.contains("data-ask-refused"), "{refused}");
@@ -467,7 +470,7 @@ fn a_refused_call_in_the_web_shows_its_refusal_text_and_no_allow_buttons() {
     }
     // Nothing in the page or its built bundle allows or removes a chat's rule any more.
     let bundle = web_file("web/app.react.js");
-    for (name, text) in [("main.jsx", &source), ("app.react.js", &bundle)] {
+    for (name, text) in [("the web source", &source), ("app.react.js", &bundle)] {
         for gone in [
             "data-ask-allow",
             "data-ask-remove-rule",

@@ -182,17 +182,46 @@ fn the_committed_worker_names_its_cache_after_the_shell_it_was_built_with() {
 
 #[test]
 fn the_source_never_stores_anything_or_writes_html_from_text() {
+    let without_comments = |text: &str| {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    // Ask orq keeps its picked project once, whichever of the page's files holds the picker.
+    let page = without_comments(&web_deps::page_source());
+    assert!(
+        page.contains("const ASK_PROJECT_KEY = \"orq.ask.project\";"),
+        "Ask orq keeps its project under its own key"
+    );
+    const ASK_PROJECT_STORE: [&str; 3] = [
+        "localStorage.getItem(ASK_PROJECT_KEY)",
+        "localStorage.removeItem(ASK_PROJECT_KEY)",
+        "localStorage.setItem(ASK_PROJECT_KEY, next)",
+    ];
+    for line in ASK_PROJECT_STORE {
+        assert_eq!(
+            page.matches(line).count(),
+            1,
+            "the picked project is kept once: {line}"
+        );
+    }
+    let src = crate_dir().join("web-src/src");
     for (path, text) in sources() {
         // The worker alone keeps the app shell in the Cache API, and worker.js alone registers it.
         let name = path
             .file_name()
             .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        // main.jsx's web push only asks whether a service worker exists and waits for it to be ready.
-        let text = if name == "main.jsx" {
-            text.lines()
-                .filter(|line| !line.trim_start().starts_with("//"))
-                .collect::<Vec<_>>()
-                .join("\n")
+        // The page's own code: main.jsx and the files its pages and components live in.
+        let from_src = path
+            .strip_prefix(&src)
+            .expect("a source file is under the source folder")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let is_page = web_deps::is_page_file(&from_src);
+        // The page's web push only asks whether a service worker exists and waits for it to be ready.
+        let text = if is_page {
+            without_comments(&text)
                 .replace("!!navigator.serviceWorker &&", "workerExists &&")
                 .replace("navigator.serviceWorker.ready.then(", "workerReady.then(")
         } else {
@@ -220,26 +249,14 @@ fn the_source_never_stores_anything_or_writes_html_from_text() {
         // picked outside a project under "orq.ask.project".
         let is_theme = path.file_name().map_or(false, |n| n == "theme.jsx");
         let is_pins = path.file_name().map_or(false, |n| n == "pins.js");
-        let text = if name == "main.jsx" {
-            assert!(
-                text.contains("const ASK_PROJECT_KEY = \"orq.ask.project\";"),
-                "Ask orq keeps its project under its own key"
-            );
+        let text = if is_page {
+            // Each of the three is in the page once (checked above), so a mask hides no second use.
             let mut masked = text.clone();
-            for line in [
-                "localStorage.getItem(ASK_PROJECT_KEY)",
-                "localStorage.removeItem(ASK_PROJECT_KEY)",
-                "localStorage.setItem(ASK_PROJECT_KEY, next)",
-            ] {
-                assert_eq!(
-                    masked.matches(line).count(),
-                    1,
-                    "the picked project is kept once: {line}"
-                );
+            for line in ASK_PROJECT_STORE {
                 masked = masked.replace(line, "askProjectStore");
             }
             masked
-        } else if name == "shell.jsx" {
+        } else if from_src == "shell.jsx" {
             // The phone tab bar keeps whether its second row was left open under "orq.tabbar.more".
             assert!(
                 text.contains("const MORE_KEY = \"orq.tabbar.more\";"),
@@ -283,7 +300,9 @@ fn the_source_never_stores_anything_or_writes_html_from_text() {
             assert!(text.contains("const KEY = \"orq.pinned\""));
         }
         // The tab's own session storage holds the token across a refresh, and only main.jsx may touch it.
-        let is_main = path.file_name().map_or(false, |n| n == "main.jsx");
+        // This stays a rule on main.jsx alone, not on the page's other files: `App` keeps the token, and
+        // `App` stays in main.jsx when the pages and components move out.
+        let is_main = from_src == "main.jsx";
         assert!(
             is_main || !text.contains("sessionStorage"),
             "{} uses sessionStorage",

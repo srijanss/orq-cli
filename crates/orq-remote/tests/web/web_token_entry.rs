@@ -5,11 +5,10 @@ use crate::web_deps;
 use serde_json::{json, Value};
 use std::process::Command;
 
-/// The page and api.js, the module its requests that change something leave from.
+/// The page and api.js, the module its requests that change something leave from. The page is
+/// main.jsx and the files its pages and components live in, not main.jsx alone.
 fn script() -> String {
-    let page =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .expect("the page source exists");
+    let page = web_deps::page_source();
     let api = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js"))
         .expect("the request module exists");
     page + "\n" + &api
@@ -479,13 +478,12 @@ fn a_401_clears_the_token_and_asks_again_with_one_message_that_blames_neither_si
     }
 }
 
-/// The page source alone, without comments.
+/// The page source alone (main.jsx and the files its pages and components live in), without comments
+/// but for each file's `// file:` line, which says where one file ends.
 fn page_code() -> String {
-    let page =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .expect("the page source exists");
-    page.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+    web_deps::page_source()
+        .lines()
+        .filter(|line| line.starts_with("// file: ") || !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -497,6 +495,9 @@ fn no_page_signs_out_or_fetches_by_hand_the_api_helpers_do() {
         .split("\nfunction App() {")
         .nth(1)
         .expect("the app shell")
+        .split("\n// file: ")
+        .next()
+        .unwrap()
         .split("\nfunction ")
         .next()
         .unwrap();

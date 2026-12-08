@@ -511,17 +511,15 @@ fn an_entry_whose_run_lock_cannot_be_read_is_not_removed() {
     assert!(proposals(&s, &chat).is_empty());
 }
 
-/// The source of function `name` in the web's main.jsx: from its line to the next top-level function.
+/// The source of function `name` in the web source, whichever file holds it: from its line to the next
+/// top-level function, or to its file's end.
 fn web_function(name: &str) -> String {
-    let source = std::fs::read_to_string(format!(
-        "{}/web-src/src/main.jsx",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
+    let source = orq_test_support::web_source();
     let start = source
         .find(&format!("\nfunction {name}("))
-        .unwrap_or_else(|| panic!("main.jsx has no function {name}"));
+        .unwrap_or_else(|| panic!("the web source has no function {name}"));
     let rest = &source[start + 1..];
+    let rest = &rest[..rest.find("\n// file: ").unwrap_or(rest.len())];
     let end = rest.find("\nfunction ").unwrap_or(rest.len());
     rest[..end].to_string()
 }

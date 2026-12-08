@@ -210,9 +210,8 @@ fn the_update_dialog_puts_reload_first_and_left_aligned() {
 
 #[test]
 fn storage_cleanups_preview_dismisses_with_cancel() {
-    let source =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .unwrap();
+    // The page's source, every file of it.
+    let source = orq_test_support::web_source();
     assert!(
         !source.contains("setPhase(\"idle\"); }}>Close</button>"),
         "every dismiss reads Cancel"

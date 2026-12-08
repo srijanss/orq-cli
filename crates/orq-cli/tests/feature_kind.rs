@@ -195,11 +195,11 @@ fn printed(out: &Output) -> serde_json::Value {
 }
 
 /// The web's feature view (a draft's too) says the ledger kind, and its editor offers each kind on a draft,
-/// in the source and in the bundle built from it.
+/// in the source (whichever of its files holds the view) and in the bundle built from it.
 #[test]
 fn the_web_draft_view_shows_the_ledger_kind_and_its_editor_offers_each_one() {
     let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../orq-remote");
-    let source = std::fs::read_to_string(format!("{web}/web-src/src/main.jsx")).unwrap();
+    let source = orq_test_support::web_source();
     let bundle = std::fs::read_to_string(format!("{web}/web/app.react.js")).unwrap();
     for text in [&source, &bundle] {
         assert!(
@@ -468,7 +468,8 @@ fn an_investigate_feature_starts_a_run_on_its_own_and_is_refused_in_a_group() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(20), "{stderr}");
     assert!(
-        stderr.contains("feature probe may not start a run: an investigate feature runs on its own"),
+        stderr
+            .contains("feature probe may not start a run: an investigate feature runs on its own"),
         "{stderr}"
     );
     let out = run_check(&repo, &["--feature", "plain"]);

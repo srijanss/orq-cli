@@ -103,3 +103,25 @@ pub fn private_temp_dir(tag: &str) -> PathBuf {
     }
     panic!("cannot find an unused private temp dir name");
 }
+
+/// True for a web source file (its path from web-src/src) that holds the page's own code: main.jsx,
+/// and any file in a folder of the source folder, where the pages and components moved out of main.jsx
+/// live. The modules that stand beside main.jsx (api.js, passkey.js, shell.jsx and the rest) are not
+/// the page: each has its own rules and its own tests.
+pub fn is_page_file(name: &str) -> bool {
+    name == "main.jsx" || name.contains('/')
+}
+
+/// The page's own code as one text, each file after its `// file: <path>` line: what main.jsx alone
+/// held before its pages and components moved to their own files.
+pub fn page_source() -> String {
+    let files: Vec<(String, String)> = orq_test_support::web_source_files()
+        .into_iter()
+        .filter(|(name, _)| is_page_file(name))
+        .collect();
+    assert!(
+        files.iter().any(|(name, _)| name == "main.jsx"),
+        "the web source has no main.jsx"
+    );
+    orq_test_support::web_source_text(&files)
+}

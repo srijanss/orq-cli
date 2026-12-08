@@ -308,13 +308,12 @@ fn a_401_on_the_detail_asks_for_the_token_again() {
 
 #[test]
 fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
-    // The page and api.js, the module its requests that change something leave from.
-    let code =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .unwrap()
-            + "\n"
-            + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js"))
-                .unwrap();
+    // The page (main.jsx and the files its pages and components live in) and api.js, the module its
+    // requests that change something leave from.
+    let code = crate::web_deps::page_source()
+        + "\n"
+        + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/api.js"))
+            .unwrap();
     let code: String = code
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))

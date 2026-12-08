@@ -552,13 +552,15 @@ fn the_form_lets_each_issue_text_hold_what_the_server_takes_and_no_more() {
         s.launcher.resumed.lock().unwrap().clear();
     }
 
-    let code =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web-src/src/main.jsx"))
-            .unwrap();
+    // The page's source, whichever of its files holds the form: it runs to the next function or its file's end.
+    let code = orq_test_support::web_source();
     let form = code
         .split("function DesignIssuesAction(")
         .nth(1)
         .expect("DesignIssuesAction")
+        .split("\n// file: ")
+        .next()
+        .unwrap()
         .split("\nfunction ")
         .next()
         .unwrap();
