@@ -8,6 +8,8 @@ export function reportConnection(next) {
   connectionListeners.forEach((listener) => listener());
 }
 
+export const RECONNECT_MS = 3000;
+
 export function subscribeToConnection(listener) {
   connectionListeners.add(listener);
   return () => connectionListeners.delete(listener);
