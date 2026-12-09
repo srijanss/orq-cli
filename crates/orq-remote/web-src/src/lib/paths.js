@@ -1,5 +1,8 @@
 export const API_SETTINGS = "/api/settings";
 export const API_PROJECTS = "/api/projects";
+export const API_TODO = "/api/todo";
+// The reviews list's ?status= value for the reviews still waiting for a person.
+export const WAITING = "waiting";
 // The same plain identifiers the server accepts, checked before one is put in a
 // path or an address.
 export const RUN_ID = /^[A-Za-z0-9_-]{1,128}$/;

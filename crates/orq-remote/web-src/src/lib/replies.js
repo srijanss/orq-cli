@@ -11,3 +11,9 @@ export async function reasonOf(response, fallback) {
     return fallback;
   }
 }
+
+// The server's reason for a refusal when it gave one, otherwise `fallback`.
+export function pushRefusal(reply, fallback) {
+  const data = reply && reply.data;
+  return data !== null && typeof data === "object" && typeof data.error === "string" && data.error !== "" ? data.error : fallback;
+}
