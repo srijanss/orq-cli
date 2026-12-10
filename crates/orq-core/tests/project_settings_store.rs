@@ -437,14 +437,26 @@ fn the_delivery_review_is_on_by_default_and_saved_off() {
     let (mut store, db) = open("delivery-review");
     let alpha = Path::new("/work/alpha");
     assert!(ProjectSettings::default().delivery_review, "on by default");
-    assert!(store.project_settings(alpha).unwrap().settings.delivery_review);
+    assert!(
+        store
+            .project_settings(alpha)
+            .unwrap()
+            .settings
+            .delivery_review
+    );
 
     let off = ProjectSettings {
         delivery_review: false,
         ..ProjectSettings::default()
     };
     store.save_project_settings(alpha, 0, &off).unwrap();
-    assert!(!store.project_settings(alpha).unwrap().settings.delivery_review);
+    assert!(
+        !store
+            .project_settings(alpha)
+            .unwrap()
+            .settings
+            .delivery_review
+    );
     store
         .save_project_settings(Path::new("/work/beta"), 0, &ProjectSettings::default())
         .unwrap();

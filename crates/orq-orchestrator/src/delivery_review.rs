@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use orq_core::project_settings::Delivery;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -147,9 +148,15 @@ fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
         }
     };
     let head_sha = git(&["rev-parse", "HEAD"])?.trim().to_string();
-    let base_sha = git(&["merge-base", &record.target_branch, &head_sha])?
-        .trim()
-        .to_string();
+    // A review request merges into the remote's target branch, which may be ahead of the local one;
+    // a merge-local delivery lands on the local branch.
+    let remote_target = format!("refs/remotes/{}/{}", record.remote, record.target_branch);
+    let target = match record.delivery {
+        Delivery::MergeLocal => record.target_branch.as_str(),
+        _ if git(&["rev-parse", "--verify", "--quiet", &remote_target]).is_ok() => &remote_target,
+        _ => record.target_branch.as_str(),
+    };
+    let base_sha = git(&["merge-base", target, &head_sha])?.trim().to_string();
     let diff = git(&[
         "diff",
         "--no-color",
@@ -509,7 +516,9 @@ fn finish(
         Err(unanswered) => {
             let reason = match unanswered {
                 Unanswered::Failed(reason) => reason,
-                Unanswered::Invalid(why) => format!("the reviewer's answer was invalid twice: {why}"),
+                Unanswered::Invalid(why) => {
+                    format!("the reviewer's answer was invalid twice: {why}")
+                }
             };
             completed["status"] = json!("unavailable");
             completed["reason"] = json!(reason);
@@ -523,7 +532,8 @@ fn finish(
 }
 
 fn write_stored(store: &RunStore, run_id: &str, stored: &Value) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec_pretty(stored).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    let bytes =
+        serde_json::to_vec_pretty(stored).map_err(|e| StoreError::Corrupt(e.to_string()))?;
     store.write_run_file(run_id, DELIVERY_REVIEW_FILE, &bytes)?;
     Ok(())
 }

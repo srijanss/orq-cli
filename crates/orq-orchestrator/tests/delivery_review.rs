@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use orq_orchestrator::{
     land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
-    DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing, ReviewerAnswer, RunRecord, RunStore, SessionUsage,
+    DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing, ReviewerAnswer,
+    RunRecord, RunStore, SessionUsage,
 };
 use serde_json::{json, Value};
 
@@ -292,9 +293,16 @@ fn an_answer_invalid_twice_is_recorded_as_review_unavailable_and_the_run_still_l
 
     let landed = land(&w, &mut reviewer);
 
-    assert!(matches!(landed, Landing::Merged { .. }), "the run is delivered");
+    assert!(
+        matches!(landed, Landing::Merged { .. }),
+        "the run is delivered"
+    );
     assert_eq!(git(&w.repo, &["rev-parse", "main"]), head);
-    assert_eq!(reviewer.prompts.len(), 2, "an invalid answer is retried once");
+    assert_eq!(
+        reviewer.prompts.len(),
+        2,
+        "an invalid answer is retried once"
+    );
     assert!(
         reviewer.prompts[1].contains("not valid"),
         "the retry says what was wrong: {}",
@@ -332,7 +340,11 @@ fn commit_at(dir: &Path, file: &str, message: &str, date: &str) {
         .env("GIT_COMMITTER_DATE", date)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn event(w: &World, n: u32, stage: &str, kind: &str, at: &str, payload: Value) {
@@ -355,12 +367,50 @@ fn event(w: &World, n: u32, stage: &str, kind: &str, at: &str, payload: Value) {
 #[test]
 fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_input() {
     let w = world("fix-commits");
-    event(&w, 1, "implement_and_review", "stage.started", "2020-01-01T00:00:00Z", json!({}));
-    commit_at(&w.worktree, "early.txt", "implement: early work", "2020-01-01T00:30:00Z");
-    event(&w, 2, "implement_and_review", "stage.completed", "2020-01-01T01:00:00Z", json!({}));
-    event(&w, 3, "gate_fix", "stage.started", "2020-01-01T02:00:00Z", json!({}));
-    commit_at(&w.worktree, "late.txt", "gate fix: add an untested path", "2020-01-01T02:30:00Z");
-    event(&w, 4, "gate_fix", "stage.completed", "2020-01-01T03:00:00Z", json!({}));
+    event(
+        &w,
+        1,
+        "implement_and_review",
+        "stage.started",
+        "2020-01-01T00:00:00Z",
+        json!({}),
+    );
+    commit_at(
+        &w.worktree,
+        "early.txt",
+        "implement: early work",
+        "2020-01-01T00:30:00Z",
+    );
+    event(
+        &w,
+        2,
+        "implement_and_review",
+        "stage.completed",
+        "2020-01-01T01:00:00Z",
+        json!({}),
+    );
+    event(
+        &w,
+        3,
+        "gate_fix",
+        "stage.started",
+        "2020-01-01T02:00:00Z",
+        json!({}),
+    );
+    commit_at(
+        &w.worktree,
+        "late.txt",
+        "gate fix: add an untested path",
+        "2020-01-01T02:30:00Z",
+    );
+    event(
+        &w,
+        4,
+        "gate_fix",
+        "stage.completed",
+        "2020-01-01T03:00:00Z",
+        json!({}),
+    );
     let late = git(&w.worktree, &["rev-parse", "HEAD"]);
     let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
 
@@ -375,7 +425,10 @@ fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_i
         .next()
         .unwrap();
     assert!(section.contains(&late[..12]), "{section}");
-    assert!(section.contains("gate fix: add an untested path"), "{section}");
+    assert!(
+        section.contains("gate fix: add an untested path"),
+        "{section}"
+    );
     assert!(section.contains("gate_fix"), "{section}");
     assert!(!section.contains("implement: early work"), "{section}");
 }
@@ -394,9 +447,28 @@ fn section<'a>(prompt: &'a str, title: &str) -> &'a str {
 #[test]
 fn the_reviewer_reads_the_notes_the_for_you_items_the_files_outside_the_features_and_the_areas() {
     let w = world("input");
-    commit_at(&w.worktree, "Cargo.lock", "chore: lock", "2020-01-01T00:00:00Z");
-    event(&w, 1, "implement_and_review", "session.notes", "2020-01-01T00:00:00Z", json!({"notes": "OK\nskipped the sweep"}));
-    event(&w, 2, "implement_and_review", "session.tasks_for_you", "2020-01-01T00:00:00Z", json!({"tasks": ["check the login page"]}));
+    commit_at(
+        &w.worktree,
+        "Cargo.lock",
+        "chore: lock",
+        "2020-01-01T00:00:00Z",
+    );
+    event(
+        &w,
+        1,
+        "implement_and_review",
+        "session.notes",
+        "2020-01-01T00:00:00Z",
+        json!({"notes": "OK\nskipped the sweep"}),
+    );
+    event(
+        &w,
+        2,
+        "implement_and_review",
+        "session.tasks_for_you",
+        "2020-01-01T00:00:00Z",
+        json!({"tasks": ["check the login page"]}),
+    );
     let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
 
     run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
@@ -483,7 +555,10 @@ fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again_and_a_hold_stops_th
         git(worktree, &["commit", "-q", "-m", "rebase fix"]);
     });
 
-    assert!(matches!(landed, Landing::Stopped(_)), "the second review holds");
+    assert!(
+        matches!(landed, Landing::Stopped(_)),
+        "the second review holds"
+    );
     assert_eq!(reviewer.prompts.len(), 2);
     assert!(reviewer.prompts[1].contains("+fixed"));
     assert_ne!(
@@ -549,11 +624,17 @@ fn the_projects_reviewer_agent_reviews_read_only_and_its_usage_is_recorded() {
 
     let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
 
-    assert!(matches!(outcome, DeliveryReviewOutcome::Reviewed(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, DeliveryReviewOutcome::Reviewed(_)),
+        "{outcome:?}"
+    );
     let args = fs::read_to_string(bin.join("args")).unwrap();
     assert!(args.contains("the-reviewer-model"), "{args}");
     assert!(args.contains("--output-format\njson"), "{args}");
-    assert!(!args.contains("Edit") && !args.contains("Write"), "read-only: {args}");
+    assert!(
+        !args.contains("Edit") && !args.contains("Write"),
+        "read-only: {args}"
+    );
     assert_eq!(
         fs::canonicalize(fs::read_to_string(bin.join("cwd")).unwrap().trim()).unwrap(),
         fs::canonicalize(&w.worktree).unwrap()

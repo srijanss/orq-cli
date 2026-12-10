@@ -90,7 +90,7 @@ fn version_14_is_additive_so_a_schema_10_orq_keeps_recording_reviews_in_a_schema
     );
     assert_eq!(
         older.schema_version().unwrap(),
-        18,
+        19,
         "an older Orq never downgrades the database"
     );
     drop(older);

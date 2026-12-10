@@ -68,9 +68,15 @@ fn the_delivery_review_is_kept_with_the_review_rounds_and_rendered() {
     );
     let mut report = json!({"rounds": [{"text": "Round 1: done"}]});
 
-    attach_delivery_review(&mut report, &json!({"status": "reviewed", "review": review}));
+    attach_delivery_review(
+        &mut report,
+        &json!({"status": "reviewed", "review": review}),
+    );
 
-    assert_eq!(report["delivery_review"]["review"]["verdict"], "check findings");
+    assert_eq!(
+        report["delivery_review"]["review"]["verdict"],
+        "check findings"
+    );
     let rounds = report["rounds"].as_array().unwrap();
     assert_eq!(rounds.len(), 2);
     assert_eq!(rounds[1]["delivery"], true);

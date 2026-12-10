@@ -497,7 +497,9 @@ pub fn delivery_review_unavailable(delivery: &Value) -> Option<String> {
     (delivery["status"] == "unavailable").then(|| {
         format!(
             "delivery review unavailable: {}",
-            delivery["reason"].as_str().unwrap_or("no reason was recorded")
+            delivery["reason"]
+                .as_str()
+                .unwrap_or("no reason was recorded")
         )
     })
 }
@@ -526,7 +528,10 @@ fn render_delivery_review(md: &mut String, delivery: &Value) {
             ));
         }
     }
-    let places = review["where_to_look"].as_array().cloned().unwrap_or_default();
+    let places = review["where_to_look"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     if !places.is_empty() {
         md.push_str("\nWhere to look:\n");
         for p in places {

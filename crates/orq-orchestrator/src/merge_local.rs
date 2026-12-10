@@ -187,9 +187,15 @@ pub fn land_on_target<S>(
     conflict: &mut dyn FnMut(String) -> Result<Option<S>, StoreError>,
     check: &mut dyn FnMut() -> Result<Option<S>, StoreError>,
 ) -> Result<Landing<S>, StoreError> {
-    land_on_target_reviewed(store, run_id, set_aside, rebase, conflict, check, &mut || {
-        Ok(None)
-    })
+    land_on_target_reviewed(
+        store,
+        run_id,
+        set_aside,
+        rebase,
+        conflict,
+        check,
+        &mut || Ok(None),
+    )
 }
 
 /// [`land_on_target`], with `review()` run before each fast-forward, after the gate and after each

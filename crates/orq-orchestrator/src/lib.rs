@@ -82,8 +82,9 @@ pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitCo
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
-    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest,
-    DeliveryReviewer, ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview,
+    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAnswer,
+    DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use design_benchmark::{
     run_design_benchmark, Agreement, BenchmarkTotals, CaseResult, DesignBenchmarkOutcome,
@@ -174,8 +175,8 @@ pub use mcp_setup::{
 };
 pub use merge_local::{
     land_on_target, land_on_target_reviewed, merge_into_base, merge_setting_aside,
-    remove_merged_run,
-    waiting_on_dirty_checkout, Landing, MergeOutcome, SetAsideOutcome, MERGE_LOCAL_RETRIES,
+    remove_merged_run, waiting_on_dirty_checkout, Landing, MergeOutcome, SetAsideOutcome,
+    MERGE_LOCAL_RETRIES,
 };
 pub use needs_input::{
     parse_needs_input, parse_waiting, prompt_was_submitted, question_was_answered,

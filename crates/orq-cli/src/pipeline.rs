@@ -5126,7 +5126,10 @@ fn stages(
         // Asked to set aside uncommitted changes in the way: they are stashed, the run merged, and the
         // changes put back (or named in their stash when they conflict with the run). A conflict
         // resolved here is checked by the gate again before the next merge attempt.
-        let landed = orq_orchestrator::land_on_target(
+        // The final diff is reviewed before each fast-forward (again only when a catch-up changed it): a
+        // `hold` keeps the base branch as it is and the run waits with its branch and worktree.
+        let mut unavailable = None;
+        let landed = orq_orchestrator::land_on_target_reviewed(
             store,
             run_id,
             options.set_aside,
@@ -5137,11 +5140,29 @@ fn stages(
                 None => design(),
                 stop => Ok(stop),
             },
+            &mut || match delivery_review(store, record, options, logs)? {
+                Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
+                    unavailable = None;
+                    match review.hold_reason() {
+                        Some(reason) => stopped(Ending::Blocked, reason).map(Some),
+                        None => Ok(None),
+                    }
+                }
+                // A review that cannot be had never stops the run: it lands, saying why.
+                Some(orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason }) => {
+                    unavailable = Some(format!("delivery review unavailable: {reason}"));
+                    Ok(None)
+                }
+                None => Ok(None),
+            },
         )?;
         return match landed {
             orq_orchestrator::Landing::Merged { head_sha, note } => {
                 let mut report = delivered(&head_sha, Ending::Merged)?;
-                report.detail = note;
+                report.detail = match (note, unavailable) {
+                    (Some(note), Some(unavailable)) => Some(format!("{note}; {unavailable}")),
+                    (note, unavailable) => note.or(unavailable),
+                };
                 Ok(report)
             }
             orq_orchestrator::Landing::Blocked { reason } => stopped(Ending::Blocked, reason),
@@ -5399,10 +5420,23 @@ fn stages(
         }
     };
     let ready = matches!(ci, CiOutcome::Passed | CiOutcome::Skipped);
+    let mut detail = None;
     // A CI fix since the design passed gets a verification review before the review is ready.
     if ready {
         if let Some(stop) = design()? {
             return Ok(stop);
+        }
+        // The final review of what the review request holds is reported with it and never blocks it.
+        if let Some(outcome) = delivery_review(store, record, options, logs)? {
+            if let orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } = outcome {
+                detail = Some(format!("delivery review unavailable: {reason}"));
+            }
+            let reviewed = orq_orchestrator::stored_delivery_review(store, run_id)?
+                .and_then(|stored| stored["head_sha"].as_str().map(str::to_string));
+            if let Some(head) = reviewed {
+                let ci = (ci != CiOutcome::Skipped).then_some(&ci);
+                build_review_report(store, record, options, &gate_steps(), &head, ci, logs);
+            }
         }
     }
     clean_up(ready, &ci)?;
@@ -5419,7 +5453,7 @@ fn stages(
     Ok(Report {
         run_id: String::new(),
         ending: Ending::ReviewReady,
-        detail: None,
+        detail,
         review_url: Some(review_url),
         ci_green,
     })
@@ -5548,6 +5582,97 @@ fn design_package(
 
 /// How long one design agent (preparer, reviewer or verifier) may take.
 const DESIGN_AGENT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// How long the delivery reviewer may take.
+const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// The delivery review of the run's final diff by the run's reviewer, stored with the run; `None` when the
+/// project turned the stage off. Settings that cannot be read leave it on, its default.
+fn delivery_review(
+    store: &RunStore,
+    record: &RunRecord,
+    options: &Options<'_>,
+    logs: &Path,
+) -> Result<Option<orq_orchestrator::DeliveryReviewOutcome>, StoreError> {
+    if crate::project_settings(options.project).is_ok_and(|settings| !settings.delivery_review) {
+        return Ok(None);
+    }
+    let ledger = orq_features::ledger_path(options.project);
+    let request = orq_orchestrator::DeliveryReviewRequest {
+        spec: feature_specs(&ledger, options.features)
+            .into_iter()
+            .map(|(feature, spec)| format!("{feature}:\n{spec}"))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        feature_files: ledger_target_files(&ledger, options.features)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(_, files)| files)
+            .collect(),
+    };
+    let mut reviewer = delivery_reviewer(record, options, logs);
+    orq_orchestrator::run_delivery_review(store, &record.run_id, &request, reviewer.as_mut())
+        .map(Some)
+}
+
+/// A reviewer that cannot be started, and says why.
+struct Unstartable(String);
+
+impl orq_orchestrator::DeliveryReviewer for Unstartable {
+    fn review(&mut self, _prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
+        Err(self.0.clone())
+    }
+}
+
+/// The run's reviewer, as the delivery reviewer: read-only, in the run's worktree.
+fn delivery_reviewer(
+    record: &RunRecord,
+    options: &Options<'_>,
+    logs: &Path,
+) -> Box<dyn orq_orchestrator::DeliveryReviewer> {
+    let reviewer = &options.reviewer;
+    let Some(program) = find_program(&reviewer.harness) else {
+        return Box::new(Unstartable(format!(
+            "the reviewer {} is not on PATH",
+            reviewer.harness
+        )));
+    };
+    if let Some(refused) = sandbox_refuses(&program) {
+        return Box::new(Unstartable(refused));
+    }
+    Box::new(orq_orchestrator::AgentDeliveryReviewer {
+        agent: orq_orchestrator::DesignAgent {
+            program,
+            harness: reviewer.harness.clone(),
+            model: reviewer.model.clone(),
+            thinking: reviewer.thinking.clone(),
+        },
+        cwd: record.worktree.clone(),
+        log: logs.join("delivery-review.log"),
+        timeout: DELIVERY_REVIEW_TIMEOUT,
+    })
+}
+
+/// Under `ORQ_TEST_SANDBOX=1` an agent outside the temporary directory (`TMPDIR`, else `/tmp`) is not
+/// started, so a test that gave no fake reviewer never reaches a real model.
+fn sandbox_refuses(program: &Path) -> Option<String> {
+    let sandbox = orq_core::storage::TEST_SANDBOX;
+    if std::env::var(sandbox).as_deref() != Ok("1") {
+        return None;
+    }
+    let temp = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    (!real(program).starts_with(real(&temp))).then(|| {
+        format!(
+            "{sandbox}=1 refuses the reviewer {}: it is not inside the temporary directory {}",
+            program.display(),
+            temp.display()
+        )
+    })
+}
 
 /// The design reviewer, verifier and preparer the project's settings name.
 fn design_agents(

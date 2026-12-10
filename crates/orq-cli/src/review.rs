@@ -391,6 +391,18 @@ fn publish(
             report["status"] = serde_json::json!("incomplete");
         }
     }
+    // The run's delivery review of this very head is kept with its review rounds.
+    let delivery = pipeline::state_root().and_then(|root| {
+        orq_orchestrator::stored_delivery_review(
+            &orq_orchestrator::RunStore::new(&root),
+            &parsed.run_id,
+        )
+        .ok()
+        .flatten()
+    });
+    if let Some(delivery) = delivery.filter(|d| d["head_sha"] == inputs.head_sha.as_str()) {
+        orq_core::review_report::attach_delivery_review(&mut report, &delivery);
+    }
     if summary == Summary::IfConfigured {
         add_model_summary(&roots, &mut report);
     }
