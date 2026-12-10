@@ -329,22 +329,22 @@ fn accept_or_merge(
     let outcome = {
         let _teeing = log.as_ref().map(|(_, file)| StepLog::tee_into(file));
         // A run accepted before is merged untested only at the head its accept tested.
+        // No `?` here: a failure from now on must be recorded, or the accept stays shown running.
         let tested_before = match landing {
-            Landing::Accept => false,
+            Landing::Accept => Ok(false),
             Landing::MergeAccepted => {
-                accepted_head(store, run_id).as_deref() == Some(head_before.trim())
+                Ok(accepted_head(store, run_id).as_deref() == Some(head_before.trim()))
             }
             // A held run is merged untested only at the head the delivery review read.
             Landing::MergeHeld => crate::delivery_review::stored_delivery_review(store, run_id)
-                .map_err(|e| e.to_string())?
-                .is_some_and(|review| review["head_sha"] == head_before.trim()),
+                .map(|stored| stored.is_some_and(|review| review["head_sha"] == head_before.trim()))
+                .map_err(|e| e.to_string()),
         };
-        let tested = if tested_before {
-            Ok(())
-        } else {
-            test_and_confirm(run_id, &record, &head_before, tests)
-        };
-        tested
+        tested_before
+            .and_then(|tested| match tested {
+                true => Ok(()),
+                false => test_and_confirm(run_id, &record, &head_before, tests),
+            })
             .and_then(|()| match record.delivery {
                 orq_core::project_settings::Delivery::MergeLocal => {
                     land(store, run_id, &record, tests)

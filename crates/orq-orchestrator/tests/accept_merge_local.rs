@@ -289,6 +289,28 @@ fn a_held_run_its_dirty_target_cannot_take_stays_held() {
 }
 
 #[test]
+fn a_review_that_cannot_be_parsed_is_recorded_as_the_merges_failure() {
+    let w = held("held-malformed");
+    w.store
+        .write_run_file("run-1", "delivery-review.json", b"{not json")
+        .unwrap();
+
+    let err = merge_held_run(&w.store, "run-1", "web", &|_| Ok(()), &no_ledger).unwrap_err();
+
+    assert!(err.contains("delivery-review.json"), "{err}");
+    let failed = payloads(&w.store, "run.accept_failed");
+    assert_eq!(failed.len(), 1, "the merge does not stay shown running");
+    assert!(
+        failed[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("delivery-review.json"),
+        "{}",
+        failed[0]
+    );
+}
+
+#[test]
 fn whether_a_run_may_be_merged_anyway_is_checked_without_merging_it() {
     let w = held("held-check");
     let before = git(&w.repo, &["rev-parse", "main"]);
