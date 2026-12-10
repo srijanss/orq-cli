@@ -25,6 +25,12 @@ since() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.1f", b - a }'; }
 
 load() { echo "load: $(cat /proc/loadavg) on $(nproc) CPUs"; }
 
+# A TOML basic string holding $1: a quote, a backslash or a control character becomes a \u escape.
+toml_string() {
+    python3 -I -c 'import sys
+print("\"" + "".join(f"\\u{ord(c):04x}" if c in "\"\\\x7f" or c < " " else c for c in sys.argv[1]) + "\"")' "$1"
+}
+
 # JUnit has a time stamp per test, so it gives each binary's wall time. A log has only durations.
 report() {
     python3 -I - "$1" <<'PY'
@@ -98,7 +104,8 @@ gate() {
     cp .config/nextest.toml "$tmp/nextest.toml"
     # An absolute path, so the file's place does not depend on where nextest keeps its own.
     local junit=$tmp/junit.xml
-    printf '\n[profile.default.junit]\npath = "%s"\n' "$junit" >>"$tmp/nextest.toml"
+    # mktemp follows $TMPDIR, which may hold a quote, a backslash or a control character.
+    printf '\n[profile.default.junit]\npath = %s\n' "$(toml_string "$junit")" >>"$tmp/nextest.toml"
     start=$(now)
     cargo nextest run --config-file "$tmp/nextest.toml" --workspace --no-fail-fast --no-tests=pass || status=$?
     echo "test run, nextest: $(since "$start") s (exit $status)"
