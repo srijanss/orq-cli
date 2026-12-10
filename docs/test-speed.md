@@ -140,7 +140,10 @@ In the part of the log that was sampled, page tests mostly took 0.5 to 2.9 s eac
 only call the server took 0.06 to 0.18 s.
 
 **The split between node start, jsdom plus bundle, and the scenario has not been measured.**
-`scripts/test-speed.sh web` takes the median of repeated runs of a scenario with one reply and no steps.
+`scripts/test-speed.sh web` takes the median of repeated runs of the real harness on a scenario with one reply and no
+steps. It marks the phases on node's own clock: "node start" ends where the harness is about to load, "jsdom and
+bundle" ends when the bundle has been evaluated (the harness's setup of the page is in it), and "scenario" ends when
+the process exits (the first render and the fixed waits are in it). The whole process is also timed from outside.
 
 ## 5. Build
 

@@ -125,37 +125,44 @@ web() {
     local bundle=$crate/web/app.react.js package=$crate/web-src/package.json
     local scenario='{"responses":[{"status":200,"json":[]}],"steps":[]}'
     local i start
+    # Loaded into the real harness ahead of it. The phases are marked on node's own clock, which
+    # starts with the process: up to here, up to the bundle having been evaluated, and up to exit.
+    cat >"$tmp/marks.cjs" <<'JS'
+const { appendFileSync } = require("fs");
+const { createRequire } = require("module");
+const started = performance.now();
+const jsdom = createRequire(process.env.WEB_PACKAGE)("jsdom");
+let loaded;
+jsdom.JSDOM = class extends jsdom.JSDOM {
+    constructor(...args) {
+        super(...args);
+        const page = this.window;
+        const evaluate = page.eval;
+        page.eval = (source) => {
+            page.eval = evaluate;
+            const result = evaluate(source);
+            loaded = performance.now();
+            return result;
+        };
+    }
+};
+process.on("exit", () => {
+    const phases = [started, loaded - started, performance.now() - loaded];
+    appendFileSync(process.env.WEB_MARKS, phases.map(Math.floor).join(" ") + "\n");
+});
+JS
     load
     for ((i = 0; i < runs; i++)); do
         start=$(now)
-        node -e ''
-        since_ms "$start" >>"$tmp/node"
-
-        # Node's own clock starts with the process, so `bundle` is the time from start to a loaded page.
-        node -e '
-            const { createRequire } = require("module");
-            const [bundle, pkg] = process.argv.slice(1);
-            const { JSDOM } = createRequire(pkg)("jsdom");
-            const dom = new JSDOM("<!doctype html><div id=\"app\"></div>", { url: "http://localhost/reviews", runScripts: "outside-only" });
-            dom.window.fetch = () => new Promise(() => {});
-            dom.window.eval(require("fs").readFileSync(bundle, "utf8"));
-            process.stdout.write(performance.now().toFixed(0) + "\n");
-            process.exit(0);
-        ' "$bundle" "$package" >>"$tmp/loaded"
-
-        start=$(now)
-        node "$crate/tests/web_react_harness.mjs" "$bundle" "$scenario" >/dev/null
+        WEB_PACKAGE=$package WEB_MARKS=$tmp/marks node --require "$tmp/marks.cjs" \
+            "$crate/tests/web_react_harness.mjs" "$bundle" "$scenario" >/dev/null
         since_ms "$start" >>"$tmp/whole"
     done
-    local node_ms loaded_ms whole_ms
-    node_ms=$(median <"$tmp/node")
-    loaded_ms=$(median <"$tmp/loaded")
-    whole_ms=$(median <"$tmp/whole")
     echo "median of $runs runs, a scenario with one reply and no steps:"
-    echo "  node start:         $node_ms ms"
-    echo "  jsdom and bundle:   $(awk -v a="$loaded_ms" -v b="$node_ms" 'BEGIN { printf "%.0f", a - b }') ms"
-    echo "  scenario:           $(awk -v a="$whole_ms" -v b="$loaded_ms" 'BEGIN { printf "%.0f", a - b }') ms"
-    echo "  whole harness:      $whole_ms ms"
+    echo "  node start:         $(awk '{ print $1 }' "$tmp/marks" | median) ms"
+    echo "  jsdom and bundle:   $(awk '{ print $2 }' "$tmp/marks" | median) ms"
+    echo "  scenario:           $(awk '{ print $3 }' "$tmp/marks" | median) ms"
+    echo "  whole harness:      $(median <"$tmp/whole") ms, timed from outside the process"
 }
 
 since_ms() { awk -v a="$1" -v b="$(now)" 'BEGIN { printf "%.0f\n", (b - a) * 1000 }'; }

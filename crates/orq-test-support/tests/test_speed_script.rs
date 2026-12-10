@@ -1,0 +1,100 @@
+//! `scripts/test-speed.sh` run against a made-up checkout, so no test here measures the real one.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A folder laid out like the repository, holding a copy of the script and the files given.
+fn checkout(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = orq_test_support::process_temp_dir().join(name);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/test-speed.sh");
+    let script = fs::read_to_string(script).unwrap();
+    for (path, body) in files
+        .iter()
+        .copied()
+        .chain([("scripts/test-speed.sh", script.as_str())])
+    {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+    root
+}
+
+fn run(root: &Path, command: &mut Command) -> String {
+    let out = command.current_dir(root).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    said
+}
+
+/// The number of milliseconds on the line the script starts with `label`.
+fn milliseconds(said: &str, label: &str) -> i64 {
+    said.lines()
+        .find_map(|line| line.trim().strip_prefix(label))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|number| number.parse().ok())
+        .unwrap_or_else(|| panic!("no `{label}` line in: {said}"))
+}
+
+/// A harness that is busy for 600 ms setting up its page, evaluates a bundle that is busy for
+/// 100 ms, then spends 200 ms on its scenario.
+#[test]
+fn web_times_the_real_harness_and_splits_it_where_the_bundle_has_been_evaluated() {
+    if Command::new("node").arg("--version").output().is_err() {
+        return;
+    }
+    let root = checkout(
+        "web-split",
+        &[
+            ("crates/orq-remote/web-src/package.json", "{}"),
+            (
+                "crates/orq-remote/web-src/node_modules/jsdom/index.js",
+                "exports.JSDOM = class { constructor() { this.window = { eval: (source) => (0, eval)(source) }; } };",
+            ),
+            (
+                "crates/orq-remote/web/app.react.js",
+                "for (const until = Date.now() + 100; Date.now() < until; ) {}",
+            ),
+            (
+                "crates/orq-remote/tests/web_react_harness.mjs",
+                r#"import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+const require = createRequire(new URL("../web-src/package.json", import.meta.url));
+const { JSDOM } = require("jsdom");
+const { window } = new JSDOM();
+for (const until = Date.now() + 600; Date.now() < until; ) {}
+window.eval(readFileSync(process.argv[2], "utf8"));
+await new Promise((resolve) => setTimeout(resolve, 200));
+"#,
+            ),
+        ],
+    );
+
+    let said = run(
+        &root,
+        Command::new("bash").args(["scripts/test-speed.sh", "web", "1"]),
+    );
+
+    let node = milliseconds(&said, "node start:");
+    let loaded = milliseconds(&said, "jsdom and bundle:");
+    let scenario = milliseconds(&said, "scenario:");
+    let whole = milliseconds(&said, "whole harness:");
+    assert!(
+        loaded >= 700,
+        "the harness's own setup is part of loading: {said}"
+    );
+    assert!(
+        (190..600).contains(&scenario),
+        "only what follows the bundle is the scenario: {said}"
+    );
+    assert!(node >= 0, "{said}");
+    assert!(
+        node + loaded + scenario <= whole + 2,
+        "the parts fit in the whole: {said}"
+    );
+}
