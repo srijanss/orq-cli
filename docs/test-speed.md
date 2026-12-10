@@ -17,7 +17,8 @@ every test passed. **The machine's load and CPU count were not recorded**, so tr
 not as a quiet-machine baseline.
 
 Some numbers are still missing (see [Not measured yet](#not-measured-yet)). `scripts/test-speed.sh` is meant to
-produce them. Of its modes, only `report` has been tried, on small made-up files.
+produce them. None of its modes has been run on this project. `report` has been tried on small made-up files, `web`
+against a fake harness, and `gate` against a fake cargo and on a tiny throwaway project; `sccache` has never been run.
 
 ```
 scripts/test-speed.sh gate            # both gate commands, timed; per binary and the 50 slowest
