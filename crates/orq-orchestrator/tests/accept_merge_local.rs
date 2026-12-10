@@ -311,6 +311,31 @@ fn a_review_that_cannot_be_parsed_is_recorded_as_the_merges_failure() {
 }
 
 #[test]
+fn a_merge_that_could_not_read_the_review_leaves_the_target_and_can_be_tried_again() {
+    let w = held("held-unreadable");
+    let good = w
+        .store
+        .read_run_file("run-1", "delivery-review.json", 1 << 20)
+        .unwrap()
+        .unwrap();
+    w.store
+        .write_run_file("run-1", "delivery-review.json", b"{not json")
+        .unwrap();
+    let before = git(&w.repo, &["rev-parse", "main"]);
+
+    merge_held_run(&w.store, "run-1", "web", &|_| Ok(()), &no_ledger).unwrap_err();
+
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), before);
+    assert_eq!(phase(&w.store), RunPhase::Blocked, "it stays held");
+    assert_eq!(merge_held_check(&w.store, "run-1"), Ok(()));
+    w.store
+        .write_run_file("run-1", "delivery-review.json", &good)
+        .unwrap();
+    merge_held_run(&w.store, "run-1", "web", &|_| Ok(()), &no_ledger).unwrap();
+    assert_eq!(phase(&w.store), RunPhase::Completed);
+}
+
+#[test]
 fn whether_a_run_may_be_merged_anyway_is_checked_without_merging_it() {
     let w = held("held-check");
     let before = git(&w.repo, &["rev-parse", "main"]);
