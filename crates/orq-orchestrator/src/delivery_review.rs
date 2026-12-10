@@ -430,7 +430,8 @@ pub fn run_delivery_review(
     };
     let diff_sha256 = format!("{:x}", Sha256::digest(diff.diff.as_bytes()));
     if let Some(mut stored) = stored_delivery_review(store, run_id)? {
-        if stored["diff_sha256"] == diff_sha256.as_str() {
+        // An unavailable review is asked again: its reviewer may have recovered.
+        if stored["status"] == "reviewed" && stored["diff_sha256"] == diff_sha256.as_str() {
             // A catch-up rebase that left the diff as it was: the review stands, for the new head.
             stored["base_sha"] = json!(diff.base_sha);
             stored["head_sha"] = json!(diff.head_sha);

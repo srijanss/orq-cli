@@ -668,6 +668,27 @@ fn a_reviewer_that_fails_is_recorded_as_review_unavailable() {
 }
 
 #[test]
+fn a_review_that_was_unavailable_is_tried_again_on_the_same_diff() {
+    let w = world("unavailable-again");
+    let mut failing = FakeReviewer::answering(vec![Err("pi timed out".to_string())]);
+    let first = run_delivery_review(&w.store, "run-1", &request(), &mut failing).unwrap();
+    assert!(
+        matches!(first, DeliveryReviewOutcome::Unavailable { .. }),
+        "{first:?}"
+    );
+    let mut recovered = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    let again = run_delivery_review(&w.store, "run-1", &request(), &mut recovered).unwrap();
+
+    assert_eq!(recovered.prompts.len(), 1, "the reviewer is asked again");
+    assert!(
+        matches!(&again, DeliveryReviewOutcome::Reviewed(review) if review.verdict() == "ready"),
+        "{again:?}"
+    );
+    assert_eq!(stored(&w)["status"], "reviewed");
+}
+
+#[test]
 fn the_final_diff_runs_no_textconv_filter_and_shows_the_stored_changes() {
     let w = world("textconv");
     let root = w.repo.parent().unwrap();
