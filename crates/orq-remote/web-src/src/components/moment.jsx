@@ -34,3 +34,13 @@ export function Moment({ at }) {
     </time>
   );
 }
+
+// A labelled time; nothing at all when the time is missing or odd.
+export function Stamp({ label, at }) {
+  if (validTime(at) === null) return null;
+  return (
+    <p>
+      {label} <Moment at={at} />
+    </p>
+  );
+}
