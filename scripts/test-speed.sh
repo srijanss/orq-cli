@@ -9,7 +9,6 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-target=${CARGO_TARGET_DIR:-$root/target}
 
 tmp=$(mktemp -d)
 second_worktree=
@@ -87,16 +86,19 @@ PY
 gate() {
     cd "$root"
     load
-    local start status=0
+    local start status=0 target
+    # Where cargo really builds: the environment or a Cargo config file can move it.
+    target=$(cargo metadata --format-version 1 --no-deps |
+        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
     start=$(now)
     cargo nextest run --workspace --no-run
     echo "build, nextest: $(since "$start") s"
 
     # The gate's own command, with JUnit output switched on in a copy of the repository's config.
     cp .config/nextest.toml "$tmp/nextest.toml"
-    printf '\n[profile.default.junit]\npath = "junit.xml"\n' >>"$tmp/nextest.toml"
-    local junit=$target/nextest/default/junit.xml
-    rm -f "$junit"
+    # An absolute path, so the file's place does not depend on where nextest keeps its own.
+    local junit=$tmp/junit.xml
+    printf '\n[profile.default.junit]\npath = "%s"\n' "$junit" >>"$tmp/nextest.toml"
     start=$(now)
     cargo nextest run --config-file "$tmp/nextest.toml" --workspace --no-fail-fast --no-tests=pass || status=$?
     echo "test run, nextest: $(since "$start") s (exit $status)"

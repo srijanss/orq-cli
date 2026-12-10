@@ -98,3 +98,51 @@ await new Promise((resolve) => setTimeout(resolve, 200));
         "the parts fit in the whole: {said}"
     );
 }
+
+/// A `cargo` that builds and tests nothing: its target folder is `$FAKE_TARGET`, as a Cargo setting
+/// can put it anywhere, and its test run writes the JUnit file the config asks for, a relative path
+/// being under that folder.
+const FAKE_CARGO: &str = r#"cargo() {
+    case "$1 $2" in
+        "metadata --format-version")
+            printf '{"target_directory":"%s"}\n' "$FAKE_TARGET" ;;
+        "nextest run")
+            [ "$3" = --config-file ] || return 0
+            local junit
+            junit=$(sed -n 's/^path = "\(.*\)"$/\1/p' "$4")
+            case $junit in /*) ;; *) junit=$FAKE_TARGET/nextest/default/$junit ;; esac
+            mkdir -p "$(dirname "$junit")"
+            echo '<testsuites><testsuite><testcase classname="a::b" name="one" time="2.0"/></testsuite></testsuites>' >"$junit" ;;
+    esac
+}
+"#;
+
+#[test]
+fn gate_reports_and_keeps_the_junit_file_when_cargo_puts_its_target_folder_elsewhere() {
+    let root = checkout(
+        "gate-target",
+        &[
+            ("Cargo.toml", "[profile.dev]\ndebug = false\n"),
+            (".config/nextest.toml", "[profile.default]\n"),
+            ("fake-cargo.sh", FAKE_CARGO),
+        ],
+    );
+    let target = root.join("elsewhere");
+    fs::create_dir_all(&target).unwrap();
+
+    let said = run(
+        &root,
+        Command::new("bash")
+            .args(["scripts/test-speed.sh", "gate"])
+            .env("BASH_ENV", root.join("fake-cargo.sh"))
+            .env("FAKE_TARGET", &target)
+            .env_remove("CARGO_TARGET_DIR"),
+    );
+
+    assert!(said.contains("| a::b | 1 | 2.0 |"), "{said}");
+    assert!(target.join("test-speed-junit.xml").is_file(), "{said}");
+    assert!(
+        said.contains(&format!("{}", target.display())),
+        "it says where the file is kept: {said}"
+    );
+}
