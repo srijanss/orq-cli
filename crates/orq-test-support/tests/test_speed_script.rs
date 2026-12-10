@@ -88,11 +88,11 @@ await new Promise((resolve) => setTimeout(resolve, 200));
         loaded >= 700,
         "the harness's own setup is part of loading: {said}"
     );
-    assert!(
-        (190..600).contains(&scenario),
-        "only what follows the bundle is the scenario: {said}"
-    );
+    assert!(scenario >= 190, "the scenario's timer is in it: {said}");
     assert!(node >= 0, "{said}");
+    // Only lower bounds on wall-clock time: a busy machine can make any phase slower. The parts
+    // fitting in the whole is what keeps the 600 ms of setup out of the scenario, as counting it
+    // twice would overrun the whole by that much.
     assert!(
         node + loaded + scenario <= whole + 2,
         "the parts fit in the whole: {said}"
