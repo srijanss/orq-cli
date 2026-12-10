@@ -4860,7 +4860,7 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 17] = [
+    const KEYS: [&str; 18] = [
         "implementer",
         "reviewer",
         "delivery",
@@ -4871,6 +4871,7 @@ fn save_project_settings(
         "queue_wait_for_review",
         "pull_target_before_runs",
         "after_merge",
+        "delivery_review",
         "design_preparer",
         "design_reviewer",
         "design_verifier",
@@ -5141,6 +5142,19 @@ fn save_project_settings(
             );
         }
     }
+    // The delivery review is on or off; left out, as an older page saves, what is stored is kept, and a
+    // project with nothing stored reviews, as it does by default.
+    let delivery_review = match fields.get("delivery_review") {
+        Some(Value::Bool(on)) => *on,
+        None => provider
+            .and_then(|provider| provider.project_settings(id).ok().flatten())
+            .and_then(|current| current["delivery_review"].as_bool())
+            .unwrap_or(true),
+        Some(_) => {
+            audit(Outcome::Refused, Some("bad request body"));
+            return error(400, "the request body is not one this action takes");
+        }
+    };
     // Who reviews a frontend run's design is kept in the project's run settings, not orq.db; left out, it is kept.
     let design_review = match fields.get("design_review") {
         None => None,
@@ -5215,6 +5229,7 @@ fn save_project_settings(
         design_preparer,
         design_reviewer,
         design_verifier,
+        delivery_review,
     };
     // The design review is written first, so one that cannot be leaves orq.db, and its revision, as they were;
     // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.

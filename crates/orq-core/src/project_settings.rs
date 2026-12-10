@@ -322,6 +322,9 @@ pub struct ProjectSettings {
     pub design_reviewer: Option<ProjectAgent>,
     /// The agent that verifies a frontend run's corrections; unset is the design reviewer at thinking high.
     pub design_verifier: Option<ProjectAgent>,
+    /// Whether a run's final diff gets one review by the project's reviewer before it is delivered.
+    /// On by default.
+    pub delivery_review: bool,
 }
 
 impl Default for ProjectSettings {
@@ -340,6 +343,7 @@ impl Default for ProjectSettings {
             design_preparer: None,
             design_reviewer: None,
             design_verifier: None,
+            delivery_review: true,
         }
     }
 }

@@ -1,0 +1,587 @@
+//! A delivery review reads exactly what a run delivers, the diff from the merge base of its target
+//! branch to the run's head, once, before the run is delivered. A `hold` verdict keeps a merge-local
+//! run from fast-forwarding its base branch; a failure of the review itself never fails the run.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use orq_orchestrator::{
+    land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
+    DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing, ReviewerAnswer, RunRecord, RunStore, SessionUsage,
+};
+use serde_json::{json, Value};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+struct World {
+    store: RunStore,
+    repo: PathBuf,
+    worktree: PathBuf,
+    base: String,
+}
+
+/// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
+fn world(tag: &str) -> World {
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-delivery-review-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("a.txt"), "a\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let worktree = root.join("worktree");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "fix--COM-02",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+    git(&worktree, &["add", "."]);
+    git(&worktree, &["commit", "-q", "-m", "mine"]);
+
+    let store = RunStore::new(&root.join("state"));
+    store
+        .create(&RunRecord {
+            delivery: Default::default(),
+            run_id: "run-1".to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            remote: "origin".to_string(),
+            provider: "github".to_string(),
+            target_branch: "main".to_string(),
+            base_sha: base.clone(),
+            branch: "fix--COM-02".to_string(),
+            worktree: worktree.clone(),
+            repository: String::new(),
+            profiles: BTreeMap::new(),
+        })
+        .unwrap();
+    World {
+        store,
+        repo,
+        worktree,
+        base,
+    }
+}
+
+/// A reviewer that gives its answers in turn and keeps each prompt it was given.
+struct FakeReviewer {
+    answers: Vec<Result<String, String>>,
+    prompts: Vec<String>,
+}
+
+impl FakeReviewer {
+    fn answering(answers: Vec<Result<String, String>>) -> Self {
+        FakeReviewer {
+            answers,
+            prompts: Vec::new(),
+        }
+    }
+}
+
+impl DeliveryReviewer for FakeReviewer {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+        self.prompts.push(prompt.to_string());
+        let answer = if self.answers.is_empty() {
+            Err("the fake reviewer has no more answers".to_string())
+        } else {
+            self.answers.remove(0)
+        };
+        answer.map(|text| ReviewerAnswer {
+            text,
+            usage: Some(SessionUsage {
+                input_tokens: 100,
+                output_tokens: 7,
+                turns: 1,
+                model: "fake".to_string(),
+                ..SessionUsage::default()
+            }),
+        })
+    }
+}
+
+const AREAS: [&str; 13] = [
+    "specification_compliance",
+    "architecture",
+    "functional_correctness",
+    "security",
+    "testing",
+    "regression",
+    "maintainability",
+    "complexity",
+    "performance",
+    "dependencies",
+    "reliability",
+    "deployment",
+    "mr_hygiene",
+];
+
+/// A valid answer: every area checked, with `findings` and the overall `verdict`.
+fn answer(verdict: &str, findings: Value) -> String {
+    let flagged: Vec<String> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["area"].as_str().unwrap().to_string())
+        .collect();
+    let areas: Vec<Value> = AREAS
+        .iter()
+        .map(|area| {
+            json!({
+                "area": area,
+                "verdict": if flagged.iter().any(|f| f == area) { "findings" } else { "ok" },
+                "checked": format!("{area}: read mine.txt"),
+            })
+        })
+        .collect();
+    json!({
+        "areas": areas,
+        "findings": findings,
+        "where_to_look": [{"file": "mine.txt", "line": 1, "why": "the run's only change"}],
+        "verdict": verdict,
+    })
+    .to_string()
+}
+
+fn critical_finding() -> Value {
+    json!([{
+        "area": "functional_correctness",
+        "severity": "critical",
+        "file": "mine.txt",
+        "line": 1,
+        "problem": "the file says mine where the spec asks for yours",
+        "failure_scenario": "a reader of mine.txt sees the wrong owner",
+        "check": "compare mine.txt with the spec",
+    }])
+}
+
+fn request() -> DeliveryReviewRequest {
+    DeliveryReviewRequest {
+        spec: "COM-02: write mine.txt".to_string(),
+        feature_files: vec!["mine.txt".to_string()],
+    }
+}
+
+/// The review hook a merge-local landing runs before each fast-forward: a `hold` stops it.
+fn land(w: &World, reviewer: &mut FakeReviewer) -> Landing<String> {
+    land_on_target_reviewed(
+        &w.store,
+        "run-1",
+        false,
+        true,
+        &mut |reason| Ok(Some(reason)),
+        &mut || Ok(None),
+        &mut || {
+            Ok(
+                match run_delivery_review(&w.store, "run-1", &request(), reviewer)? {
+                    DeliveryReviewOutcome::Reviewed(review) => review.hold_reason(),
+                    DeliveryReviewOutcome::Unavailable { .. } => None,
+                },
+            )
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn merge_local_hold_keeps_the_base_branch_unchanged_and_the_run_held() {
+    let w = world("hold");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("hold", critical_finding()))]);
+
+    let landed = land(&w, &mut reviewer);
+
+    match landed {
+        Landing::Stopped(reason) => assert!(
+            reason.starts_with("held by delivery review"),
+            "the run is held: {reason}"
+        ),
+        _ => panic!("a hold must not land"),
+    }
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), w.base);
+    assert!(w.worktree.is_dir(), "the worktree is kept");
+    assert_eq!(reviewer.prompts.len(), 1);
+    assert!(
+        reviewer.prompts[0].contains("+mine"),
+        "the reviewer reads the diff: {}",
+        reviewer.prompts[0]
+    );
+}
+
+fn stored(w: &World) -> Value {
+    let bytes = w
+        .store
+        .read_run_file("run-1", "delivery-review.json", 1 << 20)
+        .unwrap()
+        .expect("the delivery review is stored with the run");
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn kinds(w: &World) -> Vec<String> {
+    w.store
+        .events("run-1")
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.stage.as_deref() == Some("delivery_review"))
+        .map(|e| e.kind)
+        .collect()
+}
+
+#[test]
+fn merge_local_ready_lands_and_the_review_is_stored_with_the_run() {
+    let w = world("ready");
+    let head = git(&w.worktree, &["rev-parse", "HEAD"]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    let landed = land(&w, &mut reviewer);
+
+    assert!(matches!(landed, Landing::Merged { .. }), "ready lands");
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), head);
+    let review = stored(&w);
+    assert_eq!(review["status"], "reviewed");
+    assert_eq!(review["review"]["verdict"], "ready");
+    assert_eq!(review["base_sha"], w.base);
+    assert_eq!(review["head_sha"], head);
+    assert_eq!(
+        kinds(&w),
+        ["stage.started", "session.usage", "stage.completed"],
+        "the stage is recorded like other sessions"
+    );
+}
+
+#[test]
+fn an_answer_invalid_twice_is_recorded_as_review_unavailable_and_the_run_still_lands() {
+    let w = world("invalid");
+    let head = git(&w.worktree, &["rev-parse", "HEAD"]);
+    let mut reviewer = FakeReviewer::answering(vec![
+        Ok("looks fine to me".to_string()),
+        Ok(json!({"verdict": "ready"}).to_string()),
+    ]);
+
+    let landed = land(&w, &mut reviewer);
+
+    assert!(matches!(landed, Landing::Merged { .. }), "the run is delivered");
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), head);
+    assert_eq!(reviewer.prompts.len(), 2, "an invalid answer is retried once");
+    assert!(
+        reviewer.prompts[1].contains("not valid"),
+        "the retry says what was wrong: {}",
+        reviewer.prompts[1]
+    );
+    let review = stored(&w);
+    assert_eq!(review["status"], "unavailable");
+    assert!(
+        review["reason"].as_str().unwrap().contains("invalid"),
+        "{review}"
+    );
+    assert_eq!(
+        kinds(&w),
+        ["stage.started", "session.usage", "stage.completed"]
+    );
+}
+
+/// Commit `file` in `dir` as made at `date` (RFC 3339), by author and committer.
+fn commit_at(dir: &Path, file: &str, message: &str, date: &str) {
+    fs::write(dir.join(file), format!("{message}\n")).unwrap();
+    git(dir, &["add", "."]);
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(["commit", "-q", "-m", message])
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn event(w: &World, n: u32, stage: &str, kind: &str, at: &str, payload: Value) {
+    w.store
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: format!("evt-test-{n}"),
+            run_id: "run-1".to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            kind: kind.to_string(),
+            stage: Some(stage.to_string()),
+            attempt: 1,
+            occurred_at: at.to_string(),
+            payload,
+        })
+        .unwrap();
+}
+
+#[test]
+fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_input() {
+    let w = world("fix-commits");
+    event(&w, 1, "implement_and_review", "stage.started", "2020-01-01T00:00:00Z", json!({}));
+    commit_at(&w.worktree, "early.txt", "implement: early work", "2020-01-01T00:30:00Z");
+    event(&w, 2, "implement_and_review", "stage.completed", "2020-01-01T01:00:00Z", json!({}));
+    event(&w, 3, "gate_fix", "stage.started", "2020-01-01T02:00:00Z", json!({}));
+    commit_at(&w.worktree, "late.txt", "gate fix: add an untested path", "2020-01-01T02:30:00Z");
+    event(&w, 4, "gate_fix", "stage.completed", "2020-01-01T03:00:00Z", json!({}));
+    let late = git(&w.worktree, &["rev-parse", "HEAD"]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let prompt = &reviewer.prompts[0];
+    let section = prompt
+        .split("# Commits from fix sessions after the in-run review")
+        .nth(1)
+        .expect("the prompt names the fix sessions' commits")
+        .split("\n# ")
+        .next()
+        .unwrap();
+    assert!(section.contains(&late[..12]), "{section}");
+    assert!(section.contains("gate fix: add an untested path"), "{section}");
+    assert!(section.contains("gate_fix"), "{section}");
+    assert!(!section.contains("implement: early work"), "{section}");
+}
+
+/// The text of the prompt's section headed `# {title}`, up to the next heading.
+fn section<'a>(prompt: &'a str, title: &str) -> &'a str {
+    prompt
+        .split(&format!("\n# {title}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("the prompt has a section {title}: {prompt}"))
+        .split("\n# ")
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn the_reviewer_reads_the_notes_the_for_you_items_the_files_outside_the_features_and_the_areas() {
+    let w = world("input");
+    commit_at(&w.worktree, "Cargo.lock", "chore: lock", "2020-01-01T00:00:00Z");
+    event(&w, 1, "implement_and_review", "session.notes", "2020-01-01T00:00:00Z", json!({"notes": "OK\nskipped the sweep"}));
+    event(&w, 2, "implement_and_review", "session.tasks_for_you", "2020-01-01T00:00:00Z", json!({"tasks": ["check the login page"]}));
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let prompt = &reviewer.prompts[0];
+    assert!(section(prompt, "Spec").contains("COM-02: write mine.txt"));
+    assert!(section(prompt, "Run notes").contains("skipped the sweep"));
+    assert!(section(prompt, "For you").contains("check the login page"));
+    let outside = section(prompt, "Files changed outside the features' files");
+    assert!(outside.contains("Cargo.lock"), "{outside}");
+    assert!(!outside.contains("mine.txt"), "{outside}");
+    let schema = section(prompt, "Answer");
+    for area in AREAS {
+        assert!(schema.contains(area), "the schema names {area}: {schema}");
+    }
+    assert!(schema.contains("where_to_look"), "{schema}");
+}
+
+/// Land the run, with `moved` run on the base checkout after the first review and `checked` run on the
+/// worktree by the check after a catch-up rebase.
+fn land_while_base_moves(
+    w: &World,
+    reviewer: &mut FakeReviewer,
+    checked: &dyn Fn(&Path),
+) -> Landing<String> {
+    let mut reviews = 0;
+    land_on_target_reviewed(
+        &w.store,
+        "run-1",
+        false,
+        true,
+        &mut |reason| Ok(Some(reason)),
+        &mut || {
+            checked(&w.worktree);
+            Ok(None)
+        },
+        &mut || {
+            let outcome = run_delivery_review(&w.store, "run-1", &request(), reviewer)?;
+            reviews += 1;
+            if reviews == 1 {
+                fs::write(w.repo.join("other.txt"), "other\n").unwrap();
+                git(&w.repo, &["add", "."]);
+                git(&w.repo, &["commit", "-q", "-m", "someone else"]);
+            }
+            Ok(match outcome {
+                DeliveryReviewOutcome::Reviewed(review) => review.hold_reason(),
+                DeliveryReviewOutcome::Unavailable { .. } => None,
+            })
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_catch_up_rebase_that_leaves_the_diff_unchanged_is_not_reviewed_again() {
+    let w = world("rebase-same");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    let landed = land_while_base_moves(&w, &mut reviewer, &|_| {});
+
+    assert!(matches!(landed, Landing::Merged { .. }), "the run lands");
+    assert_eq!(reviewer.prompts.len(), 1, "the same diff is reviewed once");
+    assert_eq!(stored(&w)["status"], "reviewed");
+    assert_eq!(
+        kinds(&w)
+            .iter()
+            .filter(|k| k.as_str() == "stage.started")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again_and_a_hold_stops_the_landing() {
+    let w = world("rebase-changed");
+    let mut reviewer = FakeReviewer::answering(vec![
+        Ok(answer("ready", json!([]))),
+        Ok(answer("hold", critical_finding())),
+    ]);
+
+    let landed = land_while_base_moves(&w, &mut reviewer, &|worktree| {
+        fs::write(worktree.join("fixed.txt"), "fixed\n").unwrap();
+        git(worktree, &["add", "."]);
+        git(worktree, &["commit", "-q", "-m", "rebase fix"]);
+    });
+
+    assert!(matches!(landed, Landing::Stopped(_)), "the second review holds");
+    assert_eq!(reviewer.prompts.len(), 2);
+    assert!(reviewer.prompts[1].contains("+fixed"));
+    assert_ne!(
+        git(&w.repo, &["rev-parse", "main"]),
+        git(&w.worktree, &["rev-parse", "HEAD"]),
+        "main is not fast-forwarded"
+    );
+}
+
+#[test]
+fn a_final_diff_that_cannot_be_read_is_recorded_as_review_unavailable() {
+    let w = world("no-target");
+    git(&w.repo, &["branch", "-m", "main", "trunk"]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert!(
+        matches!(&outcome, DeliveryReviewOutcome::Unavailable { reason } if reason.contains("merge-base")),
+        "{outcome:?}"
+    );
+    assert!(reviewer.prompts.is_empty());
+    assert_eq!(stored(&w)["status"], "unavailable");
+}
+
+#[test]
+fn the_projects_reviewer_agent_reviews_read_only_and_its_usage_is_recorded() {
+    let w = world("agent");
+    let bin = w.repo.parent().unwrap().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let result = json!({
+        "type": "result",
+        "result": answer("ready", json!([])),
+        "usage": {"input_tokens": 5, "output_tokens": 3},
+        "num_turns": 2,
+    });
+    fs::write(bin.join("result.json"), format!("{result}\n")).unwrap();
+    let program = bin.join("claude");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\npwd > '{dir}/cwd'\nprintf '%s\\n' \"$@\" > '{dir}/args'\ncat '{dir}/result.json'\n",
+            dir = bin.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mut reviewer = AgentDeliveryReviewer {
+        agent: DesignAgent {
+            program,
+            harness: "claude".to_string(),
+            model: "the-reviewer-model".to_string(),
+            thinking: None,
+        },
+        cwd: w.worktree.clone(),
+        log: bin.join("reviewer.log"),
+        timeout: Duration::from_secs(30),
+    };
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert!(matches!(outcome, DeliveryReviewOutcome::Reviewed(_)), "{outcome:?}");
+    let args = fs::read_to_string(bin.join("args")).unwrap();
+    assert!(args.contains("the-reviewer-model"), "{args}");
+    assert!(args.contains("--output-format\njson"), "{args}");
+    assert!(!args.contains("Edit") && !args.contains("Write"), "read-only: {args}");
+    assert_eq!(
+        fs::canonicalize(fs::read_to_string(bin.join("cwd")).unwrap().trim()).unwrap(),
+        fs::canonicalize(&w.worktree).unwrap()
+    );
+    let usage = w
+        .store
+        .events("run-1")
+        .unwrap()
+        .into_iter()
+        .find(|e| e.kind == "session.usage")
+        .expect("the reviewer's usage is recorded");
+    assert_eq!(usage.payload["input_tokens"], 5);
+    assert_eq!(usage.payload["turns"], 2);
+}
+
+#[test]
+fn a_reviewer_that_fails_is_recorded_as_review_unavailable() {
+    let w = world("agent-failed");
+    let mut reviewer = FakeReviewer::answering(vec![Err("pi exited with 1".to_string())]);
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert_eq!(
+        outcome,
+        DeliveryReviewOutcome::Unavailable {
+            reason: "pi exited with 1".to_string()
+        }
+    );
+    assert_eq!(reviewer.prompts.len(), 1, "an agent failure is not retried");
+    assert_eq!(stored(&w)["reason"], "pi exited with 1");
+}

@@ -8,6 +8,7 @@ mod ci_fix;
 mod ci_wait;
 mod cleanup;
 mod conflict_fix;
+mod delivery_review;
 mod design_benchmark;
 mod design_capture;
 mod design_infer;
@@ -80,6 +81,10 @@ pub use ci_fix::{
 pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitConfig};
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
+pub use delivery_review::{
+    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest,
+    DeliveryReviewer, ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+};
 pub use design_benchmark::{
     run_design_benchmark, Agreement, BenchmarkTotals, CaseResult, DesignBenchmarkOutcome,
     DesignBenchmarkRun, RepeatResult,
@@ -168,7 +173,8 @@ pub use mcp_setup::{
     run_mcp_setup, McpServerVersion, McpSetupReport, McpSetupRequest, McpTimeouts,
 };
 pub use merge_local::{
-    land_on_target, merge_into_base, merge_setting_aside, remove_merged_run,
+    land_on_target, land_on_target_reviewed, merge_into_base, merge_setting_aside,
+    remove_merged_run,
     waiting_on_dirty_checkout, Landing, MergeOutcome, SetAsideOutcome, MERGE_LOCAL_RETRIES,
 };
 pub use needs_input::{

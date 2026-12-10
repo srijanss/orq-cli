@@ -187,9 +187,28 @@ pub fn land_on_target<S>(
     conflict: &mut dyn FnMut(String) -> Result<Option<S>, StoreError>,
     check: &mut dyn FnMut() -> Result<Option<S>, StoreError>,
 ) -> Result<Landing<S>, StoreError> {
+    land_on_target_reviewed(store, run_id, set_aside, rebase, conflict, check, &mut || {
+        Ok(None)
+    })
+}
+
+/// [`land_on_target`], with `review()` run before each fast-forward, after the gate and after each
+/// catch-up rebase and its check: the delivery review, which stops the landing by returning `Some`.
+pub fn land_on_target_reviewed<S>(
+    store: &RunStore,
+    run_id: &str,
+    set_aside: bool,
+    rebase: bool,
+    conflict: &mut dyn FnMut(String) -> Result<Option<S>, StoreError>,
+    check: &mut dyn FnMut() -> Result<Option<S>, StoreError>,
+    review: &mut dyn FnMut() -> Result<Option<S>, StoreError>,
+) -> Result<Landing<S>, StoreError> {
     let record = store.load(run_id)?;
     let mut retries = 0;
     loop {
+        if let Some(stop) = review()? {
+            return Ok(Landing::Stopped(stop));
+        }
         let base_sha = match merge_into_base(store, run_id)? {
             MergeOutcome::Merged { head_sha } => {
                 return Ok(Landing::Merged {

@@ -32,7 +32,7 @@ pub struct ReviewRecord {
 /// Each entry upgrades the schema by one version; entries are never edited
 /// once released, only appended. Version 3's `run_pins` belonged to run pins, which were removed:
 /// version 7 drops it in code (see [`PINS_REMOVED_VERSION`]).
-const MIGRATIONS: [&str; 18] = [
+const MIGRATIONS: [&str; 19] = [
     "
     CREATE TABLE reviews (
         run_id      TEXT    NOT NULL,
@@ -201,6 +201,9 @@ const MIGRATIONS: [&str; 18] = [
         PRIMARY KEY (run_id, reported_head_sha, observed_head_sha)
     );
 ",
+    "
+    ALTER TABLE project_settings ADD COLUMN delivery_review INTEGER NOT NULL DEFAULT 1;
+",
 ];
 
 /// Whether each migration, by version, changes or drops something an older Orq reads or writes. A migration that
@@ -208,7 +211,7 @@ const MIGRATIONS: [&str; 18] = [
 /// breaks them raises the database's `compat_from`, so they are refused instead of misreading it.
 const BREAKING: [bool; MIGRATIONS.len()] = [
     true, false, false, false, false, false, true, false, false, false, false, false, false, false,
-    false, false, false, false,
+    false, false, false, false, false,
 ];
 
 /// Which pipeline a feature runs through: the standard one, or the frontend one for a feature with a design
@@ -288,6 +291,9 @@ const AFTER_MERGE_VERSION: u32 = 14;
 
 /// The schema version whose migration added a project's design preparer, reviewer and verifier.
 const DESIGN_AGENTS_VERSION: u32 = 17;
+
+/// The schema version whose migration added whether a project's runs get a delivery review.
+const DELIVERY_REVIEW_VERSION: u32 = 19;
 
 pub struct Store {
     conn: Connection,
@@ -941,11 +947,17 @@ impl Store {
         } else {
             "NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL"
         };
+        let delivery_review = if version >= DELIVERY_REVIEW_VERSION {
+            "delivery_review"
+        } else {
+            "1"
+        };
         let mut design_agents = (None, None, None);
+        let mut reviews_delivery = true;
         let row = self
             .conn
             .query_row(
-                &format!("SELECT implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, {limits}, {queue}, {wait}, {pull}, {after_merge}, {design} FROM project_settings WHERE project_root = ?1"),
+                &format!("SELECT implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, {limits}, {queue}, {wait}, {pull}, {after_merge}, {design}, {delivery_review} FROM project_settings WHERE project_root = ?1"),
                 params![key],
                 |row| {
                     let agent = |at: usize| -> rusqlite::Result<Option<ProjectAgent>> {
@@ -955,6 +967,7 @@ impl Store {
                         Ok(harness.zip(model).map(|(harness, model)| ProjectAgent { harness, model, effort }))
                     };
                     design_agents = (agent(15)?, agent(18)?, agent(21)?);
+                    reviews_delivery = row.get::<_, bool>(24)?;
                     Ok((agent(0)?, agent(3)?, row.get::<_, String>(6)?, row.get::<_, i64>(7)?, row.get::<_, Option<i64>>(8)?, row.get::<_, Option<i64>>(9)?, row.get::<_, Option<String>>(10)?, row.get::<_, bool>(11)?, row.get::<_, bool>(12)?, row.get::<_, bool>(13)?, row.get::<_, String>(14)?))
                 },
             )
@@ -1018,6 +1031,7 @@ impl Store {
             design_preparer,
             design_reviewer,
             design_verifier,
+            delivery_review: reviews_delivery,
         };
         Ok(StoredProjectSettings {
             settings,
@@ -1062,8 +1076,8 @@ impl Store {
         let (implementer, reviewer) = (&settings.implementer, &settings.reviewer);
         tx.execute(
             "INSERT INTO project_settings (project_root, implementer_harness, implementer_model, implementer_effort, reviewer_harness, reviewer_model, reviewer_effort, delivery, revision, updated_at, max_active_runs, min_free_disk_gb, queue_hours, queue_stop_on_failure, queue_wait_for_review, pull_target_before_runs, after_merge,
-                 design_preparer_harness, design_preparer_model, design_preparer_effort, design_reviewer_harness, design_reviewer_model, design_reviewer_effort, design_verifier_harness, design_verifier_model, design_verifier_effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+                 design_preparer_harness, design_preparer_model, design_preparer_effort, design_reviewer_harness, design_reviewer_model, design_reviewer_effort, design_verifier_harness, design_verifier_model, design_verifier_effort, delivery_review)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
              ON CONFLICT (project_root) DO UPDATE SET
                  implementer_harness = excluded.implementer_harness, implementer_model = excluded.implementer_model, implementer_effort = excluded.implementer_effort,
                  reviewer_harness = excluded.reviewer_harness, reviewer_model = excluded.reviewer_model, reviewer_effort = excluded.reviewer_effort,
@@ -1074,7 +1088,8 @@ impl Store {
                  after_merge = excluded.after_merge,
                  design_preparer_harness = excluded.design_preparer_harness, design_preparer_model = excluded.design_preparer_model, design_preparer_effort = excluded.design_preparer_effort,
                  design_reviewer_harness = excluded.design_reviewer_harness, design_reviewer_model = excluded.design_reviewer_model, design_reviewer_effort = excluded.design_reviewer_effort,
-                 design_verifier_harness = excluded.design_verifier_harness, design_verifier_model = excluded.design_verifier_model, design_verifier_effort = excluded.design_verifier_effort",
+                 design_verifier_harness = excluded.design_verifier_harness, design_verifier_model = excluded.design_verifier_model, design_verifier_effort = excluded.design_verifier_effort,
+                 delivery_review = excluded.delivery_review",
             params![
                 key,
                 field(implementer, |a| Some(&a.harness)),
@@ -1101,7 +1116,8 @@ impl Store {
                 field(&settings.design_reviewer, |a| a.effort.as_deref()),
                 field(&settings.design_verifier, |a| Some(&a.harness)),
                 field(&settings.design_verifier, |a| Some(&a.model)),
-                field(&settings.design_verifier, |a| a.effort.as_deref())
+                field(&settings.design_verifier, |a| a.effort.as_deref()),
+                settings.delivery_review
             ],
         )
         .map_err(db)?;

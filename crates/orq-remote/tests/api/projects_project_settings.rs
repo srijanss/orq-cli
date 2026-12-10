@@ -157,6 +157,7 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
             "queue_wait_for_review": true,
             "pull_target_before_runs": true,
             "after_merge": "ask",
+            "delivery_review": true,
             "design_preparer": null,
             "design_reviewer": null,
             "design_verifier": null,
@@ -166,6 +167,24 @@ fn a_saved_role_and_delivery_are_given_with_the_revision_and_an_unset_role_says_
             "revision": revision
         }})
     );
+}
+
+#[test]
+fn a_project_whose_delivery_review_is_off_is_given_as_off() {
+    let s = setup("project-settings-delivery-review", Some(MACHINE));
+    let alpha = git_repo(&s.scan, "alpha");
+    save(
+        &s,
+        &alpha,
+        &ProjectSettings {
+            delivery_review: false,
+            ..ProjectSettings::default()
+        },
+    );
+
+    let (status, body) = send(&s, "/api/projects/alpha/settings");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["settings"]["delivery_review"], json!(false), "{body}");
 }
 
 #[test]

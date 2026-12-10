@@ -1,0 +1,612 @@
+//! The delivery review: one review of exactly what a run delivers, the diff from the merge base of
+//! its target branch to its head, by the project's reviewer, once the run's own sessions are done.
+//! Its answer follows a schema (orq-core's `parse_delivery_review`) and is stored with the run, so
+//! the review report, the web and the merge request read one source. A failure of the review itself
+//! is recorded as "review unavailable" and never fails the run.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::design_review::{agent_argv, run_agent_logged, DesignAgent, DesignTools};
+use crate::implement::{next_event_id, now_rfc3339};
+use crate::outcome::git_raw;
+use crate::session_usage::{usage_from_result, SessionUsage};
+use crate::store::{Event, RunRecord, RunStore, StoreError};
+
+/// The stage the delivery review's events carry.
+pub const DELIVERY_REVIEW_STAGE: &str = "delivery_review";
+/// The run file the delivery review is stored in.
+pub const DELIVERY_REVIEW_FILE: &str = "delivery-review.json";
+/// The run file the whole final diff is written to, for the reviewer to read.
+const DIFF_FILE: &str = "delivery-review.diff";
+/// The largest delivery review file read back.
+const MAX_STORED_BYTES: u64 = 4 * 1024 * 1024;
+
+/// What a reviewer answered, with what its session used when the harness said.
+pub struct ReviewerAnswer {
+    pub text: String,
+    pub usage: Option<SessionUsage>,
+}
+
+/// The agent that reviews a delivery: given the prompt, its answer, or why there is none.
+pub trait DeliveryReviewer {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String>;
+}
+
+/// The project's reviewer agent as a delivery reviewer: a one-shot, read-only session (read and
+/// search tools, never a write, edit or shell tool) in the run's worktree. A claude session answers
+/// in JSON so its usage is recorded; pi's usage is not known and so not recorded.
+pub struct AgentDeliveryReviewer {
+    pub agent: DesignAgent,
+    pub cwd: PathBuf,
+    pub log: PathBuf,
+    pub timeout: Duration,
+}
+
+impl DeliveryReviewer for AgentDeliveryReviewer {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+        let mut argv = agent_argv(&self.agent, DesignTools::Search, &[], prompt.to_string())
+            .map_err(|_| {
+                format!(
+                    "the delivery reviewer cannot use the {} harness",
+                    self.agent.harness
+                )
+            })?;
+        let claude = self.agent.harness == "claude";
+        if claude {
+            // The prompt stays the last argument.
+            let at = argv.len() - 1;
+            argv.splice(at..at, ["--output-format".to_string(), "json".to_string()]);
+        }
+        let out = run_agent_logged(
+            &self.agent,
+            "delivery reviewer",
+            &argv,
+            &self.cwd,
+            &self.log,
+            self.timeout,
+        )?;
+        if !claude {
+            return Ok(ReviewerAnswer {
+                text: out,
+                usage: None,
+            });
+        }
+        let usage = usage_from_result(&out);
+        let text = out
+            .lines()
+            .rev()
+            .find_map(|line| {
+                let result: Value = serde_json::from_str(line.trim()).ok()?;
+                (result["type"] == "result")
+                    .then(|| result["result"].as_str().map(str::to_string))
+                    .flatten()
+            })
+            .unwrap_or(out);
+        Ok(ReviewerAnswer { text, usage })
+    }
+}
+
+/// What the reviewer is told besides the diff: the spec of the run's feature (or group) from the
+/// ledger, and the files its features declare.
+#[derive(Debug, Clone, Default)]
+pub struct DeliveryReviewRequest {
+    pub spec: String,
+    pub feature_files: Vec<String>,
+}
+
+/// A delivery review the reviewer gave, as stored with the run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeliveryReview {
+    pub stored: Value,
+}
+
+impl DeliveryReview {
+    /// `ready`, `check findings` or `hold`.
+    pub fn verdict(&self) -> &str {
+        self.stored["review"]["verdict"].as_str().unwrap_or("")
+    }
+
+    /// Why the run is held, for a `hold` verdict.
+    pub fn hold_reason(&self) -> Option<String> {
+        (self.verdict() == "hold").then(|| {
+            let critical = self.stored["review"]["findings"]
+                .as_array()
+                .map_or(0, |f| f.iter().filter(|f| f["severity"] == "critical").count());
+            format!(
+                "held by delivery review: {critical} critical finding{}; the branch and worktree are kept",
+                if critical == 1 { "" } else { "s" }
+            )
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeliveryReviewOutcome {
+    Reviewed(DeliveryReview),
+    Unavailable { reason: String },
+}
+
+/// The final diff of a run: its merge base with the target branch, its head and the diff between.
+struct FinalDiff {
+    base_sha: String,
+    head_sha: String,
+    diff: String,
+}
+
+fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let out = git_raw(&record.worktree, args).map_err(|e| e.to_string())?;
+        if out.success {
+            Ok(out.stdout)
+        } else {
+            Err(format!("git {} failed: {}", args[0], out.stderr.trim()))
+        }
+    };
+    let head_sha = git(&["rev-parse", "HEAD"])?.trim().to_string();
+    let base_sha = git(&["merge-base", &record.target_branch, &head_sha])?
+        .trim()
+        .to_string();
+    let diff = git(&[
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        &format!("{base_sha}..{head_sha}"),
+    ])?;
+    Ok(FinalDiff {
+        base_sha,
+        head_sha,
+        diff,
+    })
+}
+
+/// The stages of the sessions that change a run's code after its in-run review.
+const FIX_STAGES: [&str; 4] = ["gate_fix", "rebase_fix", "ci_fix", "design_fix"];
+/// The stage of the run's own session, with its review rounds.
+const REVIEWED_STAGE: &str = "implement_and_review";
+
+/// A commit of the final diff a fix session made or rewrote after the in-run review.
+struct FixCommit {
+    sha: String,
+    stage: String,
+    subject: String,
+}
+
+/// The commits of `diff` authored or committed while a fix session that started after the run's
+/// in-run review was running: nobody reviewed them. The author date survives a rebase; the
+/// committer date shows a commit a conflict session rewrote.
+fn fix_commits(
+    events: &[Event],
+    record: &RunRecord,
+    diff: &FinalDiff,
+) -> Result<Vec<FixCommit>, String> {
+    let at = |e: &Event| crate::retention_facts::parse_rfc3339(&e.occurred_at);
+    let reviewed = events
+        .iter()
+        .filter(|e| e.stage.as_deref() == Some(REVIEWED_STAGE) && e.kind == "stage.completed")
+        .filter_map(at)
+        .max()
+        .unwrap_or(0);
+    let mut windows: Vec<(String, u64, u64)> = Vec::new();
+    for (i, e) in events.iter().enumerate() {
+        let Some(stage) = e.stage.as_deref().filter(|s| FIX_STAGES.contains(s)) else {
+            continue;
+        };
+        let Some(start) = at(e).filter(|t| e.kind == "stage.started" && *t >= reviewed) else {
+            continue;
+        };
+        let end = events[i + 1..]
+            .iter()
+            .find(|later| {
+                later.stage.as_deref() == Some(stage)
+                    && (later.kind == "stage.completed" || later.kind == "stage.failed")
+            })
+            .and_then(at)
+            .unwrap_or(u64::MAX);
+        windows.push((stage.to_string(), start, end));
+    }
+    if windows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out = git_raw(
+        &record.worktree,
+        &[
+            "log",
+            "--format=%H%x1f%at%x1f%ct%x1f%s",
+            &format!("{}..{}", diff.base_sha, diff.head_sha),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    if !out.success {
+        return Err(format!("git log failed: {}", out.stderr.trim()));
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\u{1f}');
+            let sha = fields.next()?;
+            let authored: u64 = fields.next()?.parse().ok()?;
+            let committed: u64 = fields.next()?.parse().ok()?;
+            let subject = fields.next().unwrap_or_default();
+            let (stage, _, _) = windows.iter().find(|(_, start, end)| {
+                [authored, committed]
+                    .iter()
+                    .any(|t| (*start..=*end).contains(t))
+            })?;
+            Some(FixCommit {
+                sha: sha.to_string(),
+                stage: stage.clone(),
+                subject: subject.to_string(),
+            })
+        })
+        .collect())
+}
+
+/// How much of the diff is put in the prompt itself: the prompt is one command-line argument, which
+/// Linux caps at 128 KiB. The whole diff is in a file the reviewer can read.
+const PROMPT_DIFF_LIMIT: usize = 64 * 1024;
+
+/// What the run's sessions left for the reviewer: their notes and their "For you" items.
+fn run_notes(events: &[Event]) -> (Vec<String>, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut tasks = Vec::new();
+    for e in events {
+        match e.kind.as_str() {
+            "session.notes" => notes.extend(texts(&e.payload["notes"])),
+            "session.tasks_for_you" => tasks.extend(texts(&e.payload["tasks"])),
+            _ => {}
+        }
+    }
+    (notes, tasks)
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    match value {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The files of the final diff that none of the run's features declares.
+fn files_outside(
+    record: &RunRecord,
+    diff: &FinalDiff,
+    request: &DeliveryReviewRequest,
+) -> Result<Vec<String>, String> {
+    let out = git_raw(
+        &record.worktree,
+        &[
+            "diff",
+            "--name-only",
+            &format!("{}..{}", diff.base_sha, diff.head_sha),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    if !out.success {
+        return Err(format!("git diff failed: {}", out.stderr.trim()));
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .filter(|file| !request.feature_files.iter().any(|own| own == file))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Everything the reviewer is given besides the diff.
+struct ReviewInput {
+    notes: Vec<String>,
+    tasks: Vec<String>,
+    outside: Vec<String>,
+    fixes: Vec<FixCommit>,
+    /// Where the whole diff is, for one too long for the prompt.
+    diff_file: PathBuf,
+}
+
+fn listed(items: &[String]) -> String {
+    if items.is_empty() {
+        return "- none\n".to_string();
+    }
+    items.iter().map(|item| format!("- {item}\n")).collect()
+}
+
+fn prompt(
+    record: &RunRecord,
+    request: &DeliveryReviewRequest,
+    diff: &FinalDiff,
+    input: &ReviewInput,
+) -> String {
+    let fixes: Vec<String> = input
+        .fixes
+        .iter()
+        .map(|fix| {
+            format!(
+                "{} ({}) {}",
+                &fix.sha[..fix.sha.len().min(12)],
+                fix.stage,
+                fix.subject
+            )
+        })
+        .collect();
+    let areas: String = orq_core::review_report::DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|a| format!("- {} ({}, {}): {}\n", a.id, a.title, a.severity, a.checks))
+        .collect();
+    let ids: Vec<&str> = orq_core::review_report::DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|a| a.id)
+        .collect();
+    let shown = if diff.diff.len() > PROMPT_DIFF_LIMIT {
+        let mut end = PROMPT_DIFF_LIMIT;
+        while !diff.diff.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!(
+            "{}\n[the diff is cut here; the whole diff is in {}]\n",
+            &diff.diff[..end],
+            input.diff_file.display()
+        )
+    } else {
+        diff.diff.clone()
+    };
+    format!(
+        "You are the delivery reviewer of a run. Review exactly what it delivers: the diff {base}..{head} \
+         of the checkout you are in, from the merge base with its target branch {target} to the run's \
+         head. Read the code around the changes where you need to. Do not change any file.\n\
+         \n# Spec\n\n{spec}\n\
+         \n# Run notes\n\n{notes}\
+         \n# For you\n\n{tasks}\
+         \n# Files changed outside the features' files\n\n{outside}\
+         \n# Commits from fix sessions after the in-run review\n\n\
+         Gate-fix, rebase-fix, CI-fix and conflict sessions made or rewrote these commits after the \
+         in-run review, so nobody has reviewed them: read them closely.\n{fixes}\
+         \n# Areas\n\nJudge each area; every finding in it has its severity.\n{areas}\
+         \n# Answer\n\n\
+         Answer with one JSON object and nothing else:\n\
+         {{\"areas\": [{{\"area\": \"<id>\", \"verdict\": \"ok\" | \"findings\" | \"not applicable\", \
+         \"checked\": \"<one line saying what you checked>\"}}], \
+         \"findings\": [{{\"area\": \"<id>\", \"severity\": \"<the area's severity>\", \"file\": \"<path>\", \
+         \"line\": <number>, \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
+         failure>\", \"check\": \"<what to check>\"}}], \
+         \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}], \
+         \"verdict\": \"ready\" | \"check findings\" | \"hold\"}}\n\
+         - \"areas\" has one entry for each of: {ids}.\n\
+         - Give only findings with a file, a line and a reason.\n\
+         - \"where_to_look\" names the 3-5 places in the diff a person should read even with no \
+         findings (migrations, permissions, deletions, config).\n\
+         - \"verdict\" is \"hold\" when any finding is critical, \"check findings\" when there are \
+         findings, else \"ready\".\n\
+         \n# Diff\n\n{shown}",
+        base = diff.base_sha,
+        head = diff.head_sha,
+        target = record.target_branch,
+        spec = request.spec,
+        notes = listed(&input.notes),
+        tasks = listed(&input.tasks),
+        outside = listed(&input.outside),
+        fixes = listed(&fixes),
+        ids = ids.join(", "),
+    )
+}
+
+/// Run the delivery review of `run_id` with `reviewer` and store it with the run.
+pub fn run_delivery_review(
+    store: &RunStore,
+    run_id: &str,
+    request: &DeliveryReviewRequest,
+    reviewer: &mut dyn DeliveryReviewer,
+) -> Result<DeliveryReviewOutcome, StoreError> {
+    let record = store.load(run_id)?;
+    let started = Instant::now();
+    let diff = match final_diff(&record) {
+        Ok(diff) => diff,
+        Err(reason) => {
+            record_event(store, &record, "stage.started", json!({}))?;
+            return finish(
+                store,
+                &record,
+                json!({}),
+                Err(Unanswered::Failed(reason)),
+                started,
+            );
+        }
+    };
+    let diff_sha256 = format!("{:x}", Sha256::digest(diff.diff.as_bytes()));
+    if let Some(mut stored) = stored_delivery_review(store, run_id)? {
+        if stored["diff_sha256"] == diff_sha256.as_str() {
+            // A catch-up rebase that left the diff as it was: the review stands, for the new head.
+            stored["base_sha"] = json!(diff.base_sha);
+            stored["head_sha"] = json!(diff.head_sha);
+            write_stored(store, run_id, &stored)?;
+            return Ok(outcome_of(stored));
+        }
+    }
+    record_event(store, &record, "stage.started", json!({}))?;
+    let mut usage: Option<SessionUsage> = None;
+    let result = match review_input(store, &record, request, &diff)? {
+        Ok(input) => {
+            let asked = prompt(&record, request, &diff, &input);
+            let first = ask(reviewer, &asked, &mut usage);
+            match first {
+                Err(Unanswered::Invalid(why)) => {
+                    let again = format!(
+                        "{asked}\n\nYour previous answer was not valid: {why}. Answer again with only the JSON object."
+                    );
+                    ask(reviewer, &again, &mut usage)
+                }
+                first => first,
+            }
+        }
+        Err(reason) => Err(Unanswered::Failed(reason)),
+    };
+    if let Some(usage) = &usage {
+        record_event(
+            store,
+            &record,
+            "session.usage",
+            usage.payload(started.elapsed().as_secs()),
+        )?;
+    }
+    let stored = json!({
+        "base_sha": diff.base_sha,
+        "head_sha": diff.head_sha,
+        "diff_sha256": diff_sha256,
+    });
+    finish(store, &record, stored, result, started)
+}
+
+/// What the reviewer is told about the run, or why it could not be read.
+fn review_input(
+    store: &RunStore,
+    record: &RunRecord,
+    request: &DeliveryReviewRequest,
+    diff: &FinalDiff,
+) -> Result<Result<ReviewInput, String>, StoreError> {
+    let events = store.events(&record.run_id)?;
+    let (notes, tasks) = run_notes(&events);
+    let outside = match files_outside(record, diff, request) {
+        Ok(outside) => outside,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let fixes = match fix_commits(&events, record, diff) {
+        Ok(fixes) => fixes,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    Ok(Ok(ReviewInput {
+        notes,
+        tasks,
+        outside,
+        fixes,
+        diff_file: store.write_run_file(&record.run_id, DIFF_FILE, diff.diff.as_bytes())?,
+    }))
+}
+
+/// Store the review (or why there is none) with what `stored` already says, and end the stage.
+fn finish(
+    store: &RunStore,
+    record: &RunRecord,
+    mut stored: Value,
+    result: Result<Value, Unanswered>,
+    started: Instant,
+) -> Result<DeliveryReviewOutcome, StoreError> {
+    let run_id = record.run_id.as_str();
+    let mut completed = json!({"duration_secs": started.elapsed().as_secs()});
+    match result {
+        Ok(review) => {
+            completed["status"] = json!("reviewed");
+            completed["verdict"] = review["verdict"].clone();
+            stored["status"] = json!("reviewed");
+            stored["review"] = review;
+        }
+        Err(unanswered) => {
+            let reason = match unanswered {
+                Unanswered::Failed(reason) => reason,
+                Unanswered::Invalid(why) => format!("the reviewer's answer was invalid twice: {why}"),
+            };
+            completed["status"] = json!("unavailable");
+            completed["reason"] = json!(reason);
+            stored["status"] = json!("unavailable");
+            stored["reason"] = json!(reason);
+        }
+    }
+    write_stored(store, run_id, &stored)?;
+    record_event(store, record, "stage.completed", completed)?;
+    Ok(outcome_of(stored))
+}
+
+fn write_stored(store: &RunStore, run_id: &str, stored: &Value) -> Result<(), StoreError> {
+    let bytes = serde_json::to_vec_pretty(stored).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    store.write_run_file(run_id, DELIVERY_REVIEW_FILE, &bytes)?;
+    Ok(())
+}
+
+/// The delivery review stored with `run_id`, if it has one.
+pub fn stored_delivery_review(store: &RunStore, run_id: &str) -> Result<Option<Value>, StoreError> {
+    match store.read_run_file(run_id, DELIVERY_REVIEW_FILE, MAX_STORED_BYTES)? {
+        Some(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| StoreError::Corrupt(format!("{DELIVERY_REVIEW_FILE}: {e}"))),
+        None => Ok(None),
+    }
+}
+
+/// Why a reviewer gave no review: it failed, or its answer was outside the schema.
+enum Unanswered {
+    Failed(String),
+    Invalid(String),
+}
+
+/// One question to the reviewer, its usage added to `usage`.
+fn ask(
+    reviewer: &mut dyn DeliveryReviewer,
+    prompt: &str,
+    usage: &mut Option<SessionUsage>,
+) -> Result<Value, Unanswered> {
+    let answer = reviewer.review(prompt).map_err(Unanswered::Failed)?;
+    if let Some(used) = answer.usage {
+        *usage = Some(match usage.take() {
+            None => used,
+            Some(sum) => add_usage(sum, used),
+        });
+    }
+    orq_core::review_report::parse_delivery_review(&answer.text).map_err(Unanswered::Invalid)
+}
+
+fn add_usage(sum: SessionUsage, more: SessionUsage) -> SessionUsage {
+    let mut models = sum.models;
+    models.extend(more.models);
+    SessionUsage {
+        input_tokens: sum.input_tokens + more.input_tokens,
+        output_tokens: sum.output_tokens + more.output_tokens,
+        cache_read_tokens: sum.cache_read_tokens + more.cache_read_tokens,
+        cache_write_tokens: sum.cache_write_tokens + more.cache_write_tokens,
+        turns: sum.turns + more.turns,
+        model: if sum.model.is_empty() {
+            more.model
+        } else {
+            sum.model
+        },
+        models,
+    }
+}
+
+fn outcome_of(stored: Value) -> DeliveryReviewOutcome {
+    if stored["status"] == "reviewed" {
+        DeliveryReviewOutcome::Reviewed(DeliveryReview { stored })
+    } else {
+        DeliveryReviewOutcome::Unavailable {
+            reason: stored["reason"]
+                .as_str()
+                .unwrap_or("no reason was recorded")
+                .to_string(),
+        }
+    }
+}
+
+fn record_event(
+    store: &RunStore,
+    record: &RunRecord,
+    kind: &str,
+    payload: Value,
+) -> Result<(), StoreError> {
+    store.append_event(&Event {
+        schema_version: 1,
+        event_id: next_event_id(&record.run_id),
+        run_id: record.run_id.clone(),
+        project_id: record.project_id.clone(),
+        feature_id: record.feature_id.clone(),
+        kind: kind.to_string(),
+        stage: Some(DELIVERY_REVIEW_STAGE.to_string()),
+        attempt: 1,
+        occurred_at: now_rfc3339(),
+        payload,
+    })
+}

@@ -2463,6 +2463,7 @@ impl StoreProjects {
             "queue_wait_for_review": stored.settings.queue_wait_for_review,
             "pull_target_before_runs": stored.settings.pull_target_before_runs,
             "after_merge": stored.settings.after_merge.as_str(),
+            "delivery_review": stored.settings.delivery_review,
             "target_branch": queue::project_target(&git.root),
             "revision": stored.revision,
         });

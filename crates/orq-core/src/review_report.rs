@@ -219,24 +219,337 @@ pub fn build_report(inputs: &ReportInputs) -> Value {
 
 /// A readable rendering of [`build_report`]'s output. Pure: the same report
 /// always renders the same text.
-pub fn render_markdown(report: &Value) -> String {
-    // Paths, commands and ids come from repositories and test output: control
-    // characters are shown escaped so they can neither drive the terminal nor
-    // start new report lines. The structured report keeps the originals.
-    let text = |value: &Value| {
-        value
-            .as_str()
-            .unwrap_or("-")
-            .chars()
-            .flat_map(|c| {
-                if c.is_control() {
-                    c.escape_default().collect::<Vec<_>>()
-                } else {
-                    vec![c]
-                }
-            })
-            .collect::<String>()
+/// One area a delivery review judges, with the severity every finding in it carries.
+pub struct DeliveryReviewArea {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub checks: &'static str,
+    pub severity: &'static str,
+}
+
+const fn area(
+    id: &'static str,
+    title: &'static str,
+    checks: &'static str,
+    severity: &'static str,
+) -> DeliveryReviewArea {
+    DeliveryReviewArea {
+        id,
+        title,
+        checks,
+        severity,
+    }
+}
+
+/// The areas of a delivery review, in the order the reviewer is asked about them.
+pub const DELIVERY_REVIEW_AREAS: [DeliveryReviewArea; 13] = [
+    area(
+        "specification_compliance",
+        "Specification compliance",
+        "Implementation matches agreed requirements",
+        "critical",
+    ),
+    area(
+        "architecture",
+        "Architecture",
+        "Architectural boundaries and design decisions",
+        "high",
+    ),
+    area(
+        "functional_correctness",
+        "Functional correctness",
+        "Bugs, logic errors and edge cases",
+        "critical",
+    ),
+    area(
+        "security",
+        "Security",
+        "Vulnerabilities, credentials and permissions",
+        "critical",
+    ),
+    area(
+        "testing",
+        "Testing",
+        "Test quality, coverage and acceptance criteria",
+        "high",
+    ),
+    area(
+        "regression",
+        "Regression",
+        "Existing functionality is preserved",
+        "critical",
+    ),
+    area(
+        "maintainability",
+        "Maintainability",
+        "Readability, modularity and duplication",
+        "medium",
+    ),
+    area(
+        "complexity",
+        "Complexity",
+        "Overengineering and unnecessary abstractions",
+        "medium",
+    ),
+    area(
+        "performance",
+        "Performance",
+        "Resource consumption and inefficient operations",
+        "medium",
+    ),
+    area(
+        "dependencies",
+        "Dependencies",
+        "Unnecessary or risky dependencies",
+        "high",
+    ),
+    area(
+        "reliability",
+        "Reliability",
+        "Error handling and recovery",
+        "high",
+    ),
+    area(
+        "deployment",
+        "Deployment",
+        "Configuration and deployment compatibility",
+        "high",
+    ),
+    area(
+        "mr_hygiene",
+        "MR hygiene",
+        "Unrelated changes and generated files",
+        "medium",
+    ),
+];
+
+/// The JSON object in a reviewer's answer: the whole answer, a fenced block, or the text between its
+/// first `{` and its last `}`.
+fn answer_object(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    let fenced = trimmed.split("```").nth(1).map(|block| {
+        block
+            .strip_prefix("json")
+            .unwrap_or(block)
+            .trim()
+            .to_string()
+    });
+    let braced = match (trimmed.find('{'), trimmed.rfind('}')) {
+        (Some(start), Some(end)) if start < end => Some(trimmed[start..=end].to_string()),
+        _ => None,
     };
+    [Some(trimmed.to_string()), fenced, braced]
+        .into_iter()
+        .flatten()
+        .find_map(|candidate| {
+            serde_json::from_str::<Value>(&candidate)
+                .ok()
+                .filter(Value::is_object)
+        })
+}
+
+fn non_empty(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// A delivery reviewer's answer checked against the schema, as stored: every area with its verdict
+/// and what it checked; the findings that name a place and a reason, each with its area's severity;
+/// at most five places to look; and the verdict, `hold` whenever a Critical finding stands, else
+/// `check findings` when any finding does, else `ready`. An answer outside the schema is an error
+/// saying what is wrong.
+pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
+    let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
+    let given = answer["areas"]
+        .as_array()
+        .ok_or("the answer has no \"areas\" list")?;
+    let mut areas = Vec::new();
+    for area in &DELIVERY_REVIEW_AREAS {
+        let judged = given
+            .iter()
+            .find(|a| a["area"] == area.id)
+            .ok_or_else(|| format!("the area {} is not judged", area.id))?;
+        let verdict = judged["verdict"].as_str().unwrap_or_default();
+        if !["ok", "findings", "not applicable"].contains(&verdict) {
+            return Err(format!(
+                "the area {} has the verdict {:?}, not ok, findings or not applicable",
+                area.id, judged["verdict"]
+            ));
+        }
+        let checked = non_empty(&judged["checked"])
+            .ok_or_else(|| format!("the area {} does not say what it checked", area.id))?;
+        areas.push(json!({
+            "area": area.id,
+            "title": area.title,
+            "severity": area.severity,
+            "verdict": verdict,
+            "checked": checked,
+        }));
+    }
+    let mut findings = Vec::new();
+    for finding in answer["findings"].as_array().into_iter().flatten() {
+        let Some(area) = DELIVERY_REVIEW_AREAS
+            .iter()
+            .find(|a| finding["area"] == a.id)
+        else {
+            return Err(format!(
+                "a finding names the area {:?}, which is not one of the review's areas",
+                finding["area"]
+            ));
+        };
+        let (Some(file), Some(line), Some(problem), Some(scenario)) = (
+            non_empty(&finding["file"]),
+            finding["line"].as_u64(),
+            non_empty(&finding["problem"]),
+            non_empty(&finding["failure_scenario"]),
+        ) else {
+            continue;
+        };
+        findings.push(json!({
+            "area": area.id,
+            "severity": area.severity,
+            "file": file,
+            "line": line,
+            "problem": problem,
+            "failure_scenario": scenario,
+            "check": non_empty(&finding["check"]).unwrap_or_default(),
+        }));
+    }
+    let where_to_look: Vec<Value> = answer["where_to_look"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|place| {
+            Some(json!({
+                "file": non_empty(&place["file"])?,
+                "line": place["line"].as_u64()?,
+                "why": non_empty(&place["why"])?,
+            }))
+        })
+        .take(5)
+        .collect();
+    let given_verdict = answer["verdict"].as_str().unwrap_or_default();
+    if !["ready", "check findings", "hold"].contains(&given_verdict) {
+        return Err(format!(
+            "the verdict is {:?}, not ready, check findings or hold",
+            answer["verdict"]
+        ));
+    }
+    let verdict = if findings.iter().any(|f| f["severity"] == "critical") {
+        "hold"
+    } else if !findings.is_empty() {
+        "check findings"
+    } else {
+        "ready"
+    };
+    Ok(json!({
+        "areas": areas,
+        "findings": findings,
+        "where_to_look": where_to_look,
+        "verdict": verdict,
+    }))
+}
+
+/// Keep a run's delivery review (as stored with the run) in its review report, and with the report's
+/// review rounds as one marked `"delivery": true`.
+pub fn attach_delivery_review(report: &mut Value, delivery: &Value) {
+    let review = &delivery["review"];
+    let findings = review["findings"].as_array().map_or(0, Vec::len);
+    let text = match delivery_review_unavailable(delivery) {
+        Some(note) => note,
+        None => format!(
+            "Delivery review: {}, {findings} finding{}",
+            review["verdict"].as_str().unwrap_or("unknown"),
+            if findings == 1 { "" } else { "s" }
+        ),
+    };
+    report["delivery_review"] = delivery.clone();
+    let round = json!({"delivery": true, "text": text});
+    match report["rounds"].as_array_mut() {
+        Some(rounds) => rounds.push(round),
+        None => report["rounds"] = json!([round]),
+    }
+}
+
+/// Paths, commands and ids come from repositories and test output: control characters are shown
+/// escaped so they can neither drive the terminal nor start new report lines. The structured report
+/// keeps the originals.
+fn text(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or("-")
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect::<String>()
+}
+
+/// "delivery review unavailable: <reason>" for a delivery review that could not be had.
+pub fn delivery_review_unavailable(delivery: &Value) -> Option<String> {
+    (delivery["status"] == "unavailable").then(|| {
+        format!(
+            "delivery review unavailable: {}",
+            delivery["reason"].as_str().unwrap_or("no reason was recorded")
+        )
+    })
+}
+
+fn render_delivery_review(md: &mut String, delivery: &Value) {
+    let review = &delivery["review"];
+    md.push_str("\n## Delivery review\n\n");
+    if let Some(note) = delivery_review_unavailable(delivery) {
+        md.push_str(&format!("{}\n", text(&Value::String(note))));
+        return;
+    }
+    md.push_str(&format!("Verdict: {}\n", text(&review["verdict"])));
+    let findings = review["findings"].as_array().cloned().unwrap_or_default();
+    if !findings.is_empty() {
+        md.push_str("\nFindings:\n");
+        for f in findings {
+            md.push_str(&format!(
+                "- [{}] {} {}:{}: {} (scenario: {}; check: {})\n",
+                text(&f["severity"]),
+                text(&f["area"]),
+                text(&f["file"]),
+                f["line"],
+                text(&f["problem"]),
+                text(&f["failure_scenario"]),
+                text(&f["check"])
+            ));
+        }
+    }
+    let places = review["where_to_look"].as_array().cloned().unwrap_or_default();
+    if !places.is_empty() {
+        md.push_str("\nWhere to look:\n");
+        for p in places {
+            md.push_str(&format!(
+                "- {}:{}: {}\n",
+                text(&p["file"]),
+                p["line"],
+                text(&p["why"])
+            ));
+        }
+    }
+    md.push_str("\nAreas:\n");
+    for a in review["areas"].as_array().cloned().unwrap_or_default() {
+        md.push_str(&format!(
+            "- {}: {} - {}\n",
+            text(&a["title"]),
+            text(&a["verdict"]),
+            text(&a["checked"])
+        ));
+    }
+}
+
+pub fn render_markdown(report: &Value) -> String {
     let mut md = String::new();
     md.push_str(&format!(
         "# Review report {}\n\n",
@@ -357,6 +670,9 @@ pub fn render_markdown(report: &Value) -> String {
                 }
             }
         }
+    }
+    if report["delivery_review"].is_object() {
+        render_delivery_review(&mut md, &report["delivery_review"]);
     }
     if let Some(rounds) = report["rounds"].as_array().filter(|r| !r.is_empty()) {
         md.push_str("\nReview rounds:\n");
