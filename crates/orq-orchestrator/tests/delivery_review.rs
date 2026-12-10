@@ -666,3 +666,35 @@ fn a_reviewer_that_fails_is_recorded_as_review_unavailable() {
     assert_eq!(reviewer.prompts.len(), 1, "an agent failure is not retried");
     assert_eq!(stored(&w)["reason"], "pi exited with 1");
 }
+
+#[test]
+fn the_final_diff_runs_no_textconv_filter_and_shows_the_stored_changes() {
+    let w = world("textconv");
+    let root = w.repo.parent().unwrap();
+    let marker = root.join("textconv-ran");
+    let filter = root.join("shout.sh");
+    fs::write(
+        &filter,
+        format!(
+            "#!/bin/sh\ntouch '{}'\ntr a-z A-Z < \"$1\"\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&filter, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(w.repo.join(".git/info/attributes"), "*.txt diff=shout\n").unwrap();
+    git(
+        &w.repo,
+        &["config", "diff.shout.textconv", filter.to_str().unwrap()],
+    );
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert!(
+        reviewer.prompts[0].contains("+mine") && !reviewer.prompts[0].contains("+MINE"),
+        "the reviewer reads the stored changes: {}",
+        reviewer.prompts[0]
+    );
+    assert!(!marker.exists(), "no textconv filter ran");
+}

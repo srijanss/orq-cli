@@ -157,10 +157,12 @@ fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
         _ => record.target_branch.as_str(),
     };
     let base_sha = git(&["merge-base", target, &head_sha])?.trim().to_string();
+    // The stored changes, with no diff driver or textconv filter of the repository run on them.
     let diff = git(&[
         "diff",
         "--no-color",
         "--no-ext-diff",
+        "--no-textconv",
         &format!("{base_sha}..{head_sha}"),
     ])?;
     Ok(FinalDiff {
