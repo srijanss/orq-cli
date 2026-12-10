@@ -302,10 +302,12 @@ fn files_outside(
     if !out.success {
         return Err(format!("git diff failed: {}", out.stderr.trim()));
     }
+    let own: std::collections::HashSet<&str> =
+        request.feature_files.iter().map(String::as_str).collect();
     Ok(out
         .stdout
         .lines()
-        .filter(|file| !request.feature_files.iter().any(|own| own == file))
+        .filter(|file| !own.contains(file))
         .map(str::to_string)
         .collect())
 }
