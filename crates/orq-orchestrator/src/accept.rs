@@ -146,7 +146,7 @@ pub fn accept_run_delivering(
     tests: &dyn Fn(&Path) -> Result<(), String>,
     complete: &CompleteFeatures<'_>,
 ) -> Result<String, String> {
-    accept_or_merge(store, run_id, by, tests, complete, false)
+    accept_or_merge(store, run_id, by, tests, complete, Landing::Accept)
 }
 
 /// Whether `record`'s run is merge-local and was accepted, from `events`, before an accept merged such a run:
@@ -185,7 +185,56 @@ pub fn merge_accepted_run(
     tests: &dyn Fn(&Path) -> Result<(), String>,
     complete: &CompleteFeatures<'_>,
 ) -> Result<String, String> {
-    accept_or_merge(store, run_id, by, tests, complete, true)
+    accept_or_merge(store, run_id, by, tests, complete, Landing::MergeAccepted)
+}
+
+/// Merge the merge-local run `run_id` although the delivery review holds it, landing it as
+/// [`merge_accepted_run`] does: the tests its gate passed are not run again on the same head.
+pub fn merge_held_run(
+    store: &RunStore,
+    run_id: &str,
+    by: &str,
+    tests: &dyn Fn(&Path) -> Result<(), String>,
+    complete: &CompleteFeatures<'_>,
+) -> Result<String, String> {
+    accept_or_merge(store, run_id, by, tests, complete, Landing::MergeHeld)
+}
+
+/// Whether [`merge_held_run`] may merge `run_id`, checked as it checks before landing anything: the reason if not.
+pub fn merge_held_check(store: &RunStore, run_id: &str) -> Result<(), String> {
+    check_held(store, run_id).map(drop)
+}
+
+/// [`merge_held_run`]'s check: the delivery review holds the run, and its own clean worktree is there.
+fn check_held(store: &RunStore, run_id: &str) -> Result<crate::store::RunRecord, String> {
+    let record = store.load(run_id).map_err(|e| e.to_string())?;
+    crate::discard::refuse_taken_over(store, run_id)?;
+    let events = store.events(run_id).map_err(|e| e.to_string())?;
+    if !crate::delivery_review::held_by_delivery_review(&record, &events) {
+        return Err(format!("{run_id} is not held by the delivery review"));
+    }
+    verify_clean_worktree(run_id, &record)?;
+    Ok(record)
+}
+
+/// The run's own worktree is there to merge, with nothing left uncommitted.
+fn verify_clean_worktree(run_id: &str, record: &crate::store::RunRecord) -> Result<(), String> {
+    if !record.worktree.is_dir() {
+        return Err(format!(
+            "the worktree of {run_id} is gone; there is no work to merge"
+        ));
+    }
+    verify_own_worktree(run_id, &record.worktree, &record.branch)?;
+    let status = git(
+        &record.worktree,
+        &["status", "--porcelain", "--untracked-files=all"],
+    )?;
+    if !status.trim().is_empty() {
+        return Err(format!(
+            "{run_id} has uncommitted changes in its worktree; commit or discard them first"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether [`merge_accepted_run`] may merge `run_id`, checked as it checks before landing anything: the reason if not.
@@ -203,21 +252,7 @@ fn check_accepted(store: &RunStore, run_id: &str) -> Result<crate::store::RunRec
             "{run_id} is not a merge-local run accepted and waiting to be merged"
         ));
     }
-    if !record.worktree.is_dir() {
-        return Err(format!(
-            "the worktree of {run_id} is gone; there is no work to merge"
-        ));
-    }
-    verify_own_worktree(run_id, &record.worktree, &record.branch)?;
-    let status = git(
-        &record.worktree,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?;
-    if !status.trim().is_empty() {
-        return Err(format!(
-            "{run_id} has uncommitted changes in its worktree; commit or discard them first"
-        ));
-    }
+    verify_clean_worktree(run_id, &record)?;
     let target = format!("refs/heads/{}", record.target_branch);
     if git_raw(
         &record.worktree,
@@ -251,15 +286,23 @@ fn accepted_head(store: &RunStore, run_id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// An accept, or with `merge_only` the merge of a run accepted before: the tests of an accept run first, and
-/// those of a merge when the head is not the one its accept tested.
+/// What [`accept_or_merge`] is asked to do.
+#[derive(Clone, Copy, PartialEq)]
+enum Landing {
+    Accept,
+    MergeAccepted,
+    MergeHeld,
+}
+
+/// An accept, or the merge of a run accepted before or held by the delivery review: the tests of an accept run
+/// first, and those of a merge when the head is not the one already tested.
 fn accept_or_merge(
     store: &RunStore,
     run_id: &str,
     by: &str,
     tests: &dyn Fn(&Path) -> Result<(), String>,
     complete: &CompleteFeatures<'_>,
-    merge_only: bool,
+    landing: Landing,
 ) -> Result<String, String> {
     store.load(run_id).map_err(|e| e.to_string())?;
     // Held until the result is recorded, so only one accept of a run runs at a time, whoever starts it.
@@ -270,10 +313,10 @@ fn accept_or_merge(
     };
     // With the lock ours, an accept still shown running has nothing running its tests.
     record_interrupted(store, run_id)?;
-    let record = if merge_only {
-        check_accepted(store, run_id)?
-    } else {
-        check(store, run_id)?
+    let record = match landing {
+        Landing::Accept => check(store, run_id)?,
+        Landing::MergeAccepted => check_accepted(store, run_id)?,
+        Landing::MergeHeld => check_held(store, run_id)?,
     };
     let head_before = git(&record.worktree, &["rev-parse", "HEAD"])?;
     append(
@@ -286,17 +329,33 @@ fn accept_or_merge(
     let outcome = {
         let _teeing = log.as_ref().map(|(_, file)| StepLog::tee_into(file));
         // A run accepted before is merged untested only at the head its accept tested.
-        let tested_before =
-            merge_only && accepted_head(store, run_id).as_deref() == Some(head_before.trim());
+        let tested_before = match landing {
+            Landing::Accept => false,
+            Landing::MergeAccepted => {
+                accepted_head(store, run_id).as_deref() == Some(head_before.trim())
+            }
+            // A held run is merged untested only at the head the delivery review read.
+            Landing::MergeHeld => crate::delivery_review::stored_delivery_review(store, run_id)
+                .map_err(|e| e.to_string())?
+                .is_some_and(|review| review["head_sha"] == head_before.trim()),
+        };
         let tested = if tested_before {
             Ok(())
         } else {
             test_and_confirm(run_id, &record, &head_before, tests)
         };
-        tested.and_then(|()| match record.delivery {
-            orq_core::project_settings::Delivery::MergeLocal => land(store, run_id, &record, tests),
-            _ => Ok(Delivered::ReviewReady),
-        })
+        tested
+            .and_then(|()| match record.delivery {
+                orq_core::project_settings::Delivery::MergeLocal => {
+                    land(store, run_id, &record, tests)
+                }
+                _ => Ok(Delivered::ReviewReady),
+            })
+            // A held run its target cannot take is recorded as a failure, so it stays held.
+            .and_then(|delivered| match delivered {
+                Delivered::Blocked { reason } if landing == Landing::MergeHeld => Err(reason),
+                delivered => Ok(delivered),
+            })
     };
     let log = log.map(|(path, _)| path);
     if let Err(why) = &outcome {
@@ -319,11 +378,12 @@ fn accept_or_merge(
             if let Some(kept) = finish_merged(store, &record, complete) {
                 said.push_str(&format!("; {kept}"));
             }
-            (
-                "merged",
-                format!("accepted: tests passed, merged into {target}"),
-                said,
-            )
+            let note = if landing == Landing::MergeHeld {
+                format!("merged into {target} although the delivery review held it")
+            } else {
+                format!("accepted: tests passed, merged into {target}")
+            };
+            ("merged", note, said)
         }
         Delivered::Blocked { reason } => {
             let mut blocked =

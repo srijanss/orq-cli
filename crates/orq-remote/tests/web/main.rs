@@ -43,6 +43,7 @@ mod web_dashboard_pinned;
 mod web_dashboard_reference;
 mod web_dashboard_stat_links;
 mod web_dashboard_todos_tile;
+mod web_delivery_review;
 mod web_deps_policy;
 mod web_description_editor;
 mod web_design_card_spacing;

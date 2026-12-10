@@ -114,11 +114,11 @@ impl DeliveryReview {
     /// Why the run is held, for a `hold` verdict.
     pub fn hold_reason(&self) -> Option<String> {
         (self.verdict() == "hold").then(|| {
-            let critical = self.stored["review"]["findings"]
-                .as_array()
-                .map_or(0, |f| f.iter().filter(|f| f["severity"] == "critical").count());
+            let critical = self.stored["review"]["findings"].as_array().map_or(0, |f| {
+                f.iter().filter(|f| f["severity"] == "critical").count()
+            });
             format!(
-                "held by delivery review: {critical} critical finding{}; the branch and worktree are kept",
+                "{HELD_REASON}: {critical} critical finding{}; the branch and worktree are kept",
                 if critical == 1 { "" } else { "s" }
             )
         })
@@ -443,6 +443,19 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
     )
 }
 
+/// Whether `run` waits on the owner because the delivery review's hold stopped its merge-local landing.
+pub fn held_by_delivery_review(record: &RunRecord, events: &[Event]) -> bool {
+    let summary = crate::run_status::summarize_run(events);
+    record.delivery == Delivery::MergeLocal
+        && summary.phase == crate::run_status::RunPhase::Blocked
+        && summary
+            .reason
+            .is_some_and(|reason| reason.starts_with(HELD_REASON))
+}
+
+/// How the reason of a run the delivery review holds starts.
+const HELD_REASON: &str = "held by delivery review";
+
 /// Run the delivery review of `run_id` with `reviewer` and store it with the run.
 pub fn run_delivery_review(
     store: &RunStore,
@@ -472,14 +485,20 @@ pub fn run_delivery_review(
             // A catch-up rebase that left the diff as it was: the review stands, for the new head.
             stored["base_sha"] = json!(diff.base_sha);
             stored["head_sha"] = json!(diff.head_sha);
+            // The rebase may have rewritten the fix sessions' commits.
+            if let Ok(fixes) = fix_commits(&store.events(run_id)?, &record, &diff) {
+                stored["fix_commits"] = stored_fixes(&fixes);
+            }
             write_stored(store, run_id, &stored)?;
             return Ok(outcome_of(stored));
         }
     }
     record_event(store, &record, "stage.started", json!({}))?;
     let mut usage: Option<SessionUsage> = None;
+    let mut fixes = Value::Null;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
+            fixes = stored_fixes(&input.fixes);
             let sections = bounded_sections(store, run_id, input_sections(request, &input))?;
             let asked = prompt(&record, &diff, &input, &sections);
             let first = ask(reviewer, &asked, &mut usage);
@@ -507,8 +526,17 @@ pub fn run_delivery_review(
         "base_sha": diff.base_sha,
         "head_sha": diff.head_sha,
         "diff_sha256": diff_sha256,
+        "fix_commits": fixes,
     });
     finish(store, &record, stored, result, started)
+}
+
+/// The commits the stored review names as made after the in-run review.
+fn stored_fixes(fixes: &[FixCommit]) -> Value {
+    fixes
+        .iter()
+        .map(|fix| json!({"sha": fix.sha, "stage": fix.stage, "subject": fix.subject}))
+        .collect()
 }
 
 /// What the reviewer is told about the run, or why it could not be read.

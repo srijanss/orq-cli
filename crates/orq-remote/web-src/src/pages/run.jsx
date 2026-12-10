@@ -11,6 +11,7 @@ import { RUN_ID, featureHref } from "../lib/paths.js";
 import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/runs.js";
 import { spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
+import { DeliveryReview } from "../components/delivery-review.jsx";
 import { DesignFilesNeeded, DesignGroup, DesignReview, useLiveDesign } from "../components/design.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
@@ -904,6 +905,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <RunImplementer run={run} />
         </div>
       </div>
+      {typeof run.delivery_review === "object" && run.delivery_review !== null ? <DeliveryReview review={run.delivery_review} runId={run.run_id} control={control} /> : null}
       <InvestigateReport run={run} control={control} projectId={projectId} />
       {run.design_files_needed !== null && typeof run.design_files_needed === "object" ? <DesignFilesNeeded run={run} control={control} /> : null}
       {group !== null ? <DesignGroup group={group} source={designSource} /> : run.design_files_needed !== null && typeof run.design_files_needed === "object" ? null : design === null ? null : <DesignReview design={design} source={designSource} />}

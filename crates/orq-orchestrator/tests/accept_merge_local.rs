@@ -9,8 +9,8 @@ use std::process::Command;
 
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, summarize_run, Event,
-    RunPhase, RunRecord, RunStore,
+    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, merge_held_check,
+    merge_held_run, summarize_run, Event, RunPhase, RunRecord, RunStore,
 };
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -200,6 +200,107 @@ fn move_target(w: &World, file: &str, contents: &str) -> String {
     git(&w.repo, &["add", "."]);
     git(&w.repo, &["commit", "-q", "-m", "moved"]);
     git(&w.repo, &["rev-parse", "HEAD"])
+}
+
+/// A merge-local run the delivery review holds, having reviewed its head.
+fn held(tag: &str) -> World {
+    let w = world(tag, Delivery::MergeLocal);
+    let head = git(&w.worktree, &["rev-parse", "HEAD"]);
+    let review = serde_json::json!({
+        "status": "reviewed", "head_sha": head, "review": { "verdict": "hold" }
+    });
+    w.store
+        .write_run_file(
+            "run-1",
+            "delivery-review.json",
+            &serde_json::to_vec(&review).unwrap(),
+        )
+        .unwrap();
+    let mut blocked = event(
+        "run.completed",
+        serde_json::json!({
+            "ending": "blocked",
+            "reason": "held by delivery review: 1 critical finding; the branch and worktree are kept",
+        }),
+    );
+    blocked.event_id = "e-held".into();
+    w.store.append_event(&blocked).unwrap();
+    w
+}
+
+#[test]
+fn a_held_run_is_merged_anyway_without_testing_its_reviewed_head_again() {
+    let w = held("held");
+    let head = git(&w.worktree, &["rev-parse", "HEAD"]);
+    let tested = std::cell::Cell::new(0);
+    let tests = |_: &Path| {
+        tested.set(tested.get() + 1);
+        Ok(())
+    };
+    let other = world("not-held", Delivery::MergeLocal);
+    assert_eq!(
+        merge_held_run(&other.store, "run-1", "web", &tests, &no_ledger),
+        Err("run-1 is not held by the delivery review".to_string())
+    );
+
+    merge_held_run(&w.store, "run-1", "web", &tests, &no_ledger).unwrap();
+
+    assert_eq!(tested.get(), 0, "its gate passed on this head");
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), head);
+    assert!(!w.worktree.exists(), "the worktree is removed");
+    let completed = payloads(&w.store, "run.completed").pop().unwrap();
+    assert_eq!(completed["ending"], "merged", "{completed}");
+    assert_eq!(
+        completed["note"], "merged into main although the delivery review held it",
+        "{completed}"
+    );
+    assert_eq!(completed["by"], "web", "{completed}");
+}
+
+#[test]
+fn a_commit_made_after_the_delivery_review_is_tested_before_merging_anyway() {
+    let w = held("held-then-changed");
+    std::fs::write(w.worktree.join("later.txt"), "not reviewed\n").unwrap();
+    git(&w.worktree, &["add", "-A"]);
+    git(&w.worktree, &["commit", "-qm", "later"]);
+    let before = git(&w.repo, &["rev-parse", "main"]);
+
+    let err =
+        merge_held_run(&w.store, "run-1", "web", &|_| Err("red".into()), &no_ledger).unwrap_err();
+
+    assert!(err.contains("red"), "{err}");
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), before);
+    assert_eq!(phase(&w.store), RunPhase::Blocked, "it stays held");
+}
+
+#[test]
+fn a_held_run_its_dirty_target_cannot_take_stays_held() {
+    let w = held("held-dirty");
+    // The person's own edit in main's checkout, to a file the run also adds.
+    fs::write(w.repo.join("mine.txt"), "my own\n").unwrap();
+    git(&w.repo, &["add", "mine.txt"]);
+
+    let err = merge_held_run(&w.store, "run-1", "web", &|_| Ok(()), &no_ledger).unwrap_err();
+
+    assert!(err.contains("uncommitted changes"), "{err}");
+    git(&w.repo, &["rm", "-qf", "mine.txt"]);
+    merge_held_run(&w.store, "run-1", "web", &|_| Ok(()), &no_ledger).unwrap();
+    assert_eq!(phase(&w.store), RunPhase::Completed);
+}
+
+#[test]
+fn whether_a_run_may_be_merged_anyway_is_checked_without_merging_it() {
+    let w = held("held-check");
+    let before = git(&w.repo, &["rev-parse", "main"]);
+
+    assert_eq!(merge_held_check(&w.store, "run-1"), Ok(()));
+
+    assert_eq!(git(&w.repo, &["rev-parse", "main"]), before);
+    let other = world("check-not-held", Delivery::MergeLocal);
+    assert_eq!(
+        merge_held_check(&other.store, "run-1"),
+        Err("run-1 is not held by the delivery review".to_string())
+    );
 }
 
 #[test]

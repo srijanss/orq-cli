@@ -10,6 +10,7 @@ import { parseProjects } from "../lib/projects.js";
 import { isTextList } from "../lib/replies.js";
 import { UTC_TIME, validTime } from "../lib/time.js";
 import { pillWord, sentenceWord } from "../lib/words.js";
+import { DeliveryPill } from "../components/delivery-review.jsx";
 import { Confirm, toneClass } from "../components/dialogs.jsx";
 import { Loaded } from "../components/loaded.jsx";
 import { Moment } from "../components/moment.jsx";
@@ -104,6 +105,7 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
         <ReviewStatus status={run.status} />
         <RiskBadge risk={run.risk} fixed={run.fixed_risk} />
         <FreshnessPill freshness={freshness} />
+        <DeliveryPill verdict={run.delivery_verdict} />
       </span>
     </>
   );

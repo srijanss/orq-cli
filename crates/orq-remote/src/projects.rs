@@ -405,6 +405,161 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The delivery review stored with `run`, for its page: why there is none, or its verdict, areas, findings and
+/// places to look, redacted. Each finding and place carries a `link` to its line at the reviewed head when the
+/// run has a PR/MR, else the `hunk` of the reviewed diff that holds it. `None` when the run has none (the
+/// setting is off, or the stage never ran).
+fn delivery_review_shown(
+    roots: &orq_core::storage::StorageRoots,
+    store: &orq_orchestrator::RunStore,
+    run: &str,
+) -> Option<serde_json::Value> {
+    let stored = orq_orchestrator::stored_delivery_review(store, run).ok()??;
+    let review = &stored["review"];
+    let base = stored["head_sha"]
+        .as_str()
+        .and_then(|sha| blob_base(roots, run, sha));
+    let diff = match base {
+        Some(_) => None,
+        None => store
+            .read_run_file(run, "delivery-review.diff", MAX_SHOWN_DIFF)
+            .ok()
+            .flatten()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    };
+    let placed = |places: &serde_json::Value| {
+        let mut places = places.clone();
+        for place in places.as_array_mut().into_iter().flatten() {
+            let (Some(file), Some(line)) = (place["file"].as_str(), place["line"].as_u64()) else {
+                continue;
+            };
+            if let Some(base) = &base {
+                place["link"] = format!("{base}{}#L{line}", url_path(file)).into();
+            } else if let Some(hunk) = diff.as_deref().and_then(|diff| hunk_at(diff, file, line)) {
+                place["hunk"] = hunk.into();
+            }
+        }
+        places
+    };
+    let shown = serde_json::json!({
+        "status": stored["status"],
+        "reason": stored["reason"],
+        "verdict": review["verdict"],
+        "areas": review["areas"],
+        "findings": placed(&review["findings"]),
+        "where_to_look": placed(&review["where_to_look"]),
+        "fix_commits": stored["fix_commits"],
+        "held": store.load(run).ok().zip(store.events(run).ok()).is_some_and(|(record, events)| {
+            orq_orchestrator::held_by_delivery_review(&record, &events)
+        }),
+    });
+    let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
+    serde_json::from_slice(&redacted).ok()
+}
+
+/// The most of a run's reviewed diff read to show hunks of it.
+const MAX_SHOWN_DIFF: u64 = 16 * 1024 * 1024;
+/// How many lines of a hunk are shown before and after the line asked for.
+const HUNK_CONTEXT: usize = 20;
+
+/// The address the project's files are under at commit `sha`, from the run's PR/MR when it has one.
+fn blob_base(roots: &orq_core::storage::StorageRoots, run: &str, sha: &str) -> Option<String> {
+    if !roots.database().exists() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let reviews = orq_core::store::Store::open_read_only(&roots.database()).ok()?;
+    let request = reviews
+        .lifecycles_for_run(run)
+        .ok()?
+        .into_iter()
+        .rfind(|review| review.provider != orq_core::review_lifecycle::LOCAL_PROVIDER)?;
+    let url = orq_core::remote_inbox::safe_link(&request.url)?;
+    let (repository, _) = ["/-/merge_requests/", "/merge_requests/", "/pull/"]
+        .iter()
+        .find_map(|marker| url.rsplit_once(marker))?;
+    let files = if request.provider == "gitlab" {
+        "/-/blob/"
+    } else {
+        "/blob/"
+    };
+    Some(format!("{repository}{files}{sha}/"))
+}
+
+/// `path` as the path of a URL: everything but unreserved characters and `/` is percent-encoded.
+fn url_path(path: &str) -> String {
+    path.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+                (byte as char).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The first line and line count of each side of the hunk header `text`.
+fn hunk_ranges(text: &str) -> Option<((u64, u64), (u64, u64))> {
+    let mut parts = text.strip_prefix("@@ -")?.split(' ');
+    let range = |text: &str| -> Option<(u64, u64)> {
+        let (first, count) = text.split_once(',').unwrap_or((text, "1"));
+        Some((first.parse().ok()?, count.parse().ok()?))
+    };
+    let old = range(parts.next()?)?;
+    let new = range(parts.next()?.strip_prefix('+')?)?;
+    Some((old, new))
+}
+
+/// The hunk of `diff` that holds line `line` of `file` (a line of the new file, or of the old one for a
+/// deleted file): its header and the lines around that one.
+fn hunk_at(diff: &str, file: &str, line: u64) -> Option<String> {
+    // git ends a name holding a space with a tab.
+    let named = |text: &str, side: &str| {
+        let text = text.trim_end_matches('\t');
+        text.strip_prefix(side).unwrap_or(text).to_string()
+    };
+    let (mut old_path, mut path, mut deleted) = (String::new(), String::new(), false);
+    let mut lines = diff.lines();
+    while let Some(text) = lines.next() {
+        if let Some(name) = text.strip_prefix("--- ") {
+            old_path = named(name, "a/");
+        } else if let Some(name) = text.strip_prefix("+++ ") {
+            deleted = name == "/dev/null";
+            path = if deleted {
+                old_path.clone()
+            } else {
+                named(name, "b/")
+            };
+        } else if let Some((old, new)) = hunk_ranges(text) {
+            // The header's counts say where the hunk ends: a line of it may itself look like a header.
+            let (mut old_left, mut new_left) = (old.1, new.1);
+            let mut number = if deleted { old.0 } else { new.0 };
+            let (mut body, mut at) = (Vec::new(), None);
+            while old_left > 0 || new_left > 0 {
+                let Some(row) = lines.next() else { break };
+                let note = row.starts_with('\\');
+                let in_old = !note && !row.starts_with('+');
+                let in_new = !note && !row.starts_with('-');
+                old_left = old_left.saturating_sub(u64::from(in_old));
+                new_left = new_left.saturating_sub(u64::from(in_new));
+                if (deleted && in_old) || (!deleted && in_new) {
+                    if number == line {
+                        at = Some(body.len());
+                    }
+                    number += 1;
+                }
+                body.push(row);
+            }
+            if let Some(at) = at.filter(|_| path == file) {
+                let from = at.saturating_sub(HUNK_CONTEXT);
+                let to = body.len().min(at + HUNK_CONTEXT + 1);
+                return Some(format!("{text}\n{}", body[from..to].join("\n")));
+            }
+        }
+    }
+    None
+}
+
 /// Adds `dirty_files` to a run's JSON when the run waits on uncommitted changes to them.
 fn add_dirty_files(row: &mut serde_json::Value, files: Option<&[String]>) {
     if let Some(files) = files {
@@ -1144,6 +1299,18 @@ fn fail_interrupted_accepts(store: &orq_orchestrator::RunStore) {
         }
     }
 }
+
+/// Whether a run may be accepted or merged as the orchestrator checks it, and why not.
+type RunCheck = fn(&orq_orchestrator::RunStore, &str) -> Result<(), String>;
+
+/// The orchestrator's accept or merge of a run, by the person named, with the tests and the ledger completion.
+type RunLanding = fn(
+    &orq_orchestrator::RunStore,
+    &str,
+    &str,
+    &dyn Fn(&Path) -> Result<(), String>,
+    &orq_orchestrator::CompleteFeatures<'_>,
+) -> Result<String, String>;
 
 /// Whether run `run` in `store` is a merge-local run accepted before an accept merged it, still to be merged.
 fn merge_after_accept_pending(store: &orq_orchestrator::RunStore, run: &str) -> bool {
@@ -2524,6 +2691,18 @@ impl StoreProjects {
         store: orq_orchestrator::RunStore,
         run: &str,
     ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+        self.accept_in_background(repo, store, run, false)
+    }
+
+    /// [`Self::accept`], or with `held` the merge of a run the delivery review holds although it holds it,
+    /// checked now and carried out in the background the same way.
+    fn accept_in_background(
+        &self,
+        repo: &Path,
+        store: orq_orchestrator::RunStore,
+        run: &str,
+        held: bool,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
         let mut accepting = self
             .accepting
@@ -2539,14 +2718,24 @@ impl StoreProjects {
                 "nothing has been built yet: add the files and resume".into(),
             ));
         }
-        let merge_only = merge_after_accept_pending(&store, run);
-        let checked = if merge_only {
-            orq_orchestrator::merge_accepted_check(&store, run)
+        let (check, land): (RunCheck, RunLanding) = if held {
+            (
+                orq_orchestrator::merge_held_check,
+                orq_orchestrator::merge_held_run,
+            )
+        } else if merge_after_accept_pending(&store, run) {
+            (
+                orq_orchestrator::merge_accepted_check,
+                orq_orchestrator::merge_accepted_run,
+            )
         } else {
-            orq_orchestrator::accept_check(&store, run)
+            (
+                orq_orchestrator::accept_check,
+                orq_orchestrator::accept_run_delivering,
+            )
         };
         // A failed git command is for this machine's operator; any other answer is why the run cannot be accepted.
-        match checked {
+        match check(&store, run) {
             Ok(()) => {}
             Err(why) if why.starts_with("git ") => return Err(why),
             Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
@@ -2564,11 +2753,7 @@ impl StoreProjects {
             let _release = Released(in_flight, run_id.clone());
             let complete =
                 |_: &str, features: &[String], at: &str| complete_in_ledger(&repo, features, at);
-            let accepted = if merge_only {
-                orq_orchestrator::merge_accepted_run(&store, &run_id, "web", &*tests, &complete)
-            } else {
-                orq_orchestrator::accept_run_delivering(&store, &run_id, "web", &*tests, &complete)
-            };
+            let accepted = land(&store, &run_id, "web", &*tests, &complete);
             // A failure is recorded on the run (run.accept_failed), so every device sees it; the log keeps a line too.
             if let Err(why) = accepted {
                 eprintln!(
@@ -3533,6 +3718,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 )
             }
             RunControl::Accept => self.accept(&project.path, store, run),
+            RunControl::MergeAnyway => self.accept_in_background(&project.path, store, run, true),
             RunControl::BuildReport => self.build_report_now(&project, run),
             RunControl::MergeSetAside => {
                 // Only a run whose last merge was refused over the checkout's changes may set them aside.
@@ -5248,6 +5434,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         }
         // Read once, for the run's first page: a followed run asks for its later pages every second.
         if after.is_none() {
+            if let Some(review) = delivery_review_shown(&self.roots, &store, run) {
+                shown["delivery_review"] = review;
+            }
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.
             let ledger = orq_git::resolve_project(&project.path)
                 .ok()

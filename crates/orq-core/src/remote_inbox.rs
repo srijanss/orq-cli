@@ -1011,6 +1011,8 @@ pub enum RunControl {
     MergeSetAside,
     /// Build the review report an ended run could not build itself.
     BuildReport,
+    /// Merge a merge-local run although the delivery review holds it.
+    MergeAnyway,
 }
 
 /// How a Clean up of a merged run ended.
@@ -1271,8 +1273,10 @@ pub fn step_up_action(
     if run_target(path, "cleanup").is_some() {
         return Some("run.cleanup");
     }
-    if matches!(run_control_target(path), Some((_, _, RunControl::Accept))) {
-        return Some("run.accept");
+    match run_control_target(path) {
+        Some((_, _, RunControl::Accept)) => return Some("run.accept"),
+        Some((_, _, RunControl::MergeAnyway)) => return Some("run.merge_anyway"),
+        _ => {}
     }
     if path == "/api/storage/worktrees/delete-merged" {
         return Some("worktrees.delete_merged");
@@ -1434,8 +1438,8 @@ fn run_start_target(path: &str) -> Option<(&str, &str)> {
     feature_target(path, "runs")
 }
 
-/// The project, run and control of `/api/projects/{id}/runs/{run}/pause`, `.../resume`, `.../stop`, `.../accept` or
-/// `.../merge-set-aside` or `.../build-report`, when the path has that shape.
+/// The project, run and control of `/api/projects/{id}/runs/{run}/pause`, `.../resume`, `.../stop`, `.../accept`,
+/// `.../merge-set-aside`, `.../merge-anyway` or `.../build-report`, when the path has that shape.
 fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
     let mut parts = path.strip_prefix("/api/projects/")?.split('/');
     let (id, runs, run, action) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -1450,6 +1454,7 @@ fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
         "accept" => Some((id, run, RunControl::Accept)),
         "merge-set-aside" => Some((id, run, RunControl::MergeSetAside)),
         "build-report" => Some((id, run, RunControl::BuildReport)),
+        "merge-anyway" => Some((id, run, RunControl::MergeAnyway)),
         _ => None,
     }
 }
@@ -3363,7 +3368,7 @@ fn save_feature(
     }
 }
 
-/// Pauses, resumes, stops, accepts, merges (setting changes aside) or builds the missing report of a run for the web, if actions are on, and leaves an audit line for the attempt.
+/// Pauses, resumes, stops, accepts, merges (setting changes aside, or although the delivery review holds it) or builds the missing report of a run for the web, if actions are on, and leaves an audit line for the attempt.
 fn control_run(
     roots: &StorageRoots,
     provider: Option<&dyn ProjectsProvider>,
@@ -3384,6 +3389,7 @@ fn control_run(
         RunControl::Accept => ("run.accept", "the run could not be accepted"),
         RunControl::MergeSetAside => ("run.merge_set_aside", "the run could not be merged"),
         RunControl::BuildReport => ("run.build_report", "the review report could not be built"),
+        RunControl::MergeAnyway => ("run.merge_anyway", "the run could not be merged"),
     };
     let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
         let _ = record(
@@ -6221,6 +6227,7 @@ fn list(
                 "status": row.status, "risk": row.risk, "fixed_risk": row.fixed_risk, "stale": row.stale, "link": link,
                 "freshness": freshness, "link_allowed": link_allowed, "merged_locally": merged_locally,
                 "change_since_review": change_since_review,
+                "delivery_verdict": row.delivery_verdict,
             })
         })
         .collect();

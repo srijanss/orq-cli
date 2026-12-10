@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
-    DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing, ReviewerAnswer,
-    RunRecord, RunStore, SessionUsage,
+    held_by_delivery_review, land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer,
+    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing,
+    ReviewerAnswer, RunRecord, RunStore, SessionUsage,
 };
 use serde_json::{json, Value};
 
@@ -364,9 +365,9 @@ fn event(w: &World, n: u32, stage: &str, kind: &str, at: &str, payload: Value) {
         .unwrap();
 }
 
-#[test]
-fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_input() {
-    let w = world("fix-commits");
+/// An in-run review followed by a gate fix, with one commit made in each; the gate fix's commit.
+fn gate_fixed(tag: &str) -> (World, String) {
+    let w = world(tag);
     event(
         &w,
         1,
@@ -412,6 +413,12 @@ fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_i
         json!({}),
     );
     let late = git(&w.worktree, &["rev-parse", "HEAD"]);
+    (w, late)
+}
+
+#[test]
+fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_input() {
+    let (w, late) = gate_fixed("fix-commits");
     let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
 
     run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
@@ -431,6 +438,40 @@ fn commits_from_fix_sessions_after_the_in_run_review_are_named_in_the_reviewer_i
     );
     assert!(section.contains("gate_fix"), "{section}");
     assert!(!section.contains("implement: early work"), "{section}");
+}
+
+#[test]
+fn the_stored_review_names_the_commits_made_after_the_in_run_review() {
+    let (w, late) = gate_fixed("stored-fix-commits");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert_eq!(
+        stored(&w)["fix_commits"],
+        json!([{"sha": late, "stage": "gate_fix", "subject": "gate fix: add an untested path"}])
+    );
+}
+
+#[test]
+fn a_review_that_stands_after_a_rewrite_names_the_rewritten_fix_commits() {
+    let (w, late) = gate_fixed("rewritten-fix-commits");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    git(
+        &w.worktree,
+        &["commit", "-q", "--amend", "-m", "gate fix: reworded"],
+    );
+    let rewritten = git(&w.worktree, &["rev-parse", "HEAD"]);
+    assert_ne!(rewritten, late);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert_eq!(reviewer.prompts.len(), 1, "the same diff is reviewed once");
+    assert_eq!(
+        stored(&w)["fix_commits"],
+        json!([{"sha": rewritten, "stage": "gate_fix", "subject": "gate fix: reworded"}])
+    );
 }
 
 /// The text of the prompt's section headed `# {title}`, up to the next heading.
@@ -627,6 +668,38 @@ fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again_and_a_hold_stops_th
         git(&w.worktree, &["rev-parse", "HEAD"]),
         "main is not fast-forwarded"
     );
+}
+
+#[test]
+fn only_a_merge_local_run_the_hold_stopped_is_held_by_the_delivery_review() {
+    let w = world("held-by");
+    let mut record = w.store.load("run-1").unwrap();
+    record.delivery = Delivery::MergeLocal;
+    let hold = "held by delivery review: 1 critical finding; the branch and worktree are kept";
+    let ended = |ending: &str, reason: &str| Event {
+        schema_version: 1,
+        event_id: format!("evt-{ending}"),
+        run_id: "run-1".to_string(),
+        project_id: "repo-1".to_string(),
+        feature_id: "COM-02".to_string(),
+        kind: "run.completed".to_string(),
+        stage: None,
+        attempt: 1,
+        occurred_at: "2026-01-01T00:00:00Z".to_string(),
+        payload: json!({"ending": ending, "reason": reason}),
+    };
+
+    assert!(held_by_delivery_review(&record, &[ended("blocked", hold)]));
+    assert!(!held_by_delivery_review(
+        &record,
+        &[ended("blocked", "the gate failed")]
+    ));
+    assert!(!held_by_delivery_review(
+        &record,
+        &[ended("blocked", hold), ended("merged", "merged anyway")]
+    ));
+    record.delivery = Delivery::Review;
+    assert!(!held_by_delivery_review(&record, &[ended("blocked", hold)]));
 }
 
 #[test]

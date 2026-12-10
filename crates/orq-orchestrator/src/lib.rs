@@ -67,8 +67,9 @@ mod worktree_databases;
 
 pub use accept::{
     accept_check, accept_run, accept_run_by, accept_run_delivering, fail_interrupted_accept,
-    merge_accepted_check, merge_accepted_run, merge_after_accept_pending, run_steps,
-    run_steps_with_env, run_worktree_tests, CompleteFeatures, ACCEPT_INTERRUPTED,
+    merge_accepted_check, merge_accepted_run, merge_after_accept_pending, merge_held_check,
+    merge_held_run, run_steps, run_steps_with_env, run_worktree_tests, CompleteFeatures,
+    ACCEPT_INTERRUPTED,
 };
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,
@@ -82,8 +83,8 @@ pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitCo
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
-    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview,
-    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAnswer,
+    held_by_delivery_review, run_delivery_review, stored_delivery_review, AgentDeliveryReviewer,
+    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAnswer,
     DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use design_benchmark::{
@@ -255,10 +256,6 @@ pub use session_settings::{
     write_tdd_edit_guard_hook, RunPermissions,
 };
 pub use session_usage::{remember_transcript, usage_from_result, ModelUsage, SessionUsage};
-pub use tdd_edit_guard::{
-    decide_edit, deny_output, edits_refused_summary, note_edits_unchecked, record_edit_refused,
-    EditDecision,
-};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};
 pub use start_limits::{
     disk_refusal, free_disk, limit_refusal, machine_disk_refusal, machine_limit_refusal,
@@ -274,6 +271,10 @@ pub use store::{
 pub use target_push::{
     push_target, target_push_state, PushCommit, TargetPush, TargetPushOutcome, TargetPushState,
     TARGET_FETCH_LIMIT,
+};
+pub use tdd_edit_guard::{
+    decide_edit, deny_output, edits_refused_summary, note_edits_unchecked, record_edit_refused,
+    EditDecision,
 };
 pub use terminal_session::run_in_terminal;
 pub use test_failures::{find_test_failures, FailedTest, TestFailures};

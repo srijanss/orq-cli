@@ -29,6 +29,9 @@ pub struct InboxRow {
     pub stale: bool,
     /// When the report was generated, as plain UTC text (`2026-11-03T10:20:30Z`); `None` when absent or odd.
     pub generated_at: Option<String>,
+    /// What the report's delivery review concluded: `ready`, `check findings`, `hold` or
+    /// `unavailable`; `None` when it has none.
+    pub delivery_verdict: Option<String>,
 }
 
 /// The sections of one review, as plain lines.
@@ -170,9 +173,22 @@ fn rows(
             fixed_risk,
             stale: unknown || lifecycle.is_some_and(|l| l.stale),
             generated_at: report.as_ref().ok().and_then(generated_at),
+            delivery_verdict: report.as_ref().ok().and_then(delivery_verdict),
         });
     }
     Ok(rows)
+}
+
+/// The verdict of the delivery review kept in `report`, only one of those a review can give.
+fn delivery_verdict(report: &Value) -> Option<String> {
+    let delivery = &report["delivery_review"];
+    if delivery["status"] == "unavailable" {
+        return Some("unavailable".to_string());
+    }
+    delivery["review"]["verdict"]
+        .as_str()
+        .filter(|v| ["ready", "check findings", "hold"].contains(v))
+        .map(str::to_string)
 }
 
 /// The status a run's inbox row shows: the report's own (`ready`, `draft` or `unreadable`), replaced by

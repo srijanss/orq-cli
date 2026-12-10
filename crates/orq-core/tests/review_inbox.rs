@@ -218,3 +218,52 @@ fn a_run_with_no_report_is_named_in_the_error() {
     let roots = roots("missing");
     assert!(detail(&roots, "run-9").unwrap_err().contains("run-9"));
 }
+
+#[test]
+fn a_row_carries_the_verdict_of_the_reports_delivery_review() {
+    let roots = roots("delivery");
+    for (run, delivery) in [
+        (
+            "run-held",
+            json!({"status": "reviewed", "review": {"verdict": "check findings"}}),
+        ),
+        (
+            "run-out",
+            json!({"status": "unavailable", "reason": "timed out"}),
+        ),
+        (
+            "run-odd",
+            json!({"status": "reviewed", "review": {"verdict": "<script>"}}),
+        ),
+        ("run-none", serde_json::Value::Null),
+    ] {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&report("current", json!([]))).unwrap();
+        if !delivery.is_null() {
+            body["delivery_review"] = delivery;
+        }
+        save(
+            &roots,
+            run,
+            OURS,
+            run,
+            HEAD_A,
+            serde_json::to_vec(&body).unwrap(),
+        );
+    }
+
+    let rows = inbox(&roots, OURS, "orq-cli").unwrap();
+
+    let verdict = |run: &str| {
+        rows.iter()
+            .find(|row| row.run_id == run)
+            .unwrap()
+            .delivery_verdict
+            .as_deref()
+            .map(str::to_string)
+    };
+    assert_eq!(verdict("run-held").as_deref(), Some("check findings"));
+    assert_eq!(verdict("run-out").as_deref(), Some("unavailable"));
+    assert_eq!(verdict("run-odd"), None);
+    assert_eq!(verdict("run-none"), None);
+}
