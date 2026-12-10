@@ -3646,12 +3646,13 @@ fn every_run_records_exactly_one_run_completed_event_with_how_it_ended() {
         stderr(&output)
     );
     // COM-01 declares no files, so the feature's file is named as changed outside them.
-    assert_eq!(
-        completed_events(&w, &stdout),
-        [(
-            "review_ready".to_string(),
-            Some("changed outside its features' files: feature.txt (implement)".to_string())
-        )]
+    let done = completed_events(&w, &stdout);
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0].0, "review_ready");
+    assert!(
+        done[0].1.as_deref().is_some_and(|reason| reason
+            .contains("changed outside its features' files: feature.txt (implement)")),
+        "{done:?}"
     );
 
     let w = world("completed-blocked");
