@@ -359,8 +359,8 @@ fn non_empty(value: &Value) -> Option<String> {
 /// A delivery reviewer's answer checked against the schema, as stored: every area with its verdict
 /// and what it checked; the findings that name a place and a reason, each with its area's severity;
 /// at most five places to look; and the verdict, `hold` whenever a Critical finding stands, else
-/// `check findings` when any finding does, else `ready`. An answer outside the schema is an error
-/// saying what is wrong.
+/// `check findings` when any finding does, else `ready`. An answer outside the schema, or one whose
+/// verdict or flagged areas its kept findings do not bear out, is an error saying what is wrong.
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
     let given = answer["areas"]
@@ -390,7 +390,13 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
         }));
     }
     let mut findings = Vec::new();
-    for finding in answer["findings"].as_array().into_iter().flatten() {
+    let given_findings = answer["findings"]
+        .as_array()
+        .ok_or("the answer has no \"findings\" list")?;
+    for finding in given_findings {
+        if !finding.is_object() {
+            return Err(format!("a finding is {finding}, not an object"));
+        }
         let Some(area) = DELIVERY_REVIEW_AREAS
             .iter()
             .find(|a| finding["area"] == a.id)
@@ -445,12 +451,39 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     } else {
         "ready"
     };
+    // The verdict comes from the findings kept, so it is never laxer than the answer says: a verdict
+    // or an area flagged with findings that the kept findings do not bear out is refused.
+    let flagged_critical = areas
+        .iter()
+        .any(|a| a["verdict"] == "findings" && a["severity"] == "critical")
+        .then_some("hold");
+    let flagged = areas
+        .iter()
+        .any(|a| a["verdict"] == "findings")
+        .then_some("check findings");
+    if let Some(said) = [Some(given_verdict), flagged_critical, flagged]
+        .into_iter()
+        .flatten()
+        .find(|said| verdict_rank(said) > verdict_rank(verdict))
+    {
+        return Err(format!(
+            "the answer says {said}, but its findings with a file, a line and a reason make it {verdict}"
+        ));
+    }
     Ok(json!({
         "areas": areas,
         "findings": findings,
         "where_to_look": where_to_look,
         "verdict": verdict,
     }))
+}
+
+fn verdict_rank(verdict: &str) -> u8 {
+    match verdict {
+        "hold" => 2,
+        "check findings" => 1,
+        _ => 0,
+    }
 }
 
 /// Keep a run's delivery review (as stored with the run) in its review report, and with the report's

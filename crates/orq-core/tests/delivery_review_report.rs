@@ -50,6 +50,59 @@ fn a_critical_finding_holds_whatever_verdict_the_reviewer_gave() {
 }
 
 #[test]
+fn an_answer_whose_findings_are_malformed_is_refused_rather_than_read_as_ready() {
+    let answer = |areas: Vec<Value>, findings: Value, verdict: &str| {
+        json!({
+            "areas": areas,
+            "findings": findings,
+            "where_to_look": [{"file": "src/lib.rs", "line": 12, "why": "permissions change"}],
+            "verdict": verdict,
+        })
+        .to_string()
+    };
+    let mut no_line = finding("security");
+    no_line.as_object_mut().unwrap().remove("line");
+    let no_findings = json!({
+        "areas": areas(&["security"]),
+        "where_to_look": [],
+        "verdict": "hold",
+    })
+    .to_string();
+    let malformed = [
+        ("no findings list", no_findings),
+        (
+            "findings not a list",
+            answer(areas(&["security"]), json!("see above"), "hold"),
+        ),
+        (
+            "a finding not an object",
+            answer(areas(&["security"]), json!(["src/lib.rs:12"]), "hold"),
+        ),
+        (
+            "a hold whose critical finding has no line",
+            answer(areas(&["security"]), json!([no_line]), "hold"),
+        ),
+        (
+            "a critical area with findings it does not name",
+            answer(areas(&["security"]), json!([]), "ready"),
+        ),
+        (
+            "an area with findings and no finding at all",
+            answer(areas(&["maintainability"]), json!([]), "ready"),
+        ),
+        (
+            "check findings with no finding",
+            answer(areas(&[]), json!([]), "check findings"),
+        ),
+    ];
+
+    for (what, text) in malformed {
+        let parsed = parse_delivery_review(&text);
+        assert!(parsed.is_err(), "{what} is refused, not read as {parsed:?}");
+    }
+}
+
+#[test]
 fn the_delivery_review_is_kept_with_the_review_rounds_and_rendered() {
     let mut unplaced = finding("maintainability");
     unplaced["file"] = json!("");
