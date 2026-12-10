@@ -347,7 +347,18 @@ fn a_switch_to_another_profile_of_the_same_harness_keeps_the_finished_implement_
                 && e.stage.as_deref() == Some("implement_and_review"))
     );
     assert!(before.args.join(" ").contains("/implement-and-review"));
-    assert!(pi.last_run().is_none());
+    // pi, the project's reviewer, runs only for the delivery review, which comes after any
+    // implement session.
+    if let Some(first) = pi.first_run() {
+        assert!(
+            first
+                .args
+                .join(" ")
+                .contains("You are the delivery reviewer"),
+            "pi ran an implement session: {:?}",
+            first.args
+        );
+    }
 }
 
 /// Like `pausing_gate`, but only the first run asks for a pause, so a resumed run is not paused again.
