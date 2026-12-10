@@ -103,22 +103,56 @@ fn an_answer_whose_findings_are_malformed_is_refused_rather_than_read_as_ready()
 }
 
 #[test]
+fn a_finding_missing_a_required_field_is_refused_even_in_an_all_ok_ready_answer() {
+    let required = ["file", "line", "problem", "failure_scenario"];
+    for field in required {
+        let mut incomplete = finding("security");
+        incomplete.as_object_mut().unwrap().remove(field);
+        let mut mistyped = finding("security");
+        mistyped[field] = if field == "line" {
+            json!("12")
+        } else {
+            json!(12)
+        };
+        let mut blank = finding("security");
+        blank[field] = if field == "line" {
+            json!(0)
+        } else {
+            json!("  ")
+        };
+        for (what, bad) in [
+            ("missing", incomplete),
+            ("mistyped", mistyped),
+            ("blank", blank),
+        ] {
+            let text = json!({
+                "areas": areas(&[]),
+                "findings": [bad],
+                "where_to_look": [],
+                "verdict": "ready",
+            })
+            .to_string();
+
+            let parsed = parse_delivery_review(&text);
+
+            assert!(
+                parsed.is_err(),
+                "a finding with its {field} {what} is refused, not read as {parsed:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_delivery_review_is_kept_with_the_review_rounds_and_rendered() {
-    let mut unplaced = finding("maintainability");
-    unplaced["file"] = json!("");
     let text = json!({
-        "areas": areas(&["testing", "maintainability"]),
-        "findings": [finding("testing"), unplaced],
+        "areas": areas(&["testing"]),
+        "findings": [finding("testing")],
         "where_to_look": [{"file": "db/migrate.sql", "line": 3, "why": "drops a column"}],
         "verdict": "check findings",
     })
     .to_string();
     let review = parse_delivery_review(&text).unwrap();
-    assert_eq!(
-        review["findings"].as_array().unwrap().len(),
-        1,
-        "a finding with no place is dropped"
-    );
     let mut report = json!({"rounds": [{"text": "Round 1: done"}]});
 
     attach_delivery_review(

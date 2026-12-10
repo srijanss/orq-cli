@@ -357,10 +357,11 @@ fn non_empty(value: &Value) -> Option<String> {
 }
 
 /// A delivery reviewer's answer checked against the schema, as stored: every area with its verdict
-/// and what it checked; the findings that name a place and a reason, each with its area's severity;
-/// at most five places to look; and the verdict, `hold` whenever a Critical finding stands, else
-/// `check findings` when any finding does, else `ready`. An answer outside the schema, or one whose
-/// verdict or flagged areas its kept findings do not bear out, is an error saying what is wrong.
+/// and what it checked; the findings, each with a place, a reason and its area's severity; at most
+/// five places to look; and the verdict, `hold` whenever a Critical finding stands, else
+/// `check findings` when any finding does, else `ready`. An answer outside the schema (a finding
+/// with no file, line, problem or failure scenario included), or one whose verdict or flagged areas
+/// its findings do not bear out, is an error saying what is wrong.
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
     let given = answer["areas"]
@@ -406,14 +407,28 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
                 finding["area"]
             ));
         };
-        let (Some(file), Some(line), Some(problem), Some(scenario)) = (
-            non_empty(&finding["file"]),
-            finding["line"].as_u64(),
-            non_empty(&finding["problem"]),
-            non_empty(&finding["failure_scenario"]),
-        ) else {
-            continue;
+        let required = |field: &str, value: Option<Value>| {
+            value.ok_or_else(|| {
+                format!(
+                    "a finding in the area {} has no usable {field} (it is {}): every finding needs \
+                     a file, a line from 1, a problem and a failure_scenario",
+                    area.id, finding[field]
+                )
+            })
         };
+        let file = required("file", non_empty(&finding["file"]).map(Value::String))?;
+        let line = required(
+            "line",
+            finding["line"]
+                .as_u64()
+                .filter(|line| *line > 0)
+                .map(Value::from),
+        )?;
+        let problem = required("problem", non_empty(&finding["problem"]).map(Value::String))?;
+        let scenario = required(
+            "failure_scenario",
+            non_empty(&finding["failure_scenario"]).map(Value::String),
+        )?;
         findings.push(json!({
             "area": area.id,
             "severity": area.severity,
@@ -451,8 +466,8 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     } else {
         "ready"
     };
-    // The verdict comes from the findings kept, so it is never laxer than the answer says: a verdict
-    // or an area flagged with findings that the kept findings do not bear out is refused.
+    // The verdict comes from the findings, so it is never laxer than the answer says: a verdict or
+    // an area flagged with findings that the findings do not bear out is refused.
     let flagged_critical = areas
         .iter()
         .any(|a| a["verdict"] == "findings" && a["severity"] == "critical")
