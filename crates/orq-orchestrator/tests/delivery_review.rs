@@ -487,6 +487,67 @@ fn the_reviewer_reads_the_notes_the_for_you_items_the_files_outside_the_features
     assert!(schema.contains("where_to_look"), "{schema}");
 }
 
+#[test]
+fn a_prompt_with_long_notes_and_spec_stays_one_argument_and_points_at_the_whole_input() {
+    // Linux refuses a single command-line argument longer than this.
+    const ARGUMENT_LIMIT: usize = 128 * 1024;
+    let w = world("long-input");
+    fs::write(w.worktree.join("big.txt"), "changed line\n".repeat(20_000)).unwrap();
+    git(&w.worktree, &["add", "."]);
+    git(&w.worktree, &["commit", "-q", "-m", "a big change"]);
+    let notes: Vec<String> = (0..10_000)
+        .map(|n| format!("note {n}: a long note"))
+        .collect();
+    event(
+        &w,
+        1,
+        "implement_and_review",
+        "session.notes",
+        "2020-01-01T00:00:00Z",
+        json!({"notes": notes}),
+    );
+    let request = DeliveryReviewRequest {
+        spec: "the spec goes on. ".repeat(6_000),
+        feature_files: vec!["mine.txt".to_string()],
+    };
+    // An invalid answer whose error quotes a huge finding: the retry is bounded too.
+    let mut huge_finding: Value = serde_json::from_str(&answer("ready", json!([]))).unwrap();
+    huge_finding["findings"] = json!(["x".repeat(200_000)]);
+    let mut reviewer = FakeReviewer::answering(vec![
+        Ok(huge_finding.to_string()),
+        Ok(answer("ready", json!([]))),
+    ]);
+
+    run_delivery_review(&w.store, "run-1", &request, &mut reviewer).unwrap();
+
+    assert_eq!(reviewer.prompts.len(), 2);
+    for prompt in &reviewer.prompts {
+        assert!(
+            prompt.len() < ARGUMENT_LIMIT,
+            "the prompt is {} bytes",
+            prompt.len()
+        );
+        assert!(
+            section(prompt, "Answer").contains("where_to_look"),
+            "the answer schema is kept"
+        );
+    }
+    let input = reviewer.prompts[0]
+        .lines()
+        .find_map(|line| line.split("the whole input is in ").nth(1))
+        .expect("the prompt says where the whole input is")
+        .trim_end_matches(']');
+    let whole = fs::read_to_string(input).unwrap();
+    assert!(
+        whole.contains("note 9999: a long note"),
+        "the file keeps every note"
+    );
+    assert!(
+        whole.contains(&request.spec),
+        "the file keeps the whole spec"
+    );
+}
+
 /// Land the run, with `moved` run on the base checkout after the first review and `checked` run on the
 /// worktree by the check after a catch-up rebase.
 fn land_while_base_moves(

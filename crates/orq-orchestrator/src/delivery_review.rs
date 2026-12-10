@@ -327,12 +327,27 @@ fn listed(items: &[String]) -> String {
     items.iter().map(|item| format!("- {item}\n")).collect()
 }
 
-fn prompt(
-    record: &RunRecord,
-    request: &DeliveryReviewRequest,
-    diff: &FinalDiff,
-    input: &ReviewInput,
-) -> String {
+/// How much of what the reviewer is told besides the diff (spec, notes, files, commits) is put in the
+/// prompt itself; with the diff's share it keeps the prompt one argument. The whole of it is in a
+/// file the reviewer can read.
+const PROMPT_INPUT_LIMIT: usize = 32 * 1024;
+/// The run file the whole input besides the diff is written to, for an input too long for the prompt.
+const INPUT_FILE: &str = "delivery-review-input.md";
+/// How much of why an answer was invalid is kept: the retry quotes it and the run records it.
+const INVALID_REASON_LIMIT: usize = 1024;
+
+/// At most the first `limit` bytes of `text`, cut at a character boundary.
+fn cut(text: &str, limit: usize) -> &str {
+    let mut end = limit.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// The prompt's sections on the run: its spec, notes, "For you" items, files outside its features'
+/// files and the commits of fix sessions after its in-run review.
+fn input_sections(request: &DeliveryReviewRequest, input: &ReviewInput) -> String {
     let fixes: Vec<String> = input
         .fixes
         .iter()
@@ -345,6 +360,41 @@ fn prompt(
             )
         })
         .collect();
+    format!(
+        "\n# Spec\n\n{spec}\n\
+         \n# Run notes\n\n{notes}\
+         \n# For you\n\n{tasks}\
+         \n# Files changed outside the features' files\n\n{outside}\
+         \n# Commits from fix sessions after the in-run review\n\n\
+         Gate-fix, rebase-fix, CI-fix and conflict sessions made or rewrote these commits after the \
+         in-run review, so nobody has reviewed them: read them closely.\n{fixes}",
+        spec = request.spec,
+        notes = listed(&input.notes),
+        tasks = listed(&input.tasks),
+        outside = listed(&input.outside),
+        fixes = listed(&fixes),
+    )
+}
+
+/// `sections` as the prompt shows them: whole, or cut with the whole of them written to the run's
+/// input file.
+fn bounded_sections(
+    store: &RunStore,
+    run_id: &str,
+    sections: String,
+) -> Result<String, StoreError> {
+    if sections.len() <= PROMPT_INPUT_LIMIT {
+        return Ok(sections);
+    }
+    let whole = store.write_run_file(run_id, INPUT_FILE, sections.as_bytes())?;
+    Ok(format!(
+        "{}\n[the input is cut here; the whole input is in {}]\n",
+        cut(&sections, PROMPT_INPUT_LIMIT),
+        whole.display()
+    ))
+}
+
+fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &str) -> String {
     let areas: String = orq_core::review_report::DELIVERY_REVIEW_AREAS
         .iter()
         .map(|a| format!("- {} ({}, {}): {}\n", a.id, a.title, a.severity, a.checks))
@@ -354,13 +404,9 @@ fn prompt(
         .map(|a| a.id)
         .collect();
     let shown = if diff.diff.len() > PROMPT_DIFF_LIMIT {
-        let mut end = PROMPT_DIFF_LIMIT;
-        while !diff.diff.is_char_boundary(end) {
-            end -= 1;
-        }
         format!(
             "{}\n[the diff is cut here; the whole diff is in {}]\n",
-            &diff.diff[..end],
+            cut(&diff.diff, PROMPT_DIFF_LIMIT),
             input.diff_file.display()
         )
     } else {
@@ -370,13 +416,7 @@ fn prompt(
         "You are the delivery reviewer of a run. Review exactly what it delivers: the diff {base}..{head} \
          of the checkout you are in, from the merge base with its target branch {target} to the run's \
          head. Read the code around the changes where you need to. Do not change any file.\n\
-         \n# Spec\n\n{spec}\n\
-         \n# Run notes\n\n{notes}\
-         \n# For you\n\n{tasks}\
-         \n# Files changed outside the features' files\n\n{outside}\
-         \n# Commits from fix sessions after the in-run review\n\n\
-         Gate-fix, rebase-fix, CI-fix and conflict sessions made or rewrote these commits after the \
-         in-run review, so nobody has reviewed them: read them closely.\n{fixes}\
+         {sections}\
          \n# Areas\n\nJudge each area; every finding in it has its severity.\n{areas}\
          \n# Answer\n\n\
          Answer with one JSON object and nothing else:\n\
@@ -397,11 +437,6 @@ fn prompt(
         base = diff.base_sha,
         head = diff.head_sha,
         target = record.target_branch,
-        spec = request.spec,
-        notes = listed(&input.notes),
-        tasks = listed(&input.tasks),
-        outside = listed(&input.outside),
-        fixes = listed(&fixes),
         ids = ids.join(", "),
     )
 }
@@ -443,7 +478,8 @@ pub fn run_delivery_review(
     let mut usage: Option<SessionUsage> = None;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
-            let asked = prompt(&record, request, &diff, &input);
+            let sections = bounded_sections(store, run_id, input_sections(request, &input))?;
+            let asked = prompt(&record, &diff, &input, &sections);
             let first = ask(reviewer, &asked, &mut usage);
             match first {
                 Err(Unanswered::Invalid(why)) => {
@@ -570,7 +606,8 @@ fn ask(
             Some(sum) => add_usage(sum, used),
         });
     }
-    orq_core::review_report::parse_delivery_review(&answer.text).map_err(Unanswered::Invalid)
+    orq_core::review_report::parse_delivery_review(&answer.text)
+        .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()))
 }
 
 fn add_usage(sum: SessionUsage, more: SessionUsage) -> SessionUsage {
