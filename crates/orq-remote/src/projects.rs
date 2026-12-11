@@ -427,6 +427,8 @@ fn delivery_review_shown(
             .flatten()
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
     };
+    // Read once, however many places are looked up in it.
+    let hunks = diff.as_deref().map(ShownDiff::parse);
     let placed = |places: &serde_json::Value| {
         let mut places = places.clone();
         for place in places.as_array_mut().into_iter().flatten() {
@@ -435,7 +437,7 @@ fn delivery_review_shown(
             };
             if let Some(base) = &base {
                 place["link"] = format!("{base}{}#L{line}", url_path(file)).into();
-            } else if let Some(hunk) = diff.as_deref().and_then(|diff| hunk_at(diff, file, line)) {
+            } else if let Some(hunk) = hunks.as_ref().and_then(|diff| diff.hunk_at(file, line)) {
                 place["hunk"] = hunk.into();
             }
         }
@@ -510,54 +512,82 @@ fn hunk_ranges(text: &str) -> Option<((u64, u64), (u64, u64))> {
     Some((old, new))
 }
 
-/// The hunk of `diff` that holds line `line` of `file` (a line of the new file, or of the old one for a
-/// deleted file): its header and the lines around that one.
-fn hunk_at(diff: &str, file: &str, line: u64) -> Option<String> {
-    // git ends a name holding a space with a tab.
-    let named = |text: &str, side: &str| {
-        let text = text.trim_end_matches('\t');
-        text.strip_prefix(side).unwrap_or(text).to_string()
-    };
-    let (mut old_path, mut path, mut deleted) = (String::new(), String::new(), false);
-    let mut lines = diff.lines();
-    while let Some(text) = lines.next() {
-        if let Some(name) = text.strip_prefix("--- ") {
-            old_path = named(name, "a/");
-        } else if let Some(name) = text.strip_prefix("+++ ") {
-            deleted = name == "/dev/null";
-            path = if deleted {
-                old_path.clone()
-            } else {
-                named(name, "b/")
-            };
-        } else if let Some((old, new)) = hunk_ranges(text) {
-            // The header's counts say where the hunk ends: a line of it may itself look like a header.
-            let (mut old_left, mut new_left) = (old.1, new.1);
-            let mut number = if deleted { old.0 } else { new.0 };
-            let (mut body, mut at) = (Vec::new(), None);
-            while old_left > 0 || new_left > 0 {
-                let Some(row) = lines.next() else { break };
-                let note = row.starts_with('\\');
-                let in_old = !note && !row.starts_with('+');
-                let in_new = !note && !row.starts_with('-');
-                old_left = old_left.saturating_sub(u64::from(in_old));
-                new_left = new_left.saturating_sub(u64::from(in_new));
-                if (deleted && in_old) || (!deleted && in_new) {
-                    if number == line {
-                        at = Some(body.len());
-                    }
-                    number += 1;
+/// The hunks of a unified diff by the file they change, read in one pass so that looking a place up
+/// does not read the diff again. The lines are borrowed from it.
+struct ShownDiff<'a>(std::collections::HashMap<String, Vec<Hunk<'a>>>);
+
+struct Hunk<'a> {
+    header: &'a str,
+    /// The number of its first line: of the new file, or of the old one when the file is deleted.
+    first: u64,
+    deleted: bool,
+    rows: Vec<&'a str>,
+}
+
+impl<'a> ShownDiff<'a> {
+    fn parse(diff: &'a str) -> Self {
+        // git ends a name holding a space with a tab.
+        let named = |text: &str, side: &str| {
+            let text = text.trim_end_matches('\t');
+            text.strip_prefix(side).unwrap_or(text).to_string()
+        };
+        let mut files = std::collections::HashMap::<String, Vec<Hunk<'a>>>::new();
+        let (mut old_path, mut path, mut deleted) = (String::new(), String::new(), false);
+        let mut lines = diff.lines();
+        while let Some(text) = lines.next() {
+            if let Some(name) = text.strip_prefix("--- ") {
+                old_path = named(name, "a/");
+            } else if let Some(name) = text.strip_prefix("+++ ") {
+                deleted = name == "/dev/null";
+                path = if deleted {
+                    old_path.clone()
+                } else {
+                    named(name, "b/")
+                };
+            } else if let Some((old, new)) = hunk_ranges(text) {
+                // The header's counts say where the hunk ends: a line of it may itself look like a
+                // header.
+                let (mut old_left, mut new_left) = (old.1, new.1);
+                let mut rows = Vec::new();
+                while old_left > 0 || new_left > 0 {
+                    let Some(row) = lines.next() else { break };
+                    let note = row.starts_with('\\');
+                    old_left = old_left.saturating_sub(u64::from(!note && !row.starts_with('+')));
+                    new_left = new_left.saturating_sub(u64::from(!note && !row.starts_with('-')));
+                    rows.push(row);
                 }
-                body.push(row);
-            }
-            if let Some(at) = at.filter(|_| path == file) {
-                let from = at.saturating_sub(HUNK_CONTEXT);
-                let to = body.len().min(at + HUNK_CONTEXT + 1);
-                return Some(format!("{text}\n{}", body[from..to].join("\n")));
+                files.entry(path.clone()).or_default().push(Hunk {
+                    header: text,
+                    first: if deleted { old.0 } else { new.0 },
+                    deleted,
+                    rows,
+                });
             }
         }
+        ShownDiff(files)
     }
-    None
+
+    /// The hunk that holds line `line` of `file` (a line of the new file, or of the old one for a
+    /// deleted file): its header and the lines around that one.
+    fn hunk_at(&self, file: &str, line: u64) -> Option<String> {
+        self.0.get(file)?.iter().find_map(|hunk| {
+            let absent = if hunk.deleted { '+' } else { '-' };
+            let mut number = hunk.first;
+            let at = hunk.rows.iter().position(|row| {
+                let numbered = !row.starts_with('\\') && !row.starts_with(absent);
+                let found = numbered && number == line;
+                number += u64::from(numbered);
+                found
+            })?;
+            let from = at.saturating_sub(HUNK_CONTEXT);
+            let to = hunk.rows.len().min(at + HUNK_CONTEXT + 1);
+            Some(format!(
+                "{}\n{}",
+                hunk.header,
+                hunk.rows[from..to].join("\n")
+            ))
+        })
+    }
 }
 
 /// Adds `dirty_files` to a run's JSON when the run waits on uncommitted changes to them.
