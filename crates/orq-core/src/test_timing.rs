@@ -12,6 +12,8 @@ pub fn shortened(name: &str, default: Duration) -> Duration {
 fn shorter_of(default: Duration, millis: Option<&str>) -> Duration {
     millis
         .and_then(|millis| millis.parse().ok())
+        // Zero is no limit at all to some of what these waits are given to, curl's `--max-time` among them.
+        .filter(|millis| *millis > 0)
         .map_or(default, |millis| default.min(Duration::from_millis(millis)))
 }
 
@@ -28,5 +30,12 @@ mod tests {
         assert_eq!(shorter_of(default, Some("60000")), default);
         assert_eq!(shorter_of(default, Some("soon")), default);
         assert_eq!(shorter_of(default, Some("-1")), default);
+    }
+
+    #[test]
+    fn a_zero_is_not_a_wait() {
+        let default = Duration::from_secs(10);
+
+        assert_eq!(shorter_of(default, Some("0")), default);
     }
 }
