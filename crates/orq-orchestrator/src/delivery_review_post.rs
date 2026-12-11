@@ -243,10 +243,9 @@ fn gitlab(
     review: &Value,
     lines: &HashMap<(String, u64), DiffLine>,
 ) -> Result<(), String> {
-    let versions: Value =
-        serde_json::from_str(&api.call("GET", &format!("{mr}/versions"), None)?)
-            .map_err(|_| "the merge request's diff versions could not be read".to_string())?;
-    let latest = &versions[0];
+    // Newest first.
+    let versions = api.items(&format!("{mr}/versions"))?;
+    let latest = versions.first().unwrap_or(&Value::Null);
     // Read before anything is posted, so what is posted now is not among them.
     let old = old_notes(api, mr)?;
     // The reviewed lines are those of the reviewed head: on any other they would point elsewhere.

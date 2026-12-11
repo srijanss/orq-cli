@@ -695,6 +695,39 @@ fn no_line_of_a_posted_gitlab_note_is_a_quick_action() {
 }
 
 #[test]
+fn a_merge_request_with_pages_of_diff_versions_is_reviewed_at_its_latest() {
+    let w = world(
+        "gitlab-version-pages",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    // Newest first, over two pages, as paginating prints them.
+    let pages = format!("{}{}", versions(&w.head), versions(&"d".repeat(40)));
+    let provider = gitlab(&w.head)
+        .reply_once(&call("GET", &format!("{MR}/versions")), &pages)
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    assert_eq!(notes[0]["position"]["head_sha"], json!(w.head), "{notes:?}");
+}
+
+#[test]
+fn pages_of_diff_versions_do_not_stop_the_summary() {
+    let w = world("gitlab-version-pages-summary", "gitlab", &[]);
+    let pages = format!("{}{}", versions(&w.head), versions(&"d".repeat(40)));
+    let provider = gitlab(&w.head)
+        .reply_once(&call("GET", &format!("{MR}/versions")), &pages)
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+}
+
+#[test]
 fn a_command_in_a_line_comment_is_escaped_where_it_stands() {
     let w = world(
         "gitlab-escaped",
