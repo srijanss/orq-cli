@@ -124,7 +124,7 @@ fn leaving_the_project_cancels_the_list_request_still_in_flight() {
     let Some(out) = run(
         "/projects/alpha/timeline",
         json!([{"hold": "fetch", "status": 200, "json": {"projects": []}}]),
-        json!([{"submit": TOKEN}, {"go": "/projects"}]),
+        json!([{"submit": TOKEN}, {"go": "/nowhere"}]),
     ) else {
         return;
     };
@@ -183,7 +183,7 @@ fn coming_back_into_a_project_does_not_judge_it_by_the_list_from_the_last_visit(
     let Some(out) = run(
         "/projects/alpha/timeline",
         json!([two(), {"hold": "fetch", "status": 200, "json": {"projects": []}}]),
-        json!([{"submit": TOKEN}, {"go": "/projects"}, {"go": "/projects/gamma/timeline"}]),
+        json!([{"submit": TOKEN}, {"go": "/nowhere"}, {"go": "/projects/gamma/timeline"}]),
     ) else {
         return;
     };

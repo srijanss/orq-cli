@@ -32,10 +32,13 @@ function ConnectionStatus() {
 }
 
 // On a phone the page's Refresh sits in the top bar instead of here. With `actions`, the header keeps an
-// empty place for the page's own actions, such as project settings' Edit, which the page draws into.
-export function PageHeader({ title, subtitle, onRefresh, badge = null, back = null, actions = false }) {
+// empty place for the page's own actions, such as project settings' Edit, which the page draws into. `badge` is
+// null until there is one to show: the title then already has its place beside it, so the one that comes does not
+// draw the title anew and lose the focus a page change put on it.
+export function PageHeader({ title, subtitle, onRefresh, badge = undefined, back = null, actions = false }) {
   const phone = usePhone();
   usePageRefresh(phone ? onRefresh : null);
+  const heading = <h1 tabIndex={-1}>{title}</h1>;
   return (
     <header className="page-header">
       <div className={back === null ? undefined : "has-back"}>
@@ -45,7 +48,7 @@ export function PageHeader({ title, subtitle, onRefresh, badge = null, back = nu
             <span className="sr-only">{back.label}</span>
           </button>
         ) : null}
-        {badge === null ? <h1>{title}</h1> : <div className="page-title"><h1>{title}</h1>{badge}</div>}
+        {badge === undefined ? heading : <div className="page-title">{heading}{badge}</div>}
         <p className="subtitle">{subtitle}</p>
       </div>
       <div className="header-status">

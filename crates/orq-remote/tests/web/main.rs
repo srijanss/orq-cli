@@ -90,6 +90,7 @@ mod web_mobile_header;
 mod web_mobile_tabbar;
 mod web_navigation_races;
 mod web_no_mutation_guard;
+mod web_page_changes_reset;
 mod web_pager_design;
 mod web_passkey_remove;
 mod web_passkey_rename;

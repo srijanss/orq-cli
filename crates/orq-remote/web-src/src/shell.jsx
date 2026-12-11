@@ -411,7 +411,7 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
     const parts = path.split("/");
     const section = projectId !== null ? parts[3] : parts[1];
     if (chosen === "") navigate(SECTIONS[section] !== undefined ? "/" + section : "/dashboard");
-    else navigate("/projects/" + encodeURIComponent(chosen) + "/" + (projectId !== null ? section || "reviews" : SECTIONS[section] !== undefined ? section : "reviews"));
+    else navigate("/projects/" + encodeURIComponent(chosen) + "/" + (projectId !== null ? section || "features" : SECTIONS[section] !== undefined ? section : "features"));
     setListOpen(false);
   };
   const chosenIndex = choices.findIndex((choice) => choice.value === (projectId ?? ""));

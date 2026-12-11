@@ -55,17 +55,38 @@ export function currentPath() {
 }
 
 export function subscribeToLocation(notify) {
-  window.addEventListener("popstate", notify);
-  window.addEventListener(NAVIGATED, notify);
+  const moved = () => {
+    openAtDashboard();
+    notify();
+  };
+  window.addEventListener("popstate", moved);
+  window.addEventListener(NAVIGATED, moved);
   return () => {
-    window.removeEventListener("popstate", notify);
-    window.removeEventListener(NAVIGATED, notify);
+    window.removeEventListener("popstate", moved);
+    window.removeEventListener(NAVIGATED, moved);
   };
 }
 
+// True from a move to another page until that page is drawn. Back and Forward never set it, and neither does a
+// change of the query alone, which stays on the page.
+let arriving = false;
+
 export function navigate(target) {
+  const from = currentPath();
   if (currentLocation() !== target) window.history.pushState(null, "", target);
+  if (currentPath() !== from) arriving = true;
   window.dispatchEvent(new Event(NAVIGATED));
+}
+
+// A page just opened starts as one the browser loads does: at its top, with the focus on its title, so the
+// keyboard and a screen reader continue there and not from a button that is gone. Called once the page is
+// drawn; after Back or Forward it does nothing, as the browser restores those.
+export function startArrivedPage() {
+  if (!arriving) return;
+  arriving = false;
+  window.scrollTo(0, 0);
+  const title = document.querySelector("main h1");
+  if (title !== null) title.focus({ preventScroll: true });
 }
 
 // A plain left click is ours to handle; a modified one belongs to the browser (new tab, window...).
@@ -80,7 +101,8 @@ export function migrateLegacyHash() {
   if (match && window.location.pathname === "/") window.history.replaceState(null, "", match[1] + window.location.search);
 }
 
-// The bare address opens the dashboard; the rewrite adds no history entry.
-export function openRootAtDashboard() {
-  if (window.location.pathname === "/") window.history.replaceState(null, "", "/dashboard" + window.location.search);
+// The bare address and /projects, which has no page of its own, open the dashboard, where the projects are; the
+// rewrite adds no history entry.
+export function openAtDashboard() {
+  if (["/", "/projects"].includes(window.location.pathname)) window.history.replaceState(null, "", "/dashboard" + window.location.search);
 }

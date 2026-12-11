@@ -2,20 +2,21 @@
 // header on each request. A copy is kept in this tab's sessionStorage only, so a refresh does not
 // ask again and closing the tab forgets it; it goes nowhere else (no address, no other storage).
 // Every string from the API is rendered as text.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { Shell } from "./shell.jsx";
 import { Icon } from "./icons.jsx";
 import { ThemeChoice } from "./theme.jsx";
 import { UNREACHABLE, authStatus, passkeyBlocker, passkeysAvailable, signOutOfSession } from "./passkey.js";
 import { SESSION, get, whenSignedOut } from "./api.js";
-import { currentPath, isPagePath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
+import { currentPath, isPagePath, isPlainLeftClick, migrateLegacyHash, navigate, openAtDashboard, startArrivedPage, subscribeToLocation } from "./router.js";
 import { reportConnection } from "./lib/connection.js";
 import { LINE_CURSOR, LOG_FILE, MARKED_LINE } from "./lib/logs.js";
 import { API_PROJECTS, API_SETTINGS, RUN_ID } from "./lib/paths.js";
-import { parseProjects } from "./lib/projects.js";
+import { parseProjects, projectLabel } from "./lib/projects.js";
 import { parseOrchestrations } from "./lib/runs.js";
 import { SETTINGS_CHANGED } from "./lib/settings.js";
+import { APP_TITLE, tabTitle } from "./lib/titles.js";
 import { Loaded, NotFound } from "./components/loaded.jsx";
 import { PageHeader } from "./components/page-header.jsx";
 import { ProjectSelect } from "./components/project-select.jsx";
@@ -40,11 +41,8 @@ import { TokenPrompt } from "./pages/sign-in.jsx";
 // One message for every failed sign-in, so it never says which part failed.
 const SIGN_IN_FAILED = "Could not sign in. Check the token and try again.";
 
-// Places the sidebar offers that have no page yet; they say so instead of showing the inbox.
-const UNBUILT_DESTINATIONS = ["/projects"];
-
-// What a project's address shows. Only the Reviews tab is built: its list and reports come from
-// the project's own endpoints and stay under the project's address.
+// What a project's address shows: every page reads the project's own endpoints and stays under its address. An
+// address with no page of its own is not found.
 function ProjectPage({ token, projectId, projects, path: address, reloads, onRefresh }) {
   // Matched before the features: a feature named "archived" is at /features/archived, never here.
   if (/^\/projects\/[^/]+\/archived$/.test(address)) return <ArchivedPage token={token} projectId={projectId} reloads={reloads} onRefresh={onRefresh} />;
@@ -155,9 +153,6 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   if (projectId !== null) {
     return <ProjectPage token={token} projectId={projectId} projects={projects} path={hash} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
-  if (UNBUILT_DESTINATIONS.some((prefix) => hash === prefix || hash.startsWith(prefix + "/"))) {
-    return <p>This page is not available yet.</p>;
-  }
   if (hash === "/settings/audit") {
     return (
       <>
@@ -244,6 +239,7 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
 // is read only inside a project, and a list that cannot be read just hides the switcher.
 function Scoped({ token, onSignOut }) {
   const path = useSyncExternalStore(subscribeToLocation, currentPath);
+  useLayoutEffect(startArrivedPage, [path]);
   const [projects, setProjects] = useState(null);
   const match = /^\/projects\/([^/]+)/.exec(path);
   let named = null;
@@ -294,7 +290,16 @@ function Scoped({ token, onSignOut }) {
       }
     })();
   };
-  const known = projects !== null && projects.some((project) => project.id === named);
+  const opened = projects === null ? undefined : projects.find((project) => project.id === named);
+  const known = opened !== undefined;
+  const missing = match !== null && (named === null || (projects !== null && !known));
+  const title = missing ? tabTitle(null, null) : tabTitle(path, known ? projectLabel(opened) : named);
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
+  useEffect(() => () => {
+    document.title = APP_TITLE;
+  }, []);
   useEffect(() => {
     if (known) setLastProject(named);
   }, [known, named]);
@@ -420,6 +425,6 @@ function App() {
 }
 
 migrateLegacyHash();
-openRootAtDashboard();
+openAtDashboard();
 
 createRoot(document.getElementById("app")).render(<><UpdateBanner /><App /></>);

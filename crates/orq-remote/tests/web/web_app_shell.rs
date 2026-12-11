@@ -178,7 +178,7 @@ fn destinations_without_a_page_say_so_instead_of_showing_the_inbox() {
         return;
     }
     for (hash, says) in [
-        ("/projects", "not available yet"),
+        ("/nowhere", "Page not found"),
         ("/projects/app/timeline", "Page not found"),
     ] {
         let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}, {"go": hash}]});
