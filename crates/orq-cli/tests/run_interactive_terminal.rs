@@ -209,7 +209,7 @@ while time.time() < deadline:
         done, st = os.waitpid(pid, os.WNOHANG)
         if done:
             status = st
-end = time.time() + 5
+end = time.time() + min(5.0, float(os.environ.get("PTY_DEADLINE", "60")))
 while status is None and time.time() < end:
     done, st = os.waitpid(pid, os.WNOHANG)
     if done:

@@ -319,11 +319,21 @@ fn a_planted_symlink_at_the_old_temporary_name_is_never_written_through() {
 
 #[test]
 fn a_duplicate_release_never_frees_the_next_owners_lock() {
+    // 200 rounds. A round is mostly waiting for the disk, so they are shared out over stores of
+    // their own that run beside each other; each round races the same three threads on one store.
+    std::thread::scope(|scope| {
+        for lane in 0..8 {
+            scope.spawn(move || duplicate_release_rounds(lane, 25));
+        }
+    });
+}
+
+fn duplicate_release_rounds(lane: usize, rounds: usize) {
     use std::sync::{Arc, Barrier};
 
-    let root = root("release-race");
+    let root = root(&format!("release-race-{lane}"));
     let store = Arc::new(RunStore::new(&root));
-    for round in 0..200 {
+    for round in 0..rounds {
         let (a, b, c) = (
             format!("a-{round}"),
             format!("b-{round}"),

@@ -712,6 +712,8 @@ fn a_resume_for_the_web_while_herdr_is_running_runs_in_the_foreground_of_a_herdr
         .env("HERDR_SOCKET_PATH", w.base.join("herdr.sock"))
         .env("HERDR_WORKSPACE_ID", "w1")
         .env_remove("HERDR_ACTIVE_PANE_CWD")
+        // The pane's command is never run here, so the launch waits out the registration.
+        .env("ORQ_TEST_REGISTRATION_WAIT_MS", "100")
         .output()
         .unwrap();
 

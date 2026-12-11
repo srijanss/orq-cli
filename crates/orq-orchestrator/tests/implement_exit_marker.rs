@@ -44,6 +44,25 @@ fn setup(tag: &str) -> (RunStore, PathBuf) {
     (store, root)
 }
 
+/// Whether the process whose id `pid_file` holds is soon gone. Its descendants sleep far longer than
+/// this waits, so one that goes was killed.
+fn killed_soon(pid_file: &std::path::Path) -> bool {
+    let pid: i32 = fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 sends nothing.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 fn args(script: &str) -> Vec<String> {
     vec!["-c".to_string(), script.to_string()]
 }
@@ -166,18 +185,19 @@ fn a_descendant_of_a_closed_session_does_not_outlive_the_stage() {
     let (store, root) = setup("descendant");
     let marker = root.join("worktree/done.marker");
     let late = root.join("worktree/late.txt");
+    let pid = root.join("worktree/descendant.pid");
     let args = args(&format!(
-        "(sleep 2; touch {}) & touch {}; sleep 30",
+        "(sleep 30; touch {}) & echo $! > {}; touch {}; sleep 30",
         late.display(),
+        pid.display(),
         marker.display()
     ));
 
     let outcome = run_implement_stage(&store, "run-1", &session(&root, &args, &marker)).unwrap();
     assert!(outcome.success, "{outcome:?}");
-    std::thread::sleep(Duration::from_secs(3));
 
     assert!(
-        !late.exists(),
+        killed_soon(&pid) && !late.exists(),
         "a descendant kept running after the session was closed"
     );
 }
@@ -187,18 +207,19 @@ fn a_descendant_of_a_session_that_wrote_its_marker_and_exited_does_not_outlive_t
     let (store, root) = setup("exited");
     let marker = root.join("worktree/done.marker");
     let late = root.join("worktree/late-exit.txt");
+    let pid = root.join("worktree/descendant.pid");
     let args = args(&format!(
-        "(sleep 2; touch {}) & touch {}",
+        "(sleep 30; touch {}) & echo $! > {}; touch {}",
         late.display(),
+        pid.display(),
         marker.display()
     ));
 
     let outcome = run_implement_stage(&store, "run-1", &session(&root, &args, &marker)).unwrap();
     assert!(outcome.success, "{outcome:?}");
-    std::thread::sleep(Duration::from_secs(3));
 
     assert!(
-        !late.exists(),
+        killed_soon(&pid) && !late.exists(),
         "a descendant kept running after the session exited"
     );
 }
@@ -220,18 +241,22 @@ fn terminal_session_descendants_do_not_outlive_a_closed_or_exited_session() {
         let (store, root) = setup(tag);
         let marker = root.join("worktree/done.marker");
         let late = root.join("worktree/late.txt");
+        let pid = root.join("worktree/descendant.pid");
         let args = args(&format!(
-            "(sleep 2; touch {}) & touch {}; {tail}",
+            "(sleep 30; touch {}) & echo $! > {}; touch {}; {tail}",
             late.display(),
+            pid.display(),
             marker.display()
         ));
 
         let outcome =
             run_implement_stage(&store, "run-1", &terminal_session(&root, &args, &marker)).unwrap();
         assert!(outcome.success, "{tag}: {outcome:?}");
-        std::thread::sleep(Duration::from_secs(3));
 
-        assert!(!late.exists(), "{tag}: a descendant kept running");
+        assert!(
+            killed_soon(&pid) && !late.exists(),
+            "{tag}: a descendant kept running"
+        );
     }
 }
 
@@ -655,21 +680,26 @@ fn a_session_that_wrote_tasks_for_you_but_then_failed_records_none() {
 /// Many sessions repeating the same tasks still list each task once, in the order first recorded.
 #[test]
 fn tasks_repeated_across_many_sessions_are_listed_once_in_first_recorded_order() {
-    let (store, _root) = setup("for-you-repeated");
-    for n in 0..2000 {
-        let list = [
-            format!("task {}", n % 50),
-            "check the payment page on staging".to_string(),
-        ];
-        add_event(
-            &store,
-            "run-1",
-            n,
-            "session.tasks_for_you",
-            "implement_and_review",
-            serde_json::json!({ "tasks": list }),
-        );
-    }
+    let (store, root) = setup("for-you-repeated");
+    // Written in one go: `append_event` syncs each event to disk, and the listing is what is under test.
+    let lines: String = (0..2000)
+        .map(|n| {
+            let list = [
+                format!("task {}", n % 50),
+                "check the payment page on staging".to_string(),
+            ];
+            let event = event(
+                "run-1",
+                n,
+                "session.tasks_for_you",
+                "implement_and_review",
+                serde_json::json!({ "tasks": list }),
+            );
+            serde_json::to_string(&event).unwrap() + "\n"
+        })
+        .collect();
+    fs::write(root.join("state/runs/run-1/events.jsonl"), lines).unwrap();
+    assert_eq!(store.events("run-1").unwrap().len(), 2000);
 
     let tasks = orq_orchestrator::tasks_for_you(&store, "run-1").unwrap();
 
@@ -728,19 +758,29 @@ fn add_event(
     payload: serde_json::Value,
 ) {
     store
-        .append_event(&orq_orchestrator::Event {
-            schema_version: 1,
-            event_id: format!("{run_id}-{n}"),
-            run_id: run_id.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            kind: kind.to_string(),
-            stage: Some(stage.to_string()),
-            attempt: 1,
-            occurred_at: "2026-12-01T10:00:00Z".to_string(),
-            payload,
-        })
+        .append_event(&event(run_id, n, kind, stage, payload))
         .unwrap();
+}
+
+fn event(
+    run_id: &str,
+    n: usize,
+    kind: &str,
+    stage: &str,
+    payload: serde_json::Value,
+) -> orq_orchestrator::Event {
+    orq_orchestrator::Event {
+        schema_version: 1,
+        event_id: format!("{run_id}-{n}"),
+        run_id: run_id.to_string(),
+        project_id: "repo-1".to_string(),
+        feature_id: "COM-02".to_string(),
+        kind: kind.to_string(),
+        stage: Some(stage.to_string()),
+        attempt: 1,
+        occurred_at: "2026-12-01T10:00:00Z".to_string(),
+        payload,
+    }
 }
 
 /// A run resumed past its implement stage takes over the session the run it resumed finished, and with it

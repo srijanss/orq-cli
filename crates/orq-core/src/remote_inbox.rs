@@ -1355,6 +1355,8 @@ pub const MAX_DESIGN_PACKAGE_BODY: usize = 64 * 1024 * 1024;
 
 /// How long an action's small body may take to arrive before the request is refused.
 pub const ACTION_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+// A small body that has not arrived by then holds a connection for nothing.
+const _: () = assert!(ACTION_BODY_DEADLINE.as_secs() < 10);
 /// How long a design package's zip may take to arrive.
 pub const DESIGN_PACKAGE_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -1363,7 +1365,7 @@ pub fn action_body_deadline(path: &str) -> std::time::Duration {
     if project_target(path, DESIGN_PACKAGES_LEAF).is_some() {
         DESIGN_PACKAGE_BODY_DEADLINE
     } else {
-        ACTION_BODY_DEADLINE
+        crate::test_timing::shortened("ORQ_TEST_ACTION_BODY_DEADLINE_MS", ACTION_BODY_DEADLINE)
     }
 }
 

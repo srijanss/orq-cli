@@ -1123,10 +1123,17 @@ fn a_queued_accept_whose_tests_fail_is_marked_failed_and_pauses_the_queue_only_w
 }
 
 #[test]
-fn a_failed_queued_accept_pauses_the_queue_before_anything_starts_fifty_times_in_a_row() {
-    for _ in 0..50 {
-        a_failed_queued_accept("qra-accept-fail-50", true);
-    }
+fn a_failed_queued_accept_pauses_the_queue_before_anything_starts_fifty_times_over() {
+    // Each time has a project of its own, so ten run at once: their time goes on waiting for the disk.
+    std::thread::scope(|scope| {
+        for _ in 0..10 {
+            scope.spawn(|| {
+                for _ in 0..5 {
+                    a_failed_queued_accept("qra-accept-fail-50", true);
+                }
+            });
+        }
+    });
 }
 
 /// The run whose accept a queue round ends, once that accept is running, just before the round counts

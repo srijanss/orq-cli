@@ -660,6 +660,13 @@ fn reply_as_web(
 /// How often a followed run is looked at again, and how long a quiet stream goes without a line.
 const FOLLOW_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const FOLLOW_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(15);
+// A quiet stream must say something before a proxy in front of the server gives up on it.
+const _: () = assert!(FOLLOW_KEEPALIVE.as_secs() <= 25);
+
+/// [`FOLLOW_KEEPALIVE`], which a test may shorten.
+fn keepalive() -> std::time::Duration {
+    orq_core::test_timing::shortened("ORQ_TEST_STREAM_KEEPALIVE_MS", FOLLOW_KEEPALIVE)
+}
 
 /// `/api/projects/{id}/runs/{run}/events[/after/{event}]`: the timeline path to read, and the event to
 /// resume after (the address wins over `Last-Event-ID`). Nothing else is a stream.
@@ -772,7 +779,7 @@ async fn follow(
             state.quiet = std::time::Duration::ZERO;
         } else {
             state.quiet += FOLLOW_POLL;
-            if state.quiet >= FOLLOW_KEEPALIVE {
+            if state.quiet >= keepalive() {
                 state.queue.push_back(": keepalive\n\n".to_string());
                 state.quiet = std::time::Duration::ZERO;
             }
@@ -992,7 +999,7 @@ async fn follow_chat(
                 state.quiet = std::time::Duration::ZERO;
             } else {
                 state.quiet += CHAT_POLL;
-                if state.quiet >= FOLLOW_KEEPALIVE {
+                if state.quiet >= keepalive() {
                     state.queue.push_back(": keepalive\n\n".to_string());
                     state.quiet = std::time::Duration::ZERO;
                 }

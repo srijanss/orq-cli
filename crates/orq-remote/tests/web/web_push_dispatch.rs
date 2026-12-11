@@ -279,13 +279,26 @@ fn a_needs_input_event_sends_one_push_with_only_the_four_ids_and_a_second_within
     assert_eq!(s.service.bodies().len(), 1);
 }
 
-/// Waits up to five seconds for the device to have been sent `n` pushes, then a moment more for any extra one.
-fn wait_for(s: &Setup, n: usize) -> Vec<String> {
+/// Waits up to five seconds until `done`.
+fn wait_until(done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while s.service.bodies().len() < n && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    while !done() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
+}
+
+/// Waits up to five seconds for the device to have been sent `n` pushes and for nothing more to be on its way.
+fn wait_for(s: &Setup, n: usize) -> Vec<String> {
+    wait_until(|| s.service.bodies().len() >= n);
+    sent(s)
+}
+
+/// What the device has been sent once nothing is on its way to it.
+fn sent(s: &Setup) -> Vec<String> {
+    wait_until(|| orq_remote::web_push::nothing_in_flight(&s.roots));
+    // Time for any rounds still going, which look far more often than this, to queue one more.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    wait_until(|| orq_remote::web_push::nothing_in_flight(&s.roots));
     kinds_sent(s)
 }
 
@@ -352,7 +365,7 @@ fn a_review_that_is_ready_or_stale_after_a_push_and_an_mr_merged_each_send_their
     // An open review that is not stale is no news.
     review(&s, "run-1", ProviderState::Open, None);
     projects.review_looked_at("run-1");
-    assert_eq!(wait_for(&s, 4).len(), 3);
+    assert_eq!(sent(&s).len(), 3);
 }
 
 /// Starts a run the way `orq run` records one.
@@ -515,7 +528,7 @@ fn a_queue_pausing_on_a_failure_or_a_review_and_a_queue_running_out_each_send_on
     let projects = queued(&s, &["COM-01"], json!({}));
     round(&projects);
     assert!(
-        wait_for(&s, 1).is_empty(),
+        sent(&s).is_empty(),
         "a queue with a run going is not finished"
     );
     event(
@@ -531,6 +544,16 @@ fn a_queue_pausing_on_a_failure_or_a_review_and_a_queue_running_out_each_send_on
 
 #[test]
 fn a_push_endpoint_that_hangs_does_not_delay_the_runs_events_and_is_given_up_after_ten_seconds() {
+    let name = "web_push_dispatch::a_push_endpoint_that_hangs_does_not_delay_the_runs_events_and_is_given_up_after_ten_seconds";
+    // The ten seconds are checked where they are set; the send is cut after three here.
+    let limit = std::time::Duration::from_secs(3);
+    assert_eq!(orq_remote::web_push::SEND_TIMEOUT_SECS, 10);
+    if orq_test_support::in_own_process_with_env(
+        name,
+        &[("ORQ_TEST_PUSH_SEND_TIMEOUT_MS", "3000".as_ref())],
+    ) {
+        return;
+    }
     let s = setup("dispatch-hang", true);
     let projects = provider(&s);
     seed_run(&s, "run-1", "COM-01");
@@ -559,7 +582,8 @@ fn a_push_endpoint_that_hangs_does_not_delay_the_runs_events_and_is_given_up_aft
     );
     let waited = began.elapsed();
     assert!(
-        waited >= std::time::Duration::from_secs(9) && waited < std::time::Duration::from_secs(15),
+        waited >= limit - std::time::Duration::from_secs(1)
+            && waited < limit + std::time::Duration::from_secs(5),
         "given up after {waited:?}"
     );
 }
@@ -587,7 +611,9 @@ fn many_pushes_to_a_hanging_endpoint_wait_on_a_few_sends_at_a_time_and_a_burst_t
     let sends = projects.push_round(&mut watch);
     assert!(began.elapsed() < std::time::Duration::from_secs(2));
     assert_eq!(sends.len(), 40, "each push is taken to be sent");
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    wait_until(|| s.service.bodies().len() >= orq_remote::web_push::SENDS_IN_FLIGHT);
+    // Time for a send past the limit, which there must not be, to arrive.
+    std::thread::sleep(std::time::Duration::from_millis(500));
     let waiting = s.service.bodies().len();
     assert!(
         waiting > 0 && waiting <= orq_remote::web_push::SENDS_IN_FLIGHT,
@@ -657,7 +683,7 @@ fn serve_pushes_its_restart_once_then_keeps_pushing_what_runs_record_until_its_r
     assert_eq!(wait_for(&s, 2), ["restarted", "failed"]);
     drop(rounds);
     event(&s, "run-1", "run.completed", json!({"ending": "merged"}));
-    assert_eq!(wait_for(&s, 3).len(), 2, "stopped rounds send nothing");
+    assert_eq!(sent(&s).len(), 2, "stopped rounds send nothing");
 
     // A server started fresh, not by a restart, does not say it restarted.
     let s = setup("dispatch-fresh", false);
@@ -666,7 +692,7 @@ fn serve_pushes_its_restart_once_then_keeps_pushing_what_runs_record_until_its_r
         std::time::Duration::from_millis(20),
         false,
     );
-    assert!(wait_for(&s, 1).is_empty());
+    assert!(sent(&s).is_empty());
     drop(rounds);
 }
 

@@ -284,9 +284,19 @@ fn a_value_over_a_limit_is_refused_with_the_reason_and_nothing_is_written() {
         item["description"].as_str().unwrap().chars().count(),
         20_000
     );
-    for n in 1..500 {
-        add(&s, &format!("item {n}"), "");
-    }
+    // Fill the list to one short of its limit in one write: 498 requests would only be waits on the disk.
+    let filled = rusqlite::Connection::open(s.roots.database())
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 498)
+             INSERT INTO todos (name, description, created_at, updated_at, version)
+             SELECT 'item ' || i, '', i, i, 1 FROM n",
+            [],
+        )
+        .unwrap();
+    assert_eq!(filled, 498);
+    add(&s, "the last that fits", "");
+    assert_eq!(list(&s).len(), 500);
     assert_eq!(
         post(&s, "/api/todo", json!({"name": "one more"})),
         refused("the Todo list holds at most 500 items")

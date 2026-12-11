@@ -5286,7 +5286,10 @@ fn stages(
     }
     let ci_config = CiWaitConfig {
         enabled: options.ci_check,
-        poll_interval: Duration::from_secs(15),
+        poll_interval: orq_core::test_timing::shortened(
+            "ORQ_TEST_CI_POLL_INTERVAL_MS",
+            Duration::from_secs(15),
+        ),
         timeout: settings.ci_timeout.unwrap_or(Duration::from_secs(30 * 60)),
         command_timeout: Duration::from_secs(60),
         no_ci_grace: Duration::from_secs(90),
@@ -5704,7 +5707,7 @@ fn design_agents(
     .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
     let listing = if uses_pi {
         find_program("pi")
-            .and_then(|program| crate::pi_model_listing(&program, Duration::from_secs(5)))
+            .and_then(|program| crate::pi_model_listing(&program, crate::PI_LISTING_WAIT))
     } else {
         None
     };
@@ -5730,7 +5733,7 @@ fn session_design_preparer(
         .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
     let listing = if uses_pi {
         find_program("pi")
-            .and_then(|program| crate::pi_model_listing(&program, Duration::from_secs(5)))
+            .and_then(|program| crate::pi_model_listing(&program, crate::PI_LISTING_WAIT))
     } else {
         None
     };

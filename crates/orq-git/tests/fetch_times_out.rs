@@ -267,7 +267,9 @@ fn test_a_limit_of_zero_or_nonsense_is_not_a_limit_that_cuts_the_fetch_short() {
     let dir = scratch("unreadable-limit");
     let project = project_with_ssh_remote(&dir);
     let ssh = dir.join("slow-ssh");
-    write_executable(&ssh, "#!/bin/sh\nsleep 1\necho no route >&2\nexit 255\n");
+    // Slow enough that a limit of nothing, looked at every few milliseconds,
+    // would cut it long before it answers.
+    write_executable(&ssh, "#!/bin/sh\nsleep 0.2\necho no route >&2\nexit 255\n");
     std::env::set_var("GIT_SSH_COMMAND", &ssh);
 
     for value in ["0", "-3", "1.5", "soon", ""] {

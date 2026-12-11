@@ -103,7 +103,7 @@ starts the built `orq` binary, often several times.
 
 | # | s | binary | test | what makes it slow |
 |---:|---:|---|---|---|
-| 1 | 42.7 | orq-remote::api | queue_run_actions::a_failed_queued_accept_pauses_the_queue_before_anything_starts_fifty_times_in_a_row | repeats its scenario 50 times, polling with sleeps |
+| 1 | 42.7 | orq-remote::api | queue_run_actions::a_failed_queued_accept_pauses_the_queue_before_anything_starts_fifty_times_over | repeats its scenario 50 times, polling with sleeps |
 | 2 | 36.6 | orq-remote::api | projects_todo::a_value_over_a_limit_is_refused_with_the_reason_and_nothing_is_written | adds 499 items over HTTP to reach the 500-item limit |
 | 3 | 34.8 | orq-cli::run_resume_answer_after_ci_failure | an_answered_resume_whose_ci_cannot_be_read_says_that_the_answer_reached_no_session | orq processes: a run to failed CI, then a resume |
 | 4 | 31.6 | orq-cli::ci_fix_failure_log_has_job_logs | a_ci_that_passes_fetches_no_job_log | orq process: a whole run against a fake forge |
@@ -153,6 +153,66 @@ starts the built `orq` binary, often several times.
 | 48 | 4.5 | orq-cli::run_interactive_terminal | a_red_ci_opens_its_fix_session_on_the_terminal_then_pushes_the_fix_and_waits_again | orq processes (name) |
 | 49 | 3.9 | orq-cli::run_interactive_terminal | a_red_gate_opens_its_fix_session_on_the_terminal_and_closes_it_when_the_session_says_it_is_done | orq processes (name) |
 | 50 | 3.3 | orq-test-support::sandboxed_orq | the_helper_keeps_orq_data_inside_the_temp_home | orq process (name) |
+
+### Before and after
+
+The rows above over 5 s (1 to 46), measured again before and after `slowest-tests-wait-on-events`. `#` is the row
+above. These numbers do not compare with the `s` column: they come from `cargo test`, one binary at a time, on the
+same 4 CPUs, timed by a temporary probe from a test's first scratch directory to its end. The probe recorded only
+times of 2.5 s or more, so `< 2.5` means the test fell under that. A range is the spread over several runs.
+
+Where a test got shorter by a shorter wait, the wait is an `ORQ_TEST_*_MS` variable read through
+`orq_core::test_timing::shortened`, which can only make the production value shorter. The test that sets one runs
+alone in its own process, or sets it on the `orq` process it starts.
+
+| # | before s | after s | what changed, or why it stays |
+|---:|---:|---:|---|
+| 1 | 65.8 | 11.3–12.4 | 10 lanes of 5 rounds side by side (was 50 rounds in a row, hence the new name). What is left is writes to disk and git |
+| 2 | 52.0 | < 2.5 | 498 of the items are inserted in one statement; the requests that meet the limit still go over HTTP |
+| 3 | 34.5–36.3 | 5.3–6.1 | shorter CI poll interval. What is left is two `orq` runs |
+| 4 | 31.9 | < 2.5 | shorter CI poll interval |
+| 5 | 27.0 | < 2.5 | the 2,000 events are written in one go |
+| 6 | 16.1 | < 2.5 | shorter keepalive; the 25 s bound on the real one is checked at compile time |
+| 7 | 15.2 | 5.6–5.8 | shorter wait for Chromium's first answer. What is left is starting a real browser and server, and stopping them |
+| 8 | 9.9 | < 2.5 | 230 keys are copied into the store file first; the store still has to refuse the one that goes past its size |
+| 9 | 12.2 | < 2.5 | waits for the push sender to have nothing in flight instead of sleeping |
+| 10 | not measured | unchanged | the time is `cargo build -p orq-cli --bin orq`, which the helper runs once per test process so no stale binary is tested. Under nextest every test is its own process |
+| 11 | 4.4 | 4.3–4.8 | unchanged: the 80 saves are durable writes, and their order is what is checked |
+| 12 | 10.6 | 3.6–3.9 | shorter send timeout; that the real one is 10 s is checked at compile time |
+| 13 | 10.7 | < 2.5 | shorter wait for the detached run to register |
+| 14 | 10.2 | 3.2–3.3 | shorter wait for `pi` to list its models |
+| 15 | 10.2 | < 2.5 | the fake `ssh` sleeps 0.2 s instead of 1 s |
+| 16 | 10.0 | < 2.5 | shorter wait for the detached run to register |
+| 17 | 20.9 | unchanged | one headless Chromium start per page measured. Loading the pages side by side was tried: other layout tests then took about twice as long |
+| 18 | not measured | unchanged | runs `cargo nextest run`, which is what it checks |
+| 19 | not measured | unchanged | the same |
+| 20 | not measured | unchanged | as row 10 |
+| 21 | 9.3 | 3.8–4.0 | waits for the push sender instead of sleeping |
+| 22 | 11.6 | unchanged | as row 17 |
+| 23 | 7.2 | < 2.5 | waits for the descendant to say it has left the session, and then for what it says |
+| 24 | 7.2 | 4.2–4.4 | the driver's grace period is no longer than its deadline |
+| 25 | 8.7 | 7.6 | unchanged: it needs a log over the 8 MiB read cap, redacted by an unoptimised build |
+| 26 | 4.9 | < 2.5 | the reviews are seeded in one transaction |
+| 27 | 6.9 | < 2.5 | waits for the push sender instead of sleeping |
+| 28 | not measured | unchanged | no sleep or timeout to wait out: each scenario starts node, jsdom and the bundle (section 4, `web-tests-share-node-harness`) |
+| 29 | 7.2 | < 2.5 | waits for the descendants to be killed instead of sleeping 3 s twice |
+| 30 | 6.5–8.6 | 7.2–9.1 | no change beyond the load: the time is the `orq` runs themselves, with no CI wait to shorten |
+| 31 | 6.0 | < 2.5 | 499 of the items are inserted in one statement |
+| 32 | 5.7–8.1 | 6.5–8.5 | as row 30 |
+| 33 | 5.2–7.6 | 6.0–8.0 | as row 30 |
+| 34 | not measured | unchanged | as row 28 |
+| 35 | 5.8 | 4.8–5.9 | no real change: many pushes against a hanging endpoint, and a fixed 0.5 s to see that no more sends start |
+| 36 | 7.5 | 2.7–3.0 | its three cases run side by side |
+| 37 | not measured | unchanged | as row 28 |
+| 38 | 6.8 | < 2.5 | reads the stream until the expected items arrive instead of for a fixed time |
+| 39 | 5.3 | < 2.5 | 8 lanes of 25 rounds side by side, each with its own folder |
+| 40 | 5.3 | < 2.5 | shorter wait for `pi` to list its models |
+| 41 | 5.3 | 3.2–3.4 | shorter wait for `pi`; the rest is the server and the page |
+| 42 | not measured | unchanged | as row 28 |
+| 43 | 5.3 | 3.3–3.4 | as row 41 |
+| 44 | 5.2 | < 2.5 | shorter wait for `pi` to list its models |
+| 45 | 5.1 | < 2.5 | shorter wait for the ledger lock |
+| 46 | 5.1 | < 2.5 | shorter deadline for the request body; that the real one is under 10 s is checked at compile time |
 
 ## 4. Web tests
 

@@ -640,6 +640,13 @@ fn with_a_pi_implementer_a_listed_feature_model_runs_and_an_unlisted_one_is_refu
 
 #[test]
 fn with_a_pi_implementer_a_run_is_refused_before_any_session_when_pi_cannot_list_its_models() {
+    let name =
+        "with_a_pi_implementer_a_run_is_refused_before_any_session_when_pi_cannot_list_its_models";
+    // The `pi` that hangs is waited for this long instead of the real limit.
+    let soon = [("ORQ_TEST_PI_LISTING_MS", "1500".as_ref())];
+    if orq_test_support::in_own_process_with_env(name, &soon) {
+        return;
+    }
     // pi failing, pi taking longer than the listing may, and pi listing nothing at all.
     for (tag, listing, expected) in [
         (

@@ -283,6 +283,11 @@ fn read_capped(reader: impl std::io::Read, cap: u64) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// How long `pi --list-models` may take wherever orq asks for it.
+pub(crate) const PI_LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+// A command that has to ask `pi` is refused or answered while a person is still waiting for it.
+const _: () = assert!(PI_LISTING_WAIT.as_secs() < 20);
+
 /// Runs `pi --list-models` (argv only). One deadline covers the output and the
 /// process's end; whatever is still running then is killed. Empty when it
 /// cannot be listed, in which case the picker falls back to free text.
@@ -309,6 +314,7 @@ fn pi_model_listing(program: &Path, timeout: std::time::Duration) -> Option<Stri
     std::thread::spawn(move || {
         let _ = sender.send(read_capped(stdout, CAP));
     });
+    let timeout = orq_core::test_timing::shortened("ORQ_TEST_PI_LISTING_MS", timeout);
     let deadline = std::time::Instant::now() + timeout;
     let mut output: Option<Option<Vec<u8>>> = None;
     let status = loop {
@@ -482,8 +488,7 @@ fn design_benchmark(args: &[OsString]) -> ExitCode {
         },
     };
     let listing = if chosen.harness == "pi" {
-        find_program("pi")
-            .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+        find_program("pi").and_then(|program| pi_model_listing(&program, PI_LISTING_WAIT))
     } else {
         None
     };
@@ -575,10 +580,7 @@ fn agent_options(find: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, Vec<Str
         ));
     }
     if let Some(program) = find("pi") {
-        options.push((
-            "pi".to_string(),
-            list_pi_models(&program, std::time::Duration::from_secs(5)),
-        ));
+        options.push(("pi".to_string(), list_pi_models(&program, PI_LISTING_WAIT)));
     }
     options
 }
@@ -704,7 +706,7 @@ fn launch_in_herdr(repo: &Path, forwarded: &[OsString]) -> ExitCode {
         repo,
         &run_id,
         &command,
-        REGISTRATION_WAIT,
+        orq_core::test_timing::shortened("ORQ_TEST_REGISTRATION_WAIT_MS", REGISTRATION_WAIT),
         None,
         detach,
     ) {

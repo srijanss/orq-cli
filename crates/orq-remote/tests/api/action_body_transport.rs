@@ -130,6 +130,12 @@ fn an_action_body_reaches_the_handler_and_a_large_one_is_refused() {
 
 #[test]
 fn a_body_that_never_finishes_arriving_is_refused_after_a_short_deadline() {
+    let name =
+        "action_body_transport::a_body_that_never_finishes_arriving_is_refused_after_a_short_deadline";
+    let soon = [("ORQ_TEST_ACTION_BODY_DEADLINE_MS", "500".as_ref())];
+    if orq_test_support::in_own_process_with_env(name, &soon) {
+        return;
+    }
     let (server, asked) = start();
     let begun = std::time::Instant::now();
     let status = send_partly(

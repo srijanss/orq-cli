@@ -326,6 +326,12 @@ fn the_stream_closes_when_the_run_can_no_longer_be_read() {
 
 #[test]
 fn a_quiet_stream_sends_a_keepalive_line_and_then_the_next_event() {
+    let name =
+        "projects_event_stream::a_quiet_stream_sends_a_keepalive_line_and_then_the_next_event";
+    let soon = [("ORQ_TEST_STREAM_KEEPALIVE_MS", "1000".as_ref())];
+    if orq_test_support::in_own_process_with_env(name, &soon) {
+        return;
+    }
     let (server, events, _gone) = start_with(&["e0"], 0);
     let mut stream = open(server.addr(), PATH, "", Some(TOKEN));
     read_until(&mut stream, "id: e0");

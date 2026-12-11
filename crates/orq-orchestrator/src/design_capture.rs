@@ -673,7 +673,9 @@ impl Browser {
     }
 
     fn version(&mut self) -> Result<String, String> {
-        let result = self.call(None, "Browser.getVersion", json!({}), FIRST_ANSWER)?;
+        let patience =
+            orq_core::test_timing::shortened("ORQ_TEST_CHROMIUM_FIRST_ANSWER_MS", FIRST_ANSWER);
+        let result = self.call(None, "Browser.getVersion", json!({}), patience)?;
         Ok(result["product"].as_str().unwrap_or("unknown").to_string())
     }
 

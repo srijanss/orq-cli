@@ -30,6 +30,7 @@ pub mod session;
 pub mod stage;
 pub mod storage;
 pub mod store;
+pub mod test_timing;
 
 /// Status of a feature in a project's `.tdd-features.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

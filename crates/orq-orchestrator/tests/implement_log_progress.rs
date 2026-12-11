@@ -214,20 +214,33 @@ fn a_line_that_is_not_json_is_kept_as_is() {
 #[test]
 fn output_from_a_descendant_that_escaped_the_session_is_not_written_after_the_stage_ends() {
     let s = setup("escaped");
-    // A descendant in a session of its own outlives the session's group and keeps its stdout.
+    // A descendant in a session of its own outlives the session's group and keeps its stdout. Once the
+    // test makes `go`, it writes there and says whether anything still took it. It gives up after 30 s.
+    let waits = "n=0; while [ ! -e go ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done";
+    let writes = "if echo late-output 2>/dev/null; then s=written; else s=refused; fi";
+    // The session ends only once the descendant has left its group, which orq kills with it.
     let script = format!(
-        "{}setsid sh -c 'sleep 4; echo late-output' &\n",
+        "{}setsid sh -c 'trap \"\" PIPE; : > left; {waits}; {writes}; echo $s > said.tmp; mv said.tmp said' &\nwhile [ ! -e left ]; do sleep 0.01; done\n",
         print(&[READ_TOOL, RESULT])
     );
 
     let began = Instant::now();
     let at_end = run(&s, &script);
     assert!(
-        began.elapsed() < Duration::from_secs(4),
+        began.elapsed() < Duration::from_secs(10),
         "the stage waited for the escaped descendant"
     );
-    std::thread::sleep(Duration::from_secs(5));
+    fs::write(s.cwd.join("go"), "").unwrap();
+    let said = s.cwd.join("said");
+    while !said.exists() {
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "the escaped descendant never wrote"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
+    assert_eq!(fs::read_to_string(&said).unwrap(), "refused\n");
     assert!(at_end.contains(" tool Read "), "{at_end}");
     let later = fs::read_to_string(&s.log).unwrap();
     assert_eq!(later, at_end, "the log was written after the stage ended");

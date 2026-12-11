@@ -1044,18 +1044,24 @@ fn chats_need_a_passkey_session_writes_need_remote_actions_and_each_write_is_aud
     );
 }
 
-/// Reads from an open stream for `limit`; everything it said.
-fn read_for(stream: &mut std::net::TcpStream, limit: Duration) -> String {
+/// Reads from an open stream until it has said everything in `wanted`, giving up after a time far
+/// longer than the server takes; everything it said.
+fn read_until_said(stream: &mut std::net::TcpStream, wanted: &[&str]) -> String {
     use std::io::Read;
     let start = Instant::now();
     let mut got = Vec::new();
     let mut buf = [0u8; 4096];
-    while start.elapsed() < limit {
+    loop {
+        let said = String::from_utf8_lossy(&got).into_owned();
+        if wanted.iter().all(|part| said.contains(part))
+            || start.elapsed() > Duration::from_secs(30)
+        {
+            return said;
+        }
         if let Ok(n) = stream.read(&mut buf) {
             got.extend(&buf[..n]);
         }
     }
-    String::from_utf8_lossy(&got).into_owned()
 }
 
 #[test]
@@ -1113,7 +1119,15 @@ fn the_stream_sends_a_chats_items_as_the_reply_is_written_and_only_to_a_passkey_
         session.cookie
     )
     .unwrap();
-    let first = read_for(&mut stream, Duration::from_millis(2500));
+    let first = read_until_said(
+        &mut stream,
+        &[
+            "text/event-stream",
+            "event: item",
+            "why did it fail?",
+            "It failed: Bearer [REDACTED] was refused",
+        ],
+    );
     assert!(
         first.contains(" 200 ") && first.contains("text/event-stream"),
         "{first}"
@@ -1130,7 +1144,10 @@ fn the_stream_sends_a_chats_items_as_the_reply_is_written_and_only_to_a_passkey_
     );
 
     std::fs::remove_file(s.base.join("hold")).unwrap();
-    let rest = read_for(&mut stream, Duration::from_millis(2500));
+    let rest = read_until_said(
+        &mut stream,
+        &["and the second part", "event: state", "\"running\":false"],
+    );
     assert!(
         rest.contains("and the second part"),
         "the item printed later is sent: {rest}"
@@ -1185,7 +1202,10 @@ fn a_stream_taken_up_again_sends_every_item_again_since_any_may_have_changed_mea
         "GET /api/projects/alpha/chats/{chat}/stream HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nLast-Event-ID: 3\r\n\r\n"
     )
     .unwrap();
-    let got = read_for(&mut stream, Duration::from_millis(1500));
+    let got = read_until_said(
+        &mut stream,
+        &["id: 2\nevent: item", "\"status\":\"ok\"", "line one"],
+    );
     assert!(got.contains(" 200 "), "{got}");
     assert!(
         got.contains("id: 2\nevent: item")

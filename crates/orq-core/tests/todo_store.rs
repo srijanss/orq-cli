@@ -137,9 +137,18 @@ fn a_wish_to_queue_a_draft_once_approved_is_kept_per_project_until_dropped() {
 fn the_list_holds_at_most_500_items() {
     let db = scratch("full");
     let store = Store::open(&db).unwrap();
-    for n in 0..500 {
-        added(store.todo_add(&format!("item {n}"), "", n).unwrap());
-    }
+    // One short of the limit in one write: each add of its own waits for the disk.
+    let filled = rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 498)
+             INSERT INTO todos (name, description, created_at, updated_at, version)
+             SELECT 'item ' || i, '', i, i, 1 FROM n",
+            [],
+        )
+        .unwrap();
+    assert_eq!(filled, 499);
+    added(store.todo_add("the last that fits", "", 499).unwrap());
     assert_eq!(
         store.todo_add("one more", "", 501).unwrap(),
         TodoChange::Invalid("the Todo list holds at most 500 items".to_string())

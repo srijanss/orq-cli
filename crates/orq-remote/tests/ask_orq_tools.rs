@@ -670,23 +670,52 @@ fn the_server_a_turn_is_configured_with_runs_and_answers_for_its_chat() {
     assert_eq!(runs["runs"][0]["run_id"], "r1", "{runs}");
 }
 
-/// Records a current review report of run `run` of git project `project`.
-fn add_review(s: &Setup, run: &str, project: &str) {
+/// Writes a current review report of run `run` of git project `project`; its index record.
+fn report_file(s: &Setup, run: &str, project: &str) -> orq_core::store::ReviewRecord {
     let head = "b".repeat(40);
     let report_path = format!("runs/{run}/review/{head}/review.json");
     let file = s.roots.data.join(&report_path);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, json!({"status": "current"}).to_string()).unwrap();
+    orq_core::store::ReviewRecord {
+        run_id: run.into(),
+        project: project.into(),
+        feature: format!("feature-{run}"),
+        head_sha: head,
+        report_path,
+    }
+}
+
+/// Records a current review report of run `run` of git project `project`.
+fn add_review(s: &Setup, run: &str, project: &str) {
     orq_core::store::Store::open(&s.roots.database())
         .unwrap()
-        .record_review(&orq_core::store::ReviewRecord {
-            run_id: run.into(),
-            project: project.into(),
-            feature: format!("feature-{run}"),
-            head_sha: head,
-            report_path,
-        })
+        .record_review(&report_file(s, run, project))
         .unwrap();
+}
+
+/// [`add_review`] for many runs, indexed in one transaction: one durable commit
+/// each is most of a test's time.
+fn add_reviews(s: &Setup, runs: &[String], project: &str) {
+    let mut db = rusqlite::Connection::open(s.roots.database()).unwrap();
+    let transaction = db.transaction().unwrap();
+    for run in runs {
+        let record = report_file(s, run, project);
+        transaction
+            .execute(
+                "INSERT INTO reviews (run_id, project, feature, head_sha, report_path, recorded_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s', 'now'))",
+                rusqlite::params![
+                    record.run_id,
+                    record.project,
+                    record.feature,
+                    record.head_sha,
+                    record.report_path
+                ],
+            )
+            .unwrap();
+    }
+    transaction.commit().unwrap();
 }
 
 #[test]
@@ -699,9 +728,7 @@ fn reviews_waiting_lists_every_waiting_review_however_many_and_no_finished_one()
     let store = orq_core::store::Store::open(&s.roots.database()).unwrap();
     orq_core::review_inbox::record_local_merge(&store, "merged-run", &"c".repeat(40)).unwrap();
     let waiting: Vec<String> = (0..201).map(|n| format!("w{n:03}")).collect();
-    for run in &waiting {
-        add_review(&s, run, &project);
-    }
+    add_reviews(&s, &waiting, &project);
 
     let answers = session(&s, &chat, &[call("reviews_waiting", json!({}))]);
 

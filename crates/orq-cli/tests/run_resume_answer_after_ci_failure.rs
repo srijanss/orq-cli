@@ -190,6 +190,8 @@ fn orq(w: &World, args: &[&str]) -> Output {
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
         .env("ORQ_FORGE", "glab")
+        // The fake forge answers at once: do not sit out the real pause between CI polls.
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("HERDR_ACTIVE_PANE_CWD")

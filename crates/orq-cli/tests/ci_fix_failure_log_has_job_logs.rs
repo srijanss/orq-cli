@@ -213,6 +213,8 @@ fn run(w: &World, provider: &FakeProvider, forge: &str) -> Output {
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
         .env("ORQ_FORGE", forge)
+        // The fake forge answers at once: do not sit out the real pause between CI polls.
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("HERDR_ACTIVE_PANE_CWD")
@@ -509,6 +511,7 @@ fn the_second_fix_attempts_failure_log_holds_the_job_logs_of_the_commit_the_firs
         .env("XDG_CONFIG_HOME", &w.config)
         .env("XDG_STATE_HOME", &w.state)
         .env("ORQ_FORGE", "glab")
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("HERDR_ACTIVE_PANE_CWD")

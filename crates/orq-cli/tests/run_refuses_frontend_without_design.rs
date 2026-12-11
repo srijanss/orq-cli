@@ -300,7 +300,16 @@ fn a_pi_listing_that_never_ends_is_bounded_and_refused() {
     p.mark_frontend("page");
     p.pi_script("#!/bin/sh\nexec sleep 60\n");
     let started = std::time::Instant::now();
-    let output = p.run(&["--feature", "page", "--check"]);
+    let output = p
+        .command()
+        // Waited for this long instead of the real limit.
+        .env("ORQ_TEST_PI_LISTING_MS", "500")
+        .args(["run", "--repo"])
+        .arg(p.repo.root())
+        .args(["--remote", "origin", "--target", "main"])
+        .args(["--feature", "page", "--check"])
+        .output()
+        .unwrap();
     assert!(
         started.elapsed() < std::time::Duration::from_secs(30),
         "took {:?}",

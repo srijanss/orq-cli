@@ -277,8 +277,22 @@ fn save_with_pi(s: &mut Setup, name: &str, script: &str) -> ((u16, Value), std::
     (answer, started.elapsed())
 }
 
+/// Runs the test again, alone, with the server's wait for `pi` cut to three seconds (what it is in
+/// service is checked where it is set). A refusal within three seconds is still one that did not wait.
+fn waits_less_for_pi(test: &str) -> bool {
+    orq_test_support::in_own_process_with_env(
+        &format!("web_project_settings_design_agents::{test}"),
+        &[("ORQ_TEST_PI_LISTING_MS", "3000".as_ref())],
+    )
+}
+
 #[test]
 fn a_pi_whose_descendant_keeps_its_output_open_is_given_up_on_and_the_descendant_is_stopped() {
+    if waits_less_for_pi(
+        "a_pi_whose_descendant_keeps_its_output_open_is_given_up_on_and_the_descendant_is_stopped",
+    ) {
+        return;
+    }
     let mut s = setup("design-agents-pi-descendant");
     let alpha = git_repo(&s.scan, "alpha");
     let pid_file = s.roots.data.join("descendant.pid");
@@ -320,6 +334,9 @@ fn a_pi_whose_descendant_keeps_its_output_open_is_given_up_on_and_the_descendant
 #[test]
 fn a_pi_that_hangs_says_too_much_or_fails_after_a_good_table_is_refused_in_bounded_time_and_nothing_is_saved(
 ) {
+    if waits_less_for_pi("a_pi_that_hangs_says_too_much_or_fails_after_a_good_table_is_refused_in_bounded_time_and_nothing_is_saved") {
+        return;
+    }
     let mut s = setup("design-agents-pi-failures");
     let alpha = git_repo(&s.scan, "alpha");
     let cases = [

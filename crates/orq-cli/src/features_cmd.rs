@@ -299,7 +299,7 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
 /// The output of `pi --list-models` from the pi on PATH; `None` when it cannot be listed.
 pub(crate) fn pi_models_on_path() -> Option<String> {
     crate::find_program("pi")
-        .and_then(|program| crate::pi_model_listing(&program, std::time::Duration::from_secs(5)))
+        .and_then(|program| crate::pi_model_listing(&program, crate::PI_LISTING_WAIT))
 }
 
 /// Why the effort and model given for `project` are refused: checked against the harness of the implementer a

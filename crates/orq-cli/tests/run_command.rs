@@ -4136,14 +4136,7 @@ fn claude_push_is_on_by_default_and_reaches_the_app_through_a_connected_terminal
 
 #[test]
 fn claude_push_stays_off_when_turned_off_or_remote_control_is_off_and_follows_notify_on() {
-    for (tag, settings) in [
-        ("claudepushoff", "claude_push = false\n"),
-        (
-            "claudepushlocal",
-            "remote_control = false\nexplain_failures = false\n",
-        ),
-        ("claudepushquiet", "notify_on = \"failures\"\n"),
-    ] {
+    let quiet_run = |tag: &str, settings: &str| {
         let w = world(tag);
         std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
         std::fs::write(w.repo.root().join(".orq/run.toml"), settings).unwrap();
@@ -4153,9 +4146,24 @@ fn claude_push_stays_off_when_turned_off_or_remote_control_is_off_and_follows_no
             .build();
         let (output, heard) = run_with_push_allowed(&w, &agent, &github());
         assert_eq!(output.status.code(), Some(0), "{tag}: {}", stderr(&output));
+        // There is no event for a push that is never sent: one that was started is
+        // given this long to be heard.
         std::thread::sleep(std::time::Duration::from_millis(800));
         assert!(!heard.exists(), "{tag}");
-    }
+    };
+    // Each case has a repository and folders of its own, so they run beside each other.
+    std::thread::scope(|scope| {
+        for (tag, settings) in [
+            ("claudepushoff", "claude_push = false\n"),
+            (
+                "claudepushlocal",
+                "remote_control = false\nexplain_failures = false\n",
+            ),
+            ("claudepushquiet", "notify_on = \"failures\"\n"),
+        ] {
+            scope.spawn(move || quiet_run(tag, settings));
+        }
+    });
 }
 
 #[test]

@@ -2979,7 +2979,7 @@ impl StoreProjects {
         };
         let pi_models = || {
             let program = self.pi.clone().unwrap_or_else(|| "pi".into());
-            list_pi_models(&program, std::time::Duration::from_secs(5))
+            list_pi_models(&program, PI_LISTING_WAIT)
                 .map(|listing| orq_agents::pi_model_names(&listing))
         };
         Ok(orq_agents::implementer_choice_refusal(
@@ -3586,7 +3586,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
 
     fn pi_models(&self) -> Result<Option<String>, String> {
         let program = self.pi.clone().unwrap_or_else(|| "pi".into());
-        Ok(list_pi_models(&program, std::time::Duration::from_secs(5)))
+        Ok(list_pi_models(&program, PI_LISTING_WAIT))
     }
 
     fn start_run(
@@ -6395,6 +6395,11 @@ fn unredacted<'a>(value: &str, mut stored: impl Iterator<Item = &'a String>) -> 
         .unwrap_or_else(|| value.to_string())
 }
 
+/// How long `pi --list-models` may take wherever the web asks for it.
+const PI_LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+// A page that has to ask `pi` is answered while a person is still looking at it.
+const _: () = assert!(PI_LISTING_WAIT.as_secs() < 10);
+
 /// What `program --list-models` prints, or None when it cannot run, fails, says more than 256 KiB
 /// or is still running after `timeout`. Only argv is passed; it reads nothing. pi runs in its own process
 /// group, and giving up stops the whole group, so a descendant left holding its output can't keep the
@@ -6419,6 +6424,7 @@ fn list_pi_models(program: &Path, timeout: std::time::Duration) -> Option<String
         let read = stdout.take(CAP + 1).read_to_end(&mut bytes);
         let _ = sender.send(read.ok().map(|_| bytes));
     });
+    let timeout = orq_core::test_timing::shortened("ORQ_TEST_PI_LISTING_MS", timeout);
     let deadline = std::time::Instant::now() + timeout;
     let mut output: Option<Option<Vec<u8>>> = None;
     let status = loop {

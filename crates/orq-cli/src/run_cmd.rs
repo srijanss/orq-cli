@@ -9,7 +9,7 @@ use crate::{
     agents_of, fail, find_program, group_error, herdr_running, kind_root, launch_in_herdr,
     ledger_error_text, load_machine_run_limits, load_model_config, pi_model_listing, pipeline,
     printable, project_settings, run_branches_from_the_target, storage, target_ahead_warning,
-    usage_error,
+    usage_error, PI_LISTING_WAIT,
 };
 
 /// Exit codes of `orq run`, one per outcome (0 is a run that reached review_ready).
@@ -289,8 +289,7 @@ pub(crate) fn checked_design_agents(
     .iter()
     .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
     let listing = if uses_pi {
-        find_program("pi")
-            .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+        find_program("pi").and_then(|program| pi_model_listing(&program, PI_LISTING_WAIT))
     } else {
         None
     };
@@ -325,9 +324,8 @@ fn feature_choice(
         .filter_map(|name| ledger.iter().find(|entry| &entry.feature_name == name))
         .collect();
     let given = |field: &Option<String>| field.clone().filter(|text| !text.is_empty());
-    let refused = |feature: &str, why: String| {
-        format!("feature {}: {}", printable(feature), printable(&why))
-    };
+    let refused =
+        |feature: &str, why: String| format!("feature {}: {}", printable(feature), printable(&why));
     let no_listing = || None;
     let mut efforts = Vec::new();
     for entry in &members {
@@ -362,7 +360,7 @@ fn feature_choice(
     if let Some((feature, model)) = named.first() {
         let pi_models = || {
             find_program("pi")
-                .and_then(|program| pi_model_listing(&program, std::time::Duration::from_secs(5)))
+                .and_then(|program| pi_model_listing(&program, PI_LISTING_WAIT))
                 .map(|listing| orq_agents::pi_model_names(&listing))
         };
         if let Some(why) =

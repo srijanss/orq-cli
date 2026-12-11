@@ -960,6 +960,11 @@ fn browser_recording_args(dir: &Path) -> PathBuf {
 
 #[test]
 fn a_browser_that_never_answers_blocks_soon_and_it_and_the_server_are_stopped() {
+    let name = "a_browser_that_never_answers_blocks_soon_and_it_and_the_server_are_stopped";
+    let patience = [("ORQ_TEST_CHROMIUM_FIRST_ANSWER_MS", "500".as_ref())];
+    if orq_test_support::in_own_process_with_env(name, &patience) {
+        return;
+    }
     let site = fixture_site();
     let logs = TempDir::new("design-capture-hung-browser");
     let fake = TempDir::new("design-capture-hung-browser-bin");

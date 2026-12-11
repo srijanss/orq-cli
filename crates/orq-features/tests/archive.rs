@@ -234,6 +234,11 @@ fn validation_accepts_an_archived_dependency_and_names_it_for_dropping() {
 /// Another writer holding the ledger's lock keeps the archive out: nothing is written to either file.
 #[test]
 fn archiving_waits_for_the_ledger_lock_and_writes_nothing_when_it_stays_held() {
+    let name = "archiving_waits_for_the_ledger_lock_and_writes_nothing_when_it_stays_held";
+    let patience = [("ORQ_TEST_LEDGER_LOCK_WAIT_MS", "200".as_ref())];
+    if orq_test_support::in_own_process_with_env(name, &patience) {
+        return;
+    }
     let dir = dir("locked");
     let data = dir.join("data");
     let ledger = write_ledger(&dir, &sample());

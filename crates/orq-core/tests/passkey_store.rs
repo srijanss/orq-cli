@@ -312,18 +312,37 @@ fn a_store_cannot_grow_past_the_size_it_can_be_read_back_at() {
         label: format!("label-{n}"),
         created_at: 1,
     };
-    let mut added = 0;
-    for n in 0..400 {
+    // Each add rewrites the whole file and waits for the disk, so most of the file is filled in one
+    // write: 230 copies of what the store itself wrote, a little short of the 1 MiB limit.
+    const SEEDED: usize = 230;
+    store.add(big(0)).unwrap();
+    let path = PasskeyStore::path(&roots);
+    let mut file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let first = file["passkeys"][0].clone();
+    let copies: Vec<_> = (0..SEEDED)
+        .map(|n| {
+            let mut copy = first.clone();
+            copy["credential_id"] = format!("id{n}").into();
+            copy["label"] = format!("label-{n}").into();
+            copy
+        })
+        .collect();
+    file["passkeys"] = copies.into();
+    fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    assert_eq!(store.list().unwrap().len(), SEEDED);
+
+    let mut added = SEEDED;
+    for n in SEEDED..400 {
         if store.add(big(n)).is_err() {
             break;
         }
         added += 1;
     }
     assert!(
-        added > 10 && added < 400,
+        added > SEEDED && added < 400,
         "the limit was reached after {added}"
     );
-    let path = PasskeyStore::path(&roots);
     assert!(fs::metadata(&path).unwrap().len() <= 1 << 20);
     assert_eq!(
         store.list().unwrap().len(),

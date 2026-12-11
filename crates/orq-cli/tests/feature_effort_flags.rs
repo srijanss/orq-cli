@@ -121,6 +121,8 @@ impl PiWorld {
             .args(args)
             .env("XDG_CONFIG_HOME", &self.home)
             .env("PATH", &self.path)
+            // A `pi` that hangs is waited for this long instead of the real limit.
+            .env("ORQ_TEST_PI_LISTING_MS", "1500")
             .env_remove("HERDR_ACTIVE_PANE_CWD")
             .env_remove("TDD_FEATURES_PATH")
             .output()

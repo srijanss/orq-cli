@@ -470,7 +470,8 @@ impl LoadedLedger {
         contents: &str,
         prelude: &dyn Fn() -> std::io::Result<()>,
     ) -> Result<(), SaveError> {
-        self.save_with(contents, LOCK_WAIT, &|path, text| {
+        let wait = orq_core::test_timing::shortened("ORQ_TEST_LEDGER_LOCK_WAIT_MS", LOCK_WAIT);
+        self.save_with(contents, wait, &|path, text| {
             prelude()?;
             write_ledger_atomic(path, text)
         })

@@ -127,6 +127,8 @@ fn publish_new(file: &std::path::Path, contents: &[u8], ops: &dyn ScratchOps) ->
 
 /// How long one push may take, connecting included.
 pub const SEND_TIMEOUT_SECS: u64 = 10;
+// A push service that never answers holds a sender, and the pushes behind it, no longer than this.
+const _: () = assert!(SEND_TIMEOUT_SECS == 10);
 /// The most a push message carries (RFC 8291 §4): a 4096-byte body less the 86-byte header, the 16-byte
 /// AES-GCM tag and the padding delimiter.
 const MAX_PAYLOAD: usize = 4096 - 86 - 16 - 1;
@@ -287,7 +289,12 @@ pub fn send(
             "--show-error",
             "--globoff",
             "--max-time",
-            &SEND_TIMEOUT_SECS.to_string(),
+            &orq_core::test_timing::shortened(
+                "ORQ_TEST_PUSH_SEND_TIMEOUT_MS",
+                std::time::Duration::from_secs(SEND_TIMEOUT_SECS),
+            )
+            .as_secs_f64()
+            .to_string(),
             "--proto",
             "=http,https",
             "--request",
@@ -541,6 +548,16 @@ fn outboxes(
     OUTBOXES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether every push queued for `roots` has been sent or given up, so none is still on its way.
+pub fn nothing_in_flight(roots: &StorageRoots) -> bool {
+    outboxes()
+        .as_ref()
+        .and_then(|boxes| boxes.get(&roots.database()))
+        .map_or(true, |outbox| {
+            outbox.senders == 0 && outbox.waiting.is_empty()
+        })
 }
 
 /// Claims and sends `database`'s waiting pushes one after another, until none is left.
