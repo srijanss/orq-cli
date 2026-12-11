@@ -293,12 +293,14 @@ fn wait_for(s: &Setup, n: usize) -> Vec<String> {
     sent(s)
 }
 
-/// What the device has been sent once nothing is on its way to it.
+/// What the device has been sent once nothing queued is still on its way to it. That says nothing about a
+/// round not yet run: to find that nothing was sent, first have what could queue a push return, or join it.
 fn sent(s: &Setup) -> Vec<String> {
     wait_until(|| orq_remote::web_push::nothing_in_flight(&s.roots));
-    // Time for any rounds still going, which look far more often than this, to queue one more.
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    wait_until(|| orq_remote::web_push::nothing_in_flight(&s.roots));
+    assert!(
+        orq_remote::web_push::nothing_in_flight(&s.roots),
+        "a push is still on its way"
+    );
     kinds_sent(s)
 }
 
@@ -692,8 +694,9 @@ fn serve_pushes_its_restart_once_then_keeps_pushing_what_runs_record_until_its_r
         std::time::Duration::from_millis(20),
         false,
     );
-    assert!(sent(&s).is_empty());
+    // Stopping joins the rounds, which look at least once before they can be stopped.
     drop(rounds);
+    assert!(sent(&s).is_empty());
 }
 
 /// Serves `s`'s projects with passkey sign-in, where the loopback peer gets nothing without credentials.
