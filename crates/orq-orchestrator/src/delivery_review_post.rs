@@ -275,7 +275,8 @@ fn gitlab(
     // An old summary is edited where it is; only a first one is posted.
     let first = old.summary.is_none().then_some(body.as_str());
     let discussions = format!("{mr}/discussions");
-    if publish_drafts(api, mr, &comments, first).is_err() {
+    let drafted = publish_drafts(api, mr, &comments, first);
+    if drafted != Drafts::Published {
         for ((comment, position), (finding, _)) in comments.iter().zip(&placed) {
             let discussion = json!({"body": comment, "position": position});
             // GitLab can refuse a position; the summary then carries the finding.
@@ -295,6 +296,13 @@ fn gitlab(
     for discussion in old.open_threads {
         let endpoint = format!("{discussions}/{discussion}");
         api.call("PUT", &endpoint, Some(&json!({"resolved": true})))?;
+    }
+    if drafted == Drafts::LeftBehind {
+        return Err(
+            "the review went out as discussions, but draft notes orq could not remove are \
+             left unpublished on the merge request; delete them there"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -538,6 +546,16 @@ fn signed_in_user(api: &Api, mr: &str) -> Result<u64, String> {
     id("user", |user| &user["id"]).or_else(|_| id(mr, |request| &request["author"]["id"]))
 }
 
+/// What came of publishing a review as draft notes.
+#[derive(PartialEq)]
+enum Drafts {
+    Published,
+    /// Nothing went out, and none of orq's drafts is left.
+    NotPublished,
+    /// Nothing went out, and drafts of orq's may be left on the merge request.
+    LeftBehind,
+}
+
 /// Post `comments` and `summary` as one review of draft notes published together. Drafts that
 /// cannot be published are deleted: they would otherwise go out with a later review.
 fn publish_drafts(
@@ -545,46 +563,47 @@ fn publish_drafts(
     mr: &str,
     comments: &[(String, Value)],
     summary: Option<&str>,
-) -> Result<(), String> {
+) -> Drafts {
     if comments.is_empty() && summary.is_none() {
-        return Ok(());
+        return Drafts::Published;
     }
     let drafts = format!("{mr}/draft_notes");
     // Publishing publishes every draft of this user, so none may be a person's. An earlier try's
     // own leftovers are removed.
-    let mut theirs = false;
-    for draft in api.items(&drafts)? {
-        if is_ours(text(&draft["note"])) {
-            api.call("DELETE", &format!("{drafts}/{}", draft["id"]), None)?;
-        } else {
-            theirs = true;
-        }
+    match delete_own_drafts(api, &drafts) {
+        Ok((_, true)) => return Drafts::LeftBehind,
+        Ok((false, false)) => {}
+        Ok((true, false)) | Err(_) => return Drafts::NotPublished,
     }
-    if theirs {
-        return Err("a person has unpublished drafts".to_string());
-    }
-    let mut made = Vec::new();
     let published = comments
         .iter()
         .map(|(body, position)| json!({"note": body, "position": position}))
         .chain(summary.map(|summary| json!({"note": summary})))
-        .try_for_each(|note| {
-            let answer = api.call("POST", &drafts, Some(&note))?;
-            made.extend(
-                serde_json::from_str::<Value>(&answer)
-                    .ok()
-                    .and_then(|v| v["id"].as_u64()),
-            );
-            Ok(())
-        })
+        .try_for_each(|note| api.call("POST", &drafts, Some(&note)).map(|_| ()))
         .and_then(|()| api.call("POST", &format!("{drafts}/bulk_publish"), None));
-    if published.is_err() {
-        for id in made {
-            // Best effort: the review goes out another way.
-            let _ = api.call("DELETE", &format!("{drafts}/{id}"), None);
+    if published.is_ok() {
+        return Drafts::Published;
+    }
+    // The drafts are listed again: a call that failed may still have made one.
+    match delete_own_drafts(api, &drafts) {
+        Ok((_, false)) => Drafts::NotPublished,
+        _ => Drafts::LeftBehind,
+    }
+}
+
+/// Delete orq's own draft notes listed at `drafts`. The answer is whether a person's drafts are
+/// there too, and whether one of orq's could not be deleted.
+fn delete_own_drafts(api: &Api, drafts: &str) -> Result<(bool, bool), String> {
+    let (mut theirs, mut left) = (false, false);
+    for draft in api.items(drafts)? {
+        if is_ours(text(&draft["note"])) {
+            let endpoint = format!("{drafts}/{}", draft["id"]);
+            left |= api.call("DELETE", &endpoint, None).is_err();
+        } else {
+            theirs = true;
         }
     }
-    published.map(|_| ())
+    Ok((theirs, left))
 }
 
 /// Whether `body` is one orq posted: its marker is at the start, where quoting one cannot put it.

@@ -235,9 +235,15 @@ fn a_refused_publish_falls_back_to_discussions_and_drops_the_drafts() {
     );
     let drafts = format!("{MR}/draft_notes");
     let discussions = format!("{MR}/discussions");
+    // The two drafts the failed publish leaves.
+    let made = json!([
+        {"id": 11, "note": "<!-- orq:delivery-review:finding -->\na finding"},
+        {"id": 12, "note": "<!-- orq:delivery-review:summary -->\na summary"},
+    ]);
     let provider = FakeProvider::builder()
         .reply(&call("GET", &format!("{MR}/versions")), &versions(&w.head))
-        .reply(&call("GET", &drafts), "[]")
+        .reply_once(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &drafts), &made.to_string())
         .reply(&call("GET", &discussions), "[]")
         .reply_once(&call("POST", &drafts), "{\"id\":11}")
         .reply_once(&call("POST", &drafts), "{\"id\":12}")
@@ -791,6 +797,71 @@ fn an_edited_summary_carries_a_finding_gitlab_will_not_place() {
     let edited = bodies(&provider.calls(), "PUT", &edit);
     let summary = edited[0]["body"].as_str().unwrap();
     assert!(summary.contains("the value is wrong"), "{summary}");
+}
+
+/// A GitLab that refuses to publish, lists `left` once the review's drafts are made, and takes
+/// discussions.
+fn refusing_publish(head: &str, left: &Value) -> orq_test_support::FakeProviderBuilder {
+    let drafts = format!("{MR}/draft_notes");
+    FakeProvider::builder()
+        .reply(&call("GET", &format!("{MR}/versions")), &versions(head))
+        .reply_once(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &drafts), &left.to_string())
+        .reply(&call("GET", &format!("{MR}/discussions")), "[]")
+        .reply(&call("POST", &drafts), "{\"id\":11}")
+        .fail(
+            &call("POST", &format!("{drafts}/bulk_publish")),
+            1,
+            "403 Forbidden",
+        )
+        .reply(
+            &call("POST", &format!("{MR}/discussions")),
+            "{\"id\":\"d1\"}",
+        )
+}
+
+#[test]
+fn a_draft_note_that_cannot_be_removed_is_reported_after_the_fallback() {
+    let w = world(
+        "gitlab-draft-stuck",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let left = json!([{"id": 11, "note": "<!-- orq:delivery-review:finding -->\nstuck"}]);
+    let provider = refusing_publish(&w.head, &left)
+        .fail(
+            &call("DELETE", &format!("{MR}/draft_notes/11")),
+            1,
+            "403 Forbidden",
+        )
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    // The review still goes out; the person is told what is left behind.
+    let posted = bodies(&provider.calls(), "POST", &format!("{MR}/discussions"));
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    let reason = not_posted.unwrap_or_default();
+    assert!(reason.contains("draft notes"), "{reason}");
+    assert!(reason.contains("delete them"), "{reason}");
+}
+
+#[test]
+fn a_draft_made_by_a_call_that_failed_is_found_and_removed() {
+    let w = world("gitlab-draft-timeout", "gitlab", &[]);
+    let drafts = format!("{MR}/draft_notes");
+    // The call times out here, but GitLab did make the draft.
+    let made = json!([{"id": 21, "note": "<!-- orq:delivery-review:summary -->\nmade"}]);
+    let provider = refusing_publish(&w.head, &made)
+        .fail_once(&call("POST", &drafts), 1, "timed out")
+        .reply(&call("DELETE", &format!("{drafts}/21")), "")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let asked = asked(&provider.calls());
+    assert!(asked.contains(&format!("DELETE {drafts}/21")), "{asked:?}");
 }
 
 #[test]
