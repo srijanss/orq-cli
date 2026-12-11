@@ -350,6 +350,32 @@ fn a_resumable_worktree_is_deleted_only_with_force_and_the_refusal_names_its_run
     assert!(!path.exists() && !branch_exists(&w.repo, "fix--A"));
 }
 
+/// Whether its run can be resumed is part of what a delete confirmed, as the head and files are.
+#[test]
+fn a_run_that_stops_being_resumable_after_the_listing_makes_its_version_stale() {
+    let w = world("resume-state-versioned");
+    let path = w.worktree("run-1", "fix--A");
+    w.event(
+        "run-1",
+        "run.failed",
+        serde_json::json!({ "reason": "stopped by the user" }),
+    );
+    let shown = list_kept_worktrees(&w.store, &w.repo).unwrap().remove(0);
+    assert!(shown.resumable, "{shown:?}");
+    w.event(
+        "run-1",
+        "run.completed",
+        serde_json::json!({ "ending": "resumed" }),
+    );
+
+    let refused = delete_kept_worktree(&w.store, &w.repo, "fix--A", &shown.version, true)
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(refused, DeleteRefusal::Changed);
+    assert!(path.exists() && branch_exists(&w.repo, "fix--A"));
+}
+
 fn branch_exists(repo: &Path, branch: &str) -> bool {
     Command::new("git")
         .arg("-C")

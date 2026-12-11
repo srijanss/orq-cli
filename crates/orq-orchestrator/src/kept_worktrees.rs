@@ -546,6 +546,13 @@ fn describe(
         .success
         .then(|| counted.stdout.trim().parse::<u64>().ok())
         .flatten();
+    let resumable = run.is_some_and(|run| can_be_resumed(repo, run));
+    let no_commits = resumable && run.is_some_and(|run| listed.head == run.record.base_sha);
+    // A delete confirms the run too: one that stops being resumable, or is another run, is a new version.
+    let resume = format!(
+        "{}\n{resumable}\n{no_commits}",
+        run.map_or("", |run| run.record.run_id.as_str())
+    );
     let (files, more_files, only_ignored, files_unreadable, (version, verified)) =
         match scan_work(&listed.path, None)? {
             Ok(Some(scan)) => {
@@ -562,6 +569,7 @@ fn describe(
                     commits,
                     &listed.path,
                     Some(&scan.entries),
+                    &resume,
                     limits,
                 );
                 (
@@ -577,11 +585,17 @@ fn describe(
                 0,
                 false,
                 true,
-                version_of(&listed.head, &target, commits, &listed.path, None, limits),
+                version_of(
+                    &listed.head,
+                    &target,
+                    commits,
+                    &listed.path,
+                    None,
+                    &resume,
+                    limits,
+                ),
             ),
         };
-    let resumable = run.is_some_and(|run| can_be_resumed(repo, run));
-    let no_commits = resumable && run.is_some_and(|run| listed.head == run.record.base_sha);
     let entry = KeptWorktree {
         resumable,
         no_commits,
@@ -654,9 +668,10 @@ fn version_of(
     commits: Option<u64>,
     root: &Path,
     entries: Option<&[String]>,
+    resume: &str,
     limits: VersionLimits,
 ) -> (String, bool) {
-    let mut text = format!("{head}\n{target}\n{commits:?}\n");
+    let mut text = format!("{head}\n{target}\n{commits:?}\n{resume}\n");
     let mut verified = true;
     match entries {
         None => {
