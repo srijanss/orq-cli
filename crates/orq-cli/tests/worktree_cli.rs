@@ -146,6 +146,26 @@ impl Sandbox {
         path
     }
 
+    /// A kept worktree whose run the person stopped before its first commit.
+    fn stopped(&self, run_id: &str, branch: &str) -> PathBuf {
+        let path = self.kept(run_id, branch);
+        RunStore::new(&self.home.join("state/orq"))
+            .append_event(&Event {
+                schema_version: 1,
+                event_id: format!("{run_id}-1"),
+                run_id: run_id.to_string(),
+                project_id: "p".to_string(),
+                feature_id: branch.trim_start_matches("fix--").to_string(),
+                kind: "run.failed".to_string(),
+                stage: None,
+                attempt: 1,
+                occurred_at: "2026-11-16T00:00:01Z".to_string(),
+                payload: serde_json::json!({ "reason": "stopped by the user" }),
+            })
+            .unwrap();
+        path
+    }
+
     fn branch_exists(&self, branch: &str) -> bool {
         Command::new("git")
             .arg("-C")
@@ -204,6 +224,57 @@ fn list_shows_each_kept_worktree_with_its_run_commits_files_and_size() {
         shown.contains("kept because the worktree has uncommitted changes"),
         "{shown}"
     );
+}
+
+#[test]
+fn list_says_a_stopped_run_has_no_commits_yet_and_can_be_resumed() {
+    let s = Sandbox::new("resumable-list");
+    s.stopped("run-1", "fix--A");
+
+    let shown = text(&s.orq(&["worktree", "list", "--repo", s.repo_arg()], ""));
+
+    let line = shown.lines().find(|l| l.contains("fix--A")).expect(&shown);
+    assert!(
+        line.contains("no commits yet") && !line.contains("merged"),
+        "{line}"
+    );
+    assert!(!line.contains("safe to delete"), "{line}");
+    assert!(
+        shown.contains("can be resumed; deleting it ends that"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn removing_a_resumable_worktree_needs_force_and_says_it_ends_the_resume() {
+    let s = Sandbox::new("resumable-remove");
+    let path = s.stopped("run-1", "fix--A");
+    let remove = ["worktree", "remove", "--repo", s.repo_arg(), "fix--A"];
+
+    let refused = s.orq(&remove, "");
+    let shown = text(&refused);
+    assert!(
+        !refused.status.success()
+            && shown.contains("its run can still be resumed; deleting it ends that")
+            && shown.contains("--force")
+            && !shown.contains("would be lost"),
+        "{shown}"
+    );
+
+    let forced = [&remove[..], &["--force"]].concat();
+    let asked = s.orq(&forced, "n\n");
+    let shown = text(&asked);
+    assert!(
+        shown.contains(
+            "Delete this worktree and its branch? Its run can then no longer be resumed."
+        ),
+        "{shown}"
+    );
+    assert!(path.exists() && s.branch_exists("fix--A"), "{shown}");
+
+    let typed = s.orq(&forced, "fix--A\n");
+    assert!(typed.status.success(), "{}", text(&typed));
+    assert!(!path.exists() && !s.branch_exists("fix--A"));
 }
 
 #[test]

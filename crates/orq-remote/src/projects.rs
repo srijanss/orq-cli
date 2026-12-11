@@ -6744,6 +6744,8 @@ fn kept_worktree_json(worktree: &orq_orchestrator::KeptWorktree) -> serde_json::
         "files_unreadable": worktree.files_unreadable,
         "merged": worktree.merged(),
         "safe": worktree.safe(),
+        "resumable": worktree.resumable,
+        "no_commits": worktree.no_commits,
         "bytes": worktree.size,
         "size": worktree.size.map(orq_core::retention::human_bytes),
         "version": worktree.version,

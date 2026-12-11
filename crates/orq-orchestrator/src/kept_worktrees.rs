@@ -60,17 +60,23 @@ pub struct KeptWorktree {
     /// A hash of the head, the commit count and the changed files as listed: a delete names it, so
     /// only what was shown goes.
     pub version: String,
+    /// Its run can still be resumed, which needs this worktree and its branch.
+    pub resumable: bool,
+    /// Its run can be resumed and has not committed anything: the head is still where it started.
+    pub no_commits: bool,
 }
 
 impl KeptWorktree {
-    /// Every commit on it is on the target.
+    /// Every commit on it is on the target. One whose resumable run has not committed anything has
+    /// nothing to be merged.
     pub fn merged(&self) -> bool {
-        self.commits == Some(0)
+        self.commits == Some(0) && !self.no_commits
     }
 
-    /// Merged, and nothing in it but ignored files: deleting it loses no commit and no tracked work.
+    /// Merged, nothing in it but ignored files and no run to resume: deleting it loses no commit, no
+    /// tracked work and no run.
     pub fn safe(&self) -> bool {
-        self.merged() && !self.files_unreadable && self.only_ignored
+        self.merged() && !self.resumable && !self.files_unreadable && self.only_ignored
     }
 }
 
@@ -365,7 +371,7 @@ impl std::fmt::Display for DeleteRefusal {
                  nothing was deleted"
             ),
             DeleteRefusal::NeedsForce => {
-                write!(f, "the worktree has commits or files that would be lost; confirm to delete them")
+                write!(f, "the worktree has commits, files or a run to resume that would be lost; confirm to delete them")
             }
         }
     }
@@ -574,7 +580,11 @@ fn describe(
                 version_of(&listed.head, &target, commits, &listed.path, None, limits),
             ),
         };
+    let resumable = run.is_some_and(|run| can_be_resumed(repo, run));
+    let no_commits = resumable && run.is_some_and(|run| listed.head == run.record.base_sha);
     let entry = KeptWorktree {
+        resumable,
+        no_commits,
         branch,
         path: listed.path.clone(),
         head: listed.head.clone(),
@@ -593,6 +603,17 @@ fn describe(
         version,
     };
     Ok((entry, verified))
+}
+
+/// Whether `run` can be resumed, as [`crate::plan_resume`] decides it from how it ended: a failed
+/// run, or one needing review, whose work was merged by hand cannot. An accept in progress counts:
+/// it can put its run back to needing review.
+fn can_be_resumed(repo: &Path, run: &Recorded) -> bool {
+    match summarize_run(&run.events).phase {
+        RunPhase::Failed | RunPhase::NeedsReview => !crate::work_is_on_target(repo, &run.record),
+        RunPhase::Blocked | RunPhase::DesignFilesNeeded | RunPhase::Accepting => true,
+        _ => false,
+    }
 }
 
 fn current_branch(repo: &Path) -> Result<Option<String>, StoreError> {

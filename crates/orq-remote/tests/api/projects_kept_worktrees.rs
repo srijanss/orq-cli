@@ -299,6 +299,49 @@ fn delete_merged_removes_only_the_safe_ones_and_reports_each() {
 }
 
 #[test]
+fn a_stopped_run_with_no_commits_is_listed_as_resumable_and_delete_merged_keeps_it() {
+    let w = world("resumable");
+    let alpha = w.project("alpha");
+    let stopped = w.kept(&alpha, "run-1", "fix--A", false);
+    w.kept(&alpha, "run-2", "fix--B", false);
+    RunStore::new(&w.roots.state)
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: "run-1-2".into(),
+            run_id: "run-1".into(),
+            project_id: "key-run-1".into(),
+            feature_id: "A".into(),
+            kind: "run.failed".into(),
+            stage: None,
+            attempt: 1,
+            occurred_at: "2026-11-16T00:00:01Z".into(),
+            payload: json!({ "reason": "stopped by the user" }),
+        })
+        .unwrap();
+    let provider = w.provider();
+
+    let listed = w.listed(&provider);
+
+    let rows = &listed["projects"][0]["worktrees"];
+    for (row, expected) in [(&rows[0], true), (&rows[1], false)] {
+        assert_eq!(row["resumable"], expected, "{row}");
+        assert_eq!(row["no_commits"], expected, "{row}");
+        assert_eq!(row["merged"], !expected, "{row}");
+        assert_eq!(row["safe"], !expected, "{row}");
+    }
+    let body = json!({ "worktrees": [{ "project": "alpha", "branch": "fix--A", "version": version_of(&listed, "alpha", "fix--A") }] });
+    let (status, answer) = w.send(
+        &provider,
+        "POST",
+        "/api/storage/worktrees/delete-merged",
+        &body.to_string(),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["deleted"], false, "{answer}");
+    assert!(stopped.exists());
+}
+
+#[test]
 fn an_unknown_project_or_branch_is_not_found_and_actions_off_hide_it() {
     let w = world("unknown");
     let alpha = w.project("alpha");

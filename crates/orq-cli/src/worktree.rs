@@ -85,6 +85,7 @@ fn plural(n: u64, one: &str) -> String {
 
 fn commits_text(entry: &KeptWorktree) -> String {
     match entry.commits {
+        Some(0) if entry.no_commits => "no commits yet".to_string(),
         Some(0) => "merged".to_string(),
         Some(n) => format!("{} not on {}", plural(n, "commit"), entry.target),
         None => format!("commits on {} unknown", entry.target),
@@ -125,6 +126,9 @@ fn list(repo: &Path) -> Result<(), String> {
             commits_text(entry)
         );
         println!("  {}", printable(&entry.path.display().to_string()));
+        if entry.resumable {
+            println!("  its run can be resumed; deleting it ends that");
+        }
         if let Some(reason) = &entry.kept_reason {
             println!("  kept because {}", printable(reason));
         }
@@ -174,10 +178,18 @@ fn question(entry: &KeptWorktree) -> String {
             printable(&names.join(", "))
         ));
     }
-    format!(
-        "Delete this worktree and its branch with {}? They are lost for good.",
-        lost.join(" and ")
-    )
+    let mut question = if lost.is_empty() {
+        "Delete this worktree and its branch?".to_string()
+    } else {
+        format!(
+            "Delete this worktree and its branch with {}? They are lost for good.",
+            lost.join(" and ")
+        )
+    };
+    if entry.resumable {
+        question.push_str(" Its run can then no longer be resumed.");
+    }
+    question
 }
 
 fn answer() -> String {
@@ -197,6 +209,13 @@ fn remove(repo: &Path, branch: &str, yes: bool, force: bool) -> Result<(), Strin
     };
     let safe = entry.safe();
     if !safe && !force {
+        if entry.resumable {
+            return Err(format!(
+                "{}: its run can still be resumed; deleting it ends that ({}); pass --force to delete it",
+                printable(branch),
+                commits_text(entry)
+            ));
+        }
         return Err(format!(
             "{} has commits or files that would be lost ({}); pass --force to delete them",
             printable(branch),

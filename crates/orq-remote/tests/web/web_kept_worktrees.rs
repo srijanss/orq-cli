@@ -62,6 +62,21 @@ fn ignored_only(branch: &str, run: &str) -> Value {
     )
 }
 
+/// The worktree of a run stopped before its first commit.
+fn stopped(branch: &str, run: &str) -> Value {
+    let mut row = ignored_only(branch, run);
+    for (key, value) in [
+        ("ending", json!("failed")),
+        ("merged", json!(false)),
+        ("safe", json!(false)),
+        ("resumable", json!(true)),
+        ("no_commits", json!(true)),
+    ] {
+        row[key] = value;
+    }
+    row
+}
+
 fn listing(projects: Value, count: u64, size: &str) -> Value {
     json!({"status": 200, "json": {"projects": projects, "count": count, "bytes": 1, "size": size}})
 }
@@ -425,6 +440,65 @@ fn delete_all_merged_is_offered_for_two_safe_worktrees_and_sends_only_those() {
         ),
         "{:?}",
         shown(done)
+    );
+}
+
+#[test]
+fn a_resumable_worktree_says_so_and_is_left_out_of_delete_all_merged() {
+    let three = listing(
+        json!([{"id": "alpha", "name": "Alpha", "worktrees": [
+            ignored_only("fix--A", "run-1"), stopped("fix--S", "run-2"), ignored_only("fix--C", "run-3")
+        ]}]),
+        3,
+        "2.1 KB",
+    );
+    let results = json!({"status": 200, "json": {"results": []}});
+    let steps = vec![
+        json!({"click": "[data-kept-delete-merged]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = on_settings(vec![three, results, two_projects()], steps, false) else {
+        return;
+    };
+    let asked = &out["frames"][2];
+    for text in [
+        "no commits yet",
+        "Its run can be resumed; deleting it ends that.",
+        "Delete 2 merged worktrees and their branches?",
+    ] {
+        assert!(has(asked, text), "{text}: {:?}", shown(asked));
+    }
+    assert_eq!(
+        body(&storage_posts(&out)[0]),
+        json!({"worktrees": [{"project": "alpha", "branch": "fix--A", "version": "v-fix--A"}, {"project": "alpha", "branch": "fix--C", "version": "v-fix--C"}]})
+    );
+}
+
+#[test]
+fn deleting_a_resumable_worktree_says_the_run_can_no_longer_be_resumed_then_forces() {
+    let one = listing(
+        json!([{"id": "alpha", "name": "Alpha", "worktrees": [stopped("fix--S", "run-2")]}]),
+        1,
+        "700 B",
+    );
+    let deleted = json!({"status": 200, "json": {"project": "alpha", "branch": "fix--S", "sha": "abc", "run": "run-2"}});
+    let steps = vec![
+        json!({"click": "[data-kept-delete]"}),
+        json!({"set": "[data-kept-branch-typed]", "value": "fix--S"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+    let Some(out) = on_settings(vec![one, deleted, two_projects()], steps, false) else {
+        return;
+    };
+    let asked = &out["frames"][2];
+    assert!(
+        has(asked, "Delete this worktree and its branch? Its ignored files are deleted with it. Its run can then no longer be resumed."),
+        "{:?}",
+        shown(asked)
+    );
+    assert_eq!(
+        body(&storage_posts(&out)[0]),
+        json!({"version": "v-fix--S", "force": true})
     );
 }
 

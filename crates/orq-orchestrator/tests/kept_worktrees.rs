@@ -219,6 +219,137 @@ fn the_main_worktree_one_outside_the_folder_and_an_active_runs_are_not_listed() 
     assert_eq!(branches, ["fix--Done"]);
 }
 
+/// A run the person stopped before its first commit can be resumed only while its branch lives.
+#[test]
+fn a_stopped_run_with_no_commits_is_neither_merged_nor_safe_to_delete() {
+    let w = world("stopped-no-commits");
+    w.worktree("run-1", "fix--A");
+    w.event(
+        "run-1",
+        "run.failed",
+        serde_json::json!({ "reason": "stopped by the user" }),
+    );
+
+    let entry = list_kept_worktrees(&w.store, &w.repo).unwrap().remove(0);
+
+    assert!(!entry.merged() && !entry.safe(), "{entry:?}");
+}
+
+#[test]
+fn a_stopped_run_with_no_commits_is_reported_as_resumable_with_none() {
+    let w = world("stopped-reported");
+    w.worktree("run-1", "fix--A");
+    w.event(
+        "run-1",
+        "run.failed",
+        serde_json::json!({ "reason": "stopped by the user" }),
+    );
+    w.worktree("run-2", "fix--B");
+    w.kept("run-2", "kept");
+
+    let kept = list_kept_worktrees(&w.store, &w.repo).unwrap();
+
+    assert!(kept[0].resumable && kept[0].no_commits, "{kept:?}");
+    assert!(!kept[1].resumable && !kept[1].no_commits, "{kept:?}");
+    assert!(kept[1].merged() && kept[1].safe(), "{kept:?}");
+}
+
+/// Resume takes a blocked run, one needing review and one waiting for design files too; an accept in
+/// progress can put its run back to needing review.
+#[test]
+fn every_ending_that_can_be_resumed_keeps_its_worktree_out_of_the_safe_ones() {
+    let w = world("resumable-endings");
+    let endings = [
+        ("run.blocked", serde_json::json!({ "reason": "conflict" })),
+        (
+            "run.completed",
+            serde_json::json!({ "ending": "needs_review" }),
+        ),
+        (
+            "run.completed",
+            serde_json::json!({ "ending": "design_files_needed" }),
+        ),
+        ("run.accept_started", serde_json::json!({})),
+    ];
+    for (n, (kind, payload)) in endings.iter().enumerate() {
+        let run = format!("run-{n}");
+        w.worktree(&run, &format!("fix--{n}"));
+        w.event(&run, kind, payload.clone());
+    }
+    // The branch has moved on to a newer commit of the target: nothing of its own, but not at its start.
+    fs::write(w.repo.join("c.txt"), "c\n").unwrap();
+    git(&w.repo, &["add", "."]);
+    git(&w.repo, &["commit", "-q", "-m", "c"]);
+    git(
+        &w.repo.join(".claude/worktrees/fix--0"),
+        &["merge", "-q", "--ff-only", "main"],
+    );
+
+    let kept = list_kept_worktrees(&w.store, &w.repo).unwrap();
+
+    assert_eq!(kept.len(), 4, "{kept:?}");
+    for entry in &kept {
+        assert!(entry.resumable && !entry.safe(), "{entry:?}");
+    }
+    assert!(!kept[0].no_commits && kept[0].merged(), "{:?}", kept[0]);
+    assert!(kept[1].no_commits && !kept[1].merged(), "{:?}", kept[1]);
+}
+
+/// Resume refuses a failed run, and one needing review, whose commits were merged by hand.
+#[test]
+fn a_run_whose_work_is_already_on_its_target_cannot_be_resumed() {
+    let w = world("merged-by-hand");
+    let endings = [
+        ("run.failed", serde_json::json!({ "reason": "gate" })),
+        (
+            "run.completed",
+            serde_json::json!({ "ending": "needs_review" }),
+        ),
+    ];
+    for (n, (kind, payload)) in endings.iter().enumerate() {
+        let run = format!("run-{n}");
+        let path = w.worktree(&run, &format!("fix--{n}"));
+        fs::write(path.join(format!("{n}.txt")), "work\n").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", "work"]);
+        w.event(&run, kind, payload.clone());
+        git(&w.repo, &["merge", "-q", "--no-edit", &format!("fix--{n}")]);
+    }
+
+    let kept = list_kept_worktrees(&w.store, &w.repo).unwrap();
+
+    assert_eq!(kept.len(), 2, "{kept:?}");
+    for entry in &kept {
+        assert!(!entry.resumable && entry.safe(), "{entry:?}");
+    }
+}
+
+#[test]
+fn a_resumable_worktree_is_deleted_only_with_force_and_the_refusal_names_its_run() {
+    let w = world("resumable-delete");
+    let path = w.worktree("run-1", "fix--A");
+    w.event(
+        "run-1",
+        "run.failed",
+        serde_json::json!({ "reason": "stopped by the user" }),
+    );
+    let entry = list_kept_worktrees(&w.store, &w.repo).unwrap().remove(0);
+
+    let refused = delete_kept_worktree(&w.store, &w.repo, "fix--A", &entry.version, false)
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(
+        refused.to_string(),
+        "the worktree has commits, files or a run to resume that would be lost; confirm to delete them"
+    );
+    assert!(path.exists() && branch_exists(&w.repo, "fix--A"));
+    delete_kept_worktree(&w.store, &w.repo, "fix--A", &entry.version, true)
+        .unwrap()
+        .unwrap();
+    assert!(!path.exists() && !branch_exists(&w.repo, "fix--A"));
+}
+
 fn branch_exists(repo: &Path, branch: &str) -> bool {
     Command::new("git")
         .arg("-C")

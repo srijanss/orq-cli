@@ -1045,6 +1045,7 @@ const moreFiles = (worktree) => (Number.isInteger(worktree.more_files) && worktr
 
 function commitsText(worktree) {
   if (!Number.isInteger(worktree.commits)) return "commits unknown";
+  if (worktree.commits === 0 && worktree.no_commits === true) return "no commits yet";
   return worktree.commits === 0 ? "merged" : plural(worktree.commits, "commit", "commits") + " not on " + (worktree.target || "the target");
 }
 
@@ -1052,15 +1053,17 @@ function deleteQuestion(worktree) {
   const files = keptFiles(worktree);
   const more = moreFiles(worktree);
   // The paths are on the worktree's card right above the question, so it names only what is lost.
-  if (worktree.safe === true) {
-    return "Delete this worktree and its branch?" + (files.length > 0 || more > 0 ? " Its ignored files are deleted with it." : "");
-  }
+  const ignored = files.length > 0 || more > 0 ? " Its ignored files are deleted with it." : "";
+  if (worktree.safe === true) return "Delete this worktree and its branch?" + ignored;
+  const resume = worktree.resumable === true ? " Its run can then no longer be resumed." : "";
   const parts = [];
   if (Number.isInteger(worktree.commits) && worktree.commits > 0) parts.push(commitsText(worktree));
   else if (!Number.isInteger(worktree.commits)) parts.push("commits that could not be counted");
   if (files.some((f) => f.kind !== "ignored") || more > 0) parts.push("its changed files");
   if (worktree.files_unreadable === true) parts.push("files that could not be read");
-  return "Delete this worktree and its branch" + (parts.length > 0 ? " with " + parts.join(" and ") : "") + "? They are lost for good.";
+  // Nothing but a run to resume keeps it from being safe: only its ignored files go with it.
+  if (parts.length === 0) return "Delete this worktree and its branch?" + ignored + resume;
+  return "Delete this worktree and its branch with " + parts.join(" and ") + "? They are lost for good." + resume;
 }
 
 function KeptWorktree({ projectId, worktree, onDelete }) {
@@ -1080,6 +1083,7 @@ function KeptWorktree({ projectId, worktree, onDelete }) {
         <span className={worktree.merged === true ? "kept-merged" : undefined}>{commitsText(worktree)}</span>
       </div>
       {typeof worktree.reason === "string" && worktree.reason !== "" ? <p className="kept-reason muted">{"Kept because " + worktree.reason}</p> : null}
+      {worktree.resumable === true ? <p className="kept-reason muted">Its run can be resumed; deleting it ends that.</p> : null}
       {files.length > 0 || more > 0 ? (
         <details className="kept-files-details" data-kept-files>
           <summary><span>{files.length === 0 ? plural(more, "file", "files") : plural(files.length, "file", "files") + (more > 0 ? " and " + more + " more" : "")}</span><Icon name="chevronDown" size={16} /></summary>
