@@ -5431,6 +5431,15 @@ fn stages(
             if let orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } = outcome {
                 detail = Some(format!("delivery review unavailable: {reason}"));
             }
+            // The request's page says what to check; a post that fails never fails the run.
+            if let Some(reason) = orq_orchestrator::post_delivery_review(
+                store,
+                run_id,
+                &provider,
+                Duration::from_secs(60),
+            ) {
+                detail = Some(format!("delivery review not posted to the MR: {reason}"));
+            }
             let reviewed = orq_orchestrator::stored_delivery_review(store, run_id)?
                 .and_then(|stored| stored["head_sha"].as_str().map(str::to_string));
             if let Some(head) = reviewed {

@@ -1,0 +1,652 @@
+//! Posting the stored delivery review to the run's review request, with the provider CLI the request
+//! was opened with: on GitLab, draft notes published together. Nothing here approves, merges or
+//! changes the state of a request.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::delivery_review::{stored_delivery_review, DELIVERY_REVIEW_FILE, DIFF_FILE};
+use crate::review_draft::{run_captured, DraftSession};
+use crate::review_request::{provider_environment, repository_url};
+use crate::store::{RunRecord, RunStore, StoreError};
+
+/// Hidden in the body of the summary orq posts.
+const SUMMARY_MARKER: &str = "<!-- orq:delivery-review:summary -->";
+/// Hidden in the body of each line comment orq posts.
+const FINDING_MARKER: &str = "<!-- orq:delivery-review:finding -->";
+/// The largest stored diff read to place the findings.
+const MAX_DIFF_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Post the delivery review of `run_id` to its review request with the provider CLI at `program`,
+/// each call allowed `timeout`. The answer is why it was not posted, if it was not; it is also kept
+/// with the stored review.
+pub fn post_delivery_review(
+    store: &RunStore,
+    run_id: &str,
+    program: &Path,
+    timeout: Duration,
+) -> Option<String> {
+    let not_posted = post(store, run_id, program, timeout).err();
+    // Best effort: the caller is told either way.
+    let _ = note(store, run_id, not_posted.as_deref());
+    not_posted
+}
+
+/// Keep why the review was not posted with the stored review, for the run page; a post that works
+/// clears it.
+fn note(store: &RunStore, run_id: &str, not_posted: Option<&str>) -> Result<(), StoreError> {
+    let Some(mut stored) = stored_delivery_review(store, run_id)? else {
+        return Ok(());
+    };
+    let Some(fields) = stored.as_object_mut() else {
+        return Ok(());
+    };
+    match not_posted {
+        Some(reason) => fields.insert("not_posted".to_string(), json!(reason)),
+        None => fields.remove("not_posted"),
+    };
+    store.write_run_file(run_id, DELIVERY_REVIEW_FILE, stored.to_string().as_bytes())?;
+    Ok(())
+}
+
+fn post(store: &RunStore, run_id: &str, program: &Path, timeout: Duration) -> Result<(), String> {
+    let text = |e: StoreError| format!("{e:?}");
+    let record = store.load(run_id).map_err(text)?;
+    let stored = stored_delivery_review(store, run_id).map_err(text)?;
+    let request = crate::review_request::recorded_review(store, run_id).map_err(text)?;
+    let (Some(stored), Some(request)) = (stored, request) else {
+        return Ok(());
+    };
+    if stored["status"] != "reviewed" {
+        return Ok(());
+    }
+    let repo = repository_url(&record).map_err(text)?;
+    let head = stored["head_sha"].as_str().unwrap_or_default();
+    let (host, path) = crate::ci_wait::address(&repo, head)
+        .ok_or("the repository or commit cannot be addressed safely")?;
+    let diff = store
+        .read_run_file(run_id, DIFF_FILE, MAX_DIFF_BYTES)
+        .map_err(text)?
+        .unwrap_or_default();
+    let api = Api {
+        store,
+        record: &record,
+        program,
+        host,
+        timeout,
+    };
+    // The reviewer's words are untrusted: nothing posted may carry a secret.
+    let review: Value = serde_json::from_slice(&orq_core::redact::redact_bytes(
+        stored["review"].to_string().as_bytes(),
+    ))
+    .map_err(|_| "the review could not be redacted".to_string())?;
+    let review = &review;
+    let lines = diff_lines(&String::from_utf8_lossy(&diff));
+    if record.provider == "github" {
+        let pull = PullRequest::new(path, &request.id)?;
+        return github(&api, &pull, head, review, &lines);
+    }
+    let mr = format!(
+        "projects/{}/merge_requests/{}",
+        path.replace('/', "%2F"),
+        request.id
+    );
+    gitlab(&api, &mr, head, review, &lines)
+}
+
+/// One provider's API, called with its CLI.
+struct Api<'a> {
+    store: &'a RunStore,
+    record: &'a RunRecord,
+    program: &'a Path,
+    host: &'a str,
+    timeout: Duration,
+}
+
+impl Api<'_> {
+    /// The answer of `method` on `endpoint`, with `body` as the request's JSON body.
+    fn call(&self, method: &str, endpoint: &str, body: Option<&Value>) -> Result<String, String> {
+        let mut args: Vec<String> = ["api", "--hostname", self.host, "--method", method, endpoint]
+            .map(str::to_string)
+            .to_vec();
+        if let Some(body) = body {
+            // The session has no input, so the body goes in a file of its own.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = self
+                .store
+                .write_run_file(
+                    &self.record.run_id,
+                    &format!("delivery-review-post-{next}.json"),
+                    body.to_string().as_bytes(),
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            args.extend(
+                [
+                    "--header",
+                    "Content-Type: application/json",
+                    "--input",
+                    &file.to_string_lossy(),
+                ]
+                .map(str::to_string),
+            );
+        }
+        if method == "GET" {
+            args.push("--paginate".to_string());
+        }
+        self.run(args, &format!("{method} {endpoint}"))
+    }
+
+    /// The answer of the GraphQL `operation` of `query`, whose other `fields` are its variables.
+    fn graphql(&self, operation: &str, query: &str, fields: &[String]) -> Result<String, String> {
+        let mut args: Vec<String> = ["api", "--hostname", self.host, "graphql", "-f"]
+            .map(str::to_string)
+            .to_vec();
+        args.extend([format!("operationName={operation}"), "-f".to_string()]);
+        args.push(format!("query={query}"));
+        args.extend(fields.iter().cloned());
+        self.run(args, operation)
+    }
+
+    /// The output of the CLI run with `args`; a failure is named `what`.
+    fn run(&self, args: Vec<String>, what: &str) -> Result<String, String> {
+        // Only the session's own summary is kept: the provider's words can carry credentials.
+        run_captured(
+            &DraftSession {
+                program: self.program.to_string_lossy().into_owned(),
+                args,
+                env: provider_environment(),
+                cwd: self.record.worktree.clone(),
+            },
+            self.timeout,
+        )
+        .map_err(|failed| format!("{what}: {}", failed.reason))
+    }
+
+    /// Every item `endpoint` lists, over all its pages.
+    fn items(&self, endpoint: &str) -> Result<Vec<Value>, String> {
+        let answer = self.call("GET", endpoint, None)?;
+        // Paginating prints one array a page.
+        let mut items = Vec::new();
+        for page in serde_json::Deserializer::from_str(&answer).into_iter::<Vec<Value>>() {
+            items.extend(page.map_err(|_| format!("GET {endpoint}: the answer is not a list"))?);
+        }
+        Ok(items)
+    }
+}
+
+/// A line of the new side of the diff: its file's old name and, for an unchanged line, its old number.
+struct DiffLine {
+    old_path: String,
+    old_line: Option<u64>,
+}
+
+/// The lines a comment can be placed on, by new path and new line number.
+fn diff_lines(diff: &str) -> HashMap<(String, u64), DiffLine> {
+    let mut lines = HashMap::new();
+    let (mut old_path, mut new_path) = (String::new(), String::new());
+    // The next line numbers of the current hunk, and how many lines of each side are left in it.
+    let (mut old, mut new, mut old_left, mut new_left) = (0u64, 0u64, 0u64, 0u64);
+    let name = |side: &str| {
+        let side = side.trim_end_matches('\t');
+        side.split_once('/')
+            .map_or(side, |(_, path)| path)
+            .to_string()
+    };
+    for line in diff.lines() {
+        if old_left > 0 || new_left > 0 {
+            let (in_old, in_new) = match line.chars().next() {
+                Some('-') => (true, false),
+                Some('+') => (false, true),
+                Some('\\') => continue,
+                _ => (true, true),
+            };
+            if in_new {
+                let old_line = in_old.then_some(old);
+                let old_path = old_path.clone();
+                lines.insert((new_path.clone(), new), DiffLine { old_path, old_line });
+                new += 1;
+                new_left = new_left.saturating_sub(1);
+            }
+            if in_old {
+                old += 1;
+                old_left = old_left.saturating_sub(1);
+            }
+        } else if let Some(side) = line.strip_prefix("--- ") {
+            old_path = name(side);
+        } else if let Some(side) = line.strip_prefix("+++ ") {
+            new_path = name(side);
+            if old_path == "/dev/null" || old_path == "dev/null" {
+                old_path = new_path.clone();
+            }
+        } else if let Some(hunk) = line.strip_prefix("@@ -") {
+            let mut sides = hunk.split([' ', '+']).filter(|s| !s.is_empty());
+            let range = |side: Option<&str>| {
+                let side = side.unwrap_or_default();
+                let (start, count) = side.split_once(',').unwrap_or((side, "1"));
+                (start.parse().unwrap_or(0), count.parse().unwrap_or(0))
+            };
+            (old, old_left) = range(sides.next());
+            (new, new_left) = range(sides.next());
+        }
+    }
+    lines
+}
+
+fn gitlab(
+    api: &Api,
+    mr: &str,
+    head: &str,
+    review: &Value,
+    lines: &HashMap<(String, u64), DiffLine>,
+) -> Result<(), String> {
+    let versions: Value =
+        serde_json::from_str(&api.call("GET", &format!("{mr}/versions"), None)?)
+            .map_err(|_| "the merge request's diff versions could not be read".to_string())?;
+    let latest = &versions[0];
+    // Read before anything is posted, so what is posted now is not among them.
+    let old = old_notes(api, mr)?;
+    // The reviewed lines are those of the reviewed head: on any other they would point elsewhere.
+    let moved = latest["head_commit_sha"] != head;
+    let none = HashMap::new();
+    let (placed, outside) = place(review, if moved { &none } else { lines });
+    // Each line comment with its position.
+    let comments: Vec<(String, Value)> = placed
+        .into_iter()
+        .map(|(finding, place)| {
+            let mut position = json!({
+                "position_type": "text",
+                "base_sha": latest["base_commit_sha"],
+                "start_sha": latest["start_commit_sha"],
+                "head_sha": latest["head_commit_sha"],
+                "old_path": place.old_path,
+                "new_path": finding["file"],
+                "new_line": finding["line"],
+            });
+            if let Some(old) = place.old_line {
+                position["old_line"] = json!(old);
+            }
+            (comment(finding), position)
+        })
+        .collect();
+    let summary = summary(review, &outside);
+    // An old summary is edited where it is; only a first one is posted.
+    let first = old.summary.is_none().then_some(summary.as_str());
+    let discussions = format!("{mr}/discussions");
+    if publish_drafts(api, mr, &comments, first).is_err() {
+        for (body, position) in &comments {
+            let discussion = json!({"body": body, "position": position});
+            api.call("POST", &discussions, Some(&discussion))?;
+        }
+        if let Some(summary) = first {
+            api.call("POST", &discussions, Some(&json!({"body": summary})))?;
+        }
+    }
+    if let Some((discussion, note)) = old.summary {
+        let endpoint = format!("{discussions}/{discussion}/notes/{note}");
+        api.call("PUT", &endpoint, Some(&json!({"body": summary})))?;
+    }
+    for discussion in old.open_threads {
+        let endpoint = format!("{discussions}/{discussion}");
+        api.call("PUT", &endpoint, Some(&json!({"resolved": true})))?;
+    }
+    Ok(())
+}
+
+/// The findings of `review` on a line of the diff, each with that line, and those outside it.
+fn place<'a>(
+    review: &'a Value,
+    lines: &'a HashMap<(String, u64), DiffLine>,
+) -> (Vec<(&'a Value, &'a DiffLine)>, Vec<&'a Value>) {
+    let mut placed = Vec::new();
+    let mut outside = Vec::new();
+    for finding in list(&review["findings"]) {
+        let file = text(&finding["file"]).to_string();
+        let line = finding["line"].as_u64().unwrap_or_default();
+        match lines.get(&(file, line)) {
+            Some(at) => placed.push((finding, at)),
+            None => outside.push(finding),
+        }
+    }
+    (placed, outside)
+}
+
+/// A pull request of a repository.
+struct PullRequest<'a> {
+    owner: &'a str,
+    name: &'a str,
+    number: u64,
+}
+
+impl<'a> PullRequest<'a> {
+    fn new(path: &'a str, id: &str) -> Result<Self, String> {
+        let unusable = || "the pull request cannot be addressed".to_string();
+        let (owner, name) = path.split_once('/').ok_or_else(unusable)?;
+        let number = id.parse().map_err(|_| unusable())?;
+        Ok(Self {
+            owner,
+            name,
+            number,
+        })
+    }
+
+    /// The REST endpoint of its reviews.
+    fn reviews(&self) -> String {
+        format!(
+            "repos/{}/{}/pulls/{}/reviews",
+            self.owner, self.name, self.number
+        )
+    }
+
+    /// The nodes of its `connection` with `fields`, over all pages.
+    fn nodes(
+        &self,
+        api: &Api,
+        operation: &str,
+        connection: &str,
+        fields: &str,
+    ) -> Result<Vec<Value>, String> {
+        let query = format!(
+            "query {operation}($owner:String!,$name:String!,$number:Int!,$endCursor:String){{\
+             repository(owner:$owner,name:$name){{pullRequest(number:$number){{\
+             {connection}(first:100,after:$endCursor){{pageInfo{{hasNextPage endCursor}} \
+             nodes{{{fields}}}}}}}}}}}"
+        );
+        let variables = [
+            "-f".to_string(),
+            format!("owner={}", self.owner),
+            "-f".to_string(),
+            format!("name={}", self.name),
+            "-F".to_string(),
+            format!("number={}", self.number),
+            "--paginate".to_string(),
+        ];
+        let answer = api.graphql(operation, &query, &variables)?;
+        // Paginating prints one answer a page.
+        let mut nodes = Vec::new();
+        for page in serde_json::Deserializer::from_str(&answer).into_iter::<Value>() {
+            let page = page.map_err(|_| format!("{operation}: the answer is not JSON"))?;
+            let found = &page["data"]["repository"]["pullRequest"][connection]["nodes"];
+            nodes.extend_from_slice(list(found));
+        }
+        Ok(nodes)
+    }
+}
+
+/// What an earlier delivery review of a pull request left on it.
+struct OldReviews {
+    /// The review that holds its summary.
+    summary: Option<u64>,
+    /// The unresolved threads of its line comments.
+    open_threads: Vec<String>,
+}
+
+/// Orq's own earlier reviews of `pull`: those with its marker that this user wrote.
+fn old_reviews(api: &Api, pull: &PullRequest) -> Result<OldReviews, String> {
+    let ours = |written: &Value, marker: &str| {
+        written["viewerDidAuthor"] == true && text(&written["body"]).starts_with(marker)
+    };
+    let reviews = pull.nodes(
+        api,
+        "OrqReviews",
+        "reviews",
+        "databaseId body viewerDidAuthor",
+    )?;
+    let threads = pull.nodes(
+        api,
+        "OrqThreads",
+        "reviewThreads",
+        "id isResolved comments(first:1){nodes{body viewerDidAuthor}}",
+    )?;
+    Ok(OldReviews {
+        summary: reviews
+            .iter()
+            .find(|review| ours(review, SUMMARY_MARKER))
+            .and_then(|review| review["databaseId"].as_u64()),
+        open_threads: threads
+            .iter()
+            .filter(|thread| {
+                thread["isResolved"] == false
+                    && ours(&thread["comments"]["nodes"][0], FINDING_MARKER)
+            })
+            .filter_map(|thread| thread["id"].as_str().map(str::to_string))
+            .collect(),
+    })
+}
+
+/// Post one review of comments to `pull`: the summary as its body and a line comment for each
+/// finding on the diff. It never approves or requests changes. An earlier delivery review has its
+/// summary replaced and its line comments resolved.
+fn github(
+    api: &Api,
+    pull: &PullRequest,
+    head: &str,
+    review: &Value,
+    lines: &HashMap<(String, u64), DiffLine>,
+) -> Result<(), String> {
+    // Read before anything is posted, so what is posted now is not among them.
+    let old = old_reviews(api, pull)?;
+    let (placed, outside) = place(review, lines);
+    let comments: Vec<Value> = placed
+        .iter()
+        .map(|(finding, _)| {
+            json!({
+                "path": finding["file"],
+                "line": finding["line"],
+                "side": "RIGHT",
+                "body": comment(finding),
+            })
+        })
+        .collect();
+    let new = |body: &str, comments: &[Value]| {
+        let new = json!({
+            "commit_id": head,
+            "event": "COMMENT",
+            "body": body,
+            "comments": comments,
+        });
+        api.call("POST", &pull.reviews(), Some(&new)).map(|_| ())
+    };
+    // An old summary is edited where it is; a new review then only carries the line comments.
+    let edit = |id: u64, body: &str| {
+        let endpoint = format!("{}/{id}", pull.reviews());
+        api.call("PUT", &endpoint, Some(&json!({"body": body})))
+            .map(|_| ())
+    };
+    let post = |findings: &[&Value], comments: &[Value]| match old.summary {
+        None => new(&summary(review, findings), comments),
+        Some(id) => {
+            edit(id, &summary(review, findings))?;
+            if comments.is_empty() {
+                return Ok(());
+            }
+            let note = "New line comments; the delivery review above is updated.";
+            new(&format!("{FINDING_MARKER}\n{note}"), comments)
+        }
+    };
+    if let Err(refused) = post(&outside, &comments) {
+        // GitHub refuses a whole review for one line comment it cannot place.
+        if comments.is_empty() {
+            return Err(refused);
+        }
+        let all: Vec<&Value> = list(&review["findings"]).iter().collect();
+        post(&all, &[])?;
+    }
+    let resolve = "mutation OrqResolve($threadId:ID!){\
+                   resolveReviewThread(input:{threadId:$threadId}){thread{id}}}";
+    for thread in old.open_threads {
+        let variables = ["-f".to_string(), format!("threadId={thread}")];
+        api.graphql("OrqResolve", resolve, &variables)?;
+    }
+    Ok(())
+}
+
+/// What an earlier delivery review of the same request left on it.
+#[derive(Default)]
+struct OldNotes {
+    /// The discussion and note of its summary.
+    summary: Option<(String, u64)>,
+    /// The discussions of its line comments that are not resolved.
+    open_threads: Vec<String>,
+}
+
+/// Orq's own earlier notes of the merge request at `mr`: those with its marker that this user wrote.
+fn old_notes(api: &Api, mr: &str) -> Result<OldNotes, String> {
+    let mut old = OldNotes::default();
+    let mut me = None;
+    for discussion in api.items(&format!("{mr}/discussions"))? {
+        let note = &discussion["notes"][0];
+        let body = text(&note["body"]);
+        // The id goes into an endpoint, so only a plain one is taken.
+        let id = text(&discussion["id"]);
+        if !is_ours(body) || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if me.is_none() {
+            me = Some(signed_in_user(api, mr)?);
+        }
+        if note["author"]["id"].as_u64() != me {
+            continue;
+        }
+        if body.starts_with(SUMMARY_MARKER) {
+            if let Some(note) = note["id"].as_u64() {
+                old.summary.get_or_insert((id.to_string(), note));
+            }
+        } else if note["resolvable"] == true && note["resolved"] == false {
+            old.open_threads.push(id.to_string());
+        }
+    }
+    Ok(old)
+}
+
+/// The id of the user the CLI is signed in as; for a token that may not read it, that of the
+/// author of the merge request at `mr`, which orq opens with that token.
+fn signed_in_user(api: &Api, mr: &str) -> Result<u64, String> {
+    let id = |endpoint: &str, field: fn(&Value) -> &Value| -> Result<u64, String> {
+        let answer: Value = serde_json::from_str(&api.call("GET", endpoint, None)?)
+            .map_err(|_| format!("GET {endpoint}: the answer is not JSON"))?;
+        field(&answer)
+            .as_u64()
+            .ok_or_else(|| format!("GET {endpoint}: the answer names no user"))
+    };
+    id("user", |user| &user["id"]).or_else(|_| id(mr, |request| &request["author"]["id"]))
+}
+
+/// Post `comments` and `summary` as one review of draft notes published together. Drafts that
+/// cannot be published are deleted: they would otherwise go out with a later review.
+fn publish_drafts(
+    api: &Api,
+    mr: &str,
+    comments: &[(String, Value)],
+    summary: Option<&str>,
+) -> Result<(), String> {
+    if comments.is_empty() && summary.is_none() {
+        return Ok(());
+    }
+    let drafts = format!("{mr}/draft_notes");
+    // Publishing publishes every draft of this user, so none may be a person's. An earlier try's
+    // own leftovers are removed.
+    let mut theirs = false;
+    for draft in api.items(&drafts)? {
+        if is_ours(text(&draft["note"])) {
+            api.call("DELETE", &format!("{drafts}/{}", draft["id"]), None)?;
+        } else {
+            theirs = true;
+        }
+    }
+    if theirs {
+        return Err("a person has unpublished drafts".to_string());
+    }
+    let mut made = Vec::new();
+    let published = comments
+        .iter()
+        .map(|(body, position)| json!({"note": body, "position": position}))
+        .chain(summary.map(|summary| json!({"note": summary})))
+        .try_for_each(|note| {
+            let answer = api.call("POST", &drafts, Some(&note))?;
+            made.extend(
+                serde_json::from_str::<Value>(&answer)
+                    .ok()
+                    .and_then(|v| v["id"].as_u64()),
+            );
+            Ok(())
+        })
+        .and_then(|()| api.call("POST", &format!("{drafts}/bulk_publish"), None));
+    if published.is_err() {
+        for id in made {
+            // Best effort: the review goes out another way.
+            let _ = api.call("DELETE", &format!("{drafts}/{id}"), None);
+        }
+    }
+    published.map(|_| ())
+}
+
+/// Whether `body` is one orq posted: its marker is at the start, where quoting one cannot put it.
+fn is_ours(body: &str) -> bool {
+    body.starts_with(SUMMARY_MARKER) || body.starts_with(FINDING_MARKER)
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+/// The body of the line comment of `finding`.
+fn comment(finding: &Value) -> String {
+    format!("{FINDING_MARKER}\n{}", detail(finding))
+}
+
+/// What `finding` says, wherever it is posted.
+fn detail(finding: &Value) -> String {
+    format!(
+        "**{}** {}\n\nFailure: {}\n\nCheck: {}",
+        text(&finding["severity"]),
+        text(&finding["problem"]),
+        text(&finding["failure_scenario"]),
+        text(&finding["check"]),
+    )
+}
+
+/// The summary: the overall verdict, the area table, where to look and the findings `outside` the diff.
+fn summary(review: &Value, outside: &[&Value]) -> String {
+    let mut body = format!(
+        "{SUMMARY_MARKER}\n## Delivery review\n\n**Verdict:** {}\n\n| Area | Verdict | Checked |\n|---|---|---|\n",
+        text(&review["verdict"])
+    );
+    let cell = |value: &Value| text(value).replace('|', "\\|").replace('\n', " ");
+    for area in list(&review["areas"]) {
+        body.push_str(&format!(
+            "| {} | {} | {} |\n",
+            cell(&area["title"]),
+            cell(&area["verdict"]),
+            cell(&area["checked"])
+        ));
+    }
+    body.push_str("\n### Where to look\n\n");
+    for place in list(&review["where_to_look"]) {
+        body.push_str(&format!(
+            "- `{}:{}` {}\n",
+            text(&place["file"]),
+            place["line"],
+            text(&place["why"])
+        ));
+    }
+    if !outside.is_empty() {
+        body.push_str("\n### Findings outside the diff\n");
+        for finding in outside {
+            body.push_str(&format!(
+                "\n`{}:{}`\n\n{}\n",
+                text(&finding["file"]),
+                finding["line"],
+                detail(finding)
+            ));
+        }
+    }
+    body
+}

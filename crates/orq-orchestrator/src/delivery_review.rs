@@ -22,7 +22,7 @@ pub const DELIVERY_REVIEW_STAGE: &str = "delivery_review";
 /// The run file the delivery review is stored in.
 pub const DELIVERY_REVIEW_FILE: &str = "delivery-review.json";
 /// The run file the whole final diff is written to, for the reviewer to read.
-const DIFF_FILE: &str = "delivery-review.diff";
+pub(crate) const DIFF_FILE: &str = "delivery-review.diff";
 /// The largest delivery review file read back.
 const MAX_STORED_BYTES: u64 = 4 * 1024 * 1024;
 

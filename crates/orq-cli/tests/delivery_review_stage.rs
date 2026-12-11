@@ -490,3 +490,35 @@ fn a_review_delivery_reports_its_delivery_review_with_the_review_and_findings_ne
         "kept with the run's review rounds, marked as the delivery review: {rounds:#?}"
     );
 }
+
+#[test]
+fn a_review_delivery_whose_delivery_review_cannot_be_posted_is_delivered_with_why() {
+    // The fake provider refuses every API call.
+    let w = world("not-posted");
+    reviewer_answers(&w, &answer("check findings", medium_finding()));
+
+    let out = run(&w, &[]);
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("state: review_ready"),
+        "{}",
+        text(&out.stdout)
+    );
+    let said = format!("{}{}", text(&out.stdout), text(&out.stderr));
+    assert!(
+        said.contains("delivery review not posted to the MR: "),
+        "{said}"
+    );
+    let stored = orq_orchestrator::stored_delivery_review(&store(&w), &only_run(&w))
+        .unwrap()
+        .unwrap();
+    let reason = stored["not_posted"].as_str().unwrap_or_default();
+    assert!(reason.contains("OrqReviews"), "{stored}");
+}

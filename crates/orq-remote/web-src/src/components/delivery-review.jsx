@@ -115,6 +115,7 @@ function Reviewed({ review, runId, control }) {
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
       <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
+      {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
       {review.held === true && control !== null ? <Held runId={runId} control={control} /> : null}
       <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul>
       {rest.length > 0 ? (

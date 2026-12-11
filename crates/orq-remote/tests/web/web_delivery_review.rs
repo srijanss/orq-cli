@@ -131,6 +131,20 @@ fn each_finding_shows_what_is_wrong_and_points_at_the_review_request_line_or_ope
 }
 
 #[test]
+fn a_review_that_could_not_be_posted_says_so_with_why() {
+    let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],
+        "where_to_look": [], "not_posted": "OrqReviews: glab exited with 1"});
+
+    let Some(out) = page(review, Vec::new(), &["[data-delivery-not-posted]"]) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-delivery-not-posted]"), 1);
+    let said = ["Not posted to the MR: OrqReviews: glab exited with 1"];
+    assert_eq!(in_page_order(&out, &said), said);
+}
+
+#[test]
 fn where_to_look_names_each_place_with_why_and_marks_the_commits_made_after_the_in_run_review() {
     let link = "https://github.com/o/a/blob/bbb/migrations/1.sql#L1";
     let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],

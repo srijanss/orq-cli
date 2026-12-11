@@ -1,0 +1,718 @@
+//! Posting the stored delivery review to the run's review request, through a fake provider CLI.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use orq_core::review_report::DELIVERY_REVIEW_AREAS;
+use orq_orchestrator::{
+    post_delivery_review, run_delivery_review, stored_delivery_review, DeliveryReviewRequest,
+    DeliveryReviewer, Event, ReviewerAnswer, RunRecord, RunStore,
+};
+use orq_test_support::{FakeProvider, ProviderCall};
+use serde_json::{json, Value};
+
+const RUN: &str = "run-1";
+const WAIT: Duration = Duration::from_secs(10);
+
+struct World {
+    store: RunStore,
+    head: String,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+struct Answers(String);
+
+impl DeliveryReviewer for Answers {
+    fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
+        Ok(ReviewerAnswer {
+            text: self.0.clone(),
+            usage: None,
+        })
+    }
+}
+
+/// A finding of the functional correctness area at `file`:`line`.
+fn finding(file: &str, line: u64, problem: &str) -> Value {
+    json!({
+        "area": "functional_correctness",
+        "file": file,
+        "line": line,
+        "problem": problem,
+        "failure_scenario": "it breaks",
+        "check": "look at it",
+    })
+}
+
+fn answer(findings: &[Value]) -> String {
+    let flagged = !findings.is_empty();
+    let areas: Vec<Value> = DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|a| {
+            let verdict = if flagged && a.id == "functional_correctness" {
+                "findings"
+            } else {
+                "ok"
+            };
+            json!({"area": a.id, "verdict": verdict, "checked": "the diff"})
+        })
+        .collect();
+    json!({
+        "areas": areas,
+        "findings": findings,
+        "where_to_look": [{"file": "src/lib.rs", "line": 3, "why": "the new value"}],
+        "verdict": if flagged { "hold" } else { "ready" },
+    })
+    .to_string()
+}
+
+/// A run whose branch changes line 3 of `src/lib.rs` and adds line 6, with `findings` reviewed and
+/// its review request number 3 recorded.
+fn world(tag: &str, provider: &str, findings: &[Value]) -> World {
+    let root = orq_test_support::process_temp_dir()
+        .join(format!("orq-review-post-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let worktree = root.join("worktree");
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    git(&worktree, &["init", "-q", "-b", "main"]);
+    let remote = format!("https://{provider}.example/o/r.git");
+    git(&worktree, &["remote", "add", "origin", &remote]);
+    let file = worktree.join("src/lib.rs");
+    fs::write(&file, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    git(&worktree, &["add", "."]);
+    git(&worktree, &["commit", "-qm", "base"]);
+    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    git(&worktree, &["checkout", "-qb", "fix--COM-02"]);
+    fs::write(&file, "one\ntwo\nTHREE\nfour\nfive\nadded\n").unwrap();
+    git(&worktree, &["commit", "-qam", "change"]);
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+
+    let store = RunStore::new(&root.join("state"));
+    store
+        .create(&RunRecord {
+            delivery: Default::default(),
+            run_id: RUN.to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            remote: "origin".to_string(),
+            provider: provider.to_string(),
+            target_branch: "main".to_string(),
+            base_sha: base,
+            branch: "fix--COM-02".to_string(),
+            worktree,
+            repository: String::new(),
+            profiles: BTreeMap::new(),
+        })
+        .unwrap();
+    review(&store, findings);
+    store
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: "evt-review".to_string(),
+            run_id: RUN.to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            kind: "review.created".to_string(),
+            stage: Some("review".to_string()),
+            attempt: 1,
+            occurred_at: "2026-12-11T00:00:00Z".to_string(),
+            payload: json!({"url": "https://example/3", "id": "3"}),
+        })
+        .unwrap();
+    World { store, head }
+}
+
+fn review(store: &RunStore, findings: &[Value]) {
+    run_delivery_review(
+        store,
+        RUN,
+        &DeliveryReviewRequest::default(),
+        &mut Answers(answer(findings)),
+    )
+    .unwrap();
+}
+
+const MR: &str = "projects/o%2Fr/merge_requests/3";
+
+/// The argv prefix of a `method` call on `endpoint` of the GitLab fake host.
+fn call<'a>(method: &'a str, endpoint: &'a str) -> [&'a str; 6] {
+    [
+        "api",
+        "--hostname",
+        "gitlab.example",
+        "--method",
+        method,
+        endpoint,
+    ]
+}
+
+fn versions(head: &str) -> String {
+    json!([{
+        "head_commit_sha": head,
+        "base_commit_sha": "b".repeat(40),
+        "start_commit_sha": "c".repeat(40),
+    }])
+    .to_string()
+}
+
+/// The calls as `METHOD endpoint`.
+fn asked(calls: &[ProviderCall]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|c| format!("{} {}", c.args[4], c.args[5]))
+        .collect()
+}
+
+/// The request bodies of the calls `method endpoint`, in order.
+fn bodies(calls: &[ProviderCall], method: &str, endpoint: &str) -> Vec<Value> {
+    calls
+        .iter()
+        .filter(|c| c.args[4] == method && c.args[5] == endpoint)
+        .map(|c| {
+            let at = c.args.iter().position(|a| a == "--input").unwrap();
+            let path = PathBuf::from(&c.args[at + 1]);
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+        })
+        .collect()
+}
+
+/// A GitLab that takes every call of a post on the first try.
+fn gitlab(head: &str) -> orq_test_support::FakeProviderBuilder {
+    let drafts = format!("{MR}/draft_notes");
+    FakeProvider::builder()
+        .reply(&call("GET", &format!("{MR}/versions")), &versions(head))
+        .reply(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &format!("{MR}/discussions")), "[]")
+        .reply(&call("POST", &drafts), "{\"id\":1}")
+        .reply(&call("POST", &format!("{drafts}/bulk_publish")), "")
+}
+
+#[test]
+fn a_finding_whose_line_is_not_in_the_diff_goes_into_the_summary() {
+    let w = world(
+        "gitlab-outside",
+        "gitlab",
+        &[
+            finding("src/lib.rs", 40, "past the end"),
+            finding("README.md", 1, "the docs are silent"),
+        ],
+    );
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    assert_eq!(notes.len(), 1, "only the summary: {notes:?}");
+    let summary = notes[0]["note"].as_str().unwrap();
+    assert!(
+        summary.contains("### Findings outside the diff"),
+        "{summary}"
+    );
+    assert!(summary.contains("`src/lib.rs:40`"), "{summary}");
+    assert!(summary.contains("past the end"), "{summary}");
+    assert!(summary.contains("`README.md:1`"), "{summary}");
+}
+
+#[test]
+fn a_refused_publish_falls_back_to_discussions_and_drops_the_drafts() {
+    let w = world(
+        "gitlab-publish-refused",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let discussions = format!("{MR}/discussions");
+    let provider = FakeProvider::builder()
+        .reply(&call("GET", &format!("{MR}/versions")), &versions(&w.head))
+        .reply(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &discussions), "[]")
+        .reply_once(&call("POST", &drafts), "{\"id\":11}")
+        .reply_once(&call("POST", &drafts), "{\"id\":12}")
+        .fail(
+            &call("POST", &format!("{drafts}/bulk_publish")),
+            1,
+            "403 Forbidden",
+        )
+        .reply(&call("DELETE", &format!("{drafts}/11")), "")
+        .reply(&call("DELETE", &format!("{drafts}/12")), "")
+        .reply(&call("POST", &discussions), "{\"id\":\"d1\"}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    let posted = bodies(&calls, "POST", &discussions);
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert_eq!(posted[0]["position"]["new_line"], 3);
+    assert!(posted[0]["body"]
+        .as_str()
+        .unwrap()
+        .contains("the value is wrong"));
+    assert!(posted[1].get("position").is_none());
+    assert!(posted[1]["body"]
+        .as_str()
+        .unwrap()
+        .contains("**Verdict:** hold"));
+    let asked = asked(&calls);
+    assert!(asked.contains(&format!("DELETE {drafts}/11")), "{asked:?}");
+    assert!(asked.contains(&format!("DELETE {drafts}/12")), "{asked:?}");
+    assert!(
+        asked.iter().all(|call| !call.ends_with("/notes")),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn drafts_a_person_has_not_published_are_never_published_with_orqs() {
+    let w = world(
+        "gitlab-pending",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let discussions = format!("{MR}/discussions");
+    let pending = json!([
+        {"id": 4, "note": "my half written remark"},
+        {"id": 5, "note": "<!-- orq:delivery-review:finding -->\nleft by an earlier try"},
+    ]);
+    let provider = gitlab(&w.head)
+        .reply_once(&call("GET", &drafts), &pending.to_string())
+        .reply(&call("DELETE", &format!("{drafts}/5")), "")
+        .reply(&call("POST", &discussions), "{\"id\":\"d1\"}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    assert_eq!(bodies(&calls, "POST", &discussions).len(), 2);
+    let asked = asked(&calls);
+    assert!(
+        !asked.contains(&format!("POST {drafts}/bulk_publish")),
+        "{asked:?}"
+    );
+    assert!(!asked.contains(&format!("POST {drafts}")), "{asked:?}");
+    // Orq's own leftover goes; the person's draft stays.
+    assert!(asked.contains(&format!("DELETE {drafts}/5")), "{asked:?}");
+    assert!(!asked.contains(&format!("DELETE {drafts}/4")), "{asked:?}");
+}
+
+/// A listed GitLab discussion of one note by the user `author`.
+fn discussion(id: &str, note: u64, author: u64, body: &str, resolved: bool) -> Value {
+    json!({"id": id, "notes": [{
+        "id": note,
+        "author": {"id": author},
+        "body": body,
+        "resolvable": body.contains(":finding"),
+        "resolved": resolved,
+    }]})
+}
+
+const OLD_SUMMARY: &str = "<!-- orq:delivery-review:summary -->\nan older verdict";
+const OLD_FINDING: &str = "<!-- orq:delivery-review:finding -->\nan older finding";
+
+#[test]
+fn a_second_review_replaces_the_summary_and_resolves_the_old_line_comments() {
+    let w = world(
+        "gitlab-again",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "still wrong")],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let discussions = format!("{MR}/discussions");
+    let quoted = format!("> {OLD_FINDING}");
+    let first = json!([
+        discussion("aa1", 100, 9, OLD_SUMMARY, false),
+        discussion("aa2", 101, 9, OLD_FINDING, false),
+        discussion("aa3", 102, 77, OLD_FINDING, false),
+    ]);
+    // A second page of the listing.
+    let second = json!([
+        discussion("aa4", 103, 9, OLD_FINDING, true),
+        discussion("aa5", 104, 9, &quoted, false),
+        discussion("aa6", 105, 77, OLD_SUMMARY, false),
+    ]);
+    let provider = gitlab(&w.head)
+        .reply_once(&call("GET", &discussions), &format!("{first}{second}"))
+        .reply(&call("GET", "user"), "{\"id\":9}")
+        .reply(&call("PUT", &format!("{discussions}/aa1/notes/100")), "{}")
+        .reply(&call("PUT", &format!("{discussions}/aa2")), "{}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    let notes = bodies(&calls, "POST", &drafts);
+    assert_eq!(notes.len(), 1, "only the new line comment: {notes:?}");
+    let edited = bodies(&calls, "PUT", &format!("{discussions}/aa1/notes/100"));
+    let body = edited[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("<!-- orq:delivery-review:summary -->"),
+        "{body}"
+    );
+    assert!(body.contains("**Verdict:** hold"), "{body}");
+    assert_eq!(
+        bodies(&calls, "PUT", &format!("{discussions}/aa2")),
+        [json!({"resolved": true})]
+    );
+    // Nobody else's note, no resolved thread and no quote of a marker is touched.
+    let changed: Vec<String> = asked(&calls)
+        .into_iter()
+        .filter(|c| c.starts_with("PUT "))
+        .collect();
+    assert_eq!(changed.len(), 2, "{changed:?}");
+}
+
+#[test]
+fn a_token_that_may_not_read_its_user_takes_the_merge_requests_author_for_it() {
+    let w = world("gitlab-no-user", "gitlab", &[]);
+    let discussions = format!("{MR}/discussions");
+    let old = json!([discussion("aa1", 100, 9, OLD_SUMMARY, false)]);
+    let provider = gitlab(&w.head)
+        .reply_once(&call("GET", &discussions), &old.to_string())
+        .fail(&call("GET", "user"), 1, "403 Forbidden")
+        .reply(&call("GET", MR), "{\"author\":{\"id\":9}}")
+        .reply(&call("PUT", &format!("{discussions}/aa1/notes/100")), "{}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    assert_eq!(
+        bodies(&calls, "PUT", &format!("{discussions}/aa1/notes/100")).len(),
+        1
+    );
+}
+
+const PULL_REVIEWS: &str = "repos/o/r/pulls/3/reviews";
+
+/// The argv prefix of a `method` call on `endpoint` of the GitHub fake host.
+fn gh_call<'a>(method: &'a str, endpoint: &'a str) -> [&'a str; 6] {
+    [
+        "api",
+        "--hostname",
+        "github.example",
+        "--method",
+        method,
+        endpoint,
+    ]
+}
+
+/// The argv prefix of the GraphQL `operation` of the GitHub fake host.
+fn graphql(operation: &str) -> [&str; 6] {
+    [
+        "api",
+        "--hostname",
+        "github.example",
+        "graphql",
+        "-f",
+        operation,
+    ]
+}
+
+const REVIEWS: &str = "operationName=OrqReviews";
+const THREADS: &str = "operationName=OrqThreads";
+const RESOLVE: &str = "operationName=OrqResolve";
+
+/// One page of the pull request's `connection`.
+fn page(connection: &str, nodes: &[Value]) -> String {
+    json!({"data": {"repository": {"pullRequest": {connection: {"nodes": nodes}}}}}).to_string()
+}
+
+/// A GitHub with no earlier review that takes a new one.
+fn github() -> orq_test_support::FakeProviderBuilder {
+    FakeProvider::builder()
+        .reply(&graphql(REVIEWS), &page("reviews", &[]))
+        .reply(&graphql(THREADS), &page("reviewThreads", &[]))
+        .reply(&gh_call("POST", PULL_REVIEWS), "{\"id\":1}")
+}
+
+#[test]
+fn a_second_github_review_replaces_the_summary_and_resolves_the_old_line_comments() {
+    let w = world(
+        "github-again",
+        "github",
+        &[finding("src/lib.rs", 3, "still wrong")],
+    );
+    let old = |id: u64, body: &str, mine: bool| json!({"databaseId": id, "body": body, "viewerDidAuthor": mine});
+    let thread = |id: &str, body: &str, mine: bool, resolved: bool| {
+        json!({"id": id, "isResolved": resolved, "comments": {"nodes": [
+            {"body": body, "viewerDidAuthor": mine},
+        ]}})
+    };
+    let quoted = format!("> {OLD_SUMMARY}");
+    // Two pages of reviews, as paginating prints them.
+    let reviews = format!(
+        "{}{}",
+        page(
+            "reviews",
+            &[old(101, OLD_SUMMARY, false), old(102, &quoted, true)]
+        ),
+        page("reviews", &[old(100, OLD_SUMMARY, true)])
+    );
+    let threads = page(
+        "reviewThreads",
+        &[
+            thread("T1", OLD_FINDING, true, false),
+            thread("T2", OLD_FINDING, false, false),
+            thread("T3", OLD_FINDING, true, true),
+            thread("T4", &format!("> {OLD_FINDING}"), true, false),
+        ],
+    );
+    let edit = format!("{PULL_REVIEWS}/100");
+    let provider = github()
+        .reply_once(&graphql(REVIEWS), &reviews)
+        .reply_once(&graphql(THREADS), &threads)
+        .reply(&gh_call("PUT", &edit), "{}")
+        .reply(&graphql(RESOLVE), "{}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.gh(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    let edited = bodies(&calls, "PUT", &edit);
+    let body = edited[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("<!-- orq:delivery-review:summary -->"),
+        "{body}"
+    );
+    assert!(body.contains("**Verdict:** hold"), "{body}");
+    let new = bodies(&calls, "POST", PULL_REVIEWS);
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert_eq!(new[0]["event"], "COMMENT");
+    // The new line comments do not bring a second summary with them.
+    let body = new[0]["body"].as_str().unwrap();
+    assert!(!body.is_empty() && !body.contains("**Verdict:**"), "{body}");
+    assert_eq!(new[0]["comments"].as_array().unwrap().len(), 1);
+    let resolved: Vec<&ProviderCall> = calls.iter().filter(|c| c.args[5] == RESOLVE).collect();
+    assert_eq!(resolved.len(), 1, "{resolved:?}");
+    assert!(
+        resolved[0].args.contains(&"threadId=T1".to_string()),
+        "{resolved:?}"
+    );
+}
+
+#[test]
+fn a_github_review_is_one_comment_review_with_the_line_comments() {
+    let w = world(
+        "github-review",
+        "github",
+        &[
+            finding("src/lib.rs", 3, "the value is wrong"),
+            finding("README.md", 1, "the docs are silent"),
+        ],
+    );
+    let provider = github().build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.gh(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let reviews = bodies(&provider.calls(), "POST", PULL_REVIEWS);
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0]["event"], "COMMENT");
+    assert_eq!(reviews[0]["commit_id"], json!(w.head));
+    let body = reviews[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("<!-- orq:delivery-review:summary -->"),
+        "{body}"
+    );
+    assert!(body.contains("`README.md:1`"), "{body}");
+    let comments = reviews[0]["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0]["path"], "src/lib.rs");
+    assert_eq!(comments[0]["line"], 3);
+    assert_eq!(comments[0]["side"], "RIGHT");
+    let comment = comments[0]["body"].as_str().unwrap();
+    assert!(
+        comment.starts_with("<!-- orq:delivery-review:finding -->"),
+        "{comment}"
+    );
+    assert!(comment.contains("the value is wrong"), "{comment}");
+}
+
+#[test]
+fn a_secret_in_the_review_is_never_posted() {
+    let secret = format!("ghp_{}", "a".repeat(36));
+    let w = world(
+        "gitlab-secret",
+        "gitlab",
+        &[finding("src/lib.rs", 3, &format!("{secret} is committed"))],
+    );
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let comment = notes[0]["note"].as_str().unwrap();
+    assert!(comment.contains("[REDACTED] is committed"), "{comment}");
+    assert!(!format!("{notes:?}").contains(&secret), "{notes:?}");
+}
+
+#[test]
+fn a_review_that_is_unavailable_posts_nothing() {
+    let w = world("gitlab-unavailable", "gitlab", &[]);
+    let stored = json!({"status": "unavailable", "reason": "timed out", "head_sha": w.head});
+    w.store
+        .write_run_file(RUN, "delivery-review.json", stored.to_string().as_bytes())
+        .unwrap();
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    assert_eq!(asked(&provider.calls()), Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_post_is_noted_with_the_review_until_a_later_one_works() {
+    let w = world("gitlab-failed", "gitlab", &[]);
+    let refusing = FakeProvider::builder()
+        .fail(
+            &call("GET", &format!("{MR}/versions")),
+            1,
+            "401 glpat-aaaaaaaaaaaaaaaaaaaa",
+        )
+        .build();
+    let noted = || {
+        let stored = stored_delivery_review(&w.store, RUN).unwrap().unwrap();
+        stored["not_posted"].clone()
+    };
+
+    let not_posted = post_delivery_review(&w.store, RUN, &refusing.glab(), WAIT).unwrap();
+
+    assert!(
+        not_posted.contains("merge_requests/3/versions"),
+        "{not_posted}"
+    );
+    assert!(!not_posted.contains("glpat-"), "{not_posted}");
+    assert_eq!(noted(), json!(not_posted));
+
+    let provider = gitlab(&w.head).build();
+    assert_eq!(
+        post_delivery_review(&w.store, RUN, &provider.glab(), WAIT),
+        None
+    );
+    assert_eq!(noted(), Value::Null);
+}
+
+#[test]
+fn a_merge_request_that_moved_past_the_reviewed_head_gets_no_line_comments() {
+    let w = world(
+        "gitlab-moved",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let provider = gitlab(&"d".repeat(40)).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    assert_eq!(notes.len(), 1, "only the summary: {notes:?}");
+    assert!(notes[0]["note"]
+        .as_str()
+        .unwrap()
+        .contains("the value is wrong"));
+}
+
+#[test]
+fn a_github_review_whose_line_comments_are_refused_carries_them_in_its_summary() {
+    let w = world(
+        "github-refused",
+        "github",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let provider = github()
+        .fail_once(
+            &gh_call("POST", PULL_REVIEWS),
+            1,
+            "422 Unprocessable Entity",
+        )
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.gh(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let posted = bodies(&provider.calls(), "POST", PULL_REVIEWS);
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert_eq!(posted[1]["event"], "COMMENT");
+    assert_eq!(posted[1]["comments"], json!([]));
+    let body = posted[1]["body"].as_str().unwrap();
+    assert!(body.contains("### Findings outside the diff"), "{body}");
+    assert!(body.contains("the value is wrong"), "{body}");
+}
+
+#[test]
+fn a_gitlab_review_is_draft_notes_on_the_diff_lines_published_together() {
+    let w = world(
+        "gitlab-drafts",
+        "gitlab",
+        &[
+            finding("src/lib.rs", 3, "the value is wrong"),
+            finding("src/lib.rs", 2, "this is now stale"),
+        ],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let publish = format!("{drafts}/bulk_publish");
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let calls = provider.calls();
+    assert_eq!(asked(&calls).last().unwrap(), &format!("POST {publish}"));
+    let notes = bodies(&calls, "POST", &drafts);
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    assert_eq!(
+        notes[0]["position"],
+        json!({
+            "position_type": "text",
+            "base_sha": "b".repeat(40),
+            "start_sha": "c".repeat(40),
+            "head_sha": w.head,
+            "old_path": "src/lib.rs",
+            "new_path": "src/lib.rs",
+            "new_line": 3,
+        })
+    );
+    // An unchanged line is placed by both of its numbers.
+    assert_eq!(notes[1]["position"]["old_line"], 2);
+    assert_eq!(notes[1]["position"]["new_line"], 2);
+    assert!(notes[0]["note"]
+        .as_str()
+        .unwrap()
+        .contains("the value is wrong"));
+    let summary = notes[2]["note"].as_str().unwrap();
+    assert!(notes[2].get("position").is_none());
+    assert!(
+        summary.starts_with("<!-- orq:delivery-review:summary -->"),
+        "{summary}"
+    );
+    assert!(summary.contains("**Verdict:** hold"), "{summary}");
+    assert!(
+        summary.contains("| Functional correctness | findings | the diff |"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("`src/lib.rs:3` the new value"),
+        "{summary}"
+    );
+}

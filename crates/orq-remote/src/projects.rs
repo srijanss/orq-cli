@@ -453,6 +453,7 @@ fn delivery_review_shown(
         "findings": placed(&review["findings"]),
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
+        "not_posted": stored["not_posted"],
         "held": store.load(run).ok().zip(store.events(run).ok()).is_some_and(|(record, events)| {
             orq_orchestrator::held_by_delivery_review(&record, &events)
         }),

@@ -169,6 +169,26 @@ fn the_run_endpoint_includes_the_stored_delivery_review_redacted() {
 }
 
 #[test]
+fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
+    let s = setup("delivery-review-not-posted");
+    add_run(
+        &s,
+        "r-1",
+        Some(
+            &json!({"status": "reviewed", "not_posted": "OrqReviews: glab exited with 1",
+            "review": {"verdict": "ready", "areas": [], "findings": [], "where_to_look": []}}),
+        ),
+    );
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(
+        shown["not_posted"], "OrqReviews: glab exited with 1",
+        "{shown}"
+    );
+}
+
+#[test]
 fn the_run_endpoint_names_the_commits_made_after_the_in_run_review() {
     let s = setup("delivery-review-fix-commits");
     let fixes = json!([{"sha": "c".repeat(40), "stage": "gate_fix", "subject": "fix the gate"}]);
