@@ -44,27 +44,51 @@ fn setup(tag: &str) -> (RunStore, PathBuf) {
     (store, root)
 }
 
-/// Whether the process whose id `pid_file` holds is soon gone. Its descendants sleep far longer than
-/// this waits, so one that goes was killed.
+/// Whether the process whose id `pid_file` holds soon stops running. Its descendants sleep far longer
+/// than this waits, so one that stops was killed.
 fn killed_soon(pid_file: &std::path::Path) -> bool {
-    let pid: i32 = fs::read_to_string(pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = fs::read_to_string(pid_file).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    // SAFETY: signal 0 sends nothing.
-    while unsafe { libc::kill(pid, 0) } == 0 {
+    loop {
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .expect("ps runs");
+        let problem = String::from_utf8_lossy(&ps.stderr);
+        assert!(
+            problem.trim().is_empty(),
+            "could not look up process {pid}: {problem}"
+        );
+        // No row: no such process. A row's state starts with Z for a zombie.
+        let state = String::from_utf8_lossy(&ps.stdout);
+        if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+            return true;
+        }
         if Instant::now() >= deadline {
             return false;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    true
 }
 
 fn args(script: &str) -> Vec<String> {
     vec!["-c".to_string(), script.to_string()]
+}
+
+#[test]
+fn a_killed_descendant_nothing_has_reaped_yet_counts_as_gone() {
+    let dir = orq_test_support::TempDir::new("zombie-descendant");
+    let pid = dir.path().join("pid");
+    // Left unreaped, it stays a zombie that signal 0 still finds, as a killed orphan does under an
+    // init that is slow to reap.
+    let mut child = std::process::Command::new("true")
+        .spawn()
+        .expect("true runs");
+    fs::write(&pid, child.id().to_string()).unwrap();
+
+    assert!(killed_soon(&pid), "a zombie is not running");
+
+    child.wait().unwrap();
 }
 
 #[test]
