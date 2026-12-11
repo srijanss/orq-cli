@@ -406,9 +406,9 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
 }
 
 /// The delivery review stored with `run`, for its page: why there is none, or its verdict, areas, findings and
-/// places to look, redacted. Each finding and place carries a `link` to its line at the reviewed head when the
-/// run has a PR/MR, else the `hunk` of the reviewed diff that holds it. `None` when the run has none (the
-/// setting is off, or the stage never ran).
+/// places to look, redacted. Each finding and place carries a `link` to its line at the reviewed head (at the
+/// base for a deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
+/// `None` when the run has none (the setting is off, or the stage never ran).
 fn delivery_review_shown(
     roots: &orq_core::storage::StorageRoots,
     store: &orq_orchestrator::RunStore,
@@ -416,17 +416,17 @@ fn delivery_review_shown(
 ) -> Option<serde_json::Value> {
     let stored = orq_orchestrator::stored_delivery_review(store, run).ok()??;
     let review = &stored["review"];
-    let base = stored["head_sha"]
-        .as_str()
-        .and_then(|sha| blob_base(roots, run, sha));
-    let diff = match base {
-        Some(_) => None,
-        None => store
-            .read_run_file(run, "delivery-review.diff", MAX_SHOWN_DIFF)
-            .ok()
-            .flatten()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+    let blobs = |commit: &str| {
+        stored[commit]
+            .as_str()
+            .and_then(|sha| blob_base(roots, run, sha))
     };
+    let (head, base) = (blobs("head_sha"), blobs("base_sha"));
+    let diff = store
+        .read_run_file(run, "delivery-review.diff", MAX_SHOWN_DIFF)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     // Read once, however many places are looked up in it.
     let hunks = diff.as_deref().map(ShownDiff::parse);
     let placed = |places: &serde_json::Value| {
@@ -435,8 +435,10 @@ fn delivery_review_shown(
             let (Some(file), Some(line)) = (place["file"].as_str(), place["line"].as_u64()) else {
                 continue;
             };
-            if let Some(base) = &base {
-                place["link"] = format!("{base}{}#L{line}", url_path(file)).into();
+            // A deleted file is not there at the head: it is linked at the commit that still had it.
+            let deleted = hunks.as_ref().is_some_and(|diff| diff.deletes(file));
+            if let Some(commit) = if deleted { &base } else { &head } {
+                place["link"] = format!("{commit}{}#L{line}", url_path(file)).into();
             } else if let Some(hunk) = hunks.as_ref().and_then(|diff| diff.hunk_at(file, line)) {
                 place["hunk"] = hunk.into();
             }
@@ -565,6 +567,13 @@ impl<'a> ShownDiff<'a> {
             }
         }
         ShownDiff(files)
+    }
+
+    /// Whether the diff removes `file` altogether.
+    fn deletes(&self, file: &str) -> bool {
+        self.0
+            .get(file)
+            .is_some_and(|hunks| hunks.iter().all(|hunk| hunk.deleted))
     }
 
     /// The hunk that holds line `line` of `file` (a line of the new file, or of the old one for a

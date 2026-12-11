@@ -506,6 +506,7 @@ fn reviewed_at(file_lines: &[(&str, u64)]) -> Value {
         .collect();
     json!({
         "status": "reviewed",
+        "base_sha": "a".repeat(40),
         "head_sha": "b".repeat(40),
         "review": {"verdict": "hold", "areas": [], "findings": findings,
             "where_to_look": [{"file": "src/a.rs", "line": 22, "why": "w"}]},
@@ -518,6 +519,32 @@ fn add_review_request(s: &Setup, run: &str, provider: &str, url: &str) {
         .unwrap()
         .save_lifecycle(run, &lifecycle)
         .unwrap();
+}
+
+#[test]
+fn a_deleted_file_is_linked_at_the_commit_that_still_had_it() {
+    let s = setup("delivery-review-deleted-link");
+    add_run(&s, "r-github", Some(&reviewed_at(&[("gone file.rs", 1)])));
+    RunStore::new(&s.roots.state)
+        .write_run_file("r-github", "delivery-review.diff", DIFF.as_bytes())
+        .unwrap();
+    add_review_request(
+        &s,
+        "r-github",
+        "github",
+        "https://github.com/o/alpha/pull/12",
+    );
+
+    let page = run_page(&s, "r-github")["delivery_review"].clone();
+
+    assert_eq!(
+        page["findings"][0]["link"],
+        format!(
+            "https://github.com/o/alpha/blob/{}/gone%20file.rs#L1",
+            "a".repeat(40)
+        ),
+        "{page}"
+    );
 }
 
 #[test]
@@ -575,9 +602,11 @@ fn each_place_links_to_the_review_request_line_or_carries_its_hunk_without_one()
         format!("https://gitlab.example/g/alpha/-/blob/{sha}/src/a.rs#L2"),
         "{gitlab}"
     );
+    // A deleted file is not there at the reviewed head: its line is the one it had before.
+    let base = "a".repeat(40);
     assert_eq!(
         gitlab["findings"][1]["link"],
-        format!("https://gitlab.example/g/alpha/-/blob/{sha}/gone%20file.rs#L1"),
+        format!("https://gitlab.example/g/alpha/-/blob/{base}/gone%20file.rs#L1"),
         "{gitlab}"
     );
     assert!(gitlab["findings"][0].get("hunk").is_none(), "{gitlab}");
