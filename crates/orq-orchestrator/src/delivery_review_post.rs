@@ -599,7 +599,22 @@ fn text(value: &Value) -> &str {
 
 /// The body of the line comment of `finding`.
 fn comment(finding: &Value) -> String {
-    format!("{FINDING_MARKER}\n{}", detail(finding))
+    inert(&format!("{FINDING_MARKER}\n{}", detail(finding)))
+}
+
+/// `body` with no line GitLab would run as a quick action (`/merge`): a line that starts with a
+/// slash has it escaped, so it is shown. Every posted body goes through this, as the reviewer's
+/// words are untrusted.
+fn inert(body: &str) -> String {
+    body.split_inclusive(['\n', '\r'])
+        .map(|line| {
+            let words = line.trim_start();
+            match words.starts_with('/') {
+                true => format!("{}\\{words}", &line[..line.len() - words.len()]),
+                false => line.to_string(),
+            }
+        })
+        .collect()
 }
 
 /// What `finding` says, wherever it is posted.
@@ -648,5 +663,5 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
             ));
         }
     }
-    body
+    inert(&body)
 }

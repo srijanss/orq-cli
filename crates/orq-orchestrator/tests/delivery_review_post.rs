@@ -661,6 +661,57 @@ fn a_github_review_whose_line_comments_are_refused_carries_them_in_its_summary()
 }
 
 #[test]
+fn no_line_of_a_posted_gitlab_note_is_a_quick_action() {
+    let hostile = |line: u64| {
+        let mut finding = finding("src/lib.rs", line, "wrong\n/merge");
+        finding["failure_scenario"] = json!("it breaks\n  /close");
+        finding["check"] = json!("look\r\n/approve");
+        finding
+    };
+    // One on the diff, for a line comment, and one outside it, for the summary.
+    let w = world("gitlab-quick-actions", "gitlab", &[hostile(3), hostile(40)]);
+    let mut stored = stored_delivery_review(&w.store, RUN).unwrap().unwrap();
+    stored["review"]["where_to_look"][0]["why"] = json!("here\n/assign me");
+    stored["review"]["areas"][0]["checked"] = json!("this\r/unapprove");
+    w.store
+        .write_run_file(RUN, "delivery-review.json", stored.to_string().as_bytes())
+        .unwrap();
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for note in &notes {
+        let body = note["note"].as_str().unwrap();
+        let command = body
+            .split(['\n', '\r'])
+            .find(|line| line.trim_start().starts_with('/'));
+        assert_eq!(command, None, "{body}");
+        // The words stay, written so GitLab shows them rather than runs them.
+        assert!(body.contains("\\/merge"), "{body}");
+    }
+}
+
+#[test]
+fn a_command_in_a_line_comment_is_escaped_where_it_stands() {
+    let w = world(
+        "gitlab-escaped",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "wrong\n  /merge now")],
+    );
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let comment = notes[0]["note"].as_str().unwrap();
+    assert!(comment.contains("wrong\n  \\/merge now\n"), "{comment}");
+}
+
+#[test]
 fn a_gitlab_review_is_draft_notes_on_the_diff_lines_published_together() {
     let w = world(
         "gitlab-drafts",
