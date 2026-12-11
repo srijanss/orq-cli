@@ -80,8 +80,9 @@ fn every_kind_of_refusal_looks_the_same_on_the_wire() {
         raw(addr, "GET", "/api/reviews", Some("Bearer short")),
         raw(addr, "GET", "/api/reviews", Some("Basic abc")),
         raw(addr, "GET", "/api/reviews", Some(TOKEN)),
-        raw(addr, "GET", "/nowhere", None),
-        raw(addr, "GET", "/nowhere", Some(&wrong)),
+        raw(addr, "GET", "/api/nowhere", None),
+        raw(addr, "GET", "/api/nowhere", Some(&wrong)),
+        raw(addr, "POST", "/nowhere", None),
         raw(addr, "GET", "/api/reviews/run-1", None),
         raw(addr, "POST", "/api/reviews", None),
         raw(addr, "DELETE", "/api/reviews/run-1", Some(&wrong)),
@@ -91,12 +92,18 @@ fn every_kind_of_refusal_looks_the_same_on_the_wire() {
     }
     // The same paths with the right token are answered differently, so the
     // comparison above is not vacuous.
-    assert!(raw(addr, "GET", "/nowhere", Some(&good))
+    assert!(raw(addr, "GET", "/api/nowhere", Some(&good))
         .0
         .starts_with("HTTP/1.1 404"));
     assert!(raw(addr, "GET", "/api/reviews", Some(&good))
         .0
         .starts_with("HTTP/1.1 200"));
+    // An unknown page is not a refusal: the app answers it, the same whatever the credential.
+    let unknown = raw(addr, "GET", "/nowhere", None);
+    assert!(unknown.0.starts_with("HTTP/1.1 404"), "{}", unknown.0);
+    for auth in [&wrong, &good] {
+        assert_eq!(raw(addr, "GET", "/nowhere", Some(auth)), unknown);
+    }
 }
 
 #[test]
@@ -112,8 +119,8 @@ fn head_refusals_match_each_other_and_carry_no_body() {
         raw(addr, "HEAD", "/api/reviews", Some("Bearer short")),
         raw(addr, "HEAD", "/api/reviews", Some("Basic abc")),
         raw(addr, "HEAD", "/api/reviews", Some(TOKEN)),
-        raw(addr, "HEAD", "/nowhere", None),
-        raw(addr, "HEAD", "/nowhere", Some(&wrong)),
+        raw(addr, "HEAD", "/api/nowhere", None),
+        raw(addr, "HEAD", "/api/nowhere", Some(&wrong)),
         raw(addr, "HEAD", "/api/reviews/run-1", None),
     ];
     for (i, got) in refused.iter().enumerate() {
