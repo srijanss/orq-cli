@@ -2,7 +2,7 @@
 //! passkey session, good for two minutes; an assertion against it (user verification required, from a
 //! registered passkey) is accepted once, and refused if reused, expired, or for another purpose or session.
 
-mod passkey_support;
+use crate::passkey_support;
 
 use orq_core::passkey_confirm::{Confirmations, CONFIRM_SECS};
 use passkey_support::{Answer, Device, Rig};

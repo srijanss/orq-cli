@@ -106,7 +106,7 @@ fn run_child(stderr: std::process::Stdio) -> std::process::Output {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args([
         "--exact",
-        "child_a_failed_start_and_resume",
+        "remote_launch_failure_log::child_a_failed_start_and_resume",
         "--nocapture",
         "--test-threads",
         "1",

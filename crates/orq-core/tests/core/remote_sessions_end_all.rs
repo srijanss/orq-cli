@@ -2,7 +2,7 @@
 //! its CSRF token from this server's origin. The answer clears this session's cookie. A bearer token is not
 //! a session and is refused. Every attempt is audited as sessions.end_all.
 
-mod passkey_support;
+use crate::passkey_support;
 
 use passkey_support::{Device, Rig, TOKEN};
 use serde_json::Value;

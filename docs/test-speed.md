@@ -310,3 +310,34 @@ What this shows:
   own binary (536 in all), and sccache does not cache a compile that links an executable. They are what is left of
   the 81 s, and every one is linked separately. Fewer test binaries (one per crate, with the files as modules, as
   `orq-remote::web` already is) would cut both the build and the size of `target/`.
+
+### One test binary for orq-core (pilot, 2026-12-11)
+
+orq-core's files under `tests/` are now modules of one test binary, `crates/orq-core/tests/core/main.rs`, with
+`tests/passkey_support/` declared once in it. nextest names its tests `orq-core::core <file>::<test>`: the rows of
+section 3 that name `orq-core::passkey_store`, `orq-core::review_inbox_latest` and `orq-core::todo_store` are now
+`orq-core::core passkey_store::…` and so on. `tests/redact_memory.rs` stays its own binary: it installs a counting
+`#[global_allocator]`, which would count every test of the merged binary and, under `cargo test`, the allocations of
+the tests running beside it. Two tests that rerun one of their own tests in a child of the binary name it by its
+module path now (`test_timing::…`, `remote_launch_failure_log::…`). The same 1,306 tests pass before and after.
+
+Measured with `cargo build -p orq-core --tests --config build.incremental=false`, each time into a new, empty
+`--target-dir`, twice before the change and twice after, on the 4-CPU VM. The pilot measured orq-core alone, not
+`--workspace`: four empty workspace builds need about 38 GB and the disk had 35 GB free, and this run could not
+remove a `target/` or zero and read sccache's statistics (`sccache` is not a command it may run). The orq-core test
+binaries are the only thing the change touches, so the difference is the same in a workspace build.
+
+| build | orq-core test binaries | time | `target/` | load (1 min) |
+|---|---:|---:|---:|---|
+| before, first | 136 (135 files + unit tests) | 73 s | 2.6 GB | 3.6 at the start |
+| before, second (cached) | 136 | 65 s | 2.6 GB | not read |
+| after, first | 3 (`core`, `redact_memory`, unit tests) | 49 s | 245 MB | 9.9 when it ended |
+| after, second (cached) | 3 | 30 s | 245 MB | 8.9 when it ended |
+
+In the workspace that is 534 integration-test binaries before (532 files under `tests/` plus `orq-remote`'s `web` and
+`api`) and 401 after. The after builds ran under more than twice the load, so the time saved is, if anything, larger
+than shown: about 35 s and 2.35 GB, some 17 MB of `target/` and a quarter of a second of linking per binary.
+
+Doing the same for the other crates (397 more files under `tests/`, most in orq-orchestrator, orq-cli and
+orq-features, whose binaries link more of the workspace than orq-core's) would likely take most of the remaining
+~7 GB out of `target/` and cut the 81 s fully cached workspace build to well under half.

@@ -2,7 +2,7 @@
 //! its CSRF token from this server's origin. The last passkey cannot be removed, every session opened with
 //! the removed passkey ends, and every attempt is audited as passkey.remove.
 
-mod passkey_support;
+use crate::passkey_support;
 
 use orq_core::passkey_store::PasskeyStore;
 use passkey_support::{Device, Rig, TOKEN};

@@ -3,7 +3,7 @@
 //! token, a request without the session's CSRF token, or one from another origin is refused, and every
 //! attempt is audited as passkey.rename.
 
-mod passkey_support;
+use crate::passkey_support;
 
 use orq_core::passkey_store::PasskeyStore;
 use passkey_support::{Device, Rig, TOKEN};

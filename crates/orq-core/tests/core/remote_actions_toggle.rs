@@ -3,7 +3,7 @@
 //! answers 404, and each attempt is audited as settings.remote_actions. Turning them on again needs a
 //! passkey session and a fresh passkey check (step-up) for that purpose.
 
-mod passkey_support;
+use crate::passkey_support;
 
 use orq_core::remote_audit;
 use orq_core::remote_inbox::{
