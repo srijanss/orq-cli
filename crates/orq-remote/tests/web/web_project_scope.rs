@@ -146,7 +146,7 @@ fn a_project_list_that_cannot_be_read_does_not_block_the_page() {
             return;
         };
         let frame = &out["frames"][1];
-        assert!(shown(frame).contains("not available yet"), "{reply}: {out}");
+        assert!(shown(frame).contains("Page not found"), "{reply}: {out}");
         assert_eq!(
             frame["settled"]["switchers"],
             json!([{"value": "alpha", "options": ["", "alpha"]}]),

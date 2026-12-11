@@ -221,16 +221,7 @@ fn data_paths_still_need_the_token_and_unknown_paths_get_the_usual_refusal() {
     let server = start("data");
     let refusal = request(server.addr(), "GET", "/api/reviews", None);
     assert_eq!(refusal.status, 401);
-    for path in [
-        "/nowhere",
-        "/index.html",
-        "/app.js",
-        "/app.react.js/",
-        "/app.js/extra",
-        "/api",
-        "//app.js",
-        "/APP.JS",
-    ] {
+    for path in ["/app.react.js/", "/api", "//app.js"] {
         let reply = request(server.addr(), "GET", path, None);
         assert_eq!(reply.status, 401, "{path}");
         assert_eq!(reply.body, refusal.body, "{path}");
@@ -239,6 +230,19 @@ fn data_paths_still_need_the_token_and_unknown_paths_get_the_usual_refusal() {
             header(&refusal, "content-type"),
             "{path}"
         );
+    }
+    // Any other unknown path opens the app, which says the page is not found.
+    let page = request(server.addr(), "GET", "/", None).body;
+    for path in [
+        "/nowhere",
+        "/index.html",
+        "/app.js",
+        "/app.js/extra",
+        "/APP.JS",
+    ] {
+        let reply = request(server.addr(), "GET", path, None);
+        assert_eq!(reply.status, 404, "{path}");
+        assert_eq!(reply.body, page, "{path}");
     }
     assert_eq!(
         request(server.addr(), "GET", "/nowhere", Some(TOKEN)).status,
@@ -476,16 +480,17 @@ fn installed_the_status_bar_takes_the_top_bar_colour_in_both_themes_and_the_page
 }
 
 #[test]
-fn an_unknown_path_under_icons_is_not_found_and_not_the_page() {
+fn an_unknown_path_under_icons_is_not_found_and_serves_no_icon() {
     let server = start("icons-404");
     let page = request(server.addr(), "GET", "/", None).body;
-    for path in [
-        "/icons/",
-        "/icons/nope.png",
-        "/icons/icon-192.png/",
-        "/icons/../icons/icon-192.png",
-        "/icons",
-        "/manifest.json",
+    // A plain unknown path gets the app, to say the page is not found; an odd one does not.
+    for (path, gets_the_app) in [
+        ("/icons/", false),
+        ("/icons/nope.png", true),
+        ("/icons/icon-192.png/", false),
+        ("/icons/../icons/icon-192.png", false),
+        ("/icons", true),
+        ("/manifest.json", true),
     ] {
         assert!(
             orq_remote::page_asset("127.0.0.1".parse().unwrap(), "GET", path).is_none(),
@@ -497,6 +502,6 @@ fn an_unknown_path_under_icons_is_not_found_and_not_the_page() {
             "{path}: {}",
             reply.status
         );
-        assert_ne!(reply.body, page, "{path}");
+        assert_eq!(reply.body == page, gets_the_app, "{path}");
     }
 }

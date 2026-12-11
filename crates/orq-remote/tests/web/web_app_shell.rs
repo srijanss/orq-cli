@@ -177,7 +177,10 @@ fn destinations_without_a_page_say_so_instead_of_showing_the_inbox() {
     if !web_deps::ready() {
         return;
     }
-    for hash in ["/projects", "/projects/app/timeline"] {
+    for (hash, says) in [
+        ("/projects", "not available yet"),
+        ("/projects/app/timeline", "Page not found"),
+    ] {
         let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}, {"go": hash}]});
         let output = crate::web_deps::react_harness(
             crate_dir().join("web/app.react.js"),
@@ -197,7 +200,7 @@ fn destinations_without_a_page_say_so_instead_of_showing_the_inbox() {
             .map(|t| t.as_str().unwrap())
             .collect::<Vec<_>>()
             .join(" | ");
-        assert!(shown.contains("not available yet"), "{hash}: {shown}");
+        assert!(shown.contains(says), "{hash}: {shown}");
         assert!(
             !shown.to_lowercase().contains("no reviews"),
             "{hash}: the inbox must not show under another destination: {shown}"

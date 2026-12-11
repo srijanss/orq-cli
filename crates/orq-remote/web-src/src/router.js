@@ -3,6 +3,49 @@
 // through popstate.
 const NAVIGATED = "orq:navigate";
 
+// Every address the page draws, kept beside the router that draws them (`SignedIn` and `ProjectPage` in
+// main.jsx); {name} stands for one segment. An address not listed here shows "Page not found", so a new page
+// must be added here, and a test then checks that the server answers it with the page.
+const PAGE_PATHS = [
+  "/",
+  "/dashboard",
+  "/todos",
+  "/features",
+  "/orchestrations",
+  "/queue",
+  "/stats",
+  "/reviews",
+  "/reviews/{run}",
+  "/settings",
+  "/settings/audit",
+  "/projects",
+  "/projects/{project}",
+  "/projects/{project}/archived",
+  "/projects/{project}/features",
+  "/projects/{project}/features/{name}",
+  "/projects/{project}/orchestrations",
+  "/projects/{project}/orchestrations/{run}",
+  "/projects/{project}/orchestrations/{run}/after/{cursor}",
+  "/projects/{project}/orchestrations/{run}/logs",
+  "/projects/{project}/orchestrations/{run}/logs/{file}",
+  "/projects/{project}/orchestrations/{run}/logs/{file}/after/{line}",
+  "/projects/{project}/orchestrations/{run}/logs/{file}/after/{line}/line/{mark}",
+  "/projects/{project}/queue",
+  "/projects/{project}/reviews",
+  "/projects/{project}/reviews/{run}",
+  "/projects/{project}/settings",
+  "/projects/{project}/stats",
+];
+
+// Whether `path` has the shape of one of the PAGE_PATHS.
+export function isPagePath(path) {
+  const parts = path.split("/");
+  return PAGE_PATHS.some((pattern) => {
+    const wanted = pattern.split("/");
+    return wanted.length === parts.length && wanted.every((part, at) => (part.startsWith("{") ? parts[at] !== "" : part === parts[at]));
+  });
+}
+
 export function currentLocation() {
   return window.location.pathname + window.location.search;
 }

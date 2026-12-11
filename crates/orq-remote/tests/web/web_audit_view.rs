@@ -156,7 +156,9 @@ fn the_settings_page_links_to_the_audit_and_other_settings_addresses_stay_not_fo
         return;
     };
     assert!(
-        shown(&out["frames"][2]).iter().any(|x| x == "Not found"),
+        shown(&out["frames"][2])
+            .iter()
+            .any(|x| x == "Page not found"),
         "{out}"
     );
 }

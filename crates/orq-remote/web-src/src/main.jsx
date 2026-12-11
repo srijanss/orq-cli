@@ -9,7 +9,7 @@ import { Icon } from "./icons.jsx";
 import { ThemeChoice } from "./theme.jsx";
 import { UNREACHABLE, authStatus, passkeyBlocker, passkeysAvailable, signOutOfSession } from "./passkey.js";
 import { SESSION, get, whenSignedOut } from "./api.js";
-import { currentPath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
+import { currentPath, isPagePath, isPlainLeftClick, migrateLegacyHash, navigate, openRootAtDashboard, subscribeToLocation } from "./router.js";
 import { reportConnection } from "./lib/connection.js";
 import { LINE_CURSOR, LOG_FILE, MARKED_LINE } from "./lib/logs.js";
 import { API_PROJECTS, API_SETTINGS, RUN_ID } from "./lib/paths.js";
@@ -138,7 +138,7 @@ function ProjectPage({ token, projectId, projects, path: address, reloads, onRef
     );
   }
   const match = /^\/projects\/[^/]+\/reviews(?:\/([^/]*))?$/.exec(address);
-  if (match === null) return <p>This page is not available yet.</p>;
+  if (match === null) return <NotFound title="Page not found" />;
   if (match[1] !== undefined && !RUN_ID.test(match[1])) return <NotFound />;
   return <ReviewsPage token={token} reloads={reloads} onRefresh={onRefresh} api={"/api/projects/" + encodeURIComponent(projectId) + "/reviews"} listPath={"/projects/" + encodeURIComponent(projectId) + "/reviews"} open={match[1]} projectId={projectId} projects={projects} />;
 }
@@ -148,6 +148,9 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   const hash = useSyncExternalStore(subscribeToLocation, currentPath);
   if (projectId !== null && projects !== null && !projects.some((project) => project.id === projectId)) {
     return <NotFound />;
+  }
+  if (!isPagePath(hash)) {
+    return <NotFound title="Page not found" />;
   }
   if (projectId !== null) {
     return <ProjectPage token={token} projectId={projectId} projects={projects} path={hash} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
@@ -162,9 +165,6 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
         <AuditPage reloads={reloads} token={token} />
       </>
     );
-  }
-  if (hash.startsWith("/settings/")) {
-    return <NotFound />;
   }
   if (hash === "/settings") {
     return (

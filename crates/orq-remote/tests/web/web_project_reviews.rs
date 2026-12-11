@@ -142,10 +142,7 @@ fn the_other_sections_are_still_not_built_and_the_global_inbox_is_unchanged() {
     ) else {
         return;
     };
-    assert!(
-        shown(&out["frames"][1]).contains("not available yet"),
-        "{out}"
-    );
+    assert!(shown(&out["frames"][1]).contains("Page not found"), "{out}");
     let Some(out) = run("/reviews", json!([list()]), json!([{"submit": TOKEN}])) else {
         return;
     };

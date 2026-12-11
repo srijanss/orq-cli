@@ -219,6 +219,11 @@ async fn answer(
     if let Some(asset) = page_asset(peer.ip(), &method, &path) {
         return asset_response(asset, method == "HEAD");
     }
+    if let Some(page) = not_found_page(peer.ip(), &method, &path) {
+        let mut response = asset_response(page, method == "HEAD");
+        *response.status_mut() = StatusCode::NOT_FOUND;
+        return response;
+    }
 
     if let Some(auth) = shared.auth.clone() {
         if path.starts_with("/auth/") {
@@ -1043,6 +1048,19 @@ pub fn page_asset(peer: std::net::IpAddr, method: &str, path: &str) -> Option<&'
     ASSETS.iter().find(|asset| asset.path == path)
 }
 
+/// The app's page for an address that names nothing, to be sent with status 404 so the page itself can
+/// say so. The same methods and peers as the page; never under the API or sign-in routes, and never
+/// for an address with an empty or dot segment.
+fn not_found_page(peer: std::net::IpAddr, method: &str, path: &str) -> Option<&'static Asset> {
+    let mut segments = path.strip_prefix('/')?.split('/').peekable();
+    if matches!(segments.peek(), Some(&("api" | "auth")))
+        || segments.any(|segment| matches!(segment, "" | "." | ".."))
+    {
+        return None;
+    }
+    page_asset(peer, method, "/")
+}
+
 /// Places the page itself draws, so a reload or a shared address opens them. Only these exact
 /// shapes count, with plain non-empty segments, so the API, dot segments, extra segments and
 /// unknown sections keep their answers.
@@ -1061,11 +1079,21 @@ fn is_application_path(path: &str) -> bool {
         | ["projects"]
         | ["features"]
         | ["orchestrations"]
+        | ["queue"]
         | ["stats"] => true,
         ["projects", project] => plain(project),
         ["projects", project, section] => {
             plain(project)
-                && ["features", "orchestrations", "reviews", "queue", "stats"].contains(section)
+                && [
+                    "archived",
+                    "features",
+                    "orchestrations",
+                    "reviews",
+                    "queue",
+                    "settings",
+                    "stats",
+                ]
+                .contains(section)
         }
         ["projects", project, "reviews", run] | ["projects", project, "features", run] => {
             plain(project) && plain(run)
@@ -1079,6 +1107,9 @@ fn is_application_path(path: &str) -> bool {
         }
         ["projects", project, "orchestrations", run, "logs", file, "after", cursor] => {
             plain(project) && plain(run) && plain(file) && plain(cursor)
+        }
+        ["projects", project, "orchestrations", run, "logs", file, "after", cursor, "line", mark] => {
+            plain(project) && plain(run) && plain(file) && plain(cursor) && plain(mark)
         }
         ["reviews", run] => plain(run),
         _ => false,

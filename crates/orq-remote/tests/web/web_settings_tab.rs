@@ -177,7 +177,7 @@ fn an_address_under_settings_is_not_found_and_never_shows_the_inbox() {
         );
         let t = shown(&out["frames"][2]);
         assert!(
-            t.iter().any(|x| x == "Not found") && !t.iter().any(|x| x == "Implementer"),
+            t.iter().any(|x| x == "Page not found") && !t.iter().any(|x| x == "Implementer"),
             "{odd}: {t:?}"
         );
     }

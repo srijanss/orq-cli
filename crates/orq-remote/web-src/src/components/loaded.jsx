@@ -12,10 +12,10 @@ import { Moment } from "./moment.jsx";
 // 404 and 403 give the same generic Not found screen. A slow answer for a page that is no
 // longer showing is dropped.
 
-export function NotFound({ back = "/dashboard" }) {
+export function NotFound({ back = "/dashboard", title = "Not found" }) {
   return (
     <div className="card not-found">
-      <h2>Not found</h2>
+      <h2>{title}</h2>
       <p>This page does not exist or is not available to you.</p>
       <button type="button" onClick={() => navigate(back)}>
         {back === "/dashboard" ? "Back to the dashboard" : "Back to the list"}
