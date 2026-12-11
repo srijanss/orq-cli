@@ -448,7 +448,7 @@ a, button { -webkit-tap-highlight-color: transparent; }
 .page-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-bottom: 1rem; }
 .page-header h1 { margin: 0; font-size: 1.5rem; }
 /* A page just opened gives its title the focus, to be read from there; it is no control, so it shows no ring. */
-.page-header h1:focus-visible { outline: none; }
+.page-header h1:focus-visible, .not-found h2:focus-visible { outline: none; }
 .page-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
 .page-header .subtitle { margin: 0.25rem 0 0; color: var(--text-muted); }
 .page-header .has-back { display: grid; grid-template-columns: auto 1fr; column-gap: 0.25rem; align-items: center; }

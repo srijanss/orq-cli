@@ -236,6 +236,47 @@ fn the_title_takes_the_focus_without_a_ring() {
     assert_eq!(evals["control"], "solid", "{}", out.result);
 }
 
+/// The sidebar's project switch keeps the section, so from an unknown address it opens another one.
+#[test]
+fn an_unknown_page_opened_in_the_app_gives_its_heading_the_focus() {
+    let Some(chromium) = web_chromium::binary() else {
+        return;
+    };
+    let listed = get(
+        "/api/projects",
+        json!({"projects": [project("alpha"), project("beta")]}),
+    );
+    let ring = "return getComputedStyle(document.activeElement).outlineStyle;";
+    let steps = json!([
+        {"wait": "[data-project-switcher]", "text": "alpha"},
+        {"wait": ".not-found h2"},
+        {"click": "[data-project-switcher]"},
+        {"click": "[data-project-option=beta]"},
+        {"wait": "[data-project-switcher]", "text": "beta"},
+        {"eval": "where", "js": WHERE},
+        {"eval": "ring", "js": ring}
+    ]);
+    let out = web_chromium::measure_sized(
+        &chromium,
+        WINDOW,
+        "/projects/alpha/timeline",
+        &[listed],
+        steps,
+        "",
+        Duration::from_secs(60),
+    );
+    let evals = &out.result["evals"];
+    let at = &evals["where"];
+    assert_eq!(at["path"], "/projects/beta/timeline", "{}", out.result);
+    assert_eq!(
+        (at["tag"].as_str(), at["text"].as_str()),
+        (Some("H2"), Some("Page not found")),
+        "{}",
+        out.result
+    );
+    assert_eq!(evals["ring"], "none", "{}", out.result);
+}
+
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 /// The page in jsdom: what `steps` drew, frame by frame, with `selectors` counted and matched to the focus.
@@ -338,6 +379,35 @@ fn a_project_chosen_where_there_is_no_section_to_keep_opens_its_features() {
 
 fn last(out: &Value) -> &Value {
     &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+}
+
+/// A project removed since the dashboard was read: its page is drawn, and given up once the list comes without it.
+#[test]
+fn a_page_that_turns_out_not_to_exist_passes_the_focus_on_to_its_heading() {
+    let gone = ok(json!({"projects": [project("beta")]}));
+    let responses = json!([project_list(), gone, gone, gone, gone, gone, gone]);
+    let selectors = json!([".not-found h2", "body"]);
+    let open = json!([{"submit": TOKEN}, {"nav": "[data-card-stat='alpha/queue']"}]);
+    let Some(out) = app("/dashboard", responses.clone(), open, selectors.clone()) else {
+        return;
+    };
+    let page = last(&out);
+    assert_eq!(page["path"], "/projects/alpha/queue", "{out}");
+    assert_eq!(page["matches"][".not-found h2"], 1, "{out}");
+    assert_eq!(page["focusMatches"][".not-found h2"], true, "{out}");
+
+    // Come to by Forward, the same page moves no focus.
+    let forward = json!([
+        {"submit": TOKEN},
+        {"nav": "[data-card-stat='alpha/queue']"},
+        {"go": "/dashboard"},
+        {"go": "/projects/alpha/queue"}
+    ]);
+    let out = app("/dashboard", responses, forward, selectors).unwrap();
+    let page = last(&out);
+    assert_eq!(page["path"], "/projects/alpha/queue", "{out}");
+    assert_eq!(page["matches"][".not-found h2"], 1, "{out}");
+    assert_eq!(page["focusMatches"][".not-found h2"], false, "{out}");
 }
 
 #[test]

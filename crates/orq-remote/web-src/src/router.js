@@ -55,7 +55,8 @@ export function currentPath() {
 }
 
 export function subscribeToLocation(notify) {
-  const moved = () => {
+  const moved = (event) => {
+    if (event.type === "popstate") arrivedAt = null;
     openAtDashboard();
     notify();
   };
@@ -70,6 +71,8 @@ export function subscribeToLocation(notify) {
 // True from a move to another page until that page is drawn. Back and Forward never set it, and neither does a
 // change of the query alone, which stays on the page.
 let arriving = false;
+// The heading the last page opened gave the focus to; null after Back or Forward.
+let arrivedAt = null;
 
 export function navigate(target) {
   const from = currentPath();
@@ -78,15 +81,26 @@ export function navigate(target) {
   window.dispatchEvent(new Event(NAVIGATED));
 }
 
-// A page just opened starts as one the browser loads does: at its top, with the focus on its title, so the
-// keyboard and a screen reader continue there and not from a button that is gone. Called once the page is
-// drawn; after Back or Forward it does nothing, as the browser restores those.
+function arriveAt(heading) {
+  arrivedAt = heading;
+  if (heading !== null) heading.focus({ preventScroll: true });
+}
+
+// A page just opened starts as one the browser loads does: at its top, with the focus on its title (a page that
+// is not found has only its card's heading), so the keyboard and a screen reader continue there and not from a
+// button that is gone. Called once the page is drawn; after Back or Forward it does nothing, as the browser
+// restores those.
 export function startArrivedPage() {
   if (!arriving) return;
   arriving = false;
   window.scrollTo(0, 0);
-  const title = document.querySelector("main h1");
-  if (title !== null) title.focus({ preventScroll: true });
+  arriveAt(document.querySelector("main h1, main .not-found h2"));
+}
+
+// The page just opened turned out not to exist, and its title went with the focus: `heading`, shown in its
+// place, takes it. A focus that is anywhere else by then stays there.
+export function replaceArrivedPage(heading) {
+  if (arrivedAt !== null && !arrivedAt.isConnected && document.activeElement === document.body) arriveAt(heading);
 }
 
 // A plain left click is ours to handle; a modified one belongs to the browser (new tab, window...).

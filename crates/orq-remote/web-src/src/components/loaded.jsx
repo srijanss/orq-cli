@@ -1,8 +1,8 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Badge } from "../badge.jsx";
 import { Icon } from "../icons.jsx";
 import { get } from "../api.js";
-import { navigate } from "../router.js";
+import { navigate, replaceArrivedPage } from "../router.js";
 import { reportConnection } from "../lib/connection.js";
 import { Moment } from "./moment.jsx";
 
@@ -13,9 +13,11 @@ import { Moment } from "./moment.jsx";
 // longer showing is dropped.
 
 export function NotFound({ back = "/dashboard", title = "Not found" }) {
+  const heading = useRef(null);
+  useLayoutEffect(() => replaceArrivedPage(heading.current), []);
   return (
     <div className="card not-found">
-      <h2>{title}</h2>
+      <h2 ref={heading} tabIndex={-1}>{title}</h2>
       <p>This page does not exist or is not available to you.</p>
       <button type="button" onClick={() => navigate(back)}>
         {back === "/dashboard" ? "Back to the dashboard" : "Back to the list"}
