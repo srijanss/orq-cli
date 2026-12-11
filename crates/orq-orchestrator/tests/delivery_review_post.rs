@@ -728,6 +728,72 @@ fn pages_of_diff_versions_do_not_stop_the_summary() {
 }
 
 #[test]
+fn a_line_gitlab_will_not_place_goes_into_the_summary_and_the_rest_is_posted() {
+    let w = world(
+        "gitlab-unplaceable",
+        "gitlab",
+        &[
+            finding("src/lib.rs", 3, "the value is wrong"),
+            finding("src/lib.rs", 2, "this is now stale"),
+        ],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let discussions = format!("{MR}/discussions");
+    // GitLab refuses the first line's position, as a draft and as a discussion.
+    let provider = FakeProvider::builder()
+        .reply(&call("GET", &format!("{MR}/versions")), &versions(&w.head))
+        .reply(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &discussions), "[]")
+        .fail(&call("POST", &drafts), 1, "400 Bad Request")
+        .fail_once(&call("POST", &discussions), 1, "400 Bad Request")
+        .reply(&call("POST", &discussions), "{\"id\":\"d1\"}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let posted = bodies(&provider.calls(), "POST", &discussions);
+    assert_eq!(posted.len(), 3, "{posted:?}");
+    assert_eq!(posted[1]["position"]["new_line"], 2);
+    let summary = posted[2]["body"].as_str().unwrap();
+    assert!(
+        summary.starts_with("<!-- orq:delivery-review:summary -->"),
+        "{summary}"
+    );
+    assert!(summary.contains("the value is wrong"), "{summary}");
+    assert!(!summary.contains("this is now stale"), "{summary}");
+}
+
+#[test]
+fn an_edited_summary_carries_a_finding_gitlab_will_not_place() {
+    let w = world(
+        "gitlab-unplaceable-again",
+        "gitlab",
+        &[finding("src/lib.rs", 3, "the value is wrong")],
+    );
+    let drafts = format!("{MR}/draft_notes");
+    let discussions = format!("{MR}/discussions");
+    let old = json!([discussion("aa1", 100, 9, OLD_SUMMARY, false)]);
+    let edit = format!("{discussions}/aa1/notes/100");
+    let provider = FakeProvider::builder()
+        .reply(&call("GET", &format!("{MR}/versions")), &versions(&w.head))
+        .reply(&call("GET", &drafts), "[]")
+        .reply(&call("GET", &discussions), &old.to_string())
+        .reply(&call("GET", "user"), "{\"id\":9}")
+        .fail(&call("POST", &drafts), 1, "400 Bad Request")
+        .fail(&call("POST", &discussions), 1, "400 Bad Request")
+        .reply(&call("PUT", &edit), "{}")
+        .build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let edited = bodies(&provider.calls(), "PUT", &edit);
+    let summary = edited[0]["body"].as_str().unwrap();
+    assert!(summary.contains("the value is wrong"), "{summary}");
+}
+
+#[test]
 fn a_command_in_a_line_comment_is_escaped_where_it_stands() {
     let w = world(
         "gitlab-escaped",

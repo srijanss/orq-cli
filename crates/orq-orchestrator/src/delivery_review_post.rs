@@ -251,10 +251,10 @@ fn gitlab(
     // The reviewed lines are those of the reviewed head: on any other they would point elsewhere.
     let moved = latest["head_commit_sha"] != head;
     let none = HashMap::new();
-    let (placed, outside) = place(review, if moved { &none } else { lines });
+    let (placed, mut outside) = place(review, if moved { &none } else { lines });
     // Each line comment with its position.
     let comments: Vec<(String, Value)> = placed
-        .into_iter()
+        .iter()
         .map(|(finding, place)| {
             let mut position = json!({
                 "position_type": "text",
@@ -271,22 +271,26 @@ fn gitlab(
             (comment(finding), position)
         })
         .collect();
-    let summary = summary(review, &outside);
+    let mut body = summary(review, &outside);
     // An old summary is edited where it is; only a first one is posted.
-    let first = old.summary.is_none().then_some(summary.as_str());
+    let first = old.summary.is_none().then_some(body.as_str());
     let discussions = format!("{mr}/discussions");
     if publish_drafts(api, mr, &comments, first).is_err() {
-        for (body, position) in &comments {
-            let discussion = json!({"body": body, "position": position});
-            api.call("POST", &discussions, Some(&discussion))?;
+        for ((comment, position), (finding, _)) in comments.iter().zip(&placed) {
+            let discussion = json!({"body": comment, "position": position});
+            // GitLab can refuse a position; the summary then carries the finding.
+            if api.call("POST", &discussions, Some(&discussion)).is_err() {
+                outside.push(finding);
+            }
         }
-        if let Some(summary) = first {
-            api.call("POST", &discussions, Some(&json!({"body": summary})))?;
+        body = summary(review, &outside);
+        if old.summary.is_none() {
+            api.call("POST", &discussions, Some(&json!({"body": body})))?;
         }
     }
     if let Some((discussion, note)) = old.summary {
         let endpoint = format!("{discussions}/{discussion}/notes/{note}");
-        api.call("PUT", &endpoint, Some(&json!({"body": summary})))?;
+        api.call("PUT", &endpoint, Some(&json!({"body": body})))?;
     }
     for discussion in old.open_threads {
         let endpoint = format!("{discussions}/{discussion}");
