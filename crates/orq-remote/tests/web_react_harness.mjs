@@ -597,18 +597,25 @@ function work() {
 
 // How long a server waits for its next scenario before it stops; the next test that needs one starts another.
 const IDLE_MS = 30000;
-// A scenario still running after this long fails, and its worker is replaced. A test is stopped after 180 s anyway.
-const SCENARIO_LIMIT_MS = 150000;
+// A number from the environment, for the server's own tests; the default otherwise.
+const setting = (name, fallback) => {
+  const value = Number.parseInt(process.env[name] || "", 10);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+// A scenario still running this long after a worker took it fails, and its worker is replaced. A test is stopped
+// after 180 s anyway.
+const SCENARIO_LIMIT_MS = setting("ORQ_WEB_HARNESS_SCENARIO_LIMIT_MS", 150000);
 // A worker is replaced after this many scenarios, so whatever closed windows leave behind does not pile up.
 const RECYCLE_AFTER = 200;
 
 // The server: takes one scenario per connection on <dir>/server.sock. A request is {bundle, scenario} (the scenario
-// as its JSON text), sent whole before the client closes its side. The server answers "accepted\n" once it holds the
-// request, then the scenario's {status, stdout, stderr} as one line. A client that gets no "accepted" knows the
-// scenario never ran, as when it reached a server that was stopping, and may send it again.
+// as its JSON text) on one line. Scenarios wait in turn for a free worker; the server answers "accepted\n" when a
+// worker takes one, so the scenario's time starts then, and then the scenario's {status, stdout, stderr} as one line.
+// A client that gets no "accepted" knows the scenario never ran, as when it reached a server that was stopping, and
+// may send it again.
 function serve(dir) {
   const socketPath = join(dir, "server.sock");
-  const size = Math.max(1, Math.min(availableParallelism(), 8));
+  const size = setting("ORQ_WEB_HARNESS_WORKERS", Math.max(1, Math.min(availableParallelism(), 8)));
   const slots = new Set();
   const waiting = [];
   let connections = 0;
@@ -634,6 +641,7 @@ function serve(dir) {
       if (slot.job || slot.retired) continue;
       const job = waiting.shift();
       slot.job = job;
+      job.accept();
       job.timer = setTimeout(() => {
         answer(slot, { status: 1, stdout: "", stderr: `the web harness: the scenario did not finish within ${SCENARIO_LIMIT_MS / 1000} s` });
         retire(slot);
@@ -673,25 +681,37 @@ function serve(dir) {
     process.exit(0);
   };
 
-  const server = createServer({ allowHalfOpen: true }, (socket) => {
+  const server = createServer((socket) => {
     connections += 1;
     clearTimeout(idle);
     let text = "";
+    let job = null;
     socket.setEncoding("utf8");
-    socket.on("data", (chunk) => { text += chunk; });
-    socket.on("end", () => {
+    socket.on("data", (chunk) => {
+      if (job) return;
+      text += chunk;
+      const end = text.indexOf("\n");
+      if (end < 0) return;
       let request = null;
-      try { request = JSON.parse(text); } catch { /* a client checking that the server listens sends nothing */ }
+      try { request = JSON.parse(text.slice(0, end)); } catch { /* answered below */ }
       if (!request || typeof request.bundle !== "string" || typeof request.scenario !== "string") {
         socket.end();
         return;
       }
-      socket.write("accepted\n");
-      waiting.push({ bundle: request.bundle, scenario: request.scenario, reply: (result) => socket.end(JSON.stringify(result) + "\n") });
+      job = {
+        bundle: request.bundle,
+        scenario: request.scenario,
+        accept: () => socket.write("accepted\n"),
+        reply: (result) => socket.end(JSON.stringify(result) + "\n"),
+      };
+      waiting.push(job);
       next();
     });
     socket.on("error", () => { /* the test went away; its scenario's answer has nowhere to go */ });
+    // A test that went away while its scenario waited for a worker takes the scenario out of the queue.
     socket.on("close", () => {
+      const queued = job ? waiting.indexOf(job) : -1;
+      if (queued >= 0) waiting.splice(queued, 1);
       connections -= 1;
       if (connections === 0) rest();
     });

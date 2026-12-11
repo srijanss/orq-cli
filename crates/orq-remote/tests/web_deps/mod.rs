@@ -125,8 +125,11 @@ const ACCEPTED: &[u8] = b"accepted\n";
 const SERVER_STARTS: usize = 2;
 /// How long a starting server has to listen.
 const SERVER_START_LIMIT: Duration = Duration::from_secs(60);
-/// How long a test waits for its answer. The server fails a scenario itself after 150 s.
+/// How long a test waits for its answer once a worker took the scenario. The server fails a
+/// scenario itself after 150 s.
 const ANSWER_LIMIT: Duration = Duration::from_secs(165);
+/// How long a test waits for a worker to take its scenario. nextest stops a test after 180 s.
+const QUEUE_LIMIT: Duration = Duration::from_secs(600);
 /// A Unix socket's path must fit in 108 bytes (104 on macOS); a longer one runs the scenario
 /// in a node of its own instead.
 const SOCKET_PATH_LIMIT: usize = 100;
@@ -235,25 +238,44 @@ fn ask(socket: &Path, request: &str) -> Asked {
         Err(error) => return Asked::Broke(format!("cannot connect: {error}")),
     };
     // A failed send shows as no "accepted" below: a server that is stopping closes without reading.
-    let _ = stream
-        .write_all(request.as_bytes())
-        .and_then(|()| stream.shutdown(std::net::Shutdown::Write));
-    let _ = stream.set_read_timeout(Some(ANSWER_LIMIT));
-    let mut reply = Vec::new();
-    let read = stream.read_to_end(&mut reply);
-    let Some(answer) = reply.strip_prefix(ACCEPTED) else {
-        return if reply.is_empty() {
+    let _ = stream.write_all(format!("{request}\n").as_bytes());
+    // "accepted" comes when a worker takes the scenario, after the scenarios ahead of it.
+    let _ = stream.set_read_timeout(Some(QUEUE_LIMIT));
+    let mut reply = [0u8; ACCEPTED.len()];
+    let mut got = 0;
+    while got < reply.len() {
+        match stream.read(&mut reply[got..]) {
+            Ok(0) => break,
+            Ok(read) => got += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            // Closed before it took the scenario, so the scenario never ran.
+            Err(error) if got == 0 && error.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(error) => {
+                return Asked::Broke(format!(
+                    "no worker took the scenario within {} s ({error})",
+                    QUEUE_LIMIT.as_secs()
+                ))
+            }
+        }
+    }
+    if &reply[..got] != ACCEPTED {
+        return if got == 0 {
             Asked::NotServing
         } else {
-            Asked::Broke(format!("it answered {:?}", String::from_utf8_lossy(&reply)))
+            Asked::Broke(format!(
+                "it answered {:?}",
+                String::from_utf8_lossy(&reply[..got])
+            ))
         };
-    };
-    if let Err(error) = read {
+    }
+    let _ = stream.set_read_timeout(Some(ANSWER_LIMIT));
+    let mut answer = Vec::new();
+    if let Err(error) = stream.read_to_end(&mut answer) {
         return Asked::Broke(format!(
             "no answer to the scenario it accepted ({error}); it stopped or hangs"
         ));
     }
-    serde_json::from_slice::<serde_json::Value>(answer)
+    serde_json::from_slice::<serde_json::Value>(&answer)
         .ok()
         .and_then(|result| output_of(&result))
         .map_or_else(

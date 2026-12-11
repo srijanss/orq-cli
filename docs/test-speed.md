@@ -210,7 +210,9 @@ the one scenario that failed, while (b) would have moved every scenario out of R
   and console, so no scenario sees another's state. What is shared is only the loaded jsdom module and the bundle
   compiled once (`vm.Script`, compiled again when the file changes). A worker whose scenario failed is replaced, and
   so is one after 200 scenarios; a scenario still running after 150 s fails.
-- Failures are never silent: the server answers `accepted` once it holds a scenario. When no server answers, the test
+- Scenarios wait in turn for a free worker, and the 150 s start when a worker takes one, so a slow scenario does not
+  use up the time of those queued behind it; a scenario whose test went away while it waited is dropped.
+- Failures are never silent: the server answers `accepted` when a worker takes the scenario. When no server answers, the test
   starts one (twice at most); when the server stops after `accepted` without an answer, or the server cannot start,
   `react_harness` returns an error with the reason and the server's log, and the test fails. A page error fails the
   scenario with the error on stderr and nothing on stdout, as before. `web_deps::ready()` is unchanged: without node

@@ -75,6 +75,7 @@ mod web_follow_run_live;
 mod web_frontend_badge_width;
 mod web_frontend_toggle;
 mod web_global_states;
+mod web_harness_server;
 mod web_history_routing;
 mod web_kept_worktrees;
 mod web_launch_marked;
