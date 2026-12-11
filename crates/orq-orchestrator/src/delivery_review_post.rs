@@ -2,7 +2,7 @@
 //! was opened with: on GitLab, draft notes published together. Nothing here approves, merges or
 //! changes the state of a request.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -53,24 +53,35 @@ fn note(store: &RunStore, run_id: &str, not_posted: Option<&str>) -> Result<(), 
 }
 
 fn post(store: &RunStore, run_id: &str, program: &Path, timeout: Duration) -> Result<(), String> {
-    let text = |e: StoreError| format!("{e:?}");
-    let record = store.load(run_id).map_err(text)?;
-    let stored = stored_delivery_review(store, run_id).map_err(text)?;
-    let request = crate::review_request::recorded_review(store, run_id).map_err(text)?;
+    let failed = |e: StoreError| format!("{e:?}");
+    let record = store.load(run_id).map_err(failed)?;
+    let stored = stored_delivery_review(store, run_id).map_err(failed)?;
+    let request = crate::review_request::recorded_review(store, run_id).map_err(failed)?;
     let (Some(stored), Some(request)) = (stored, request) else {
         return Ok(());
     };
     if stored["status"] != "reviewed" {
         return Ok(());
     }
-    let repo = repository_url(&record).map_err(text)?;
+    let repo = repository_url(&record).map_err(failed)?;
     let head = stored["head_sha"].as_str().unwrap_or_default();
     let (host, path) = crate::ci_wait::address(&repo, head)
         .ok_or("the repository or commit cannot be addressed safely")?;
-    let diff = store
-        .read_run_file(run_id, DIFF_FILE, MAX_DIFF_BYTES)
-        .map_err(text)?
-        .unwrap_or_default();
+    // Only a finding has a line to place.
+    let wanted: HashSet<(&str, u64)> = list(&stored["review"]["findings"])
+        .iter()
+        .map(|finding| {
+            let line = finding["line"].as_u64().unwrap_or_default();
+            (text(&finding["file"]), line)
+        })
+        .collect();
+    let diff = match wanted.is_empty() {
+        true => None,
+        false => store
+            .read_run_file(run_id, DIFF_FILE, MAX_DIFF_BYTES)
+            .map_err(failed)?,
+    }
+    .unwrap_or_default();
     let api = Api {
         store,
         record: &record,
@@ -84,7 +95,7 @@ fn post(store: &RunStore, run_id: &str, program: &Path, timeout: Duration) -> Re
     ))
     .map_err(|_| "the review could not be redacted".to_string())?;
     let review = &review;
-    let lines = diff_lines(&String::from_utf8_lossy(&diff));
+    let lines = diff_lines(&String::from_utf8_lossy(&diff), &wanted);
     if record.provider == "github" {
         let pull = PullRequest::new(path, &request.id)?;
         return github(&api, &pull, head, review, &lines);
@@ -184,8 +195,9 @@ struct DiffLine {
     old_line: Option<u64>,
 }
 
-/// The lines a comment can be placed on, by new path and new line number.
-fn diff_lines(diff: &str) -> HashMap<(String, u64), DiffLine> {
+/// Of the `wanted` lines, those a comment can be placed on, by new path and new line number. Only
+/// they are kept: a diff can have millions of lines.
+fn diff_lines(diff: &str, wanted: &HashSet<(&str, u64)>) -> HashMap<(String, u64), DiffLine> {
     let mut lines = HashMap::new();
     let (mut old_path, mut new_path) = (String::new(), String::new());
     // The next line numbers of the current hunk, and how many lines of each side are left in it.
@@ -205,9 +217,11 @@ fn diff_lines(diff: &str) -> HashMap<(String, u64), DiffLine> {
                 _ => (true, true),
             };
             if in_new {
-                let old_line = in_old.then_some(old);
-                let old_path = old_path.clone();
-                lines.insert((new_path.clone(), new), DiffLine { old_path, old_line });
+                if wanted.contains(&(new_path.as_str(), new)) {
+                    let old_line = in_old.then_some(old);
+                    let old_path = old_path.clone();
+                    lines.insert((new_path.clone(), new), DiffLine { old_path, old_line });
+                }
                 new += 1;
                 new_left = new_left.saturating_sub(1);
             }

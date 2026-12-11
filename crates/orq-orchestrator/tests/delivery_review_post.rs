@@ -864,6 +864,39 @@ fn a_draft_made_by_a_call_that_failed_is_found_and_removed() {
     assert!(asked.contains(&format!("DELETE {drafts}/21")), "{asked:?}");
 }
 
+/// Make the run's stored diff impossible to read.
+fn unreadable_diff(store: &RunStore) {
+    let path = store
+        .write_run_file(RUN, "delivery-review.diff", b"")
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+}
+
+#[test]
+fn a_review_with_no_findings_is_posted_without_reading_the_diff() {
+    let w = world("gitlab-no-diff", "gitlab", &[]);
+    unreadable_diff(&w.store);
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    assert_eq!(notes.len(), 1, "{notes:?}");
+}
+
+#[test]
+fn a_github_review_with_no_findings_does_not_read_the_diff() {
+    let w = world("github-no-diff", "github", &[]);
+    unreadable_diff(&w.store);
+    let provider = github().build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.gh(), WAIT);
+
+    assert_eq!(not_posted, None);
+}
+
 #[test]
 fn a_command_in_a_line_comment_is_escaped_where_it_stands() {
     let w = world(
