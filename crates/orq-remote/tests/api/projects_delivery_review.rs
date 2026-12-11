@@ -414,12 +414,9 @@ fn the_page_of_a_held_run_shows_the_verdict_and_merges_it_anyway_after_asking() 
         "selectors": ["[data-delivery-review] [data-delivery-verdict=\"hold\"]"],
     });
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(output.status.success(), "{output:?}");
     let out: Value = serde_json::from_slice(&output.stdout).unwrap();
 

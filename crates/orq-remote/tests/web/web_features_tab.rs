@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
@@ -14,12 +13,9 @@ fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -86,12 +82,9 @@ fn page_with_archive(url: &str, responses: Value, archived: Value, steps: Value)
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "archived": archived, "steps": steps, "selectors": SELECTORS});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -731,12 +724,9 @@ fn the_last_updated_time_sits_in_the_header_row_like_the_dashboard_and_not_under
             _ => json!([ledger(), no_runs(), projects()]),
         };
         let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": sel});
-        let output = Command::new("node")
-            .arg(format!("{dir}/tests/web_react_harness.mjs"))
-            .arg(format!("{dir}/web/app.react.js"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
+        let output =
+            crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+                .unwrap();
         assert!(
             output.status.success(),
             "{}",

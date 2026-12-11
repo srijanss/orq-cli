@@ -3,8 +3,6 @@
 
 use crate::web_deps;
 
-use std::process::Command;
-
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
@@ -15,12 +13,7 @@ fn run(responses: Value, steps: Value) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
-    match Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-    {
+    match crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string()) {
         Ok(output) => {
             assert!(
                 output.status.success(),

@@ -3,7 +3,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
     if !web_deps::ready() {
@@ -11,12 +10,9 @@ fn run(responses: Value, steps: Value) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"responses": responses, "steps": steps});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

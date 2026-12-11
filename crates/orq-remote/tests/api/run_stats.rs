@@ -677,12 +677,8 @@ fn page(url: &str, responses: Value, phone: bool) -> Option<Value> {
     }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "phone": phone, "selectors": [".stats-grid > .card", ".stat-bar"]});
-    let output = Command::new("node")
-        .arg(dir.join("tests/web_react_harness.mjs"))
-        .arg(dir.join("web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(dir.join("web/app.react.js"), scenario.to_string()).unwrap();
     assert!(
         output.status.success(),
         "{}",

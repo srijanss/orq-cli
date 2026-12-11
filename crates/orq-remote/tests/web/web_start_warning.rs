@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const WARNING: &str = "main has 2 commits origin/main does not; the run starts from main with them, and its review carries them too";
@@ -17,12 +16,9 @@ fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     all.extend(steps);
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": ["[data-marked-result]"]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

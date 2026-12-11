@@ -55,7 +55,7 @@ fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
         .join("\n");
     program.push('\n');
     program.push_str(script);
-    let output = Command::new("node")
+    let output = crate::web_deps::node()
         .arg("-e")
         .arg(&program)
         .output()

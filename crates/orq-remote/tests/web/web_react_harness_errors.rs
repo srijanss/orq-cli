@@ -2,12 +2,7 @@
 
 use crate::web_deps;
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
+use std::process::Output;
 
 /// Runs the harness on a page script, or None when node or the web-src dependencies are missing.
 fn run_page(tag: &str, script: &str) -> Option<Output> {
@@ -18,12 +13,7 @@ fn run_page(tag: &str, script: &str) -> Option<Output> {
     let page = dir.join("page.js");
     std::fs::write(&page, script).unwrap();
     let scenario = r#"{"responses": [], "steps": []}"#;
-    match Command::new("node")
-        .arg(crate_dir().join("tests/web_react_harness.mjs"))
-        .arg(&page)
-        .arg(scenario)
-        .output()
-    {
+    match crate::web_deps::react_harness(&page, scenario) {
         Ok(output) => Some(output),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("skipped: node is not installed");

@@ -187,6 +187,41 @@ available: at about 0.1 s per scenario, roughly 1,100 s of the 3,169 s.
 The phases are marked on node's own clock: "node start" ends where the harness is about to load, "jsdom and bundle"
 ends when the bundle has been evaluated, and "scenario" ends when the process exits.
 
+### One harness server per run (chosen, 2026-12-11)
+
+Of the two options in `web-tests-share-node-harness`, a long-lived harness server (a) was chosen over a per-file
+runner (b): (a) keeps all 1,338 tests, their names and their Rust assertions as they are, so a failure still names
+the one scenario that failed, while (b) would have moved every scenario out of Rust.
+
+- `tests/web_deps/mod.rs` is the only place the tests start node: `web_deps::react_harness(bundle, scenario)` for a
+  page scenario, and `web_deps::node()` for the other node scripts (the build, the service worker, the shell
+  scripts). `react_harness` returns the same `std::process::Output` the old `node web_react_harness.mjs bundle
+  scenario` gave, so the tests read stdout, stderr and the status as before.
+- nextest runs every test in its own process, so the server is shared through a directory: the setup script
+  `orq-web-harness` in `.config/nextest.toml` makes one private directory per run (`$TMPDIR/orq-web-harness-*`, mode
+  0700) and passes it as `ORQ_WEB_HARNESS_DIR`; it also removes the directories earlier runs left once their server
+  has gone. Under `cargo test`, which runs a binary in one process, each binary uses a directory in its own
+  `process_temp_dir()`. The client refuses a directory that is not this user's or that others can enter.
+- The first test that finds no server takes an `flock` on that directory and starts
+  `node tests/web_react_harness.mjs --serve <dir>` in its own process group, so it outlives that test and stopping
+  one test does not stop it. The server listens on `<dir>/server.sock` and stops itself after 30 s without a
+  request, removing the socket first. Its own errors go to a log in the starting test's `process_temp_dir()`.
+- The server keeps up to 8 worker threads. Each scenario runs in a new jsdom window with its own fetch mocks, storage
+  and console, so no scenario sees another's state. What is shared is only the loaded jsdom module and the bundle
+  compiled once (`vm.Script`, compiled again when the file changes). A worker whose scenario failed is replaced, and
+  so is one after 200 scenarios; a scenario still running after 150 s fails.
+- Failures are never silent: the server answers `accepted` once it holds a scenario. When no server answers, the test
+  starts one (twice at most); when the server stops after `accepted` without an answer, or the server cannot start,
+  `react_harness` returns an error with the reason and the server's log, and the test fails. A page error fails the
+  scenario with the error on stderr and nothing on stdout, as before. `web_deps::ready()` is unchanged: without node
+  or the `web-src` dependencies the web tests still skip.
+- A socket path of 100 bytes or more (a long `TMPDIR`) falls back to one node per scenario, the old way.
+
+Measured through the project's test runner (`run_tests`, same machine, one run each, build included):
+`-p orq-remote --test web --test api --test ask_orq_tools_menu --test ask_orq_action_forms`, 3,267 tests, took
+929 s before and 522 s after; the `web` binary alone (1,350 tests) took 231 s. These are not the nextest wall times
+of the tables above; `scripts/test-speed.sh` has not been run again yet.
+
 ## 5. Build
 
 | question | answer |

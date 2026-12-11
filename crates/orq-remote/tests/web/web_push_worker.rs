@@ -4,8 +4,6 @@
 
 use crate::web_deps;
 
-use std::process::Command;
-
 use serde_json::{json, Value};
 
 /// Runs the built worker in a vm context that is its own `self`. `scenario.pushes` are dispatched one after
@@ -96,7 +94,7 @@ fn run(scenario: Value) -> Option<Value> {
         return None;
     }
     let sw = format!("{}/web/sw.js", env!("CARGO_MANIFEST_DIR"));
-    let output = match Command::new("node")
+    let output = match crate::web_deps::node()
         .args(["--input-type=module", "-e", HARNESS])
         .env("ORQ_SW", sw)
         .env("ORQ_SCENARIO", scenario.to_string())

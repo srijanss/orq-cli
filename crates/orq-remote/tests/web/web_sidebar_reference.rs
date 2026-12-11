@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn css() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
@@ -94,12 +93,9 @@ fn the_theme_switch_is_one_button_holding_a_sun_and_a_moon_with_the_current_one_
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/dashboard", "responses": [], "steps": [{"nav": "[data-theme-toggle]"}], "selectors": ["[data-theme-toggle] .theme-option", "[data-theme-toggle] .theme-option[data-active]"]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

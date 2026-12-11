@@ -5,7 +5,6 @@ use crate::web_chromium;
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
@@ -34,12 +33,9 @@ fn page(review: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
         "selectors": selectors,
     });
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -288,12 +284,9 @@ fn each_review_row_names_the_verdict_of_its_delivery_review_and_a_row_without_on
     let scenario = json!({"url": "/reviews", "responses": [{"status": 200, "json": {"reviews": rows}}],
         "steps": [{"submit": TOKEN}], "selectors": selectors});
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

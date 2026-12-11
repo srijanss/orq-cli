@@ -1,10 +1,17 @@
 //! Shared by the browser-behaviour tests: whether node and the locked web dependencies are there.
 //! Without node the tests skip. With node but without `npm ci` they fail, so a checkout that
 //! forgot the install cannot pass with nothing checked; `ORQ_SKIP_WEB_TESTS=1` opts out on purpose.
+//!
+//! This is also the one place the tests start node: `node()` for a script of their own, and
+//! `react_harness()` for a scenario of tests/web_react_harness.mjs, which a harness server shared by
+//! the run's test processes answers.
 #![allow(dead_code)]
 
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
@@ -48,7 +55,7 @@ pub fn classify_node_probe(result: Result<bool, std::io::ErrorKind>) -> NodeProb
 
 /// True when the test should run. Prints why when it skips; panics when the policy says fail.
 pub fn ready() -> bool {
-    let probe = Command::new("node")
+    let probe = node()
         .arg("--version")
         .output()
         .map(|output| output.status.success())
@@ -102,6 +109,227 @@ pub fn private_temp_dir(tag: &str) -> PathBuf {
         }
     }
     panic!("cannot find an unused private temp dir name");
+}
+
+/// The `node` command, for a test that runs a script of its own.
+pub fn node() -> Command {
+    Command::new("node")
+}
+
+/// Set by nextest's setup script `orq-web-harness` (.config/nextest.toml): a private directory made
+/// once per run, where the run's harness server listens, so every test process of the run shares it.
+pub const HARNESS_DIR_VAR: &str = "ORQ_WEB_HARNESS_DIR";
+/// What the server sends first, once it holds a request: from then on the scenario is its to run.
+const ACCEPTED: &[u8] = b"accepted\n";
+/// How many times a test starts a server for one scenario before it gives up.
+const SERVER_STARTS: usize = 2;
+/// How long a starting server has to listen.
+const SERVER_START_LIMIT: Duration = Duration::from_secs(60);
+/// How long a test waits for its answer. The server fails a scenario itself after 150 s.
+const ANSWER_LIMIT: Duration = Duration::from_secs(165);
+/// A Unix socket's path must fit in 108 bytes (104 on macOS); a longer one runs the scenario
+/// in a node of its own instead.
+const SOCKET_PATH_LIMIT: usize = 100;
+
+fn react_harness_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/web_react_harness.mjs")
+}
+
+/// What `node tests/web_react_harness.mjs <bundle> <scenario>` prints and the status it ends with,
+/// answered by the run's harness server, which this starts when none is up. Err when node cannot be
+/// started (NotFound when it is not installed) or the server stopped while it ran the scenario.
+pub fn react_harness(
+    bundle: impl AsRef<Path>,
+    scenario: impl AsRef<str>,
+) -> std::io::Result<Output> {
+    let bundle = std::path::absolute(bundle.as_ref())?;
+    let scenario = scenario.as_ref();
+    let dir = harness_dir();
+    let socket = dir.join("server.sock");
+    let Some(bundle_text) = bundle
+        .to_str()
+        .filter(|_| socket.as_os_str().len() < SOCKET_PATH_LIMIT)
+    else {
+        return node()
+            .arg(react_harness_script())
+            .arg(&bundle)
+            .arg(scenario)
+            .output();
+    };
+    let request = serde_json::json!({"bundle": bundle_text, "scenario": scenario}).to_string();
+    let mut starts = 0;
+    loop {
+        match ask(&socket, &request) {
+            Asked::Answered(output) => return Ok(output),
+            Asked::Broke(reason) => {
+                return Err(std::io::Error::other(format!(
+                    "the web harness server at {}: {reason}",
+                    socket.display()
+                )))
+            }
+            Asked::NotServing if starts < SERVER_STARTS => {
+                start_server(&dir, &socket)?;
+                starts += 1;
+            }
+            Asked::NotServing => {
+                return Err(std::io::Error::other(format!(
+                    "the web harness server at {} did not take the scenario after {starts} starts",
+                    socket.display()
+                )))
+            }
+        }
+    }
+}
+
+/// The run's harness directory: the one nextest's setup script made, or, without it (`cargo test`
+/// runs a whole test binary in one process), a directory in this process's temp dir.
+fn harness_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(
+        || match std::env::var_os(HARNESS_DIR_VAR).filter(|dir| !dir.is_empty()) {
+            Some(dir) => shared_harness_dir(PathBuf::from(dir)),
+            None => create_private_dir(&orq_test_support::process_temp_dir(), "web-harness")
+                .unwrap_or_else(|error| panic!("cannot create the web harness directory: {error}")),
+        },
+    )
+    .clone()
+}
+
+/// The run's directory, made again when the setup script of a later run swept it while this run
+/// went quiet. The server in it runs whatever bundle it is sent, so only a directory of this user
+/// that nobody else can enter is used.
+fn shared_harness_dir(dir: PathBuf) -> PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => panic!("cannot create {HARNESS_DIR_VAR} {}: {error}", dir.display()),
+    }
+    let metadata = std::fs::symlink_metadata(&dir)
+        .unwrap_or_else(|error| panic!("cannot read {HARNESS_DIR_VAR} {}: {error}", dir.display()));
+    // SAFETY: getuid cannot fail.
+    let me = unsafe { libc::getuid() };
+    assert!(
+        metadata.is_dir() && metadata.uid() == me && metadata.mode() & 0o077 == 0,
+        "{HARNESS_DIR_VAR} {} is not a private directory of this user, so the web harness does not use it",
+        dir.display()
+    );
+    dir
+}
+
+enum Asked {
+    Answered(Output),
+    /// The server never took the scenario: there is none, or it was stopping.
+    NotServing,
+    Broke(String),
+}
+
+/// Sends one scenario and reads its answer.
+fn ask(socket: &Path, request: &str) -> Asked {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let mut stream = match UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => {
+            return Asked::NotServing
+        }
+        Err(error) => return Asked::Broke(format!("cannot connect: {error}")),
+    };
+    // A failed send shows as no "accepted" below: a server that is stopping closes without reading.
+    let _ = stream
+        .write_all(request.as_bytes())
+        .and_then(|()| stream.shutdown(std::net::Shutdown::Write));
+    let _ = stream.set_read_timeout(Some(ANSWER_LIMIT));
+    let mut reply = Vec::new();
+    let read = stream.read_to_end(&mut reply);
+    let Some(answer) = reply.strip_prefix(ACCEPTED) else {
+        return if reply.is_empty() {
+            Asked::NotServing
+        } else {
+            Asked::Broke(format!("it answered {:?}", String::from_utf8_lossy(&reply)))
+        };
+    };
+    if let Err(error) = read {
+        return Asked::Broke(format!(
+            "no answer to the scenario it accepted ({error}); it stopped or hangs"
+        ));
+    }
+    serde_json::from_slice::<serde_json::Value>(answer)
+        .ok()
+        .and_then(|result| output_of(&result))
+        .map_or_else(
+            || Asked::Broke("it stopped while it ran the scenario, before it answered".to_string()),
+            Asked::Answered,
+        )
+}
+
+/// The server's `{status, stdout, stderr}` as the output of the one-shot node run it stands for.
+fn output_of(result: &serde_json::Value) -> Option<Output> {
+    use std::os::unix::process::ExitStatusExt;
+    let status = i32::try_from(result["status"].as_i64()?).ok()?;
+    Some(Output {
+        status: std::process::ExitStatus::from_raw((status & 0xff) << 8),
+        stdout: result["stdout"].as_str()?.as_bytes().to_vec(),
+        stderr: result["stderr"].as_str()?.as_bytes().to_vec(),
+    })
+}
+
+/// Starts the run's server, unless another test did while this one waited: the tests that found no
+/// server take the lock on the directory in turn, so one of them starts it.
+fn start_server(dir: &Path, socket: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let lock = std::fs::File::open(dir)?;
+    // SAFETY: locks a descriptor this function owns; the lock goes when `lock` is closed.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if UnixStream::connect(socket).is_ok() {
+        return Ok(());
+    }
+    // A socket nobody listens on is what a killed server leaves.
+    match std::fs::remove_file(socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // The server's own errors, read here when it does not start. It outlives this test, and the
+    // test's output pipes with it would keep nextest waiting, so it gets none of them.
+    let log_path = private_temp_dir("harness-server").join("server.log");
+    let log = std::fs::File::create(&log_path)?;
+    let mut server = node()
+        .arg(react_harness_script())
+        .arg("--serve")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        // Its own process group, so stopping this test does not stop the server the others use.
+        .process_group(0)
+        .spawn()?;
+    let deadline = Instant::now() + SERVER_START_LIMIT;
+    loop {
+        if UnixStream::connect(socket).is_ok() {
+            return Ok(());
+        }
+        let log = || std::fs::read_to_string(&log_path).unwrap_or_default();
+        if let Some(status) = server.try_wait()? {
+            return Err(std::io::Error::other(format!(
+                "the web harness server did not start ({status}): {}",
+                log()
+            )));
+        }
+        if Instant::now() >= deadline {
+            let _ = server.kill();
+            let _ = server.wait();
+            return Err(std::io::Error::other(format!(
+                "the web harness server did not listen on {} within {} s: {}",
+                socket.display(),
+                SERVER_START_LIMIT.as_secs(),
+                log()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// True for a web source file (its path from web-src/src) that holds the page's own code: main.jsx,

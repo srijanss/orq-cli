@@ -196,12 +196,9 @@ fn open_run_with(events: Value, clicks: Vec<Value>) -> Option<Value> {
         .chain(clicks)
         .collect();
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects], "steps": steps, "selectors": [".run-flaky-note", RERUN]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

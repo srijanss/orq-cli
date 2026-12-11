@@ -4,7 +4,6 @@ use crate::web_deps;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn crate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
@@ -12,7 +11,7 @@ fn crate_dir() -> PathBuf {
 
 fn run(scenario: Value) -> Option<Value> {
     web_deps::ready().then(|| {
-        let output = Command::new("node")
+        let output = crate::web_deps::node()
             .arg(crate_dir().join("tests/web_shell_run.mjs"))
             .arg(scenario.to_string())
             .output()
@@ -154,12 +153,9 @@ fn the_served_page_is_framed_by_the_shell_only_after_signing_in() {
         return;
     }
     let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}]});
-    let output = Command::new("node")
-        .arg(crate_dir().join("tests/web_react_harness.mjs"))
-        .arg(crate_dir().join("web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(crate_dir().join("web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -183,12 +179,11 @@ fn destinations_without_a_page_say_so_instead_of_showing_the_inbox() {
     }
     for hash in ["/projects", "/projects/app/timeline"] {
         let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}, {"go": hash}]});
-        let output = Command::new("node")
-            .arg(crate_dir().join("tests/web_react_harness.mjs"))
-            .arg(crate_dir().join("web/app.react.js"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
+        let output = crate::web_deps::react_harness(
+            crate_dir().join("web/app.react.js"),
+            scenario.to_string(),
+        )
+        .unwrap();
         assert!(
             output.status.success(),
             "{}",

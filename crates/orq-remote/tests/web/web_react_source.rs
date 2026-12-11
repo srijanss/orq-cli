@@ -3,7 +3,6 @@
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn crate_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
@@ -42,7 +41,7 @@ fn the_committed_bundle_is_what_the_source_builds_to() {
         .join(format!("orq-react-build-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
-    let built = Command::new("node")
+    let built = crate::web_deps::node()
         .arg(crate_dir().join("web-src/build.mjs"))
         .arg("--out")
         .arg(out.join("app.react.js"))

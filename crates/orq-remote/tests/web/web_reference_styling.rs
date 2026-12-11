@@ -4,7 +4,6 @@ use crate::web_deps;
 
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Command;
 
 fn css() -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("web/app.css"))
@@ -76,12 +75,9 @@ fn the_inbox_is_one_card_whose_rows_show_the_title_above_the_run_id() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let review = json!({"run_id": "r1", "feature": "add-log-export", "project": "p", "current": true, "status": "waiting", "risk": "low", "stale": false, "link": null});
     let scenario = json!({"responses": [{"status": 200, "json": {"reviews": [review]}}], "steps": [{"submit": "typed-token-0123456789abcdef0123456789"}]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -110,12 +106,9 @@ fn before_a_token_is_given_a_sign_in_card_offers_signing_in_with_a_token() {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"responses": [], "steps": []});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -183,12 +176,9 @@ fn harness(steps: Value) -> Value {
     let review = json!({"run_id": "r9", "feature": "after-refresh", "project": "p", "current": true, "status": "waiting", "risk": "low", "stale": false, "link": null});
     let second = json!({"status": 200, "json": {"reviews": [review]}});
     let scenario = json!({"responses": [first, second], "steps": steps});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -226,7 +216,7 @@ fn the_sidebar_carries_the_brand_the_collapse_control_icons_and_the_theme_switch
         return;
     }
     let dir = env!("CARGO_MANIFEST_DIR");
-    let out = Command::new("node")
+    let out = crate::web_deps::node()
         .arg(format!("{dir}/tests/web_shell_structure.mjs"))
         .output()
         .unwrap();

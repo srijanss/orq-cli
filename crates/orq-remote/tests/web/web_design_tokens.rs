@@ -96,7 +96,7 @@ fn every_token_has_a_badge_with_a_label_and_an_icon_that_uses_it() {
 /// Renders the given kinds with the real component; None when node or the web dependencies are missing.
 fn render(kinds: &[serde_json::Value]) -> Option<serde_json::Value> {
     web_deps::ready().then(|| {
-        let output = std::process::Command::new("node")
+        let output = crate::web_deps::node()
             .arg(crate_dir().join("tests/web_badge_render.mjs"))
             .arg(serde_json::Value::Array(kinds.to_vec()).to_string())
             .output()

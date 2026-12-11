@@ -5,7 +5,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const REASON: &str = "this machine already has 2 active runs (alpha run-1, beta run-2): wait for one to finish, or raise [runs] max_active";
@@ -24,12 +23,9 @@ fn run(url: &str, responses: Vec<Value>) -> Option<Value> {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

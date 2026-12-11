@@ -1,24 +1,62 @@
 // Runs the built React page in jsdom with a scripted fetch, then prints what happened as
-// JSON in the same shape as web_harness.js. Usage: node web_react_harness.mjs <bundle> '<scenario json>'
+// JSON in the same shape as web_harness.js.
+//
+//   node web_react_harness.mjs <bundle> '<scenario json>'   one scenario: its JSON on stdout, or exit status 1
+//                                                            and what went wrong on stderr
+//   node web_react_harness.mjs --serve <dir>                 a server for many scenarios on <dir>/server.sock
 //
 // scenario = { responses: [ {status, json} | {reject: true} ... ],
 //              steps: [ {submit: "<token>"} | {click: "button", index?} | {release: n} | {back: true} ] }
-import { readFileSync } from "node:fs";
+//
+// The web tests use the server, through web_deps::react_harness: starting node, loading jsdom and compiling the
+// bundle is most of a one-shot run, so a test run pays for it once instead of once per scenario. The server's
+// worker threads run one scenario at a time each, every scenario in a fresh jsdom window with its own fetch mocks,
+// timers and storage, and answer with what a one-shot run would have printed and the status it would have ended with.
+import { readFileSync, unlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { Console } from "node:console";
+import { Writable } from "node:stream";
+import { availableParallelism } from "node:os";
+import { createServer } from "node:net";
+import vm from "node:vm";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(here, "../web-src/package.json"));
-const { JSDOM } = require("jsdom");
+const { JSDOM, VirtualConsole } = require("jsdom");
 
-const [, , bundlePath, scenarioText] = process.argv;
+// The page's console, and jsdom's own errors, go where a one-shot run's console puts them: log and info to the
+// scenario's stdout, warnings and errors to its stderr.
+const pageConsole = (io) => {
+  const stream = (write) => new Writable({ write(chunk, _encoding, done) { write(String(chunk)); done(); } });
+  return new VirtualConsole().forwardTo(new Console({ stdout: stream(io.out), stderr: stream(io.err) }));
+};
+
+// The bundle is compiled once for each text it has, and run in each scenario's own window. It is read again for
+// every scenario, so a bundle rebuilt while the server runs is the one the next scenario gets.
+const compiled = new Map();
+const compile = (path) => {
+  const text = readFileSync(path, "utf8");
+  const known = compiled.get(path);
+  if (known && known.text === text) return known.script;
+  if (compiled.size >= 8) compiled.clear();
+  const script = new vm.Script(text, { filename: path });
+  compiled.set(path, { text, script });
+  return script;
+};
+
+// One scenario in a fresh window: the result goes to io.out. It throws when the scenario fails. The body keeps the
+// layout it had as the whole of a one-shot run.
+async function play(bundlePath, scenarioText, io) {
 const scenario = JSON.parse(scenarioText);
 
 const dom = new JSDOM('<!doctype html><html><body><div id="app"><p>Loading the review inbox…</p></div></body></html>', {
   url: "http://localhost" + (scenario.url || "/reviews"),
   runScripts: "outside-only",
+  virtualConsole: pageConsole(io),
 });
 const { window } = dom;
 const root = window.document.getElementById("app");
@@ -385,7 +423,7 @@ const settle = async () => {
 
 const all = (tag) => [...page().querySelectorAll(tag)];
 
-(async () => {
+await (async () => {
   // A refresh keeps what the tab stored; storage that throws is what a locked-down browser does.
   if (scenario.storage_blocked) {
     for (const name of ["sessionStorage", "localStorage"]) Object.defineProperty(window, name, { get() { throw new Error("blocked"); } });
@@ -413,7 +451,7 @@ const all = (tag) => [...page().querySelectorAll(tag)];
       }
     }).observe(window.document, { childList: true, subtree: true });
   }
-  window.eval(readFileSync(bundlePath, "utf8"));
+  compile(bundlePath).runInContext(dom.getInternalVMContext());
   await settle();
   const frames = [{ step: "start", settled: snapshot() }];
   for (const step of scenario.steps) {
@@ -529,8 +567,149 @@ const all = (tag) => [...page().querySelectorAll(tag)];
   if (pageErrors.length > 0) {
     throw new Error("the page raised " + pageErrors.length + " error(s):\n" + pageErrors.join("\n"));
   }
-  process.stdout.write(JSON.stringify({ requests, authRequests, storageRequests, todoRequests, pushRequests, pushed, frames, downloads: saved, worker }));
-})().catch((error) => {
-  process.stderr.write(String(error && error.stack ? error.stack : error));
-  process.exit(1);
-});
+  io.out(JSON.stringify({ requests, authRequests, storageRequests, todoRequests, pushRequests, pushed, frames, downloads: saved, worker }));
+})();
+}
+
+// One scenario, ended as a one-shot run ends it: the exit status, 0 or 1, with what went wrong on io.err.
+async function runScenario(bundlePath, scenarioText, io) {
+  try {
+    await play(bundlePath, scenarioText, io);
+    return 0;
+  } catch (error) {
+    io.err(String(error && error.stack ? error.stack : error));
+    return 1;
+  }
+}
+
+// A server's worker thread: runs each scenario it is sent and answers {status, stdout, stderr}. The server sends it
+// one at a time.
+function work() {
+  parentPort.on("message", async ({ bundle, scenario }) => {
+    const out = [];
+    const err = [];
+    const status = await runScenario(bundle, scenario, { out: (text) => out.push(text), err: (text) => err.push(text) });
+    // A rejection the page left unhandled surfaces before the answer and fails the scenario, as it ends a one-shot run.
+    await new Promise((resolve) => setImmediate(resolve));
+    parentPort.postMessage({ status, stdout: out.join(""), stderr: err.join("") });
+  });
+}
+
+// How long a server waits for its next scenario before it stops; the next test that needs one starts another.
+const IDLE_MS = 30000;
+// A scenario still running after this long fails, and its worker is replaced. A test is stopped after 180 s anyway.
+const SCENARIO_LIMIT_MS = 150000;
+// A worker is replaced after this many scenarios, so whatever closed windows leave behind does not pile up.
+const RECYCLE_AFTER = 200;
+
+// The server: takes one scenario per connection on <dir>/server.sock. A request is {bundle, scenario} (the scenario
+// as its JSON text), sent whole before the client closes its side. The server answers "accepted\n" once it holds the
+// request, then the scenario's {status, stdout, stderr} as one line. A client that gets no "accepted" knows the
+// scenario never ran, as when it reached a server that was stopping, and may send it again.
+function serve(dir) {
+  const socketPath = join(dir, "server.sock");
+  const size = Math.max(1, Math.min(availableParallelism(), 8));
+  const slots = new Set();
+  const waiting = [];
+  let connections = 0;
+  let idle = null;
+  let stopping = false;
+
+  const answer = (slot, result) => {
+    const job = slot.job;
+    if (!job) return;
+    slot.job = null;
+    clearTimeout(job.timer);
+    job.reply(result);
+  };
+  // A worker that failed a scenario may still have its window running, so it is not given another.
+  const retire = (slot) => {
+    if (slot.retired) return;
+    slot.retired = true;
+    slot.worker.terminate();
+  };
+  const next = () => {
+    for (const slot of slots) {
+      if (waiting.length === 0) return;
+      if (slot.job || slot.retired) continue;
+      const job = waiting.shift();
+      slot.job = job;
+      job.timer = setTimeout(() => {
+        answer(slot, { status: 1, stdout: "", stderr: `the web harness: the scenario did not finish within ${SCENARIO_LIMIT_MS / 1000} s` });
+        retire(slot);
+      }, SCENARIO_LIMIT_MS);
+      slot.worker.postMessage({ bundle: job.bundle, scenario: job.scenario });
+    }
+  };
+  const start = () => {
+    const slot = { worker: new Worker(fileURLToPath(import.meta.url), { workerData: { role: "worker" } }), job: null, runs: 0, retired: false };
+    slot.worker.on("message", (result) => {
+      answer(slot, result);
+      slot.runs += 1;
+      if (result.status !== 0 || slot.runs >= RECYCLE_AFTER) retire(slot);
+      next();
+    });
+    // What a one-shot run prints when the page's error escapes it: the error, and status 1.
+    slot.worker.on("error", (error) => answer(slot, { status: 1, stdout: "", stderr: String(error && error.stack ? error.stack : error) }));
+    slot.worker.on("exit", (code) => {
+      answer(slot, { status: 1, stdout: "", stderr: `the web harness: its worker stopped (exit code ${code}) before the scenario finished` });
+      slots.delete(slot);
+      if (!stopping) start();
+      next();
+    });
+    slots.add(slot);
+  };
+
+  const rest = () => {
+    clearTimeout(idle);
+    idle = setTimeout(stop, IDLE_MS);
+  };
+  const stop = () => {
+    if (connections > 0) return;
+    stopping = true;
+    // The socket goes first, so a test that comes now starts a new server instead of reaching this one.
+    try { unlinkSync(socketPath); } catch { /* already gone */ }
+    server.close();
+    process.exit(0);
+  };
+
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    connections += 1;
+    clearTimeout(idle);
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => { text += chunk; });
+    socket.on("end", () => {
+      let request = null;
+      try { request = JSON.parse(text); } catch { /* a client checking that the server listens sends nothing */ }
+      if (!request || typeof request.bundle !== "string" || typeof request.scenario !== "string") {
+        socket.end();
+        return;
+      }
+      socket.write("accepted\n");
+      waiting.push({ bundle: request.bundle, scenario: request.scenario, reply: (result) => socket.end(JSON.stringify(result) + "\n") });
+      next();
+    });
+    socket.on("error", () => { /* the test went away; its scenario's answer has nowhere to go */ });
+    socket.on("close", () => {
+      connections -= 1;
+      if (connections === 0) rest();
+    });
+  });
+  server.on("error", (error) => {
+    process.stderr.write(`the web harness server cannot listen on ${socketPath}: ${error && error.stack ? error.stack : error}\n`);
+    process.exit(1);
+  });
+  for (let i = 0; i < size; i += 1) start();
+  server.listen(socketPath, rest);
+}
+
+if (!isMainThread) {
+  if (workerData && workerData.role === "worker") work();
+} else if (process.argv[2] === "--serve") {
+  serve(process.argv[3]);
+} else {
+  const [, , bundlePath, scenarioText] = process.argv;
+  const status = await runScenario(bundlePath, scenarioText, { out: (text) => process.stdout.write(text), err: (text) => process.stderr.write(text) });
+  if (status !== 0) process.exit(1);
+}

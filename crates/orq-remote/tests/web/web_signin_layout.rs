@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn css() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
@@ -26,12 +25,9 @@ fn the_card_sits_centred_in_a_full_height_page() {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/dashboard", "responses": [], "steps": [], "selectors": [".signin-page > .signin", ".signin h1", ".signin .primary-button"]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -114,12 +110,9 @@ fn a_divider_line_with_space_around_it_separates_the_brand_from_the_buttons() {
     }
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/dashboard", "responses": [], "steps": [], "selectors": [".signin > .brand + .signin-divider[role=\"separator\"]"]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

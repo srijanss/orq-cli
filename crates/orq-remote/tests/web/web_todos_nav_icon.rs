@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 /// The `listChecks` icon's path (Lucide's list-checks shape).
 const LIST_CHECKS: &str = "m3 7 2 2 4-4m-6 8 2 2 4-4M13 6h8M13 12h8M13 18h8";
@@ -19,7 +18,7 @@ fn shell(path: &str, phone: bool) -> Option<Value> {
     web_deps::ready().then(|| {
         let dir = env!("CARGO_MANIFEST_DIR");
         let scenario = json!({"path": path, "projectId": "demo", "phone": phone, "probe": [SIDEBAR_TODOS, TAB_TODOS], "steps": []});
-        let output = Command::new("node").arg(format!("{dir}/tests/web_shell_run.mjs")).arg(scenario.to_string()).output().unwrap();
+        let output = crate::web_deps::node().arg(format!("{dir}/tests/web_shell_run.mjs")).arg(scenario.to_string()).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice(&output.stdout).unwrap()
     })
@@ -70,12 +69,9 @@ fn a_save_button_still_shows_the_check_icon() {
         json!({"click": "[data-dashboard-add]"}),
     ];
     let scenario = json!({"url": "/dashboard", "responses": [projects], "todo": [todos], "steps": steps, "selectors": [SAVE_CHECK]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

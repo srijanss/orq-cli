@@ -354,12 +354,9 @@ fn open(run: &str, body: Value, extra: Vec<Value>, steps: Vec<Value>) -> Option<
     all.extend(steps);
     let scenario = json!({"url": format!("/projects/alpha/orchestrations/{run}"), "responses": responses, "steps": all, "selectors": SELECTORS});
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

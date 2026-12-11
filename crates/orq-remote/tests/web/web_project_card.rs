@@ -26,12 +26,9 @@ fn dashboard(project: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Va
         json!([{"status": 200, "json": {"projects": [project]}}, filler, filler, filler, filler]);
     let scenario =
         json!({"url": "/dashboard", "responses": responses, "steps": all, "selectors": selectors});
-    let output = std::process::Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -460,12 +457,9 @@ fn a_card_shows_only_features_active_runs_and_last_updated() {
     let dir = env!("CARGO_MANIFEST_DIR");
     let project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 2, "reviews_waiting": 3, "failed_runs": 4, "failed_window_hours": 24});
     let scenario = json!({"url": "/dashboard", "responses": [{"status": 200, "json": {"projects": [project]}}], "steps": [{"submit": "typed-token-0123456789abcdef0123456789"}], "selectors": [".project .card-stat"]});
-    let output = std::process::Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     if !output.status.success() {
         return; // no node or dependencies here: the other tests still guard the styling
     }

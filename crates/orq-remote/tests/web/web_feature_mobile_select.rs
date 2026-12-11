@@ -7,7 +7,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 17] = [
@@ -63,12 +62,9 @@ fn run_on(phone: bool, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": "/projects/alpha/features", "phone": phone, "viewport": if phone { json!({"width": 390, "height": 844}) } else { json!({"width": 1280, "height": 800}) }, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -782,12 +778,9 @@ fn the_list_reserves_the_sheets_measured_height_below_its_last_row_while_selecti
         select(),
     ];
     let scenario = json!({"url": "/projects/alpha/features", "phone": true, "viewport": {"width": 390, "height": 844}, "responses": [ledger(), projects()], "steps": steps, "selectors": SELECTORS, "styles": [".feature-list"], "rects": [{"selector": ".marked-actions", "top": 520, "left": 0, "width": 390, "height": 212}]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -836,12 +829,9 @@ fn the_reserved_height_follows_the_sheet_as_it_grows_and_shrinks_and_the_watch_e
         select(),
     ];
     let scenario = json!({"url": "/projects/alpha/features", "phone": true, "resize_observer": true, "viewport": {"width": 390, "height": 844}, "responses": [ledger(), projects(), profiles], "steps": steps, "selectors": SELECTORS, "styles": [".feature-list"], "rects": sheet(160)});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

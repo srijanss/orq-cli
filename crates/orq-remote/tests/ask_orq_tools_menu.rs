@@ -46,7 +46,7 @@ fn run_web_functions(functions: &[&str], script: &str) -> Option<Value> {
         .join("\n");
     program.push('\n');
     program.push_str(script);
-    let output = Command::new("node")
+    let output = crate::web_deps::node()
         .arg("-e")
         .arg(&program)
         .output()
@@ -78,7 +78,7 @@ fn mount_web_functions(functions: &[&str], scenario: &str) -> Option<Value> {
     let dir = web_deps::private_temp_dir("ask-tools-menu-mount");
     let entry = dir.join("entry.jsx");
     std::fs::write(&entry, program).unwrap();
-    let output = Command::new("node")
+    let output = crate::web_deps::node()
         .arg(format!(
             "{}/tests/web_component_mount.mjs",
             env!("CARGO_MANIFEST_DIR")

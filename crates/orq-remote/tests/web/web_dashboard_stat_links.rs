@@ -5,7 +5,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
@@ -21,12 +20,9 @@ fn opened(click: &str) -> Option<Value> {
     let dir = env!("CARGO_MANIFEST_DIR");
     let filler = json!({"status": 200, "json": {}});
     let scenario = json!({"url": "/dashboard", "responses": [projects(), filler, filler, filler, filler], "steps": [{"submit": TOKEN}, {"click": click}]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
@@ -56,12 +52,9 @@ fn rows_at(url: &str) -> Option<Vec<String>> {
     let reviews = json!({"status": 200, "json": {"reviews": [review(1, "approved"), review(2, "merged"), review(3, "closed"), review(4, "needs changes")]}});
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": [reviews], "steps": [{"submit": TOKEN}]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

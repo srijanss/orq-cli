@@ -3,7 +3,6 @@
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
@@ -20,7 +19,7 @@ fn the_build_writes_a_stamp_holding_the_hash_of_the_bundle_it_made() {
         .join(format!("orq-react-stamp-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
-    let built = Command::new("node")
+    let built = crate::web_deps::node()
         .arg(crate_dir().join("web-src/build.mjs"))
         .arg("--out")
         .arg(out.join("app.react.js"))

@@ -6,7 +6,6 @@ use crate::web_chromium;
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
@@ -68,12 +67,9 @@ fn open_run(events: Value, steps: Vec<Value>) -> Option<Value> {
         "[data-step-failed-tests] .field-hint",
     ];
     let scenario = json!({"url": RUN, "responses": [page(events), projects(), stream()], "steps": all, "selectors": selectors});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

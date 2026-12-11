@@ -275,7 +275,7 @@ fn rendering_the_icons_again_gives_the_checked_in_files_byte_for_byte() {
         return;
     }
     let out = web_deps::private_temp_dir("icons");
-    let rendered = std::process::Command::new("node")
+    let rendered = crate::web_deps::node()
         .arg(crate_dir().join("web-src/icons/render.mjs"))
         .arg("--out-dir")
         .arg(&out)
@@ -349,7 +349,7 @@ impl Workspace {
     /// Runs the copied build with the bundle and the worker sent to `out/`; returns the stamp.
     fn build(&self) -> String {
         let out = self.root.join("out");
-        let built = std::process::Command::new("node")
+        let built = crate::web_deps::node()
             .arg(self.root.join("web-src/build.mjs"))
             .arg("--out")
             .arg(out.join("app.react.js"))

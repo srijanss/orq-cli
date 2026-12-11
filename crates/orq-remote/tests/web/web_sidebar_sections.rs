@@ -5,7 +5,6 @@ use crate::web_deps;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
@@ -15,7 +14,7 @@ fn crate_dir() -> PathBuf {
 
 fn shell(scenario: Value) -> Option<Value> {
     web_deps::ready().then(|| {
-        let output = Command::new("node")
+        let output = crate::web_deps::node()
             .arg(crate_dir().join("tests/web_shell_run.mjs"))
             .arg(scenario.to_string())
             .output()
@@ -35,12 +34,8 @@ fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     }
     let scenario = json!({"url": url, "responses": responses, "steps": steps});
     let dir = crate_dir();
-    let output = Command::new("node")
-        .arg(dir.join("tests/web_react_harness.mjs"))
-        .arg(dir.join("web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(dir.join("web/app.react.js"), scenario.to_string()).unwrap();
     assert!(
         output.status.success(),
         "{}",

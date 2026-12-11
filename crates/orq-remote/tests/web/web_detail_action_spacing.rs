@@ -5,7 +5,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 2] = [
@@ -36,12 +35,9 @@ fn a_features_page_puts_its_actions_in_one_row() {
     let ledger = json!({"status": 200, "json": {"features": [{"name": "next-one", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}});
     let runs = json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}});
     let scenario = json!({"url": "/projects/alpha/features/next-one", "responses": [ledger, runs, projects()], "steps": [{"submit": TOKEN}], "selectors": SELECTORS});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

@@ -208,12 +208,9 @@ fn the_timeline_names_a_design_review_step_with_its_round() {
     let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 1, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
     let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects], "steps": [{"submit": TOKEN}], "selectors": [".run-step"]});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

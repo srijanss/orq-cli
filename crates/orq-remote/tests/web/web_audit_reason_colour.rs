@@ -4,7 +4,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 2] = [
@@ -36,12 +35,9 @@ fn only_a_refused_entry_marks_its_reason_and_only_that_mark_is_red() {
     ]);
     let scenario = json!({"url": "/settings/audit", "responses": [{"status": 200, "json": {"audit": lines}}], "steps": [{"submit": TOKEN}], "selectors": SELECTORS});
     let dir = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

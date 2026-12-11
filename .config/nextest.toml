@@ -12,6 +12,18 @@ experimental = ["setup-scripts"]
 [scripts.setup.orq-sandbox]
 command = ["sh", "-c", 'printf "ORQ_TEST_SANDBOX=1\n" >> "$NEXTEST_ENV"']
 
+# The orq-remote web tests send their scenarios to one node harness server per run
+# (crates/orq-remote/tests/web_deps/mod.rs, docs/test-speed.md): this makes the run's private
+# directory it listens in, and removes those earlier runs left once their server has gone (no
+# server.sock after an hour, or anything after a day).
+[scripts.setup.orq-web-harness]
+command = ["sh", "-c", '''
+t="${TMPDIR:-/tmp}"
+find "$t" -maxdepth 1 -type d -name "orq-web-harness-*" -user "$(id -u)" -mmin +60 \
+  -exec sh -c 'for d in "$@"; do [ -e "$d/server.sock" ] && [ -z "$(find "$d" -maxdepth 0 -mmin +1440)" ] || rm -rf "$d"; done' sh {} + 2>/dev/null
+d=$(mktemp -d "$t/orq-web-harness-XXXXXXXX") && printf "ORQ_WEB_HARNESS_DIR=%s\n" "$d" >> "$NEXTEST_ENV"
+''']
+
 [profile.default]
 fail-fast = false
 retries = 1
@@ -20,3 +32,7 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.default.scripts]]
 filter = "all()"
 setup = "orq-sandbox"
+
+[[profile.default.scripts]]
+filter = "package(orq-remote)"
+setup = "orq-web-harness"

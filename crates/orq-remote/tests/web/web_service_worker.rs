@@ -4,8 +4,6 @@
 
 use crate::web_deps;
 
-use std::process::Command;
-
 use serde_json::{json, Value};
 
 const SHELL: [&str; 8] = [
@@ -23,7 +21,11 @@ fn node(args: &[String]) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
-    match Command::new("node").args(args).output() {
+    printed(web_deps::node().args(args).output())
+}
+
+fn printed(output: std::io::Result<std::process::Output>) -> Option<Value> {
+    match output {
         Ok(output) => {
             assert!(
                 output.status.success(),
@@ -47,12 +49,14 @@ fn run() -> Option<Value> {
 }
 
 fn page(scenario: Value) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
     let dir = env!("CARGO_MANIFEST_DIR");
-    node(&[
-        format!("{dir}/tests/web_react_harness.mjs"),
+    printed(web_deps::react_harness(
         format!("{dir}/web/app.react.js"),
         scenario.to_string(),
-    ])
+    ))
 }
 
 #[test]

@@ -5,7 +5,6 @@
 use crate::web_deps;
 
 use serde_json::{json, Value};
-use std::process::Command;
 
 const SELECTORS: [&str; 2] = [
     ".settings-row > button[data-sign-out-everywhere] > svg.icon:first-child",
@@ -24,12 +23,9 @@ fn sign_out_everywhere_carries_the_sign_out_icon_like_sign_out() {
         "auth_replies": {"/auth/passkeys": {"passkeys": []}}, "auth_failures": {},
         "responses": [settings], "steps": [], "selectors": SELECTORS
     });
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",

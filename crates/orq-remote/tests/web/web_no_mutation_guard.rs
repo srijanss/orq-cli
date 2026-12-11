@@ -971,7 +971,7 @@ fn api_js_refuses_a_route_it_does_not_declare() {
         return;
     }
     let api = crate_dir().join("web-src/src/api.js");
-    let output = std::process::Command::new("node")
+    let output = crate::web_deps::node()
         .args(["--input-type=module", "-e", HEADLESS])
         .arg(&api)
         .output()

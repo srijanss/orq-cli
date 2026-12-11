@@ -969,12 +969,9 @@ fn page(url: &str, responses: Vec<Value>, todo: Vec<Value>, steps: Vec<Value>) -
     let mut all = vec![json!({"submit": TOKEN})];
     all.extend(steps);
     let scenario = json!({"url": url, "responses": responses, "todo": todo, "steps": all, "selectors": WEB_SELECTORS});
-    let output = Command::new("node")
-        .arg(format!("{dir}/tests/web_react_harness.mjs"))
-        .arg(format!("{dir}/web/app.react.js"))
-        .arg(scenario.to_string())
-        .output()
-        .unwrap();
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
     assert!(
         output.status.success(),
         "{}",
