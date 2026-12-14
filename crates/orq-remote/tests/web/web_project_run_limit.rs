@@ -2,7 +2,7 @@
 //! "Free disk needed to start (GB)", each empty for no limit, and Save sends both; while the project
 //! may not start a run, each Start (the feature page's Start and Start with…, the Features list's
 //! Start N, across every project too) is disabled with the reason beside it; a stale page's Start
-//! shows the server's 409 reason; and the dashboard card says "1 of 1" runs active under a limit.
+//! shows the server's 409 reason; and the dashboard card says "1 of 1" Active runs under a limit.
 
 use crate::web_deps;
 
@@ -242,12 +242,9 @@ fn the_dashboard_card_says_how_many_of_the_limit_are_active() {
         return;
     };
     let shown = texts(last(&out));
-    assert!(shown.iter().any(|t| t == "1 of 1"), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "runs active"), "{shown:?}");
-    assert!(
-        shown.iter().any(|t| t == "Active runs"),
-        "no limit, the plain count: {shown:?}"
-    );
+    let reads = |value: &str| shown.windows(2).any(|w| w == [value, "Active runs"]);
+    assert!(reads("1 of 1"), "{shown:?}");
+    assert!(reads("2"), "no limit, the plain count: {shown:?}");
 }
 
 fn project_settings(max: Value, floor: Value, revision: u64) -> Value {

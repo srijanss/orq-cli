@@ -74,6 +74,7 @@ function waitingCleanups(list) {
 function ProjectCard({ project, selected = false, pinned = false, onPin = null, push = null }) {
   const base = "/projects/" + encodeURIComponent(project.id) + "/";
   const label = projectLabel(project);
+  const reviewsName = project.reviews_waiting + (project.reviews_waiting === 1 ? " review waiting" : " reviews waiting");
   return (
     <li className={selected ? "project card selected" : "project card"} data-selected={selected ? project.id : undefined}>
       <button type="button" onClick={() => navigate("/projects/" + encodeURIComponent(project.id) + "/features")}>
@@ -86,15 +87,16 @@ function ProjectCard({ project, selected = false, pinned = false, onPin = null, 
           <Icon name="pin" size={18} />
         </button>
       ) : null}
+      {project.available && project.reviews_waiting > 0 ? (
+        <button type="button" className="status-pill tone-status-waiting card-reviews" data-card-stat={project.id + "/reviews"} aria-label={reviewsName} title={reviewsName} onClick={() => navigate(base + "reviews?status=" + WAITING)}>
+          <Icon name="doc" size={16} />{project.reviews_waiting}
+        </button>
+      ) : null}
       {project.available ? (
         <div className="card-stats">
           <CardStat icon="flag" value={project.features} label="Features" to={base + "features"} id={project.id + "/features"} />
-          {Number.isInteger(project.max_active_runs) && project.active_runs !== null
-            ? <CardStat icon="play" value={project.active_runs + " of " + project.max_active_runs} label="runs active" to={base + "orchestrations"} id={project.id + "/runs"} />
-            : <CardStat icon="play" value={project.active_runs} label="Active runs" to={base + "orchestrations"} id={project.id + "/runs"} />}
-          {project.reviews_waiting > 0
-            ? <CardStat icon="doc" value={project.reviews_waiting} label="Reviews waiting" to={base + "reviews?status=" + WAITING} id={project.id + "/reviews"} />
-            : <CardStat icon="clock" value={queuedCount(project.queue)} label="Queued" to={base + "queue"} id={project.id + "/queue"} />}
+          <CardStat icon="play" value={Number.isInteger(project.max_active_runs) && project.active_runs !== null ? project.active_runs + " of " + project.max_active_runs : project.active_runs} label="Active runs" to={base + "orchestrations"} id={project.id + "/runs"} />
+          <CardStat icon="clock" value={queuedCount(project.queue)} label="Queued" to={base + "queue"} id={project.id + "/queue"} />
         </div>
       ) : (
         <em>Unavailable</em>
@@ -113,7 +115,7 @@ function ProjectCard({ project, selected = false, pinned = false, onPin = null, 
 }
 
 // A total; given a page (`to`), it is a button that opens it.
-function Stat({ icon, tone, value, label, to = null, link = undefined }) {
+function Stat({ icon, tone, value, label, to = null, link = undefined, title = undefined }) {
   const inside = (
     <>
       <span className={"stat-icon " + tone}><Icon name={icon} size={24} /></span>
@@ -126,7 +128,7 @@ function Stat({ icon, tone, value, label, to = null, link = undefined }) {
   return to === null ? (
     <div className="stat">{inside}</div>
   ) : (
-    <button type="button" className="stat stat-link" data-stat-link={link} onClick={() => navigate(to)}>{inside}</button>
+    <button type="button" className="stat stat-link" data-stat-link={link} title={title} onClick={() => navigate(to)}>{inside}</button>
   );
 }
 
@@ -423,35 +425,18 @@ export function useTodo(token, reads) {
 }
 
 // The fourth tile: how many Todo items there are ("–" while loading or when the list can't be read, the reason
-// as its title). Pressing it opens Add feature.
-function TodoStat({ todo, onAdd }) {
+// as its title). Pressing it opens the Todos page.
+function TodoStat({ todo }) {
   const known = todo !== null && typeof todo === "object";
   const value = known ? todo.items.length : "–";
   const label = known && todo.items.length === 1 ? "Todo" : "Todos";
-  const name = (known ? value + " " + label : label) + ", add feature";
-  return (
-    <button type="button" className="stat stat-link stat-add" data-dashboard-add aria-label={name} title={typeof todo === "string" ? todo : undefined} onClick={onAdd}>
-      <span className="stat-icon tone-accent"><Icon name="plus" size={24} /></span>
-      <span className="stat-text">
-        <span className="stat-value">{value}</span>
-        <span className="stat-label">{label}</span>
-      </span>
-    </button>
-  );
+  return <Stat icon="listChecks" tone="tone-accent" value={value} label={label} to="/todos" link="todos" title={typeof todo === "string" ? todo : undefined} />;
 }
 
 // The totals above the project cards; a project that could not be read adds nothing to the sums.
-// `todo` is the Todo list the app read (see useTodo); `onTodoChanged` reads it again.
-export function Dashboard({ projects, machine = null, token, todo = null, onTodoChanged = () => {} }) {
+// `todo` is the Todo list the app read (see useTodo).
+export function Dashboard({ projects, machine = null, token, todo = null }) {
   const [pins, setPins] = useState(readPins);
-  // The open Add feature popup ({ item: null }), or null when none is.
-  const [adding, setAdding] = useState(null);
-  const [notice, setNotice] = useState("");
-  const finished = (text) => {
-    setAdding(null);
-    setNotice(text);
-    onTodoChanged();
-  };
   const sum = (key) => projects.reduce((total, project) => total + (project.available && Number.isInteger(project[key]) ? project[key] : 0), 0);
   const toggle = (id) => {
     const next = pins.includes(id) ? pins.filter((pin) => pin !== id) : [...pins, id];
@@ -466,13 +451,11 @@ export function Dashboard({ projects, machine = null, token, todo = null, onTodo
       <div className="stats">
         <Stat icon="layers" tone="tone-accent" value={projects.length} label="Projects" />
         <Stat icon="play" tone="tone-accent" value={sum("active_runs")} label="Active runs" to="/orchestrations" link="runs" />
-        <Stat icon="doc" tone="tone-failed" value={sum("reviews_waiting")} label="Reviews waiting" to={"/reviews?status=" + WAITING} link="reviews" />
-        <TodoStat todo={todo} onAdd={() => { setNotice(""); setAdding({ item: null }); }} />
+        <Stat icon="doc" tone={sum("reviews_waiting") > 0 ? "tone-failed" : "tone-accent"} value={sum("reviews_waiting")} label="Reviews waiting" to={"/reviews?status=" + WAITING} link="reviews" />
+        <TodoStat todo={todo} />
       </div>
-      {notice !== "" ? <p role="status" className="run-action-note" data-dashboard-notice>{notice}</p> : null}
       {machine === null ? null : <MachineRuns machine={machine} />}
       {projects.length === 0 ? <p>No projects found.</p> : null}
-      {adding !== null ? <AddFeatureDialog projects={projects} item={adding.item} todoActions={todo !== null && typeof todo === "object" && todo.actions} token={token} onClose={() => setAdding(null)} onFinished={finished} /> : null}
       {pinned.length > 0 ? (
         <>
           <h2 className="section-title">Pinned</h2>
@@ -491,7 +474,7 @@ export function Dashboard({ projects, machine = null, token, todo = null, onTodo
 
 // The Todo list's own page: newest first, with each item's Move to project, Draft with orq, Edit and Delete.
 // The projects are read because the move and draft popups offer them. Refresh reads the list again too.
-// `todo` and `onTodoChanged` as for the Dashboard.
+// `todo` as for the Dashboard; `onTodoChanged` reads the list again.
 export function TodosPage({ projects, token, todo = null, onTodoChanged = () => {} }) {
   // The open Add feature ({ item: null }) or Move to project ({ item }) popup, or null when none is.
   const [adding, setAdding] = useState(null);

@@ -1,4 +1,4 @@
-//! The Dashboard's fourth tile (the Todo count) opens Add feature: a popup whose Project choice starts at "Todo (no project)",
+//! The Todos page (the Dashboard's fourth tile leads there) opens Add feature: a popup whose Project choice starts at "Todo (no project)",
 //! which keeps a name and a description on the Todo list, or names a project, which opens the full feature
 //! editor and saves a draft there. The Todos page holds the Todo list, newest first, ten at a time, each
 //! item with Move to project, Edit and Delete. A draft moved with "Queue once approved" says so on its page,
@@ -9,8 +9,8 @@ use crate::web_deps;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 12] = [
-    ".stats > [data-dashboard-add]",
+const SELECTORS: [&str; 11] = [
+    ".stats > [data-stat-link=\"todos\"]",
     ".feature-modal [data-add-target]",
     ".todo-item",
     "[data-todo-save]:disabled",
@@ -21,7 +21,6 @@ const SELECTORS: [&str; 12] = [
     "[data-field-name]",
     ".feature-modal [data-add-target]:disabled",
     "[data-modal-close]:disabled",
-    "[data-dashboard-add][aria-label=\"1 Todo, add feature\"]",
 ];
 
 fn projects() -> Value {
@@ -100,7 +99,7 @@ fn posts(out: &Value) -> Vec<(String, Value)> {
 }
 
 #[test]
-fn the_fourth_tile_opens_add_feature_and_an_empty_todo_list_says_so_on_the_todos_page() {
+fn the_dashboard_has_the_todos_tile_and_an_empty_todo_list_says_so_on_the_todos_page() {
     let Some(out) = run(
         "/dashboard",
         vec![projects()],
@@ -138,10 +137,10 @@ fn the_fourth_tile_opens_add_feature_and_an_empty_todo_list_says_so_on_the_todos
 #[test]
 fn todo_is_the_first_choice_and_the_projects_follow_by_name() {
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects()],
         vec![todos(vec![], true)],
-        vec![json!({"click": "[data-dashboard-add]"})],
+        vec![json!({"click": "[data-todos-add]"})],
     ) else {
         return;
     };
@@ -164,13 +163,13 @@ fn todo_is_the_first_choice_and_the_projects_follow_by_name() {
 fn adding_to_todo_posts_the_name_and_description_and_says_where_it_went() {
     let added = json!({"status": 200, "json": {"todo": item(7, "Fix the thing", 100)}});
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"set": "[data-todo-name]", "value": "Fix the thing"}),
         json!({"set": "[data-todo-description]", "value": "It breaks"}),
         json!({"click": "[data-todo-save]"}),
     ];
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects()],
         vec![
             todos(vec![], true),
@@ -193,16 +192,16 @@ fn adding_to_todo_posts_the_name_and_description_and_says_where_it_went() {
     assert_eq!(count(frame, SELECTORS[5]), 0, "the popup closed: {out}");
     assert!(has(frame, "Added to Todo"), "{out}");
     assert_eq!(
-        count(frame, SELECTORS[11]),
+        count(frame, SELECTORS[2]),
         1,
-        "the tile counts the new item: {out}"
+        "the list was read again: {out}"
     );
 }
 
 #[test]
 fn adding_to_a_project_saves_a_draft_through_the_feature_editor_with_hyphens_for_spaces() {
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"click": "[data-add-target]"}),
         json!({"click": ".feature-modal [data-project-choice=alpha]"}),
         json!({"set": "[data-field-name]", "value": "my new idea"}),
@@ -211,7 +210,7 @@ fn adding_to_a_project_saves_a_draft_through_the_feature_editor_with_hyphens_for
     ];
     let saved = json!({"status": 200, "json": {"feature": "my-new-idea"}});
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects(), ledger(true), saved],
         vec![todos(vec![], true)],
         steps,
@@ -236,7 +235,7 @@ fn adding_to_a_project_saves_a_draft_through_the_feature_editor_with_hyphens_for
 #[test]
 fn while_a_project_save_is_in_flight_the_project_cannot_be_changed_nor_the_popup_closed() {
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"click": "[data-add-target]"}),
         json!({"click": ".feature-modal [data-project-choice=alpha]"}),
         json!({"set": "[data-field-name]", "value": "idea"}),
@@ -246,7 +245,7 @@ fn while_a_project_save_is_in_flight_the_project_cannot_be_changed_nor_the_popup
     ];
     let held = json!({"status": 200, "json": {"feature": "idea"}, "hold": "fetch"});
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects(), ledger(true), held],
         vec![todos(vec![], true)],
         steps,
@@ -272,13 +271,13 @@ fn while_a_project_save_is_in_flight_the_project_cannot_be_changed_nor_the_popup
 fn with_remote_actions_off_save_is_held_back_and_the_reason_shown() {
     let reason = "Remote actions are off, so nothing can be added. Turn them on in Settings.";
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"set": "[data-todo-name]", "value": "x"}),
         json!({"click": "[data-add-target]"}),
         json!({"click": ".feature-modal [data-project-choice=alpha]"}),
     ];
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects(), ledger(false)],
         vec![todos(vec![], false)],
         steps,

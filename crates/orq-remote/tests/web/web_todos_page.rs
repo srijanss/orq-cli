@@ -1,5 +1,5 @@
 //! The Todo list has its own page at /todos, reached from the sidebar and the phone tab bar right after
-//! Dashboard. The Dashboard keeps only the Todos tile, which still counts the items and opens Add feature.
+//! Dashboard. The Dashboard keeps only the Todos tile, which counts the items and opens /todos.
 
 use crate::web_deps;
 
@@ -13,7 +13,7 @@ const SELECTORS: [&str; 13] = [
     ".todo-item [data-todo-edit]",
     ".todo-item [data-todo-delete]",
     "[data-todo]",
-    "[data-dashboard-add][aria-label=\"3 Todos, add feature\"]",
+    ".stats > [data-stat-link=\"todos\"]",
     "[data-todo-show-all]",
     "button.primary-button[data-todos-add]",
     "button.primary-button[data-todos-add] > svg",

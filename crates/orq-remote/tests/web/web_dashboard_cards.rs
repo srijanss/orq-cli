@@ -50,14 +50,9 @@ fn a_card_shows_each_count_as_a_value_above_its_short_label() {
     let texts = texts(&out["frames"][1]);
     let start = texts.iter().position(|t| t == "alpha").unwrap();
     assert_eq!(
-        texts[start + 1..start + 5],
-        ["3", "Features", "2", "Active runs"],
-        "{texts:?}"
-    );
-    assert_eq!(
-        texts[start + 6],
-        "Reviews waiting",
-        "the reviews waiting sit above their label: {texts:?}"
+        texts[start + 1..start + 8],
+        ["1", "3", "Features", "2", "Active runs", "0", "Queued"],
+        "the reviews waiting badge, then each value above its label: {texts:?}"
     );
 }
 

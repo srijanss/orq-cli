@@ -32,6 +32,7 @@ mod web_audit_view;
 mod web_auto_refresh;
 mod web_block_spacing;
 mod web_button_styles;
+mod web_cards_tell_the_truth;
 mod web_completed_feature_ending;
 mod web_dark_contrast;
 mod web_dashboard;

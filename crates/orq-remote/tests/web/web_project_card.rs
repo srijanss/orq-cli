@@ -1,6 +1,6 @@
 //! The project card follows the reference: a roomy rounded card, a bold name with an accent folder
 //! icon and a muted chevron on a borderless header row, and a tinted, ringed selected state. Its stats
-//! are always three: Features, runs active, and Reviews waiting when there are any, else the Queue's count.
+//! are always three: Features, Active runs and Queued. Waiting reviews are a badge in the header.
 
 use crate::web_chromium;
 use crate::web_deps;
@@ -56,7 +56,7 @@ fn stat_texts(frame: &Value) -> Vec<String> {
 }
 
 #[test]
-fn with_reviews_waiting_and_a_queue_the_third_item_is_reviews_waiting() {
+fn with_reviews_waiting_the_third_item_stays_queued_and_a_badge_opens_the_reviews() {
     let project = card(
         2,
         json!({"count": 3, "paused": false, "waiting_for_review": null}),
@@ -76,13 +76,15 @@ fn with_reviews_waiting_and_a_queue_the_third_item_is_reviews_waiting() {
         "{frame}"
     );
     assert_eq!(
-        frame["matches"]["[data-card-stat=\"alpha/queue\"]"], 0,
+        frame["matches"]["[data-card-stat=\"alpha/queue\"]"], 1,
         "{frame}"
     );
     assert_eq!(frame["matches"]["[data-card-queue]"], 0, "{frame}");
+    // The badge's count comes first, ahead of the stats.
+    assert_eq!(stat_texts(&frame)[0], "2", "{:?}", texts(&frame));
     assert_eq!(
-        stat_texts(&frame)[4..6],
-        ["2", "Reviews waiting"],
+        stat_texts(&frame)[5..7],
+        ["3", "Queued"],
         "{:?}",
         texts(&frame)
     );
@@ -140,7 +142,7 @@ fn with_no_reviews_waiting_a_paused_queue_shows_only_its_count_as_queued() {
     assert_eq!(opened["path"], "/projects/alpha/queue");
 }
 
-/// Projects whose third stat differs: nothing queued, 3 queued and paused, and 2 reviews waiting.
+/// Projects whose cards differ: nothing queued, 3 queued and paused, and 2 reviews waiting.
 fn three_cards() -> web_chromium::Reply {
     let named = |id: &str, reviews: u64, queue: Value| {
         let mut project = card(reviews, queue);
@@ -329,7 +331,7 @@ fn a_queue_waiting_for_a_review_shows_only_its_count() {
 }
 
 #[test]
-fn the_third_item_has_the_same_parts_whether_reviews_or_queue() {
+fn the_three_stats_have_the_same_parts_with_and_without_waiting_reviews() {
     let selectors = [
         ".card-stat > .icon",
         ".card-stat > .card-stat-value",
@@ -472,7 +474,7 @@ fn a_card_shows_only_features_active_runs_and_last_updated() {
         .iter()
         .filter_map(|t| t.as_str())
         .collect();
-    for kept in ["Features", "Active runs", "Reviews waiting"] {
+    for kept in ["Features", "Active runs", "Queued"] {
         assert!(texts.contains(&kept), "{kept}: {texts:?}");
     }
     assert!(

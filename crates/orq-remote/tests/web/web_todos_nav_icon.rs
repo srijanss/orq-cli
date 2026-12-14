@@ -66,9 +66,9 @@ fn a_save_button_still_shows_the_check_icon() {
     let todos = json!({"status": 200, "json": {"todos": [], "remote_actions": true}});
     let steps = [
         json!({"submit": TOKEN}),
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
     ];
-    let scenario = json!({"url": "/dashboard", "responses": [projects], "todo": [todos], "steps": steps, "selectors": [SAVE_CHECK]});
+    let scenario = json!({"url": "/todos", "responses": [projects], "todo": [todos], "steps": steps, "selectors": [SAVE_CHECK]});
     let output =
         crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
             .unwrap();

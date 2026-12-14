@@ -284,7 +284,7 @@ window.fetch = (url, options = {}) => {
   if (String(url).startsWith("/auth/")) {
     authRequests.push({ url, method: options.method || "GET", headers: options.headers || {}, body: options.body === undefined ? null : JSON.parse(options.body) });
     // `auth_failures` maps an /auth path to an HTTP status it answers with, to {status, json} for a
-    // refusal with a body, or to "reject" for no answer at all.
+    // refusal with a body, to "reject" for no answer at all, or to "hold" for a request still on its way.
     // `auth_sequence` answers /auth/status in turn, one entry per request, before falling back to the rest:
     // "reject", "badjson" (a 200 whose body is not JSON), "hold" (no answer until the request is aborted),
     // "hold_body" (a 200 whose body never arrives until aborted), "body_drops" (a 200 whose connection drops
@@ -302,6 +302,7 @@ window.fetch = (url, options = {}) => {
     }
     const failure = (scenario.auth_failures || {})[String(url)];
     if (failure === "reject") return Promise.reject(new Error("offline"));
+    if (failure === "hold") return new Promise(() => {});
     if (failure !== undefined && typeof failure === "object") return Promise.resolve({ status: failure.status, ok: false, json: () => Promise.resolve(failure.json || {}) });
     if (failure !== undefined) return Promise.resolve({ status: failure, ok: false, json: () => Promise.resolve({}) });
     const reply = String(url) === "/auth/status" ? scenario.auth : (scenario.auth_replies || {})[String(url)];

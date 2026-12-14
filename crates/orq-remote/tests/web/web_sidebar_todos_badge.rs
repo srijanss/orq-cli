@@ -164,12 +164,14 @@ fn adding_a_todo_updates_the_count_without_a_reload() {
     let [two, _] = sidebar_reads(2);
     let [three, named] = sidebar_reads(3);
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"set": "[data-todo-name]", "value": "idea 3"}),
         json!({"click": "[data-todo-save]"}),
     ];
     let added = json!({"status": 200, "json": {"todo": item(3)}});
-    let Some(out) = run(
+    let Some(out) = run_at(
+        "/todos",
+        vec![projects()],
         false,
         vec![todos(2), added, todos(3)],
         steps,
@@ -192,14 +194,14 @@ fn adding_a_todo_updates_the_count_without_a_reload() {
         ["/api/projects"],
         "the page was not loaded again: {out}"
     );
-    assert_eq!(frame["settled"]["path"], "/dashboard", "{out}");
+    assert_eq!(frame["settled"]["path"], "/todos", "{out}");
 }
 
 #[test]
 fn coming_to_the_todos_or_dashboard_page_reads_the_list_again_and_recovers_from_a_failed_read() {
     let [three, _] = sidebar_reads(3);
     let [five, _] = sidebar_reads(5);
-    let tile = "[data-dashboard-add][aria-label=\"5 Todos, add feature\"]".to_string();
+    let tile = ".stats > [data-stat-link=\"todos\"]".to_string();
     let selectors = vec![
         SIDEBAR_BADGE.into(),
         three.clone(),
@@ -246,6 +248,16 @@ fn coming_to_the_todos_or_dashboard_page_reads_the_list_again_and_recovers_from_
         ),
         (Some("/dashboard"), 1, 1),
         "so did the Dashboard: {out}"
+    );
+    let shown: Vec<&str> = frames[3]["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        shown.windows(2).any(|w| w == ["5", "Todos"]),
+        "the tile counts the new read: {shown:?}"
     );
     let reads: Vec<&str> = out["todoRequests"]
         .as_array()

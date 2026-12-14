@@ -141,7 +141,7 @@ function ProjectPage({ token, projectId, projects, path: address, reloads, onRef
   return <ReviewsPage token={token} reloads={reloads} onRefresh={onRefresh} api={"/api/projects/" + encodeURIComponent(projectId) + "/reviews"} listPath={"/projects/" + encodeURIComponent(projectId) + "/reviews"} open={match[1]} projectId={projectId} projects={projects} />;
 }
 
-function SignedIn({ token, onSignOut = null, projectId = null, projects = null, todo = null, onTodoChanged = () => {} }) {
+function SignedIn({ token, onSignOut = null, projectId = null, projects = null, todo = null, onTodoChanged = () => {}, banner = null }) {
   const [reloads, setReloads] = useState(0);
   const hash = useSyncExternalStore(subscribeToLocation, currentPath);
   if (projectId !== null && projects !== null && !projects.some((project) => project.id === projectId)) {
@@ -165,9 +165,10 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
     return (
       <>
         <PageHeader title="Settings" subtitle="Global run settings" onRefresh={() => setReloads(reloads + 1)} />
+        {banner}
         <div className="settings-page">
           {/* The passkeys are read before the settings; their card is placed lower by the stylesheet. */}
-          <PasskeysCard onSignOut={onSignOut} />
+          <PasskeysCard token={token} onSignOut={onSignOut} />
           <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onChanged={() => { setReloads(reloads + 1); window.dispatchEvent(new Event(SETTINGS_CHANGED)); }} />} />
           <section className="card settings-card settings-audit">
             <SettingsHead icon="doc">Activity</SettingsHead>
@@ -207,7 +208,7 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   if (hash === "/dashboard" || hash === "/") {
     return (
       <>
-        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine }) => <Dashboard projects={projects} machine={machine} token={token} todo={todo} onTodoChanged={onTodoChanged} />} />
+        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <><PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />{banner}</>} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine }) => <Dashboard projects={projects} machine={machine} token={token} todo={todo} />} />
       </>
     );
   }
@@ -237,7 +238,7 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
 
 // Which project the address names, and the list of projects the sidebar switches between. The list
 // is read only inside a project, and a list that cannot be read just hides the switcher.
-function Scoped({ token, onSignOut }) {
+function Scoped({ token, onSignOut, banner }) {
   const path = useSyncExternalStore(subscribeToLocation, currentPath);
   useLayoutEffect(startArrivedPage, [path]);
   const [projects, setProjects] = useState(null);
@@ -321,7 +322,7 @@ function Scoped({ token, onSignOut }) {
   const panel = <AskPanel token={token} path={path} projectId={named} chat={ask} onChat={setAsk} onClose={() => setAsk(null)} />;
   return (
     <Shell projectId={projects === null || known ? named : null} projects={inProject ? projects : menuProjects} onOpenSwitcher={openSwitcher} onSignOut={onSignOut} ask={toggle} panel={panel} todoCount={todoCount}>
-      <SignedIn token={token} onSignOut={onSignOut} projectId={named} projects={projects} todo={todo} onTodoChanged={todoChanged} />
+      <SignedIn token={token} onSignOut={onSignOut} projectId={named} projects={projects} todo={todo} onTodoChanged={todoChanged} banner={banner} />
     </Shell>
   );
 }
@@ -348,12 +349,32 @@ function keepToken(token) {
   }
 }
 
+// The passkey prompt put off with "Not now": kept like the token, so it stays away for this tab's session.
+const ENROL_LATER_KEY = "orq.enrol-later";
+
+function keptLater() {
+  try {
+    return window.sessionStorage.getItem(ENROL_LATER_KEY) !== null;
+  } catch (unavailable) {
+    return false;
+  }
+}
+
+function keepLater() {
+  try {
+    window.sessionStorage.setItem(ENROL_LATER_KEY, "1");
+  } catch (unavailable) {
+    // nothing to keep it in
+  }
+}
+
 // How often the sign-in page asks again while the server cannot be reached.
 const RETRY_MS = 15000;
 
 function App() {
   const [token, setTokenState] = useState(keptToken);
   const [status, setStatus] = useState(null);
+  const [later, setLater] = useState(keptLater);
   // The sign-in state a 401 already signed out of: later 401s for it (several reads refused at once) change nothing.
   const ended = useRef(undefined);
   const setToken = (next) => {
@@ -415,13 +436,19 @@ function App() {
   };
   const first = typeof active === "string" && reply !== null && reply.passkeys === false && passkeysAvailable();
   const blocker = reply !== null ? passkeyBlocker() : null;
-  return (
-    <>
+  // Drawn by the Dashboard and Settings, under their header.
+  const putOff = () => {
+    keepLater();
+    setLater(true);
+  };
+  const banner = !later && (first || blocker !== null) && (
+    <div className="banner">
       {first && <EnrolPasskey token={active} onDone={refresh} />}
       {blocker !== null && <p className="passkey-blocker" role="status">{blocker}</p>}
-      <Scoped token={active} onSignOut={signOut} />
-    </>
+      <button type="button" className="secondary-button" data-enrol-later onClick={putOff}>Not now</button>
+    </div>
   );
+  return <Scoped token={active} onSignOut={signOut} banner={banner} />;
 }
 
 migrateLegacyHash();

@@ -89,12 +89,12 @@ fn frames(out: &Value) -> &Vec<Value> {
 #[test]
 fn add_feature_chooses_the_project_with_the_project_picker_starting_at_todo() {
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"click": ".feature-modal [data-add-target]"}),
         json!({"click": ".feature-modal [data-project-choice=alpha]"}),
     ];
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects(), ledger()],
         vec![todos(vec![])],
         steps,
@@ -132,7 +132,7 @@ fn add_feature_chooses_the_project_with_the_project_picker_starting_at_todo() {
 #[test]
 fn the_picker_opens_moves_and_chooses_from_the_keyboard_and_escape_closes_only_the_list() {
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"keydown": "ArrowDown", "on": ".feature-modal [data-add-target]"}),
         json!({"keydown": "ArrowDown"}),
         json!({"keydown": "Enter"}),
@@ -140,7 +140,7 @@ fn the_picker_opens_moves_and_chooses_from_the_keyboard_and_escape_closes_only_t
         json!({"keydown": "Escape"}),
     ];
     let Some(out) = run(
-        "/dashboard",
+        "/todos",
         vec![projects(), ledger()],
         vec![todos(vec![])],
         steps,
@@ -550,18 +550,9 @@ fn an_empty_picker_opened_from_the_keyboard_chooses_nothing_on_enter_or_space() 
     }
 }
 
-/// The Dashboard (for its Todos tile) or the Todos page (for an item's buttons) in Chromium at `width` with one
-/// Todo item, after pressing `open` and waiting for `wait`, then the `measured` steps; `None` without a Chromium.
-fn dashboard_in_chromium(width: u32, open: &str, wait: &str, measured: Value) -> Option<Value> {
-    // Wait for the Todo list to be read: the tile counts it, the page shows its item.
-    let (page, ready) = if open == "[data-dashboard-add]" {
-        (
-            "/dashboard",
-            "[data-dashboard-add][aria-label=\"1 Todo, add feature\"]",
-        )
-    } else {
-        ("/todos", "[data-todo-edit]")
-    };
+/// The Todos page in Chromium at `width` with one Todo item, after pressing `open` and waiting for `wait`, then
+/// the `measured` steps; `None` without a Chromium.
+fn popup_in_chromium(width: u32, open: &str, wait: &str, measured: Value) -> Option<Value> {
     let chromium = web_chromium::binary()?;
     let replies = [
         web_chromium::get("/api/projects", projects()["json"].clone()),
@@ -575,13 +566,14 @@ fn dashboard_in_chromium(width: u32, open: &str, wait: &str, measured: Value) ->
             json!({"options": [{"harness": "claude", "models": ["haiku"]}]}),
         ),
     ];
+    // Wait for the Todo list to be read: the page shows its item.
     let mut steps = vec![
-        json!({"wait": ready}),
+        json!({"wait": "[data-todo-edit]"}),
         json!({"click": open}),
         json!({"wait": wait}),
     ];
     steps.extend(measured.as_array().unwrap().iter().cloned());
-    let out = web_chromium::measure(&chromium, width, page, &replies, Value::Array(steps));
+    let out = web_chromium::measure(&chromium, width, "/todos", &replies, Value::Array(steps));
     assert!(
         out.result.get("error").is_none(),
         "{}\nunanswered: {:?}",
@@ -594,7 +586,7 @@ fn dashboard_in_chromium(width: u32, open: &str, wait: &str, measured: Value) ->
 #[test]
 fn at_390_wide_add_draft_and_edit_are_popup_boxes_over_a_backdrop_without_sideways_scroll() {
     for (open, dialog) in [
-        ("[data-dashboard-add]", "[data-feature-modal]"),
+        ("[data-todos-add]", "[data-feature-modal]"),
         ("[data-todo-draft]", "[data-plan-dialog]"),
         ("[data-todo-edit]", "[data-todo-edit-dialog]"),
     ] {
@@ -602,7 +594,7 @@ fn at_390_wide_add_draft_and_edit_are_popup_boxes_over_a_backdrop_without_sidewa
         let head = format!("{dialog} .feature-modal-head");
         let close = format!("{dialog} [data-modal-close]");
         let measured = json!([{"boxes": dialog}, {"boxes": shell}, {"boxes": head}, {"boxes": close}, {"styles": shell, "props": ["overflow-y"]}]);
-        let Some(result) = dashboard_in_chromium(390, open, &shell, measured) else {
+        let Some(result) = popup_in_chromium(390, open, &shell, measured) else {
             return;
         };
         assert!(
@@ -649,7 +641,7 @@ fn at_1024_wide_the_project_picker_lines_up_with_name_and_the_box_is_the_only_ca
     const DESCRIPTION: &str = "[data-feature-modal] [data-todo-description]";
     const FIELDS: &str = "[data-feature-modal] .feature-editor-fields";
     let measured = json!([{"boxes": PROJECT}, {"boxes": PICKER}, {"boxes": NAME}, {"boxes": DESCRIPTION}, {"styles": FIELDS, "props": ["border-top-width", "padding-left", "padding-top", "background-color"]}]);
-    let Some(result) = dashboard_in_chromium(1024, "[data-dashboard-add]", PICKER, measured) else {
+    let Some(result) = popup_in_chromium(1024, "[data-todos-add]", PICKER, measured) else {
         return;
     };
     assert_eq!(

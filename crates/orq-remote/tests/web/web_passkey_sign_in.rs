@@ -98,14 +98,15 @@ fn once_a_passkey_exists_and_the_browser_can_use_it_the_page_offers_it_and_no_lo
     );
 }
 
-fn inbox() -> Value {
-    json!({"status": 200, "json": {"reviews": [{"run_id": "run-1", "feature": "alpha", "status": "approved", "stale": false}]}})
+/// The Dashboard's one project, where the passkey prompt sits.
+fn dashboard() -> Value {
+    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
 }
 
 #[test]
 fn signed_in_with_the_token_where_passkeys_cannot_work_the_page_says_so_instead_of_offering_to_add_one(
 ) {
-    let scenario = json!({"url": "/reviews", "token": TOKEN, "auth": {"passkeys": false, "signed_in": false}, "webauthn": {"secure": false, "api": true}, "responses": [inbox()], "steps": [{"submit": TOKEN}]});
+    let scenario = json!({"url": "/dashboard", "token": TOKEN, "auth": {"passkeys": false, "signed_in": false}, "webauthn": {"secure": false, "api": true}, "responses": [dashboard()], "steps": [{"submit": TOKEN}]});
     let Some(out) = run_with(scenario) else {
         return;
     };
@@ -128,7 +129,7 @@ fn signed_in_with_the_token_where_passkeys_cannot_work_the_page_says_so_instead_
 #[test]
 fn with_no_passkey_yet_the_page_still_offers_the_passkey_button_and_asks_for_the_token_when_it_is_clicked(
 ) {
-    let scenario = json!({"url": "/reviews", "token": TOKEN, "auth": {"passkeys": false, "signed_in": false}, "webauthn": {"secure": true, "api": true}, "responses": [inbox()], "steps": [{"click": "button"}, {"submit": TOKEN}]});
+    let scenario = json!({"url": "/dashboard", "token": TOKEN, "auth": {"passkeys": false, "signed_in": false}, "webauthn": {"secure": true, "api": true}, "responses": [dashboard()], "steps": [{"click": "button"}, {"submit": TOKEN}]});
     let Some(out) = run_with(scenario) else {
         return;
     };
@@ -331,12 +332,12 @@ fn signed_in_with_a_passkey_the_settings_page_lists_each_passkey_and_offers_to_a
     let frame = &out["frames"][0];
     let text = shown(frame);
     assert!(
-        text.contains("Passkeys")
-            && text.contains("phone")
-            && text.contains("AAAAphoneID")
-            && text.contains("laptop")
-            && text.contains("BBBBlaptopID"),
+        text.contains("Passkeys") && text.contains("phone") && text.contains("laptop"),
         "{out}"
+    );
+    assert!(
+        !text.contains("AAAAphoneID") && !text.contains("BBBBlaptopID"),
+        "the ids are only titles: {out}"
     );
     assert_eq!(
         frame["settled"]["enrolButtons"],

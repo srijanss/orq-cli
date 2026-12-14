@@ -1,4 +1,4 @@
-//! The Dashboard's fourth tile counts the Todo items and still opens Add feature; the Todos page's Edit popup holds the
+//! The Dashboard's fourth tile counts the Todo items and opens the Todos page; the Todos page's Edit popup holds the
 //! same fields as Add; text areas take the inputs' design tokens; at phone width the tiles fit.
 
 use crate::web_chromium;
@@ -7,15 +7,12 @@ use crate::web_deps;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 11] = [
+const SELECTORS: [&str; 8] = [
     ".stats > .stat",
-    ".stats > [data-dashboard-add]",
-    "[data-dashboard-add][aria-label=\"3 Todos, add feature\"]",
-    "[data-dashboard-add][aria-label=\"1 Todo, add feature\"]",
-    ".feature-modal",
+    ".stats > [data-stat-link=\"todos\"]",
     ".todo-item",
-    "[data-dashboard-add][aria-label=\"2 Todos, add feature\"]",
-    "[data-dashboard-add][title=\"The Todo list could not be read.\"]",
+    "[data-stat-link=\"todos\"][title=\"The Todo list could not be read.\"]",
+    ".feature-modal",
     ".feature-modal .feature-editor-fields > .field > [data-todo-name]",
     ".feature-modal .feature-editor-fields > .field-wide > [data-todo-description]",
     ".feature-modal .feature-editor-fields > .feature-editor-actions > [data-todo-save].primary-button + [data-cancel]",
@@ -81,7 +78,7 @@ fn the_fourth_tile_counts_the_todo_items_and_there_are_still_four_tiles() {
     };
     let frame = last(&out);
     assert_eq!(count(frame, SELECTORS[0]), 4, "{out}");
-    assert_eq!(count(frame, SELECTORS[2]), 1, "{out}");
+    assert_eq!(count(frame, SELECTORS[1]), 1, "{out}");
     assert!(has(frame, "3") && has(frame, "Todos"), "{out}");
     assert!(!has(frame, "Add feature"), "{out}");
 }
@@ -91,8 +88,7 @@ fn one_item_reads_one_todo_and_a_list_that_cannot_be_read_a_dash_with_the_reason
     let Some(out) = run(vec![todos(1)], vec![]) else {
         return;
     };
-    assert_eq!(count(last(&out), SELECTORS[3]), 1, "{out}");
-    assert!(has(last(&out), "Todo"), "{out}");
+    assert!(has(last(&out), "1") && has(last(&out), "Todo"), "{out}");
     let Some(out) = run(
         vec![json!({"status": 500, "json": {"error": "boom"}})],
         vec![],
@@ -100,16 +96,17 @@ fn one_item_reads_one_todo_and_a_list_that_cannot_be_read_a_dash_with_the_reason
         return;
     };
     let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[7]), 1, "{out}");
+    assert_eq!(count(frame, SELECTORS[3]), 1, "{out}");
     assert!(has(frame, "–"), "{out}");
     assert_eq!(count(frame, SELECTORS[0]), 4, "{out}");
 }
 
 #[test]
-fn pressing_the_tile_opens_the_add_feature_popup() {
-    let Some(out) = run(
+fn the_todos_pages_add_feature_button_opens_the_popup() {
+    let Some(out) = run_at(
+        "/todos",
         vec![todos(3)],
-        vec![json!({"click": "[data-dashboard-add]"})],
+        vec![json!({"click": "[data-todos-add]"})],
     ) else {
         return;
     };
@@ -119,20 +116,20 @@ fn pressing_the_tile_opens_the_add_feature_popup() {
 }
 
 #[test]
-fn the_count_follows_an_add_and_the_todos_page_a_delete_without_a_reload() {
+fn the_todos_page_follows_an_add_and_a_delete_without_a_reload() {
     let steps = vec![
-        json!({"click": "[data-dashboard-add]"}),
+        json!({"click": "[data-todos-add]"}),
         json!({"set": "[data-todo-name]", "value": "idea 3"}),
         json!({"click": "[data-todo-save]"}),
     ];
     let added = json!({"status": 200, "json": {"todo": item(3)}});
-    let Some(out) = run(vec![todos(2), added, todos(3)], steps) else {
+    let Some(out) = run_at("/todos", vec![todos(2), added, todos(3)], steps) else {
         return;
     };
-    assert_eq!(count(&out["frames"][1], SELECTORS[6]), 1, "{out}");
+    assert_eq!(count(&out["frames"][1], SELECTORS[2]), 2, "{out}");
     assert_eq!(
         count(last(&out), SELECTORS[2]),
-        1,
+        3,
         "one more after the add: {out}"
     );
     let deleted = json!({"status": 200, "json": {"deleted": 2}});
@@ -146,9 +143,9 @@ fn the_count_follows_an_add_and_the_todos_page_a_delete_without_a_reload() {
     ) else {
         return;
     };
-    assert_eq!(count(&out["frames"][1], SELECTORS[5]), 2, "{out}");
+    assert_eq!(count(&out["frames"][1], SELECTORS[2]), 2, "{out}");
     assert_eq!(
-        count(last(&out), SELECTORS[5]),
+        count(last(&out), SELECTORS[2]),
         1,
         "one fewer after the delete: {out}"
     );
@@ -164,13 +161,13 @@ fn the_edit_form_is_the_feature_editor_card_with_its_actions_under_the_fields() 
         return;
     };
     let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[8]), 1, "Name: {out}");
+    assert_eq!(count(frame, SELECTORS[5]), 1, "Name: {out}");
     assert_eq!(
-        count(frame, SELECTORS[9]),
+        count(frame, SELECTORS[6]),
         1,
         "Description, full width: {out}"
     );
-    assert_eq!(count(frame, SELECTORS[10]), 1, "Save then Cancel: {out}");
+    assert_eq!(count(frame, SELECTORS[7]), 1, "Save then Cancel: {out}");
 }
 
 /// The declarations of every rule in app.css whose selector list names `selector` on its own, joined.
@@ -223,7 +220,7 @@ fn at_390_wide_the_tiles_fit_and_the_todo_tile_is_at_least_44px_tall() {
         web_chromium::get("/api/projects", projects()["json"].clone()),
         web_chromium::get("/api/todo", todos(12)["json"].clone()),
     ];
-    let steps = json!([{"wait": "[data-dashboard-add]", "text": "12Todos"}, {"boxes": ".stats > .stat"}, {"boxes": "[data-dashboard-add]"}]);
+    let steps = json!([{"wait": "[data-stat-link=\"todos\"]", "text": "12Todos"}, {"boxes": ".stats > .stat"}, {"boxes": "[data-stat-link=\"todos\"]"}]);
     let out = web_chromium::measure(&chromium, 390, "/dashboard", &replies, steps);
     let result = &out.result;
     assert!(
@@ -240,7 +237,7 @@ fn at_390_wide_the_tiles_fit_and_the_todo_tile_is_at_least_44px_tall() {
         4,
         "{result}"
     );
-    let tile = &result["boxes"]["[data-dashboard-add]"][0];
+    let tile = &result["boxes"]["[data-stat-link=\"todos\"]"][0];
     assert!(
         tile["bottom"].as_i64().unwrap() - tile["top"].as_i64().unwrap() >= 44,
         "{tile}"

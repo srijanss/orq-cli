@@ -704,7 +704,7 @@ fn settings_enables_this_device_lists_devices_removes_one_and_sends_a_test() {
         "DELETE /api/push/subscriptions/1": {"removed": true},
         "POST /api/push/subscriptions/2/test": {"sent": false, "error": "the push service answered 500"}
     });
-    let steps = json!([{"click": "[data-push-enable]"}, {"click": "[data-push-test=\"1\"]"}, {"click": "[data-push-remove=\"1\"]"}, {"click": "[data-push-test=\"2\"]"}, {"click": KINDS_TOGGLE}]);
+    let steps = json!([{"click": "[data-push-enable]"}, {"click": "[data-push-test=\"1\"]"}, {"click": "[data-push-remove=\"1\"]"}, {"click": "[data-push-device=\"1\"] [data-confirm]"}, {"click": "[data-push-test=\"2\"]"}, {"click": KINDS_TOGGLE}]);
     let Some(out) = settings_page(
         json!({"permission": "granted", "subscription": subscription}),
         replies,
@@ -720,12 +720,12 @@ fn settings_enables_this_device_lists_devices_removes_one_and_sends_a_test() {
         "collapsed once on: {out}"
     );
     assert_eq!(
-        count(&frames[5], KINDS),
+        count(&frames[6], KINDS),
         orq_remote::web_push::KINDS.len() as u64,
         "a switch per kind once opened: {out}"
     );
     assert_eq!(
-        count(&frames[5], KINDS_ON),
+        count(&frames[6], KINDS_ON),
         orq_remote::web_push::KINDS.len() as u64 - 1,
         "{out}"
     );
@@ -764,9 +764,10 @@ fn settings_enables_this_device_lists_devices_removes_one_and_sends_a_test() {
         (Some("/api/push/subscriptions/1"), Some("c-1")),
         "{out}"
     );
-    assert_eq!(count(&frames[3], "[data-push-device]"), 1, "{out}");
+    assert_eq!(count(&frames[3], "[data-push-device]"), 2, "{out}");
+    assert_eq!(count(&frames[4], "[data-push-device]"), 1, "{out}");
     assert!(
-        shown(&frames[4])
+        shown(&frames[5])
             .iter()
             .any(|t| t == "the push service answered 500"),
         "{out}"

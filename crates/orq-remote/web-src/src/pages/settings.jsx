@@ -177,11 +177,13 @@ function PasskeyRow({ passkey, onChanged, onSignOut }) {
     const question = "Remove " + passkey.label + "? Devices signed in with it are signed out.";
     return (
       <li className="settings-row">
-        <strong>{passkey.label}</strong> {passkey.this_device === true && <StatusPill label="This device" icon="monitor" tone="neutral" />} <code>{passkey.id}</code>{" "}
+        <div className="passkey-name" title={passkey.id}>
+          <strong>{passkey.label}</strong> {passkey.this_device === true && <StatusPill label="This device" icon="monitor" tone="neutral" />}
+        </div>
         {removing ? (
           <Confirm question={question} answer="Yes, remove" tone="danger" busy={sending} onConfirm={remove} onCancel={close} />
         ) : (
-          <>
+          <div className="passkey-actions">
             <button type="button" className="secondary-button" data-passkey-rename={passkey.id} onClick={() => { setNote(""); setLabel(passkey.label); }}>
               <Icon name="pencil" size={16} />
               Rename
@@ -190,7 +192,7 @@ function PasskeyRow({ passkey, onChanged, onSignOut }) {
               <Icon name="trash" size={16} />
               Remove
             </button>
-          </>
+          </div>
         )}
         {note !== "" && <p role="alert">{note}</p>}
       </li>
@@ -427,13 +429,27 @@ export function SessionsList({ onSignOut }) {
   );
 }
 
-export function PasskeysCard({ onSignOut = null }) {
-  const [keys, setKeys] = useState(null);
+export function PasskeysCard({ token, onSignOut = null }) {
+  // Undefined while the list is loading; null when this page may not list them.
+  const [keys, setKeys] = useState(undefined);
   const load = () => listPasskeys().then(setKeys);
   useEffect(() => {
     load();
   }, []);
-  if (keys === null) return null;
+  // A token sign-in may not list them, so no card shows until the answer says it can.
+  if (keys === null || (keys === undefined && token !== SESSION)) return null;
+  if (keys === undefined) {
+    return (
+      <section className="card settings-card passkeys">
+        <SettingsHead icon="passkey">Passkeys</SettingsHead>
+        <div className="skeleton" role="status" aria-busy="true">
+          <span className="skeleton-bar" aria-hidden="true" />
+          <span className="skeleton-bar" aria-hidden="true" />
+          <span className="sr-only">Loading the passkeys…</span>
+        </div>
+      </section>
+    );
+  }
   const failed = keys === "failed";
   return (
     <section className="card settings-card passkeys">
@@ -446,6 +462,7 @@ export function PasskeysCard({ onSignOut = null }) {
           </button>
         </>
       )}
+      {!failed && keys.length === 0 && <p className="muted">No passkeys yet</p>}
       <ul className="settings-fields">
         {(failed ? [] : keys).map((key) => (
           <PasskeyRow key={key.id} passkey={key} onChanged={load} onSignOut={onSignOut} />
@@ -539,10 +556,12 @@ async function currentSubscription() {
 const isPushDevice = (device) => device !== null && typeof device === "object" && Number.isInteger(device.id) && typeof device.label === "string";
 const isPushKind = (kind) => kind !== null && typeof kind === "object" && typeof kind.kind === "string" && typeof kind.enabled === "boolean";
 
-// One subscribed device: Send test shows "Sent" or the push service's error beside it, Remove forgets it.
+// One subscribed device: Send test shows "Sent" or the push service's error beside it, Remove asks and then
+// forgets it.
 function PushDevice({ device, token, onRemoved }) {
   const [result, setResult] = useState(null);
   const [sending, setSending] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const test = async () => {
     setSending(true);
     setResult(null);
@@ -561,22 +580,30 @@ function PushDevice({ device, token, onRemoved }) {
     try {
       const reply = await pushRequest(token, "DELETE", "subscriptions/" + device.id);
       setSending(false);
+      setRemoving(false);
       if (reply.ok) onRemoved();
       else setResult(pushRefusal(reply, "The device could not be removed."));
     } catch (unreachable) {
       setSending(false);
+      setRemoving(false);
       setResult("The device could not be removed.");
     }
   };
   return (
     <li className="settings-row" data-push-device={device.id}>
       <strong>{device.label}</strong>{" "}
-      <button type="button" data-push-test={device.id} disabled={sending} onClick={test}>
-        Send test
-      </button>
-      <button type="button" className="danger-button" data-push-remove={device.id} disabled={sending} onClick={remove}>
-        Remove
-      </button>
+      {removing ? (
+        <Confirm question={"Remove " + device.label + "? It stops getting notifications."} answer="Yes, remove" tone="danger" busy={sending} onConfirm={remove} onCancel={() => setRemoving(false)} />
+      ) : (
+        <>
+          <button type="button" data-push-test={device.id} disabled={sending} onClick={test}>
+            Send test
+          </button>
+          <button type="button" className="danger-button" data-push-remove={device.id} disabled={sending} onClick={() => { setResult(null); setRemoving(true); }}>
+            Remove
+          </button>
+        </>
+      )}
       {result !== null && <span role="status" data-push-result={device.id}>{result}</span>}
     </li>
   );

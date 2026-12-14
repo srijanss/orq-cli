@@ -135,12 +135,12 @@ fn a_modal_backdrop_dims_the_page_in_both_themes() {
     for theme in ["dark", "light"] {
         for width in [1280, 390] {
             let steps = vec![
-                json!({"click": "[data-dashboard-add]"}),
+                json!({"click": "[data-todos-add]"}),
                 json!({"wait": ".feature-modal"}),
                 json!({"styles": ".feature-modal", "props": ["background-color"]}),
                 json!({"tokens": ["--bg", "--scrim"]}),
             ];
-            let result = load(&chromium, theme, width, "/dashboard", 2, false, steps);
+            let result = load(&chromium, theme, width, "/todos", 2, false, steps);
             let page = colour(result["tokens"]["--bg"].as_str().unwrap());
             let scrim = colour(style(&result, ".feature-modal", "background-color"));
             assert!(
@@ -340,13 +340,13 @@ fn the_feature_modal_sits_on_the_dialog_layer() {
     let modal: [(&str, &str); 1] = [(".feature-modal", "--z-dialog")];
     let steps = layer_steps(
         vec![
-            json!({"click": "[data-dashboard-add]"}),
+            json!({"click": "[data-todos-add]"}),
             json!({"wait": ".feature-modal"}),
         ],
         &modal,
     );
     assert_layers(
-        &load(&chromium, "light", 1280, "/dashboard", 2, false, steps),
+        &load(&chromium, "light", 1280, "/todos", 2, false, steps),
         &modal,
         "feature modal",
     );
