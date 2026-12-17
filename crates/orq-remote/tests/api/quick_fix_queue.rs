@@ -469,6 +469,184 @@ fn test_acceptance_approved_quick_fix_starts_first() {
     );
 }
 
+/// The page's wait comes from the project's active runs, the set a start is checked against: a
+/// quick fix started by hand outside the queue holds the queued one, which says so.
+#[test]
+fn a_quick_fix_started_outside_the_queue_makes_the_queued_one_wait_for_it() {
+    let s = setup("qfq-unqueued");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Q-01", "pending", true, &[]),
+            feature("Q-02", "draft", true, &[]),
+        ]),
+        None,
+    );
+    seed_run(&s.roots.state, &alpha, "run-by-hand", "Q-01");
+    approve(&s, "alpha", "Q-02");
+    let waiting = entry(&s, "alpha", "Q-02").unwrap();
+    assert_eq!(waiting["state"], json!("waiting"), "{waiting}");
+    assert!(
+        waiting["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("Q-01")),
+        "it names the quick fix it waits for: {waiting}"
+    );
+    round(&s);
+    assert!(started(&s).is_empty(), "never two quick fixes at once");
+}
+
+/// Under the machine's limit each project is ranked by the entry it may start now: a queued quick fix
+/// whose project's quick-fix lane is taken does not put that project ahead of another's quick fix.
+#[test]
+fn under_the_machine_limit_a_project_whose_quick_fix_lane_is_taken_is_ranked_by_what_it_may_start()
+{
+    let s = setup("qfq-rank");
+    std::fs::write(
+        s.roots.config_file(),
+        "remote_actions = true\n[runs]\nmax_active = 2\n",
+    )
+    .unwrap();
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Q-01", "pending", true, &[]),
+            feature("Q-02", "pending", true, &[]),
+            feature("N-01", "pending", false, &[]),
+        ]),
+        None,
+    );
+    git_repo(
+        &s,
+        "beta",
+        json!([feature("Q-03", "pending", true, &[])]),
+        None,
+    );
+    seed_run(&s.roots.state, &alpha, "run-quick", "Q-01");
+    queue_add(&s, "alpha", &["Q-02", "N-01"]);
+    queue_add(&s, "beta", &["Q-03"]);
+    round(&s);
+    assert_eq!(
+        started(&s),
+        ["Q-03"],
+        "beta's quick fix gets the last slot, not alpha's normal entry"
+    );
+}
+
+/// A group is never a quick fix, though a quick fix leads it: in the queue it holds a normal slot and
+/// leaves the quick-fix lane free.
+#[test]
+fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_not_the_quick_fix_lane() {
+    let s = setup("qfq-group");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Q-01", "pending", true, &[]),
+            feature("N-01", "pending", false, &[]),
+            feature("N-02", "pending", false, &[]),
+            feature("Q-02", "pending", true, &[]),
+        ]),
+        Some(1),
+    );
+    seed_run(&s.roots.state, &alpha, "run-group", "Q-01");
+    let runs = RunStore::new(&s.roots.state);
+    let members = ["Q-01".to_string(), "N-01".to_string()];
+    orq_orchestrator::record_group(&runs, &runs.load("run-group").unwrap(), &members).unwrap();
+    queue_add(&s, "alpha", &["N-02", "Q-02"]);
+    round(&s);
+    assert_eq!(
+        started(&s),
+        ["Q-02"],
+        "the group holds the normal slot and not the quick-fix lane"
+    );
+    let held = entry(&s, "alpha", "N-02").unwrap();
+    assert_ne!(held["state"], json!("running"), "{held}");
+}
+
+/// A quick fix is told by one id on its runs and in the ledger: a run of `Fix button` is filed under
+/// the id every side gives it, and is still that quick fix.
+#[test]
+fn a_quick_fix_whose_name_has_a_space_is_known_by_its_run() {
+    let s = setup("qfq-space");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Fix button", "pending", true, &[]),
+            feature("Q-02", "pending", true, &[]),
+            feature("N-01", "pending", false, &[]),
+        ]),
+        Some(1),
+    );
+    let run_feature = orq_orchestrator::feature_id("Fix button");
+    assert_eq!(run_feature, "Fix_button");
+    seed_run(&s.roots.state, &alpha, "run-fix", &run_feature);
+    queue_add(&s, "alpha", &["Q-02", "N-01"]);
+    let waiting = entry(&s, "alpha", "Q-02").unwrap();
+    assert_eq!(waiting["state"], json!("waiting"), "{waiting}");
+    assert!(
+        waiting["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("Fix button")),
+        "it names the quick fix as the ledger does: {waiting}"
+    );
+    round(&s);
+    assert_eq!(
+        started(&s),
+        ["N-01"],
+        "the quick fix's run holds the lane and no normal slot"
+    );
+}
+
+/// A quick fix approved from the web whose queue cannot be reached stays approved, and the answer
+/// says it was approved but not queued and how to queue it; an approval that is queued answers as
+/// before.
+#[test]
+fn a_web_approval_whose_queue_cannot_be_reached_says_it_was_approved_but_not_queued() {
+    let s = setup("qfq-unqueued");
+    let repo = git_repo(
+        &s,
+        "alpha",
+        json!([feature("Q-01", "draft", true, &[])]),
+        None,
+    );
+    // A folder where the queue's database should be: it cannot be opened.
+    let database = s.roots.database();
+    std::fs::remove_file(&database).unwrap();
+    std::fs::create_dir(&database).unwrap();
+    let (status, answer) = send(&s, "POST", "/api/projects/alpha/features/Q-01/promote", b"");
+    assert_eq!(status, 200, "the approval stands: {answer}");
+    assert_eq!(answer["status"], "pending", "{answer}");
+    let ledger: Value = std::fs::read_to_string(repo.join(".tdd-features.json"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(ledger[0]["status"], "pending", "{ledger}");
+    let warning = answer["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("quick fix Q-01 was approved but could not be queued"),
+        "{answer}"
+    );
+    assert!(
+        warning.contains("orq queue add Q-01"),
+        "it says how to queue it: {answer}"
+    );
+
+    let s = setup("qfq-queued");
+    git_repo(
+        &s,
+        "alpha",
+        json!([feature("Q-01", "draft", true, &[])]),
+        None,
+    );
+    let (status, answer) = send(&s, "POST", "/api/projects/alpha/features/Q-01/promote", b"");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer, json!({"feature": "Q-01", "status": "pending"}));
+}
+
 mod page {
     //! On the queue page a quick fix shows its badge, and one that waits says why.
 
@@ -530,6 +708,49 @@ mod page {
                 .iter()
                 .any(|t| t.contains("waiting for the quick fix Q-01 to finish")),
             "{texts:?}"
+        );
+    }
+
+    /// A quick fix's Promote whose answer says it was approved but not queued shows that warning.
+    #[test]
+    fn a_promote_approved_but_not_queued_shows_the_warning() {
+        if !web_deps::ready() {
+            return;
+        }
+        let warning = "The quick fix Q-01 was approved but could not be queued: no database. Queue it from the project's queue page, or with `orq queue add Q-01 --repo <path>`";
+        let feature = json!({"name": "Q-01", "description": null, "status": "draft", "depends_on": [], "recorded_at": null, "quick_fix": true});
+        let responses = vec![
+            json!({"status": 200, "json": {"features": [feature], "remote_actions": true}}),
+            json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}}),
+            json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}}),
+            json!({"status": 200, "json": {"feature": "Q-01", "status": "pending", "warning": warning}}),
+        ];
+        let steps = vec![
+            json!({"submit": TOKEN}),
+            json!({"click": "[data-promote]"}),
+            json!({"click": "[data-confirm]"}),
+        ];
+        let scenario = json!({"url": "/projects/alpha/features/Q-01", "responses": responses, "steps": steps, "selectors": ["[data-promote]", "[data-confirm]"]});
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let output =
+            web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+                .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let frame = out["frames"].as_array().unwrap().last().unwrap();
+        let texts: Vec<&str> = frame["settled"]["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains(warning)),
+            "the warning is shown: {texts:?}"
         );
     }
 }

@@ -312,16 +312,9 @@ pub(crate) fn project_id(project: &orq_git::Project) -> String {
     orq_git::project_id(project)
 }
 
+/// The id runs and locks file a ledger feature under, as every side names it.
 pub(crate) fn slug(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    orq_orchestrator::feature_id(text)
 }
 
 fn profile(model: &ResolvedModel) -> RoleProfile {
@@ -778,12 +771,10 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
             }
         }
         if options.max_active_runs.is_some() || lane {
-            let active = store.active_project_runs(&project_id(options.project))?;
-            let active = match orq_orchestrator::quick_fix_lane(
-                starts_a_quick_fix(options),
-                active,
-                options.quick_fixes,
-            ) {
+            let active =
+                store.active_lane_runs(&project_id(options.project), options.quick_fixes)?;
+            let active = match orq_orchestrator::quick_fix_lane(starts_a_quick_fix(options), active)
+            {
                 Ok(counted) => counted,
                 Err((run_id, feature_id)) => {
                     let reason = StoreError::QuickFixRunning { run_id, feature_id }.to_string();

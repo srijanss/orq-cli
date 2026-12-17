@@ -240,7 +240,8 @@ function PromoteMarked({ names, control, onFinished, place = null }) {
         if (response.status === 401) return;
         const body = await jsonOrNull(response);
         ok = response.ok;
-        if (ok) text = "Promoted " + name + "; it is pending.";
+        // A quick fix approved but not queued says so and how to queue it.
+        if (ok) text = withWarning("Promoted " + name + "; it is pending.", body);
         else if (response.status === 403) text = name + ": Not allowed.";
         else if (body !== null && typeof body.error === "string") text = name + ": " + body.error;
       } catch (unreachable) {
@@ -445,7 +446,7 @@ function FeatureAction({ feature, control, asking = false, onCancel = null, bloc
   const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
   return feature.status === "pending"
     ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} blocked={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => withWarning(run === "" ? "Started." : "Started run " + run + ".", body)} />
-    : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => "Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending."} />;
+    : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => withWarning("Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending.", reply)} />;
 }
 
 const LONG_PRESS_MS = 500;

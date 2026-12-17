@@ -44,6 +44,8 @@ struct RoundStart {
     run: String,
     /// The queue entry it was started for.
     feature: String,
+    /// Started for a quick fix: it holds the project's quick-fix lane, not a normal slot.
+    quick_fix: bool,
 }
 
 /// What became of a queued feature's run.
@@ -107,8 +109,9 @@ impl StoreProjects {
         let mut round_runs = Vec::new();
         loop {
             if one_at_a_time {
-                projects
-                    .sort_by_cached_key(|(_, git, root)| oldest_waiting(&store, &runs, git, root));
+                projects.sort_by_cached_key(|(_, git, root)| {
+                    oldest_waiting(&store, &runs, git, root, &round_runs)
+                });
             }
             let mut started = false;
             for (project, git, root) in &projects {
@@ -360,12 +363,13 @@ impl StoreProjects {
         }
         let ledger = read_ledger(&orq_features::ledger_path(git))?;
         let unlanded = unlanded_dependencies(Some(store), &runs, git, &queue, &ledger)?;
+        let quick_fixes = QuickFixes::of(&ledger);
         let mut started = false;
-        for entry in ordered(&queue.entries, &ledger) {
+        for entry in ordered(&queue.entries, &ledger, &quick_fixes) {
             if entry.run.is_some() || entry.skipped.is_some() {
                 continue;
             }
-            let quick = is_quick_fix(&ledger, entry);
+            let quick = quick_fixes.starts(entry);
             if in_review && !quick {
                 continue;
             }
@@ -408,32 +412,45 @@ impl StoreProjects {
             // A queued Accept holds a slot while its tests run, though an accepting run holds none; one
             // this round read as going or started holds it until the round ends.
             // A run this round started holds its slot too, though its runner may not have recorded it yet.
-            let mut accepting = accepts_going.clone();
+            // An Accept is never a quick fix; a run this round started is one when its entry was.
+            let lane_run =
+                |(run_id, feature_id): (String, String), quick_fix| orq_orchestrator::LaneRun {
+                    run_id,
+                    feature_id,
+                    quick_fix,
+                };
+            let mut accepting: Vec<_> = accepts_going
+                .iter()
+                .cloned()
+                .map(|going| lane_run(going, false))
+                .collect();
             let started_here = round_runs
                 .iter()
                 .filter(|start| start.project == project_id)
-                .map(|start| (start.run.clone(), start.feature.clone()));
-            for going in started_here.chain(self.queued_accepts_going(&now, &runs)) {
-                if !accepting.iter().any(|(run, _)| *run == going.0) {
+                .map(|start| lane_run((start.run.clone(), start.feature.clone()), start.quick_fix));
+            let accepts_queued = self
+                .queued_accepts_going(&now, &runs)
+                .into_iter()
+                .map(|going| lane_run(going, false));
+            for going in started_here.chain(accepts_queued) {
+                if !accepting.iter().any(|run| run.run_id == going.run_id) {
                     accepting.push(going);
                 }
             }
             let active = match keeps_slot {
                 true => Vec::new(),
                 false => {
-                    let mut active = runs
-                        .active_project_runs(&project_id)
-                        .map_err(|error| format!("{error:?}"))?;
+                    let mut active = quick_fixes.active_runs(&runs, &project_id)?;
                     for going in accepting {
-                        if !active.iter().any(|(run, _)| *run == going.0) {
+                        if !active.iter().any(|run| run.run_id == going.run_id) {
                             active.push(going);
                         }
                     }
                     active
                 }
             };
-            let start = entry.action.is_none().then_some(entry.feature.as_str());
-            let Ok(active) = counted_for_start(&ledger, start, active) else {
+            let start = entry.action.is_none().then_some(quick);
+            let Ok(active) = counted_for_start(&quick_fixes, start, active) else {
                 continue;
             };
             if orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
@@ -497,6 +514,7 @@ impl StoreProjects {
                                     project: project_id.clone(),
                                     run: run.clone(),
                                     feature: entry.feature.clone(),
+                                    quick_fix: false,
                                 });
                             }
                             if action.kind == QueueKind::Accept {
@@ -573,6 +591,7 @@ impl StoreProjects {
                                 project: project_id.clone(),
                                 run,
                                 feature: entry.feature.clone(),
+                                quick_fix: quick,
                             });
                             started = true;
                             None
@@ -1132,9 +1151,13 @@ impl StoreProjects {
             &ledger,
         )?;
         let paused = paused_runs(&RunStore::new(&self.roots.state), &queue);
+        let quick = QuickFixes::of(&ledger);
+        let running = quick.running(&RunStore::new(&self.roots.state), &git);
         let mut answer = queue_json_with(
             &queue,
             &ledger,
+            &quick,
+            running,
             &review,
             &paused,
             &unlanded,
@@ -1490,9 +1513,13 @@ pub fn project_queue_json(
         .project_settings(root)
         .map_or(true, |stored| stored.settings.queue_wait_for_review);
     let unlanded = unlanded_dependencies(Some(store), runs, git, &queue, &ledger)?;
+    let quick = QuickFixes::of(&ledger);
+    let running = quick.running(runs, git);
     Ok(queue_json_with(
         &queue,
         &ledger,
+        &quick,
+        running,
         &in_review(store, runs, &queue, git, wait),
         &paused_runs(runs, &queue),
         &unlanded,
@@ -1774,6 +1801,8 @@ pub fn queue_json(queue: &RunQueue, ledger: &[FeatureEntry]) -> Value {
     queue_json_with(
         queue,
         ledger,
+        &QuickFixes::of(ledger),
+        None,
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
@@ -1827,9 +1856,14 @@ fn paused_reason(runs: &RunStore, run: &str) -> Option<&'static str> {
 /// landed (`unlanded`: dependency to why) shown waiting for it, and those whose start was refused
 /// for a run limit (`limit_waits`) shown waiting for a slot, and those whose run is paused
 /// (`paused`: feature to why, see [`paused_runs`]) shown paused.
+/// The quick fixes of the `ledger` are `quick`, and `running` is the quick fix one of the project's
+/// active runs is going on, which the queued quick fixes wait for (see [`QuickFixes::running`]).
+#[allow(clippy::too_many_arguments)]
 fn queue_json_with(
     queue: &RunQueue,
     ledger: &[FeatureEntry],
+    quick: &QuickFixes,
+    running: Option<String>,
     review: &std::collections::HashMap<String, Option<String>>,
     paused: &std::collections::HashMap<String, &'static str>,
     unlanded: &std::collections::HashMap<String, String>,
@@ -1837,22 +1871,26 @@ fn queue_json_with(
 ) -> Value {
     let mut next_given = false;
     let mut waiting_for_review = None;
-    // The quick fix whose run is going, which the other quick fixes wait for.
-    let quick_going = queue
-        .entries
-        .iter()
-        .find(|entry| {
-            entry.run.is_some()
-                && !entry.failed
-                && entry.skipped.is_none()
-                && !review.contains_key(&entry.feature)
-                && is_quick_fix(ledger, entry)
-        })
-        .map(|entry| entry.feature.as_str());
-    let entries: Vec<Value> = ordered(&queue.entries, ledger)
+    // The quick fix whose run is going, which the other quick fixes wait for: one of the project's
+    // active runs, or else a queued one whose run has not recorded itself yet.
+    let quick_going = running.or_else(|| {
+        queue
+            .entries
+            .iter()
+            .find(|entry| {
+                entry.run.is_some()
+                    && !entry.failed
+                    && entry.skipped.is_none()
+                    && !review.contains_key(&entry.feature)
+                    && quick.starts(entry)
+            })
+            .map(|entry| entry.feature.clone())
+    });
+    let quick_going = quick_going.as_deref();
+    let entries: Vec<Value> = ordered(&queue.entries, ledger, quick)
         .into_iter()
         .map(|entry| {
-            let quick_fix = is_quick_fix(ledger, entry);
+            let quick_fix = quick.starts(entry);
             let eligible = || match &entry.action {
                 Some(_) => Ok(()),
                 None => start_wait(ledger, unlanded, &entry.feature),
@@ -1909,51 +1947,107 @@ fn queue_json_with(
     json!({"entries": entries, "count": entries.len(), "paused": queue.paused, "waiting_for_review": waiting_for_review})
 }
 
-/// Whether queued `entry` starts a feature the `ledger` marks a quick fix.
-fn is_quick_fix(ledger: &[FeatureEntry], entry: &QueuedFeature) -> bool {
-    entry.action.is_none() && quick_fix_named(ledger, &entry.feature)
+/// The quick fixes of a project's ledger, read from it once per queue operation: each by the id runs
+/// and locks file it under ([`orq_orchestrator::feature_id`]), to its name in the ledger.
+#[derive(Debug, Default)]
+pub(super) struct QuickFixes(std::collections::HashMap<String, String>);
+
+impl QuickFixes {
+    pub(super) fn of(ledger: &[FeatureEntry]) -> Self {
+        Self(
+            ledger
+                .iter()
+                .filter(|entry| entry.quick_fix)
+                .map(|entry| {
+                    (
+                        orq_orchestrator::feature_id(&entry.feature_name),
+                        entry.feature_name.clone(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `feature`, a ledger name or a run's feature id, is a quick fix.
+    pub(super) fn named(&self, feature: &str) -> bool {
+        self.0.contains_key(&orq_orchestrator::feature_id(feature))
+    }
+
+    /// Whether queued `entry` starts a quick fix.
+    fn starts(&self, entry: &QueuedFeature) -> bool {
+        entry.action.is_none() && self.named(&entry.feature)
+    }
+
+    /// The quick fixes' feature ids, as the run store takes them.
+    pub(super) fn ids(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+
+    /// The ledger name of the quick fix a run files under `id`; `id` itself when there is none.
+    fn name_of(&self, id: &str) -> String {
+        self.0.get(id).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The project's active runs in `runs`, each told a quick fix or not as a start is checked
+    /// against them ([`orq_orchestrator::RunStore::active_lane_runs`]).
+    pub(super) fn active_runs(
+        &self,
+        runs: &RunStore,
+        project_id: &str,
+    ) -> Result<Vec<orq_orchestrator::LaneRun>, String> {
+        runs.active_lane_runs(project_id, &self.ids())
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// The ledger name of the quick fix an active run of project `git` in `runs` is going on, if
+    /// any: the one the next quick fix waits for.
+    fn running(&self, runs: &RunStore, git: &orq_git::Project) -> Option<String> {
+        if self.0.is_empty() {
+            return None;
+        }
+        self.active_runs(runs, &orq_git::project_id(git))
+            .ok()?
+            .into_iter()
+            .find(|run| run.quick_fix)
+            .map(|run| self.name_of(&run.feature_id))
+    }
 }
 
-/// The project's `active` runs, as (run, feature), that count against its run limit for a start of
-/// `feature`: a quick fix runs on top of the limit, one at a time, so it counts none but waits (why,
-/// as the error) while another quick fix is going; any other feature counts the runs that are not
-/// quick fixes. Without a feature (a run action), every run counts.
+/// The project's `active` runs, as (run, feature), that count against its run limit for a start
+/// (`start`: whether it starts a quick fix): a quick fix runs on top of the limit, one at a time, so
+/// it counts none but waits (why, as the error) while another quick fix is going; any other start
+/// counts the runs that are not quick fixes. Without a start (a run action), every run counts.
 pub(super) fn counted_for_start(
-    ledger: &[FeatureEntry],
-    feature: Option<&str>,
-    active: Vec<(String, String)>,
+    quick: &QuickFixes,
+    start: Option<bool>,
+    active: Vec<orq_orchestrator::LaneRun>,
 ) -> Result<Vec<(String, String)>, String> {
-    let Some(feature) = feature else {
-        return Ok(active);
+    let Some(starting_quick) = start else {
+        return Ok(active
+            .into_iter()
+            .map(|run| (run.run_id, run.feature_id))
+            .collect());
     };
-    let (quick, others): (Vec<_>, Vec<_>) = active
-        .into_iter()
-        .partition(|(_, going)| quick_fix_named(ledger, going));
-    if !quick_fix_named(ledger, feature) {
-        return Ok(others);
-    }
-    match quick.first() {
-        Some((run, going)) => Err(format!(
-            "the quick fix {going} is running ({run}): one quick fix runs at a time"
-        )),
-        None => Ok(Vec::new()),
-    }
-}
-
-/// Whether the `ledger` marks `feature` a quick fix.
-fn quick_fix_named(ledger: &[FeatureEntry], feature: &str) -> bool {
-    ledger
-        .iter()
-        .any(|listed| listed.feature_name == feature && listed.quick_fix)
+    orq_orchestrator::quick_fix_lane(starting_quick, active).map_err(|(run, going)| {
+        format!(
+            "the quick fix {} is running ({run}): one quick fix runs at a time",
+            quick.name_of(&going)
+        )
+    })
 }
 
 /// The entries in the order they may start: one never comes before a queued feature it depends on;
 /// otherwise quick fixes come first, the oldest first, and then the queue's own order holds.
-fn ordered<'a>(entries: &'a [QueuedFeature], ledger: &[FeatureEntry]) -> Vec<&'a QueuedFeature> {
+fn ordered<'a>(
+    entries: &'a [QueuedFeature],
+    ledger: &[FeatureEntry],
+    quick: &QuickFixes,
+) -> Vec<&'a QueuedFeature> {
     use std::collections::{BTreeSet, HashMap};
+    let quick_at: Vec<bool> = entries.iter().map(|entry| quick.starts(entry)).collect();
     // What picks among the entries free to go: a quick fix by when it was added, then the position.
     let rank = |at: usize| {
-        let quick = is_quick_fix(ledger, &entries[at]);
+        let quick = quick_at[at];
         (!quick, if quick { entries[at].added_at } else { 0 }, at)
     };
     let depends_on: HashMap<&str, &[String]> = ledger
@@ -2480,29 +2574,43 @@ fn local_minute_of_day() -> u16 {
 }
 
 /// When the first entry of project `git`'s queue at `root` that may start now was added, a quick fix
-/// before any other entry; a queue with none comes last.
+/// before any other entry; a queue with none comes last. A quick fix may not start while one of the
+/// project's runs, or one this round started (`round_runs`), holds its quick-fix lane.
 fn oldest_waiting(
     store: &Store,
     runs: &RunStore,
     git: &orq_git::Project,
     root: &Path,
+    round_runs: &[RoundStart],
 ) -> (bool, i64) {
     let queue = store.queue(root).unwrap_or_default();
     // An entry still waiting on its dependencies cannot take a slot, so it does not count.
     let ledger = read_ledger(&orq_features::ledger_path(git)).unwrap_or_default();
     let unlanded =
         unlanded_dependencies(Some(store), runs, git, &queue, &ledger).unwrap_or_default();
+    let quick = QuickFixes::of(&ledger);
+    let project_id = orq_git::project_id(git);
+    let lane_taken = || {
+        round_runs
+            .iter()
+            .any(|start| start.project == project_id && start.quick_fix)
+            || quick
+                .active_runs(runs, &project_id)
+                .is_ok_and(|active| active.iter().any(|run| run.quick_fix))
+    };
+    let lane_taken = queue.entries.iter().any(|entry| quick.starts(entry)) && lane_taken();
     let may_start = |entry: &&QueuedFeature| {
         entry.run.is_none()
             && !entry.failed
             && entry.skipped.is_none()
+            && !(lane_taken && quick.starts(entry))
             && (entry.action.is_some() || start_wait(&ledger, &unlanded, &entry.feature).is_ok())
     };
     queue
         .entries
         .iter()
         .filter(may_start)
-        .map(|entry| (!is_quick_fix(&ledger, entry), entry.added_at))
+        .map(|entry| (!quick.starts(entry), entry.added_at))
         .min()
         .unwrap_or((true, i64::MAX))
 }
@@ -2585,7 +2693,7 @@ mod tests {
             .collect();
         let entries: Vec<_> = (0..3000).rev().map(|i| queued(name(i))).collect();
         let started = std::time::Instant::now();
-        let order: Vec<&str> = super::ordered(&entries, &ledger)
+        let order: Vec<&str> = super::ordered(&entries, &ledger, &super::QuickFixes::of(&ledger))
             .into_iter()
             .map(|e| e.feature.as_str())
             .collect();
@@ -2682,7 +2790,7 @@ mod tests {
             .into_iter()
             .map(queued)
             .collect();
-        let order: Vec<&str> = super::ordered(&entries, &ledger)
+        let order: Vec<&str> = super::ordered(&entries, &ledger, &super::QuickFixes::of(&ledger))
             .into_iter()
             .map(|e| e.feature.as_str())
             .collect();

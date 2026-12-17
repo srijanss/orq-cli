@@ -2484,28 +2484,30 @@ impl StoreProjects {
     }
 
     /// Why project `git`'s settings refuse a run start now, redacted for the page; `None` when it may start.
-    /// With the `start` of a feature in the ledger, its runs are counted as the quick-fix lane counts them.
+    /// With a `start` (the project's quick fixes, and whether it starts one), its runs are counted as
+    /// the quick-fix lane counts them.
     fn start_blocked_of(
         &self,
         git: &orq_git::Project,
-        start: Option<(&[orq_features::FeatureEntry], &str)>,
+        start: Option<(&queue::QuickFixes, bool)>,
     ) -> Result<Option<String>, String> {
         let settings = self.settings_of_git(git)?;
         // One quick fix at a time holds with no run limit as well.
-        let quick_lane =
-            start.is_some_and(|(ledger, _)| ledger.iter().any(|entry| entry.quick_fix));
+        let quick_lane = start.is_some_and(|(quick, _)| !quick.ids().is_empty());
         let active = if settings.max_active_runs.is_some() || quick_lane {
-            let active = orq_orchestrator::RunStore::new(&self.roots.state)
-                .active_project_runs(&orq_git::project_id(git))
-                .map_err(|error| format!("{error:?}"))?;
+            let runs = orq_orchestrator::RunStore::new(&self.roots.state);
+            let project_id = orq_git::project_id(git);
             let counted = match start {
-                Some((ledger, feature)) => {
-                    match queue::counted_for_start(ledger, Some(feature), active) {
+                Some((quick, starting_quick)) => {
+                    let active = quick.active_runs(&runs, &project_id)?;
+                    match queue::counted_for_start(quick, Some(starting_quick), active) {
                         Ok(counted) => counted,
                         Err(why) => return Ok(Some(orq_core::redact::redact(&why))),
                     }
                 }
-                None => active,
+                None => runs
+                    .active_project_runs(&project_id)
+                    .map_err(|error| format!("{error:?}"))?,
             };
             match settings.max_active_runs {
                 Some(_) => counted,
@@ -2897,11 +2899,13 @@ impl StoreProjects {
             ));
         };
         // Checked here so a refusal is the reason itself; the run checks again as it is recorded.
-        let start = match target {
-            Launch::One(feature) | Launch::Queued(feature) => Some((&ledger[..], feature)),
-            Launch::Group(_) => None,
+        // A group is never a quick fix, whichever feature leads it.
+        let quick = queue::QuickFixes::of(&ledger);
+        let starting_quick = match target {
+            Launch::One(feature) | Launch::Queued(feature) => quick.named(feature),
+            Launch::Group(_) => false,
         };
-        if let Some(why) = self.start_blocked_of(&git, start)? {
+        if let Some(why) = self.start_blocked_of(&git, Some((&quick, starting_quick)))? {
             return Ok(RunStart::Refused(why));
         }
         // A person starting one feature by hand may start it before its dependency has landed, but is
@@ -4167,13 +4171,20 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     .and_then(|store| {
                         queue::queue_approved_quick_fix(&store, &root, &entry, "web")
                     });
-                if let Err(why) = queued {
-                    eprintln!(
-                        "orq: the quick fix {feature} was approved but could not be queued: {}",
-                        orq_core::redact::redact(&why)
-                    );
+                match queued {
+                    Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
+                    // The approval stands; the person is told it was not queued and how to queue it.
+                    Err(why) => {
+                        let warning = format!(
+                            "The quick fix {feature} was approved but could not be queued: {}. \
+                             Queue it from the project's queue page, or with \
+                             `orq queue add {feature} --repo <path>`",
+                            orq_core::redact::redact(&why)
+                        );
+                        eprintln!("orq: {warning}");
+                        Ok(RunControlOutcome::Done(warning))
+                    }
                 }
-                Ok(RunControlOutcome::Done(feature.to_string()))
             }
             Err(PromoteError::UnknownFeature(_))
             | Err(PromoteError::Ledger(LedgerError::Missing { .. })) => {

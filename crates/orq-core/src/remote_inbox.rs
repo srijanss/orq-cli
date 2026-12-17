@@ -494,7 +494,8 @@ pub trait ProjectsProvider {
     }
 
     /// Promotes the draft `feature` of project `id` to pending (`Done(feature)`), or says why not in the
-    /// ledger's words. A provider that cannot does not know the feature.
+    /// ledger's words. `Done` with any other text means promoted, with that warning for the person (a
+    /// quick fix approved but not queued). A provider that cannot does not know the feature.
     fn promote_feature(&self, _id: &str, _feature: &str) -> Result<RunControlOutcome, String> {
         Ok(RunControlOutcome::Unknown)
     }
@@ -2178,12 +2179,19 @@ fn promote_feature(
         return refusal;
     }
     match provider.map(|provider| provider.promote_feature(id, feature)) {
-        Some(Ok(RunControlOutcome::Done(_))) => {
+        Some(Ok(RunControlOutcome::Done(done))) => {
             audit(Outcome::Allowed, feature);
             if let Some(provider) = provider {
                 queue_wished(roots, provider, id, feature, now);
             }
-            reply(200, json!({ "feature": feature, "status": "pending" }))
+            if done == feature {
+                reply(200, json!({ "feature": feature, "status": "pending" }))
+            } else {
+                reply(
+                    200,
+                    json!({ "feature": feature, "status": "pending", "warning": done }),
+                )
+            }
         }
         Some(Ok(RunControlOutcome::Refused(why))) => {
             refused(&why);

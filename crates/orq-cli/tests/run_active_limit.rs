@@ -296,6 +296,67 @@ fn a_project_with_no_run_limit_still_runs_one_quick_fix_at_a_time() {
     assert_eq!(normal.status.code(), Some(0), "{}", text(&normal.stderr));
 }
 
+/// A group is never a quick fix, though a quick fix leads it: it holds a normal slot and leaves the
+/// quick-fix lane free, from its start, before it has recorded its members, and after.
+#[test]
+fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_leaves_the_quick_fix_lane_free() {
+    let repo = repo();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
+            {"featureName": "COM-02", "dependsOn": [], "status": "pending"},
+            {"featureName": "Q-01", "dependsOn": [], "status": "pending", "quickFix": true},
+            {"featureName": "Q-02", "dependsOn": [], "status": "pending", "quickFix": true},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let home = home("quick-fix-group");
+    save(&home, repo.root(), &limited(Some(1), None));
+    let record = RunRecord {
+        delivery: Default::default(),
+        run_id: "run-group".into(),
+        project_id: orq_git::project_id(&project(repo.root())),
+        feature_id: "Q-01".into(),
+        remote: "origin".into(),
+        provider: "github".into(),
+        target_branch: "main".into(),
+        base_sha: "a".repeat(40),
+        branch: "orq/run-group".into(),
+        worktree: repo.root().join(".claude/worktrees/run-group"),
+        repository: String::new(),
+        profiles: BTreeMap::new(),
+    };
+    let members = ["Q-01".to_string(), "COM-02".to_string()];
+    runs(&home).start_group_run(&record, &members).unwrap();
+
+    for recorded in [false, true] {
+        if recorded {
+            orq_orchestrator::record_group(&runs(&home), &record, &members).unwrap();
+        }
+        let normal = start(repo.root(), &home, "COM-01", &["--check"]);
+        assert_eq!(
+            normal.status.code(),
+            Some(EXIT_LIMIT),
+            "the group holds the one normal slot (members recorded: {recorded}): {}",
+            text(&normal.stderr)
+        );
+        assert!(
+            text(&normal.stderr).contains("already has 1 active run (run-group, Q-01)"),
+            "{}",
+            text(&normal.stderr)
+        );
+        let quick = start(repo.root(), &home, "Q-02", &["--check"]);
+        assert_eq!(
+            quick.status.code(),
+            Some(0),
+            "the group is no quick fix (members recorded: {recorded}): {}",
+            text(&quick.stderr)
+        );
+    }
+}
+
 fn start_with(
     repo: &Path,
     home: &Path,

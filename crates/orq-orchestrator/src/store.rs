@@ -146,22 +146,52 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// The project's `active` runs (run id, feature id) a start is counted against, in a project whose
-/// quick fixes are `quick_fixes` (feature ids): a quick fix's start counts none, and is refused while
-/// another quick fix runs (`Err` names that run); any other start counts the runs that are not quick
-/// fixes. With no quick fixes every run counts.
+/// The id runs and locks file a feature named `name` in the ledger under: every character that is
+/// not an ASCII letter, digit, `.`, `_` or `-` becomes `_`. Ledger names and run ids are compared
+/// through it, on every side.
+pub fn feature_id(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Whether a run of `members` (feature ids, the first naming it) is a quick fix in a project whose
+/// quick fixes are `quick_fixes` (feature ids): a run of one quick-fix feature alone. A group is
+/// never a quick fix, whichever feature leads it.
+pub fn is_quick_fix_run(members: &[String], quick_fixes: &[String]) -> bool {
+    matches!(members, [only] if quick_fixes.contains(only))
+}
+
+/// An active run of a project, as the quick-fix lane counts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaneRun {
+    pub run_id: String,
+    pub feature_id: String,
+    /// A run of one quick-fix feature alone (see [`is_quick_fix_run`]).
+    pub quick_fix: bool,
+}
+
+/// The project's `active` runs a start is counted against, as (run id, feature id): a quick fix's
+/// start (`starting_quick`) counts none, and is refused while another quick fix runs (`Err` names
+/// that run); any other start counts the runs that are not quick fixes.
 pub fn quick_fix_lane(
     starting_quick: bool,
-    active: Vec<(String, String)>,
-    quick_fixes: &[String],
+    active: Vec<LaneRun>,
 ) -> Result<Vec<(String, String)>, (String, String)> {
-    let (quick, other): (Vec<_>, Vec<_>) = active
-        .into_iter()
-        .partition(|(_, feature)| quick_fixes.contains(feature));
+    let (quick, other): (Vec<_>, Vec<_>) = active.into_iter().partition(|run| run.quick_fix);
     match (starting_quick, quick.into_iter().next()) {
-        (true, Some(going)) => Err(going),
+        (true, Some(going)) => Err((going.run_id, going.feature_id)),
         (true, None) => Ok(Vec::new()),
-        (false, _) => Ok(other),
+        (false, _) => Ok(other
+            .into_iter()
+            .map(|run| (run.run_id, run.feature_id))
+            .collect()),
     }
 }
 
@@ -342,11 +372,9 @@ impl RunStore {
             return self.start_group_run(record, members);
         }
         let _project = self.project_guard(&record.project_id)?;
-        let starting_quick = members.len() == 1 && quick_fixes.contains(&record.feature_id);
         let active = quick_fix_lane(
-            starting_quick,
-            self.active_project_runs(&record.project_id)?,
-            quick_fixes,
+            is_quick_fix_run(members, quick_fixes),
+            self.active_lane_runs(&record.project_id, quick_fixes)?,
         )
         .map_err(|(run_id, feature_id)| StoreError::QuickFixRunning { run_id, feature_id })?;
         if limits
@@ -417,6 +445,66 @@ impl RunStore {
     ) -> Result<Vec<(String, String)>, StoreError> {
         let runs = self.runs_where(|record| record.project_id == project_id)?;
         Ok(crate::resume::active_runs(&runs))
+    }
+
+    /// [`RunStore::active_project_runs`], each told a quick fix or not in a project whose quick fixes
+    /// are `quick_fixes` (feature ids): a run of one quick-fix feature alone, by the group it
+    /// recorded. A run that holds the lock of another feature too is a group that has not recorded
+    /// itself yet.
+    pub fn active_lane_runs(
+        &self,
+        project_id: &str,
+        quick_fixes: &[String],
+    ) -> Result<Vec<LaneRun>, StoreError> {
+        let runs = self.runs_where(|record| record.project_id == project_id)?;
+        let active = crate::resume::active_runs(&runs);
+        let mut lane = Vec::with_capacity(active.len());
+        for (run_id, feature_id) in active {
+            let quick_fix = match runs.iter().find(|(id, _, _)| *id == run_id) {
+                Some((_, record, events)) => {
+                    is_quick_fix_run(&crate::resume::members_of(record, events), quick_fixes)
+                        && !self.holds_another_lock(project_id, &feature_id, &run_id)?
+                }
+                None => false,
+            };
+            lane.push(LaneRun {
+                run_id,
+                feature_id,
+                quick_fix,
+            });
+        }
+        Ok(lane)
+    }
+
+    /// Whether `run_id` holds the lock of a feature of the project other than `feature_id`.
+    fn holds_another_lock(
+        &self,
+        project_id: &str,
+        feature_id: &str,
+        run_id: &str,
+    ) -> Result<bool, StoreError> {
+        // A feature id no lock can be filed under holds none.
+        let Ok(own) = self.lock_path(project_id, feature_id) else {
+            return Ok(false);
+        };
+        let Some(locks) = own.parent() else {
+            return Ok(false);
+        };
+        let entries = match fs::read_dir(locks) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        for entry in entries {
+            let path = entry?.path();
+            if path == own || path.extension().is_none_or(|ext| ext != "lock") {
+                continue;
+            }
+            if fs::read_to_string(&path).is_ok_and(|owner| owner.trim() == run_id) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// An exclusive advisory lock on the project's start, released when the handle is dropped.
