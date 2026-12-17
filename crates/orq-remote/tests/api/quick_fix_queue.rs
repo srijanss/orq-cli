@@ -647,6 +647,35 @@ fn a_web_approval_whose_queue_cannot_be_reached_says_it_was_approved_but_not_que
     assert_eq!(answer, json!({"feature": "Q-01", "status": "pending"}));
 }
 
+/// The web is told only that a quick fix was approved but not queued and how to queue it: why the
+/// queue failed can name this machine's paths, so it stays in the server's log.
+#[test]
+fn a_web_approval_not_queued_tells_nothing_of_this_machine() {
+    let s = setup("qfq-unqueued-private");
+    git_repo(
+        &s,
+        "alpha",
+        json!([feature("Q-01", "draft", true, &[])]),
+        None,
+    );
+    let database = s.roots.database();
+    std::fs::remove_file(&database).unwrap();
+    std::fs::create_dir(&database).unwrap();
+    let (status, answer) = send(&s, "POST", "/api/projects/alpha/features/Q-01/promote", b"");
+    assert_eq!(status, 200, "{answer}");
+    let warning = answer["warning"].as_str().unwrap_or_default();
+    assert!(
+        !warning.contains(s.roots.data.to_str().unwrap()),
+        "no local path: {warning}"
+    );
+    assert_eq!(
+        warning,
+        "The quick fix Q-01 was approved but could not be queued. Queue it from the project's \
+         queue page, or with `orq queue add Q-01 --repo <path>`",
+        "{answer}"
+    );
+}
+
 mod page {
     //! On the queue page a quick fix shows its badge, and one that waits says why.
 

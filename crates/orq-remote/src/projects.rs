@@ -4174,15 +4174,17 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 match queued {
                     Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
                     // The approval stands; the person is told it was not queued and how to queue it.
+                    // Why can name this machine's paths, so only the server's log has it.
                     Err(why) => {
-                        let warning = format!(
-                            "The quick fix {feature} was approved but could not be queued: {}. \
-                             Queue it from the project's queue page, or with \
-                             `orq queue add {feature} --repo <path>`",
+                        eprintln!(
+                            "orq: the quick fix {feature} was approved but could not be queued: {}",
                             orq_core::redact::redact(&why)
                         );
-                        eprintln!("orq: {warning}");
-                        Ok(RunControlOutcome::Done(warning))
+                        Ok(RunControlOutcome::Done(format!(
+                            "The quick fix {feature} was approved but could not be queued. \
+                             Queue it from the project's queue page, or with \
+                             `orq queue add {feature} --repo <path>`"
+                        )))
                     }
                 }
             }
