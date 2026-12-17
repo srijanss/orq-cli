@@ -1161,7 +1161,7 @@ impl RestartControl {
 
     /// Whether the server should restart now: asked to now, or asked to when idle, every merge's release
     /// and go is recorded, and either no run is active or, once the restart has waited longer than
-    /// `restart_max_wait`, no run is in a gate, a merge or a push.
+    /// `restart_max_wait`, no run is in a gate, a merge or a push. Each look reads the runs once.
     pub(crate) fn due(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         if self.now.load(SeqCst) {
@@ -1170,17 +1170,19 @@ impl RestartControl {
         if !self.pending.load(SeqCst) {
             return false;
         }
-        if (self.active)().is_empty() {
-            return (self.merges)() == 0;
-        }
         let waited = self
             .pending_since
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .map(|(since, _)| since.elapsed());
-        waited.is_some_and(|waited| waited >= (self.settings)().max_wait)
-            && (self.merges)() == 0
-            && (self.held)().is_empty()
+        let past_max_wait = waited.is_some_and(|waited| waited >= (self.settings)().max_wait);
+        // The held runs are among the active ones: none held is all a restart past its wait needs.
+        let free = if past_max_wait {
+            (self.held)().is_empty()
+        } else {
+            (self.active)().is_empty()
+        };
+        free && (self.merges)() == 0
     }
 
     /// The binary the restart starts.
@@ -2308,6 +2310,41 @@ mod restart_tests {
             "a restart would start {}, not the new orq",
             running.display()
         );
+    }
+
+    #[test]
+    fn past_its_max_wait_each_look_at_a_restart_reads_the_runs_once() {
+        use orq_core::remote_inbox::ServerControl;
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let control = RestartControl::new(
+            "orq 1.0.0".into(),
+            PathBuf::from("/nonexistent/orq"),
+            Box::new({
+                let reads = reads.clone();
+                move || {
+                    reads.fetch_add(1, SeqCst);
+                    vec!["run-1".to_string()]
+                }
+            }),
+            Box::new(|| Ok(PathBuf::from("/usr/local/bin/orq"))),
+        )
+        .with_settings(Box::new(|| RestartSettings {
+            max_wait: std::time::Duration::ZERO,
+            ..RestartSettings::default()
+        }))
+        .holds_for(Box::new({
+            let reads = reads.clone();
+            move || {
+                reads.fetch_add(1, SeqCst);
+                Vec::new()
+            }
+        }));
+        control.restart_when_idle().unwrap();
+        reads.store(0, SeqCst);
+        assert!(control.due(), "the wait is over and no run is held");
+        assert_eq!(reads.load(SeqCst), 1, "one read of the runs for one look");
     }
 }
 
