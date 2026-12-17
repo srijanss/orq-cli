@@ -1115,7 +1115,9 @@ impl RestartControl {
         if version == self.running || self.restart_pending() {
             return None;
         }
-        let asked = self.restart_when_idle();
+        let asked = self
+            .starts_the_installed()
+            .and_then(|()| self.restart_when_idle());
         if asked.is_ok() {
             self.asked_by_install
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1127,6 +1129,21 @@ impl RestartControl {
             ),
             Err(why) => format!("orq serve: {version} is installed but cannot restart: {why}"),
         })
+    }
+
+    /// Whether the restart would start the installed orq, the one a new version was found in; else why not.
+    /// A server run from elsewhere would restart into its own, older binary.
+    fn starts_the_installed(&self) -> Result<(), String> {
+        let target = self.target()?;
+        let starts = std::fs::canonicalize(&target).ok();
+        if starts.is_some() && starts == std::fs::canonicalize(&self.installed).ok() {
+            return Ok(());
+        }
+        Err(format!(
+            "the restart starts {}, not the installed {}",
+            target.display(),
+            self.installed.display()
+        ))
     }
 
     /// Sets, or with `None` clears, the warning the dashboard shows about the installed orq.
@@ -2268,6 +2285,29 @@ mod restart_tests {
             .look_at_installed()
             .expect("a good orq again is news");
         assert!(control.restart_pending() && control.due());
+    }
+
+    #[test]
+    fn a_new_installed_orq_asks_for_no_restart_that_would_start_another_binary() {
+        use super::restart_control_tests::{control, fresh_dir, reinstall, script};
+        use orq_core::remote_inbox::ServerControl;
+        let dir = fresh_dir("other-binary");
+        let running = script(&fresh_dir("other-binary-running"), "orq 1.0.1");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let control = control(Default::default(), Ok(running.clone()), installed.clone());
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
+        let said = control.look_at_installed().expect("a new orq is news");
+        assert!(
+            said.contains("cannot restart")
+                && said.contains(&running.display().to_string())
+                && said.contains(&installed.display().to_string()),
+            "{said}"
+        );
+        assert!(
+            !control.restart_pending(),
+            "a restart would start {}, not the new orq",
+            running.display()
+        );
     }
 }
 
