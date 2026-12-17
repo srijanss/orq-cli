@@ -29,20 +29,36 @@ pub enum MergeOutcome {
 /// Only a run going through its stages gets them: see [`goes_through_stages`].
 pub fn merge_into_base(store: &RunStore, run_id: &str) -> Result<MergeOutcome, StoreError> {
     let record = store.load(run_id)?;
-    let staged = goes_through_stages(store, run_id)?;
-    if staged {
-        record_event(store, &record, "stage.started", serde_json::json!({}))?;
-    }
-    let outcome = move_base(store, &record)?;
-    if staged {
-        let ended = match outcome {
+    as_stage(
+        store,
+        &record,
+        |outcome| match outcome {
             MergeOutcome::Merged { .. } => "merged",
             MergeOutcome::Refused { .. } => "refused",
             MergeOutcome::BaseMoved { .. } => "base_moved",
-        };
+        },
+        || move_base(store, &record),
+    )
+}
+
+/// `work` as the run's merge-local stage, started before it and completed with the outcome `ended`
+/// names, when the run goes through its stages; as it is otherwise.
+fn as_stage<T>(
+    store: &RunStore,
+    record: &RunRecord,
+    ended: impl Fn(&T) -> &'static str,
+    work: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let staged = goes_through_stages(store, &record.run_id)?;
+    if staged {
+        record_event(store, record, "stage.started", serde_json::json!({}))?;
+    }
+    let outcome = work()?;
+    if staged {
+        let ended = ended(&outcome);
         record_event(
             store,
-            &record,
+            record,
             "stage.completed",
             serde_json::json!({ "outcome": ended }),
         )?;
@@ -365,7 +381,8 @@ pub enum SetAsideOutcome {
 }
 
 /// Fast-forward `run_id`'s target branch as [`merge_into_base`] does, first stashing the checkout's
-/// uncommitted changes to the files the run changes and applying them again afterwards.
+/// uncommitted changes to the files the run changes and applying them again afterwards. It is one
+/// merge-local stage from the stash to putting the changes back, so a restart waits for all of it.
 pub fn merge_setting_aside(store: &RunStore, run_id: &str) -> Result<SetAsideOutcome, StoreError> {
     let record = store.load(run_id)?;
     if !waiting_on_dirty_checkout(&store.events(run_id)?) {
@@ -373,8 +390,25 @@ pub fn merge_setting_aside(store: &RunStore, run_id: &str) -> Result<SetAsideOut
             reason: "this run is not waiting on a dirty checkout".to_string(),
         });
     }
-    let Some(checkout) = checkout_of(&record)? else {
-        return merged_as_is(store, run_id);
+    as_stage(
+        store,
+        &record,
+        |outcome| match outcome {
+            SetAsideOutcome::Merged { .. } => "merged",
+            SetAsideOutcome::Refused { .. } => "refused",
+            SetAsideOutcome::BaseMoved { .. } => "base_moved",
+        },
+        || set_aside_and_merge(store, &record),
+    )
+}
+
+/// [`merge_setting_aside`]'s stash, fast-forward and putting back, inside its stage.
+fn set_aside_and_merge(
+    store: &RunStore,
+    record: &RunRecord,
+) -> Result<SetAsideOutcome, StoreError> {
+    let Some(checkout) = checkout_of(record)? else {
+        return merged_as_is(store, record);
     };
     let (head_sha, base_sha) = tips(&record)?;
     let changed = match changed_paths(&record.worktree, &base_sha, &head_sha)? {
@@ -387,7 +421,7 @@ pub fn merge_setting_aside(store: &RunStore, run_id: &str) -> Result<SetAsideOut
     };
     let overlapping: Vec<&PathBuf> = dirty.intersection(&changed).collect();
     if overlapping.is_empty() {
-        return merged_as_is(store, run_id);
+        return merged_as_is(store, record);
     }
     let message = format!("orq set-aside {} {}", record.run_id, now_rfc3339());
     let mut args = [
@@ -413,13 +447,17 @@ pub fn merge_setting_aside(store: &RunStore, run_id: &str) -> Result<SetAsideOut
         });
     }
     let Some((_, stash)) = stash_entry(&stash_listing(&checkout)?, &message) else {
-        return merged_as_is(store, run_id);
+        return merged_as_is(store, record);
     };
     let files: Vec<String> = overlapping
         .iter()
         .map(|path| printable(&path.to_string_lossy()))
         .collect();
-    let merged = match merge_into_base(store, run_id) {
+    // Inside this stage: the fast-forward, of the run as it is read now, records no stage of its own.
+    let merged = match store
+        .load(&record.run_id)
+        .and_then(|now| move_base(store, &now))
+    {
         Ok(merged) => merged,
         Err(error) => {
             // Never leave the person's changes stashed behind an error that does not say so.
@@ -552,9 +590,9 @@ pub fn waiting_on_dirty_checkout(events: &[Event]) -> bool {
         })
 }
 
-/// [`merge_into_base`], with nothing set aside.
-fn merged_as_is(store: &RunStore, run_id: &str) -> Result<SetAsideOutcome, StoreError> {
-    Ok(match merge_into_base(store, run_id)? {
+/// The fast-forward with nothing set aside, inside [`merge_setting_aside`]'s stage.
+fn merged_as_is(store: &RunStore, record: &RunRecord) -> Result<SetAsideOutcome, StoreError> {
+    Ok(match move_base(store, record)? {
         MergeOutcome::Merged { head_sha } => SetAsideOutcome::Merged {
             head_sha,
             note: None,
@@ -910,6 +948,11 @@ mod tests {
     /// A started run of a repository whose `main` is checked out, one commit behind the run's branch
     /// in its own worktree.
     fn running(name: &str) -> (RunStore, RunRecord) {
+        running_writing(name, "mine.txt")
+    }
+
+    /// [`running`], whose commit writes `file`.
+    fn running_writing(name: &str, file: &str) -> (RunStore, RunRecord) {
         let root = scratch(name);
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -938,7 +981,7 @@ mod tests {
                 worktree.to_str().unwrap(),
             ],
         );
-        std::fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+        std::fs::write(worktree.join(file), "mine\n").unwrap();
         git_ok(&worktree, &["add", "."]);
         git_ok(&worktree, &["commit", "-q", "-m", "mine"]);
         let store = RunStore::new(&root.join("state"));
@@ -992,6 +1035,34 @@ mod tests {
             [
                 row("stage.started", STAGE, ""),
                 row("merge.completed", STAGE, ""),
+                row("stage.completed", STAGE, "merged"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_running_runs_merge_setting_changes_aside_is_one_stage_from_the_stash_to_putting_them_back()
+    {
+        let (store, record) = running_writing("staged-set-aside", "a.txt");
+        let checkout = record.worktree.parent().unwrap().join("repo");
+        std::fs::write(checkout.join("a.txt"), "theirs\n").unwrap();
+        let refused = merge_into_base(&store, "run-1").unwrap();
+        assert!(
+            matches!(refused, MergeOutcome::Refused { .. }),
+            "{refused:?}"
+        );
+        let from = store.events("run-1").unwrap().len();
+        let outcome = merge_setting_aside(&store, "run-1").unwrap();
+        assert!(
+            matches!(outcome, SetAsideOutcome::Merged { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            since(&store, from),
+            [
+                row("stage.started", STAGE, ""),
+                row("merge.completed", STAGE, ""),
+                row("merge.set_aside", STAGE, ""),
                 row("stage.completed", STAGE, "merged"),
             ]
         );

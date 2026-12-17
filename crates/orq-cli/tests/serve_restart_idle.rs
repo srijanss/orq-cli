@@ -864,6 +864,11 @@ impl World {
     /// delivery review as the pipeline leaves it before the merge; and a `reference-transaction` hook
     /// that, once armed, holds the first ref update git prepares (bounded) until the run is let go.
     fn merge_local_run(&self, run_id: &str) -> HeldMerge {
+        self.merge_local_run_writing(run_id, "mine.txt")
+    }
+
+    /// [`World::merge_local_run`], whose commit writes `file`.
+    fn merge_local_run_writing(&self, run_id: &str, file: &str) -> HeldMerge {
         use orq_orchestrator::{RunRecord, RunStore};
         for (key, value) in [
             ("user.name", "t"),
@@ -889,7 +894,7 @@ impl World {
                 worktree.to_str().unwrap(),
             ],
         );
-        fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+        fs::write(worktree.join(file), "mine\n").unwrap();
         git(&worktree, &["add", "."]);
         git(&worktree, &["commit", "-q", "-m", "mine"]);
         let hooks = self.root.join("hooks");
@@ -976,6 +981,49 @@ fn past_restart_max_wait_a_restart_waits_for_a_merge_the_merge_local_producer_ha
         "{merged:?}"
     );
     world.finish_run("run-merge");
+    assert_eq!(world.wait_for_exec(&server), world.serve_args());
+}
+
+#[test]
+fn past_restart_max_wait_a_restart_waits_while_a_refused_merge_sets_the_checkouts_changes_aside() {
+    let world = World::new("mid-set-aside");
+    let installed = world.installed();
+    fs::write(
+        world.root.join("config/orq/config.toml"),
+        "restart_max_wait = 0\n",
+    )
+    .unwrap();
+    let held = world.merge_local_run_writing("run-aside", "a.txt");
+    // The checkout's own change to the file the run changes refuses the first merge.
+    fs::write(world.repo.join("a.txt"), "theirs\n").unwrap();
+    let server = world.serve(&installed);
+    // The landing as the pipeline makes it, setting the changes aside: git holds their stash.
+    let store = orq_orchestrator::RunStore::new(&world.state());
+    let landing = std::thread::spawn(move || {
+        orq_orchestrator::land_on_target::<()>(
+            &store,
+            "run-aside",
+            true,
+            false,
+            &mut |_| Ok(None),
+            &mut || Ok(None),
+        )
+    });
+    held.wait_until_held();
+    assert!(world.restart(&installed, &["--when-idle"]).status.success());
+    wait_for_pending(&server.addr());
+    holds(
+        &world,
+        &server,
+        "restarted while the checkout's changes were set aside",
+    );
+    drop(held);
+    let landed = landing.join().unwrap().unwrap();
+    assert!(
+        matches!(landed, orq_orchestrator::Landing::Merged { .. }),
+        "{landed:?}"
+    );
+    world.finish_run("run-aside");
     assert_eq!(world.wait_for_exec(&server), world.serve_args());
 }
 
