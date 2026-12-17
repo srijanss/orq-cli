@@ -967,6 +967,9 @@ pub(crate) struct RestartControl {
     pending_since: std::sync::Mutex<Option<(std::time::Instant, std::time::SystemTime)>>,
     target: RestartTarget,
     pending: std::sync::atomic::AtomicBool,
+    /// Whether the restart waiting for idle was asked for by a new installed orq alone, so an installed orq
+    /// that turns out broken before it goes drops it; one someone asked for stays.
+    asked_by_install: std::sync::atomic::AtomicBool,
     now: std::sync::atomic::AtomicBool,
     /// Whether systemd started this server, so it is started again after a crash or a reboot.
     managed: bool,
@@ -998,6 +1001,7 @@ impl RestartControl {
             pending_since: Default::default(),
             target,
             pending: Default::default(),
+            asked_by_install: Default::default(),
             now: Default::default(),
             managed: false,
             harness_warnings: Box::new(Vec::new),
@@ -1095,6 +1099,13 @@ impl RestartControl {
         }
         let Some(version) = self.installed_version() else {
             self.warn_of_installed(Some(INSTALLED_UNANSWERING));
+            if self
+                .asked_by_install
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                // The orq it would restart into is the broken one now; a restart asked for now stays.
+                self.drop_waiting_restart();
+            }
             return Some(format!(
                 "orq serve: {} is ignored: {INSTALLED_UNANSWERING}",
                 self.installed.display()
@@ -1104,7 +1115,12 @@ impl RestartControl {
         if version == self.running || self.restart_pending() {
             return None;
         }
-        Some(match self.restart_when_idle() {
+        let asked = self.restart_when_idle();
+        if asked.is_ok() {
+            self.asked_by_install
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Some(match asked {
             Ok(waiting) => format!(
                 "orq serve: {version} is installed: restart pending, waiting for {}",
                 runs(waiting)
@@ -1154,6 +1170,18 @@ impl RestartControl {
     pub(crate) fn target(&self) -> Result<PathBuf, String> {
         (self.target)()
     }
+
+    /// Drops the restart waiting for idle, if one waits; says whether one did.
+    fn drop_waiting_restart(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.clear_pending_note();
+        self.asked_by_install.store(false, SeqCst);
+        *self
+            .pending_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.pending.swap(false, SeqCst)
+    }
 }
 
 impl orq_core::remote_inbox::ServerControl for RestartControl {
@@ -1176,6 +1204,9 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
 
     fn restart_when_idle(&self) -> Result<usize, String> {
         self.target()?;
+        // Asked for by someone, until look_at_installed says it asked.
+        self.asked_by_install
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         {
             // The wait counts from the first ask: asking again does not start it over.
             let mut since = self
@@ -1195,14 +1226,8 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
     }
 
     fn cancel_restart(&self) -> bool {
-        use std::sync::atomic::Ordering::SeqCst;
-        self.clear_pending_note();
-        *self
-            .pending_since
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         // Both go: a restart asked for now that cannot go ahead is dropped the same way.
-        self.now.swap(false, SeqCst) | self.pending.swap(false, SeqCst)
+        self.now.swap(false, std::sync::atomic::Ordering::SeqCst) | self.drop_waiting_restart()
     }
 
     fn restart_pending(&self) -> bool {
@@ -2216,6 +2241,34 @@ mod restart_tests {
             "an installed path under target/ is no better"
         );
     }
+
+    #[test]
+    fn a_restart_a_new_orq_asked_for_is_dropped_when_a_broken_one_replaces_it_before_idle() {
+        use super::restart_control_tests::{control, fresh_dir, install_shell, reinstall, script};
+        use orq_core::remote_inbox::ServerControl;
+        use std::sync::{Arc, Mutex};
+        let dir = fresh_dir("broken-replacement");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let active = Arc::new(Mutex::new(vec!["run-1".to_string()]));
+        let control = control(active.clone(), Ok(installed.clone()), installed.clone());
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
+        control.look_at_installed().expect("a new orq is news");
+        assert!(control.restart_pending());
+        install_shell(&dir, "exit 139", 20);
+        let said = control.look_at_installed().expect("a broken orq is said");
+        assert!(said.contains("--version"), "{said}");
+        active.lock().unwrap().clear();
+        assert!(
+            !control.restart_pending() && !control.due(),
+            "the server never restarts into an orq it ignores"
+        );
+        assert!(control.notice()["pending_restart"].is_null());
+        reinstall(&dir, "orq 2.0.1 (eeeeeee 2026-03-02T00:00:00Z)", 30);
+        control
+            .look_at_installed()
+            .expect("a good orq again is news");
+        assert!(control.restart_pending() && control.due());
+    }
 }
 
 #[cfg(test)]
@@ -2224,7 +2277,7 @@ mod restart_control_tests {
     use orq_core::remote_inbox::ServerControl;
     use std::sync::{Arc, Mutex};
 
-    fn control(
+    pub(super) fn control(
         active: Arc<Mutex<Vec<String>>>,
         target: Result<PathBuf, String>,
         installed: PathBuf,
@@ -2237,7 +2290,7 @@ mod restart_control_tests {
         )
     }
 
-    fn script(dir: &std::path::Path, version: &str) -> PathBuf {
+    pub(super) fn script(dir: &std::path::Path, version: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("orq");
         let tmp = dir.join("orq.tmp");
@@ -2335,7 +2388,7 @@ mod restart_control_tests {
     }
 
     /// A fresh directory for one test.
-    fn fresh_dir(tag: &str) -> PathBuf {
+    pub(super) fn fresh_dir(tag: &str) -> PathBuf {
         let dir = orq_test_support::process_temp_dir()
             .join(format!("orq-restart-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2344,7 +2397,7 @@ mod restart_control_tests {
     }
 
     /// Installs `version` at `dir/orq` with a modification time later than any before it.
-    fn reinstall(dir: &std::path::Path, version: &str, seconds_later: u64) -> PathBuf {
+    pub(super) fn reinstall(dir: &std::path::Path, version: &str, seconds_later: u64) -> PathBuf {
         let path = script(dir, version);
         std::fs::OpenOptions::new()
             .write(true)
@@ -2389,7 +2442,7 @@ mod restart_control_tests {
     }
 
     /// Installs at `dir/orq` a script running `body` (shell), with a modification time `seconds_later`.
-    fn install_shell(dir: &std::path::Path, body: &str, seconds_later: u64) -> PathBuf {
+    pub(super) fn install_shell(dir: &std::path::Path, body: &str, seconds_later: u64) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("orq");
         let tmp = dir.join("orq.tmp");
