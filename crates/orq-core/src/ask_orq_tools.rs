@@ -48,6 +48,15 @@ pub const TOOLS: [&str; 29] = [
     "suggest_actions",
 ];
 
+/// What counts as a quick fix, in the one text every drafter (Draft with orq's prompt, Ask orq's `propose_draft`) is
+/// told, so they never drift apart.
+pub const QUICK_FIX_RULE: &str = "A quick fix is a small change with a clear expected result: it changes a few files at most (up to 5); \
+it needs no migration, no new model, URL, setting or dependency; and it touches nothing about sign-in, permissions, \
+payments, secrets or other security paths, however small the change is.";
+
+/// The ledger kinds a draft may have, as `propose_draft`'s `kind` takes them.
+const DRAFT_KINDS: [&str; 4] = ["tdd", "refactor", "chore", "investigate"];
+
 /// The MCP protocol version given when the client names none.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -699,6 +708,17 @@ fn draft_fields(arguments: &Value) -> Result<Value, String> {
         Value::Bool(parallelizable) => fields["parallelizable"] = json!(parallelizable),
         _ => return Err("parallelizable must be true or false".to_string()),
     }
+    match &arguments["quick_fix"] {
+        Value::Null => {}
+        Value::Bool(quick_fix) => fields["quick_fix"] = json!(quick_fix),
+        _ => return Err("quick_fix must be true or false".to_string()),
+    }
+    if let Some(kind) = text(arguments, "kind")? {
+        if !DRAFT_KINDS.contains(&kind.as_str()) {
+            return Err("kind must be tdd, refactor, chore or investigate".to_string());
+        }
+        fields["kind"] = json!(kind);
+    }
     Ok(fields)
 }
 
@@ -1149,7 +1169,9 @@ fn tool_list() -> Vec<Value> {
                         "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "The features it depends on." },
                         "targetFiles": { "type": "array", "items": { "type": "string" }, "description": "The files it is expected to change." },
                         "testFile": { "type": "string", "description": "Its test file." },
-                        "parallelizable": { "type": "boolean", "description": "Whether it may run beside other features." }
+                        "parallelizable": { "type": "boolean", "description": "Whether it may run beside other features." },
+                        "quick_fix": { "type": "boolean", "description": format!("Whether the draft is a quick fix, which runs in the light lane. {QUICK_FIX_RULE} Leave it out (false) when in doubt.") },
+                        "kind": { "type": "string", "enum": DRAFT_KINDS, "description": "How the work is done: tdd (the default), refactor, chore or investigate." }
                     }, "required": ["name", "description"], "additionalProperties": false }),
                 ),
                 "propose_approve" => (

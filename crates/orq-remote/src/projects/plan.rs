@@ -499,7 +499,7 @@ fn replace_draft(
         test_file: Some(marker.test_file.clone().unwrap_or_default()),
         target_files: Some(marker.target_files.clone()),
         kind: None,
-        quick_fix: None,
+        quick_fix: Some(marker.quick_fix),
         effort: None,
         model: None,
     };
@@ -563,7 +563,7 @@ fn apply_marker(
                 test_file: marker.test_file.clone().filter(|path| !path.is_empty()),
                 target_files: Some(marker.target_files.clone()).filter(|paths| !paths.is_empty()),
                 kind: None,
-                quick_fix: false,
+                quick_fix: marker.quick_fix,
                 effort: None,
                 model: None,
             };

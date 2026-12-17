@@ -86,6 +86,7 @@ mod queue_run_actions;
 mod queue_run_limit_race;
 mod queue_start_race_limit;
 mod queue_waits_for_review_merge;
+mod quick_fix_drafting;
 mod release_on_merge;
 mod review_generated_at;
 mod review_refresher;

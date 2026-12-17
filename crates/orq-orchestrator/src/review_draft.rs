@@ -537,6 +537,9 @@ pub struct PlanMarker {
     pub target_files: Vec<String>,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// Whether the drafter judged the draft a quick fix; missing means false.
+    #[serde(default)]
+    pub quick_fix: bool,
 }
 
 /// The idea a planning session drafts from.
@@ -594,11 +597,14 @@ pub fn plan_prompt(guidance: &str, idea: &PlanIdea) -> String {
         prompt.push_str(current.trim());
         prompt.push_str("\n</current-draft>\n");
     }
+    prompt.push_str("\nJudge whether the draft is a quick fix. ");
+    prompt.push_str(orq_core::ask_orq_tools::QUICK_FIX_RULE);
+    prompt.push_str(" When in doubt, it is not one.\n");
     prompt.push_str(
         "\nAnswer with one JSON object and nothing else: \
          {\"name\": \"a-slug-name\", \"description\": \"the Markdown description\", \
          \"test_file\": \"the test file or null\", \"target_files\": [\"files to change\"], \
-         \"depends_on\": [\"existing feature names\"]}. \
+         \"depends_on\": [\"existing feature names\"], \"quick_fix\": true or false}. \
          The name uses only letters, digits, '-', '_' or '.'.\n",
     );
     prompt

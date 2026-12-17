@@ -1360,6 +1360,8 @@ function AskProposalCard({ item, actions }) {
   const names = (list) => (Array.isArray(list) ? list.filter((name) => typeof name === "string").join(", ") : "");
   // A proposed draft's other fields, each shown only when given.
   const draftFields = [
+    ["Quick fix", item.quick_fix === true ? "yes" : ""],
+    ["Kind", typeof item.ledger_kind === "string" ? item.ledger_kind : ""],
     ["Depends on", names(item.depends_on)],
     ["Target files", names(item.target_files)],
     ["Test file", typeof item.test_file === "string" ? item.test_file : ""],

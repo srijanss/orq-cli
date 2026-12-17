@@ -361,6 +361,8 @@ impl Proposal {
         });
         if let Value::Object(args) = &self.args {
             for (key, value) in args {
+                // A draft's own `kind` (tdd, chore, ...) must not replace the proposal's kind.
+                let key = if key == "kind" { "ledger_kind" } else { key };
                 item[key] = value.clone();
             }
         }
