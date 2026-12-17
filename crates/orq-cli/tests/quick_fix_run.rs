@@ -145,9 +145,51 @@ fn run(files: &[&str]) -> Ran {
 /// [`run`] with `settings`, lines of TOML, added to the project's run settings, and its member gate only when
 /// `member_gate` says so.
 fn run_with(files: &[&str], settings: &str, member_gate: bool) -> Ran {
+    run_in(&Setup {
+        files,
+        settings,
+        member_gate,
+        ..Setup::default()
+    })
+}
+
+/// What a quick-fix run starts from, beyond [`run`]'s project.
+#[derive(Default)]
+struct Setup<'a> {
+    /// The files the session writes.
+    files: &'a [&'a str],
+    /// Lines of TOML added to the project's run settings.
+    settings: &'a str,
+    /// Whether the project sets its member gate.
+    member_gate: bool,
+    /// The orq config.toml, when the run needs model profiles.
+    config: &'a str,
+    /// Fields added to the quick fix's ledger entry.
+    entry: Option<serde_json::Value>,
+    /// Arguments added to `orq run`.
+    args: &'a [&'a str],
+}
+
+fn run_in(setup: &Setup<'_>) -> Ran {
+    let Setup {
+        files,
+        settings,
+        member_gate,
+        config,
+        ..
+    } = *setup;
     let repo = GitFixture::new();
     let home = repo.root().with_extension("orq-home");
     std::fs::create_dir_all(home.join("config/orq")).unwrap();
+    if !config.is_empty() {
+        std::fs::write(home.join("config/orq/config.toml"), config).unwrap();
+    }
+    let mut entry = serde_json::json!({"featureName": "fix", "status": "pending", "dependsOn": [], "testFile": "tests/fix_test.rs", "targetFiles": ["src/fix.rs"], "quickFix": true, "description": "Pad the button."});
+    if let Some(serde_json::Value::Object(fields)) = &setup.entry {
+        for (key, value) in fields {
+            entry[key] = value.clone();
+        }
+    }
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
@@ -167,7 +209,7 @@ fn run_with(files: &[&str], settings: &str, member_gate: bool) -> Ran {
     );
     std::fs::write(
         repo.root().join(".tdd-features.json"),
-        serde_json::json!([{"featureName": "fix", "status": "pending", "dependsOn": [], "testFile": "tests/fix_test.rs", "targetFiles": ["src/fix.rs"], "quickFix": true, "description": "Pad the button."}]).to_string(),
+        serde_json::json!([entry]).to_string(),
     )
     .unwrap();
     std::fs::write(
@@ -213,13 +255,15 @@ fn run_with(files: &[&str], settings: &str, member_gate: bool) -> Ran {
         config = home.join("tdd-config.seen").display(),
         path = home.join("tdd-config-path.seen").display(),
     );
-    executable(
-        &bin.join("claude"),
-        &format!(
-            "#!/bin/sh\n{keep}\nexec '{}' \"$@\"\n",
-            agent.path().display()
-        ),
-    );
+    for harness in ["claude", "pi"] {
+        executable(
+            &bin.join(harness),
+            &format!(
+                "#!/bin/sh\n{keep}\nexec '{}' \"$@\"\n",
+                agent.path().display()
+            ),
+        );
+    }
     let mut dirs = vec![bin, github.bin_dir()];
     dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
 
@@ -235,6 +279,7 @@ fn run_with(files: &[&str], settings: &str, member_gate: bool) -> Ran {
             "main",
             "--no-ci-check",
         ])
+        .args(setup.args)
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
@@ -379,6 +424,104 @@ fn a_security_path_listed_with_dots_or_extra_slashes_still_counts() {
         );
         assert_eq!(ran.entry()["status"], "pending", "{listed}");
     }
+}
+
+/// Model profiles: claude's opus, which the implementer role uses; claude's haiku; and a pi model.
+const PROFILES: &str = "[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n\
+     [models.quick]\nharness = \"claude\"\nmodel = \"haiku\"\n\n\
+     [models.team-pi]\nharness = \"pi\"\nmodel = \"team/model\"\n\n\
+     [roles]\nimplementer = \"opus\"\n";
+
+#[test]
+fn a_model_anyone_named_for_a_quick_fix_is_kept_over_sonnet() {
+    let implementer = |ran: &Ran| {
+        let profile = ran.record().profiles["implementer"].clone();
+        (profile.model, profile.model_source.unwrap_or_default())
+    };
+    // Nobody named one: Sonnet, recorded as the quick fix's choice.
+    let ran = run_in(&Setup {
+        files: &["src/fix.rs"],
+        config: PROFILES,
+        ..Setup::default()
+    });
+    assert_eq!(
+        implementer(&ran),
+        ("sonnet".into(), "quick_fix".into()),
+        "{}",
+        ran.said()
+    );
+
+    let named: [(Setup, &str, &str); 4] = [
+        (
+            Setup {
+                entry: Some(serde_json::json!({"model": "opus"})),
+                ..Setup::default()
+            },
+            "opus",
+            "feature",
+        ),
+        (
+            Setup {
+                args: &["--model", "haiku"],
+                ..Setup::default()
+            },
+            "haiku",
+            "flag",
+        ),
+        (
+            Setup {
+                settings: "model = \"opus\"\n",
+                ..Setup::default()
+            },
+            "opus",
+            "setting",
+        ),
+        (
+            Setup {
+                args: &["--implementer", "quick"],
+                ..Setup::default()
+            },
+            "haiku",
+            "flag",
+        ),
+    ];
+    for (setup, model, source) in named {
+        let ran = run_in(&Setup {
+            files: &["src/fix.rs"],
+            config: PROFILES,
+            ..setup
+        });
+        assert_eq!(
+            implementer(&ran),
+            (model.into(), source.into()),
+            "{:?}: {}",
+            setup_text(&ran),
+            ran.said()
+        );
+        assert!(
+            ran.session_args().contains(&format!("--model {model}")),
+            "{}",
+            ran.session_args()
+        );
+    }
+
+    // A harness other than claude keeps its own model.
+    let ran = run_in(&Setup {
+        files: &["src/fix.rs"],
+        config: &PROFILES.replace("implementer = \"opus\"", "implementer = \"team-pi\""),
+        ..Setup::default()
+    });
+    assert_eq!(
+        implementer(&ran),
+        ("team/model".into(), "profile".into()),
+        "{}",
+        ran.said()
+    );
+}
+
+/// The ledger entry and the profiles the run recorded, to tell the cases apart in a failure.
+fn setup_text(ran: &Ran) -> String {
+    format!("{} {:?}", ran.entry(), ran.record().profiles)
 }
 
 #[test]
