@@ -868,21 +868,31 @@ fn too_big_for_quick_fix(changed: &[String], security_paths: &[String]) -> Optio
 const FULL_SUITE_LEFT_TO_CI: &str =
     "a quick fix's gate runs only the tests for the files it changed; full suite left to CI";
 
-/// A quick fix's gate: scoped to the files its branch changed, as a design group member's is (the
-/// `member_gate` when the project sets one), never the full suite.
+/// A quick fix's gate: only the tests for the files its branch changed (the `member_gate` when the project
+/// sets one), never the full suite; with no way to scope them, none. Its log and the run's say so.
 fn quick_fix_gate(
     record: &RunRecord,
     events: &[orq_orchestrator::Event],
     settings: &orq_orchestrator::RunSettings,
 ) -> Result<orq_orchestrator::Gate, StoreError> {
-    let configured = settings.member_gate.as_deref().or(settings.gate.as_deref());
     let changed = changed_files(record, events).map_err(StoreError::Corrupt)?;
-    let mut gate =
-        orq_orchestrator::choose_gate_scoped(&record.worktree, configured, Some(&changed))
-            .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-    eprintln!("orq: {FULL_SUITE_LEFT_TO_CI}");
-    if let orq_orchestrator::Gate::Steps { notes, .. } = &mut gate {
-        notes.push(FULL_SUITE_LEFT_TO_CI.to_string());
+    let mut gate = orq_orchestrator::choose_quick_fix_gate(
+        &record.worktree,
+        settings.member_gate.as_deref(),
+        settings
+            .gate
+            .as_deref()
+            .is_some_and(|argv| !argv.is_empty()),
+        &changed,
+        None,
+    )
+    .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
+    match &mut gate {
+        orq_orchestrator::Gate::Steps { notes, .. } => {
+            eprintln!("orq: {FULL_SUITE_LEFT_TO_CI}");
+            notes.push(FULL_SUITE_LEFT_TO_CI.to_string());
+        }
+        orq_orchestrator::Gate::Skipped { reason } => eprintln!("orq: {reason}"),
     }
     Ok(gate)
 }

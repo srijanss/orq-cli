@@ -139,11 +139,12 @@ impl Ran {
 /// An `orq run` of the quick fix `fix` in a project whose delivery is merge-local, whose full gate and member gate
 /// each say which ran, and whose TDD config allows two review rounds. Its session writes `files` and commits.
 fn run(files: &[&str]) -> Ran {
-    run_with(files, "")
+    run_with(files, "", true)
 }
 
-/// [`run`] with `settings`, lines of TOML, added to the project's run settings.
-fn run_with(files: &[&str], settings: &str) -> Ran {
+/// [`run`] with `settings`, lines of TOML, added to the project's run settings, and its member gate only when
+/// `member_gate` says so.
+fn run_with(files: &[&str], settings: &str, member_gate: bool) -> Ran {
     let repo = GitFixture::new();
     let home = repo.root().with_extension("orq-home");
     std::fs::create_dir_all(home.join("config/orq")).unwrap();
@@ -176,10 +177,18 @@ fn run_with(files: &[&str], settings: &str) -> Ran {
     .unwrap();
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     let gated = home.join("gated");
+    let member_gate = if member_gate {
+        format!(
+            "member_gate = [\"sh\", \"-c\", \"echo scoped >> '{}'\"]\n",
+            gated.display()
+        )
+    } else {
+        String::new()
+    };
     std::fs::write(
         repo.root().join(".orq/run.toml"),
         format!(
-            "explain_failures = false\ngate = [\"sh\", \"-c\", \"echo full >> '{gated}'\"]\nmember_gate = [\"sh\", \"-c\", \"echo scoped >> '{gated}'\"]\n{settings}",
+            "explain_failures = false\ngate = [\"sh\", \"-c\", \"echo full >> '{gated}'\"]\n{member_gate}{settings}",
             gated = gated.display()
         ),
     )
@@ -332,6 +341,7 @@ fn a_quick_fix_touching_a_security_path_the_project_lists_is_too_big() {
     let ran = run_with(
         &["app/accounts/views.py"],
         "security_paths = [\"app/accounts\", \"config/secrets.py\"]\n",
+        true,
     );
     let said = ran.said();
     assert!(
@@ -348,7 +358,19 @@ fn a_quick_fix_touching_a_security_path_the_project_lists_is_too_big() {
     let ran = run_with(
         &["app/accounts_list.py"],
         "security_paths = [\"app/accounts\", \"config/secrets.py\"]\n",
+        true,
     );
     let said = ran.said();
+    assert!(said.contains("ready to merge"), "{said}");
+}
+
+#[test]
+fn a_quick_fix_never_runs_the_projects_full_gate() {
+    // The project's gate is its full suite, and it sets no member gate to scope it.
+    let ran = run_with(&["src/fix.rs"], "", false);
+    let said = ran.said();
+    assert_eq!(ran.gated(), "", "the full gate ran: {said}");
+    assert!(said.contains("member_gate"), "{said}");
+    assert!(said.contains("full suite left to CI"), "{said}");
     assert!(said.contains("ready to merge"), "{said}");
 }

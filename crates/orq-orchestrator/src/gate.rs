@@ -132,6 +132,93 @@ pub fn choose_gate_with(
     Ok(Gate::Steps { steps, notes })
 }
 
+/// What a quick fix's gate says of the suite it leaves out.
+const LEFT_TO_CI: &str = "full suite left to CI";
+
+/// A quick fix's gate: only the tests for the files it `changed`, never the full suite. The project's
+/// `member_gate` is its scoped command and runs as it is; a configured gate (`gate_configured`) is the project's
+/// full one and does not run. Detected, it is the tests of the Cargo packages the change is in, and of the
+/// Django apps it changed when they can be told; a Node suite or another Python one cannot be scoped. What
+/// is not run is left to CI, and the gate says so: in its notes, or as the reason it is skipped.
+pub fn choose_quick_fix_gate(
+    worktree: &Path,
+    member_gate: Option<&[String]>,
+    gate_configured: bool,
+    changed: &[String],
+    nextest: Option<bool>,
+) -> Result<Gate, GateError> {
+    if member_gate.is_some_and(|argv| !argv.is_empty()) {
+        return choose_gate_with(worktree, member_gate, &GateOptions::default());
+    }
+    if gate_configured {
+        return Ok(Gate::Skipped {
+            reason: format!(
+                "the project's gate runs its whole suite and it sets no member_gate to run only the tests for the changed files, so a quick fix runs no local gate; {LEFT_TO_CI}"
+            ),
+        });
+    }
+    let mut steps = Vec::new();
+    let mut notes = Vec::new();
+    if worktree.join("uv.lock").is_file() {
+        if scoped_test_apps(worktree, None, changed).is_some() {
+            let options = GateOptions {
+                changed: Some(changed),
+                ..GateOptions::default()
+            };
+            python_steps(worktree, &options, &mut steps, &mut notes);
+        } else {
+            notes.push("the Python tests run only as a whole suite here".to_string());
+        }
+    }
+    if worktree.join("package.json").is_file() {
+        notes.push("the Node tests run only as a whole suite".to_string());
+    }
+    let packages = changed_packages(worktree, changed);
+    if !packages.is_empty() {
+        let nextest = nextest.unwrap_or_else(|| nextest_available(worktree));
+        let mut step = if nextest {
+            argv(&["cargo", "nextest", "run"])
+        } else {
+            argv(&["cargo", "test"])
+        };
+        for package in &packages {
+            step.extend(["-p".to_string(), package.clone()]);
+        }
+        if nextest {
+            step.extend(argv(&["--no-fail-fast", "--no-tests=pass"]));
+        }
+        steps.push(step);
+    }
+    notes.push(LEFT_TO_CI.to_string());
+    if steps.is_empty() {
+        return Ok(Gate::Skipped {
+            reason: format!(
+                "no tests to run for the changed files; {}",
+                notes.join("; ")
+            ),
+        });
+    }
+    Ok(Gate::Steps { steps, notes })
+}
+
+/// The Cargo packages the `changed` paths are in, each by the nearest `Cargo.toml` above it that names a
+/// package, sorted and without repeats. A path in no package (a workspace's own files) adds none.
+fn changed_packages(worktree: &Path, changed: &[String]) -> Vec<String> {
+    let mut packages: Vec<String> = changed
+        .iter()
+        .filter_map(|path| {
+            Path::new(path).ancestors().skip(1).find_map(|dir| {
+                let text = fs::read_to_string(worktree.join(dir).join("Cargo.toml")).ok()?;
+                let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+                Some(doc.get("package")?.get("name")?.as_str()?.to_string())
+            })
+        })
+        .collect();
+    packages.sort();
+    packages.dedup();
+    packages
+}
+
 fn argv(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| word.to_string()).collect()
 }

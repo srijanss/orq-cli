@@ -138,8 +138,8 @@ pub use discard::{
 pub use fix_features::{carry_fix_features, fix_features, record_fix_features_added};
 pub use format_revert::{undo_formatting_outside, FORMAT_REVERTED, FORMAT_REVERT_MESSAGE};
 pub use gate::{
-    choose_gate, choose_gate_scoped, choose_gate_with, scoped_test_apps, Gate, GateError,
-    GateOptions,
+    choose_gate, choose_gate_scoped, choose_gate_with, choose_quick_fix_gate, scoped_test_apps,
+    Gate, GateError, GateOptions,
 };
 pub use gate_fix::{
     rerun_gate, rerun_gate_scoped, run_gate_with_fixes, run_gate_with_fixes_env,
