@@ -257,6 +257,32 @@ fn quick_fixes_start_on_top_of_the_limit_and_of_quick_fixes_racing_exactly_one_i
     );
 }
 
+/// A lock that cannot be read may be a group's other member before the group records itself, so
+/// the lane cannot be told: the store says so rather than taking the run for a lone quick fix.
+#[test]
+fn a_lock_that_cannot_be_read_leaves_the_quick_fix_lane_untold() {
+    use orq_orchestrator::RunLimits;
+    let root = orq_test_support::process_temp_dir().join(format!(
+        "orq-project-run-limit-{}-unreadable-lock",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = RunStore::new(&root);
+    let quick: Vec<String> = vec!["Q-01".into()];
+    store
+        .start_group_run_in_lane(
+            &record("p", "run-q", "Q-01"),
+            &["Q-01".to_string()],
+            RunLimits::default(),
+            &quick,
+        )
+        .unwrap();
+    // A directory where a lock file should be: it cannot be read.
+    std::fs::create_dir_all(root.join("locks").join("p").join("N-01.lock")).unwrap();
+    let told = store.active_lane_runs("p", &quick);
+    assert!(told.is_err(), "the lane cannot be told: {told:?}");
+}
+
 #[test]
 fn resuming_a_run_holding_no_slot_takes_one_and_resuming_a_paused_or_pausing_one_keeps_the_slot_it_holds(
 ) {

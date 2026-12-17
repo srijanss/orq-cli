@@ -500,8 +500,12 @@ impl RunStore {
             if path == own || path.extension().is_none_or(|ext| ext != "lock") {
                 continue;
             }
-            if fs::read_to_string(&path).is_ok_and(|owner| owner.trim() == run_id) {
-                return Ok(true);
+            // A lock released while it is read is gone; one that cannot be read leaves it untold.
+            match fs::read_to_string(&path) {
+                Ok(owner) if owner.trim() == run_id => return Ok(true),
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
             }
         }
         Ok(false)
