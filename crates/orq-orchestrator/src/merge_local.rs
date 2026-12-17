@@ -23,10 +23,47 @@ pub enum MergeOutcome {
     BaseMoved { base_sha: String },
 }
 
-/// Fast-forward `run_id`'s target branch to the run's branch, in the checkout that has it.
+/// Fast-forward `run_id`'s target branch to the run's branch, in the checkout that has it. The merge
+/// is a stage, started before its first git command and completed with its outcome, so whatever
+/// judges the run by its last stage (a restart bounded by `restart_max_wait`) sees it merging throughout.
+/// Only a run going through its stages gets them: see [`goes_through_stages`].
 pub fn merge_into_base(store: &RunStore, run_id: &str) -> Result<MergeOutcome, StoreError> {
     let record = store.load(run_id)?;
-    let (head_sha, base_sha) = tips(&record)?;
+    let staged = goes_through_stages(store, run_id)?;
+    if staged {
+        record_event(store, &record, "stage.started", serde_json::json!({}))?;
+    }
+    let outcome = move_base(store, &record)?;
+    if staged {
+        let ended = match outcome {
+            MergeOutcome::Merged { .. } => "merged",
+            MergeOutcome::Refused { .. } => "refused",
+            MergeOutcome::BaseMoved { .. } => "base_moved",
+        };
+        record_event(
+            store,
+            &record,
+            "stage.completed",
+            serde_json::json!({ "outcome": ended }),
+        )?;
+    }
+    Ok(outcome)
+}
+
+/// Whether `run_id` is going through its stages: running, or running on until it pauses. A stage would
+/// make an accepting run read as running (an accept is held as a whole anyway), and a blocked or ended
+/// one read as running again, so theirs are left as they are.
+pub(crate) fn goes_through_stages(store: &RunStore, run_id: &str) -> Result<bool, StoreError> {
+    use crate::run_status::{summarize_run, RunPhase};
+    Ok(matches!(
+        summarize_run(&store.events(run_id)?).phase,
+        RunPhase::Running | RunPhase::PauseRequested
+    ))
+}
+
+/// [`merge_into_base`]'s fast-forward, recording only what git did.
+fn move_base(store: &RunStore, record: &RunRecord) -> Result<MergeOutcome, StoreError> {
+    let (head_sha, base_sha) = tips(record)?;
     let target = format!("refs/heads/{}", record.target_branch);
     let fast_forward = git_raw(
         &record.worktree,
@@ -862,6 +899,119 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let out = git_raw(dir, args).unwrap();
+        assert!(out.success, "git {args:?}: {}", out.stderr);
+        out.stdout.trim().to_string()
+    }
+
+    /// A started run of a repository whose `main` is checked out, one commit behind the run's branch
+    /// in its own worktree.
+    fn running(name: &str) -> (RunStore, RunRecord) {
+        let root = scratch(name);
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", "/dev/null"),
+        ] {
+            git_ok(&repo, &["config", key, value]);
+        }
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "base"]);
+        let base_sha = git_ok(&repo, &["rev-parse", "HEAD"]);
+        let worktree = root.join("run");
+        git_ok(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "orq/run-1",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+        git_ok(&worktree, &["add", "."]);
+        git_ok(&worktree, &["commit", "-q", "-m", "mine"]);
+        let store = RunStore::new(&root.join("state"));
+        let record = RunRecord {
+            delivery: orq_core::project_settings::Delivery::MergeLocal,
+            run_id: "run-1".into(),
+            project_id: "p".into(),
+            feature_id: "F".into(),
+            remote: "origin".into(),
+            provider: "github".into(),
+            target_branch: "main".into(),
+            base_sha,
+            branch: "orq/run-1".into(),
+            worktree,
+            repository: String::new(),
+            profiles: Default::default(),
+        };
+        store.start_run(&record).unwrap();
+        (store, record)
+    }
+
+    /// The run's events after the first `from`: kind, stage and outcome.
+    fn since(store: &RunStore, from: usize) -> Vec<(String, String, String)> {
+        store.events("run-1").unwrap()[from..]
+            .iter()
+            .map(|event| {
+                (
+                    event.kind.clone(),
+                    event.stage.clone().unwrap_or_default(),
+                    event.payload["outcome"].as_str().unwrap_or_default().into(),
+                )
+            })
+            .collect()
+    }
+
+    fn row(kind: &str, stage: &str, outcome: &str) -> (String, String, String) {
+        (kind.into(), stage.into(), outcome.into())
+    }
+
+    #[test]
+    fn a_running_runs_merge_is_a_stage_started_before_git_and_completed_with_its_outcome() {
+        let (store, _) = running("staged-merge");
+        let from = store.events("run-1").unwrap().len();
+        let outcome = merge_into_base(&store, "run-1").unwrap();
+        assert!(
+            matches!(outcome, MergeOutcome::Merged { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            since(&store, from),
+            [
+                row("stage.started", STAGE, ""),
+                row("merge.completed", STAGE, ""),
+                row("stage.completed", STAGE, "merged"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_accepts_merge_adds_no_stage_so_the_run_still_reads_as_accepting() {
+        let (store, record) = running("accepting-merge");
+        record_event(&store, &record, "run.accept_started", serde_json::json!({})).unwrap();
+        let from = store.events("run-1").unwrap().len();
+        let outcome = merge_into_base(&store, "run-1").unwrap();
+        assert!(
+            matches!(outcome, MergeOutcome::Merged { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(since(&store, from), [row("merge.completed", STAGE, "")]);
+        assert_eq!(
+            crate::summarize_run(&store.events("run-1").unwrap()).phase,
+            crate::RunPhase::Accepting
+        );
     }
 
     #[test]

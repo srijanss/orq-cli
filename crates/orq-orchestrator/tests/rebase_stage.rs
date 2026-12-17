@@ -165,11 +165,17 @@ fn the_run_branch_is_rebased_onto_the_fetched_target_and_its_sha_recorded() {
         "the run's commit sits on the target"
     );
     assert!(w.worktree.join("theirs.txt").is_file() && w.worktree.join("mine.txt").is_file());
+    // The rebase is a stage around git's work.
+    assert_eq!(
+        kinds(&w),
+        ["stage.started", "rebase.completed", "stage.completed"]
+    );
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "rebase.completed");
-    assert_eq!(events[0].stage.as_deref(), Some("rebase"));
-    assert_eq!(events[0].payload["target_sha"], target.as_str());
+    assert!(events
+        .iter()
+        .all(|event| event.stage.as_deref() == Some("rebase")));
+    assert_eq!(events[1].payload["target_sha"], target.as_str());
+    assert_eq!(events[2].payload["outcome"], "rebased");
 }
 
 #[test]
@@ -189,16 +195,17 @@ fn a_conflict_is_recorded_with_its_files_and_target_and_leaves_the_worktree_mid_
         git(&w.worktree, &["status", "--porcelain=v1"]).contains("UU a.txt"),
         "conflict is left to resolve"
     );
-    let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
     assert_eq!(
-        events[0].kind, "rebase.conflict",
+        kinds(&w),
+        ["stage.started", "rebase.conflict", "stage.completed"],
         "a conflict is not yet a block: a session may resolve it"
     );
-    assert_eq!(events[0].stage.as_deref(), Some("rebase"));
-    assert_eq!(events[0].payload["files"], serde_json::json!(["a.txt"]));
-    assert_eq!(events[0].payload["onto"], target.as_str());
-    assert_eq!(events[0].payload["where"], "before_gate");
+    let events = w.store.events("run-1").unwrap();
+    assert_eq!(events[1].stage.as_deref(), Some("rebase"));
+    assert_eq!(events[1].payload["files"], serde_json::json!(["a.txt"]));
+    assert_eq!(events[2].payload["outcome"], "conflict");
+    assert_eq!(events[1].payload["onto"], target.as_str());
+    assert_eq!(events[1].payload["where"], "before_gate");
 }
 
 #[test]
@@ -320,7 +327,11 @@ fn a_rebase_that_fails_without_a_conflict_is_an_error_and_keeps_local_work() {
         fs::read_to_string(w.worktree.join("mine.txt")).unwrap(),
         "dirty\n"
     );
-    assert!(kinds(&w).is_empty(), "no success or conflict event");
+    assert_eq!(
+        kinds(&w),
+        ["stage.started"],
+        "no success or conflict event: the run's failure ends the stage"
+    );
 }
 
 #[test]
@@ -440,10 +451,12 @@ fn the_run_branch_is_rebased_onto_a_given_local_commit_without_fetching_and_its_
         !w.worktree.join("theirs.txt").exists(),
         "nothing was fetched"
     );
+    assert_eq!(
+        kinds(&w),
+        ["stage.started", "rebase.completed", "stage.completed"]
+    );
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "rebase.completed");
-    assert_eq!(events[0].payload["target_sha"], local.as_str());
+    assert_eq!(events[1].payload["target_sha"], local.as_str());
 }
 
 #[test]
@@ -488,10 +501,12 @@ fn a_conflict_rebasing_onto_a_local_commit_is_recorded_as_at_the_merge() {
         matches!(outcome, RebaseOutcome::Conflict { .. }),
         "{outcome:?}"
     );
+    assert_eq!(
+        kinds(&w),
+        ["stage.started", "rebase.conflict", "stage.completed"]
+    );
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "rebase.conflict");
-    assert_eq!(events[0].payload["files"], serde_json::json!(["mine.txt"]));
-    assert_eq!(events[0].payload["onto"], local.as_str());
-    assert_eq!(events[0].payload["where"], "at_merge");
+    assert_eq!(events[1].payload["files"], serde_json::json!(["mine.txt"]));
+    assert_eq!(events[1].payload["onto"], local.as_str());
+    assert_eq!(events[1].payload["where"], "at_merge");
 }

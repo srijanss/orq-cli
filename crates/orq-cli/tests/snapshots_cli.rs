@@ -68,6 +68,8 @@ impl Sandbox {
         ] {
             command.env(name, self.home.join(dir));
         }
+        // No installed orq: a server looks at it from its start, and would restart into the machine's.
+        command.env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"));
         command
             .env("HOME", &self.home)
             .env_remove("INVOCATION_ID")

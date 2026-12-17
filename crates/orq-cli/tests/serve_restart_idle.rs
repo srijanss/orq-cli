@@ -46,9 +46,9 @@ impl World {
         World { root, repo }
     }
 
-    /// A stand-in installed orq, outside any `target/` directory.
+    /// A stand-in installed orq, outside any `target/` directory, of the running build: no news to the server.
     fn installed(&self) -> PathBuf {
-        self.install(&format!("echo '{INSTALLED_VERSION}'; exit 0"))
+        self.install(&format!("echo '{}'; exit 0", version_line()))
     }
 
     /// Puts a stand-in orq at the installed path as an install does, by renaming a new file over it:
@@ -218,7 +218,13 @@ fn version_line() -> String {
 #[test]
 fn the_running_and_installed_builds_appear_in_the_settings() {
     let world = World::new("versions");
-    let installed = world.installed();
+    let installed = world.install(&format!("echo '{INSTALLED_VERSION}'; exit 0"));
+    // With the setting off, the other build installed stays as it is, for the settings to show.
+    fs::write(
+        world.root.join("config/orq/config.toml"),
+        "restart_on_new_binary = false\n",
+    )
+    .unwrap();
     let server = world.serve(&installed);
     let (status, body) = send(&server.addr(), "GET", "/api/settings", "");
     assert_eq!(status, 200, "{body}");
@@ -723,6 +729,20 @@ fn a_new_installed_orq_makes_the_server_restart_when_idle_with_no_one_asking() {
     assert_eq!(world.wait_for_exec(&server), world.serve_args());
 }
 
+#[test]
+fn another_orq_installed_before_the_server_starts_asks_for_the_restart_with_no_further_change() {
+    let world = World::new("installed-at-start");
+    let installed = world.install(&format!("echo '{NEWER_VERSION}'; exit 0"));
+    world.start_run("run-busy");
+    let server = world.serve(&installed);
+    // Nothing is installed after the server starts: the orq already there differs from it.
+    let body = wait_for_pending(&server.addr());
+    assert_eq!(body["server"]["waiting_for"], 1, "{body}");
+    assert!(world.execd().is_none(), "restarted over an active run");
+    world.finish_run("run-busy");
+    assert_eq!(world.wait_for_exec(&server), world.serve_args());
+}
+
 /// Waits, bounded, for the dashboard's listing to say `done` of the server's notice; the listing.
 fn wait_for_notice(addr: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let deadline = Instant::now() + WAIT;
@@ -787,6 +807,176 @@ fn with_restart_on_new_binary_off_a_new_installed_orq_changes_nothing() {
     let (_, body) = send(&server.addr(), "GET", "/api/settings", "");
     assert_eq!(body["server"]["restart_pending"], false, "{body}");
     assert_eq!(body["server"]["installed"], NEWER_VERSION, "{body}");
+}
+
+#[test]
+fn a_broken_orq_installed_before_the_server_starts_gives_the_warning_and_no_restart() {
+    let world = World::new("broken-at-start");
+    let installed = world.install("echo 'Segmentation fault' >&2; exit 139");
+    let server = world.serve(&installed);
+    let body = wait_for_notice(&server.addr(), |server| {
+        server["installed_warning"].is_string()
+    });
+    let warning = body["server"]["installed_warning"].as_str().unwrap();
+    assert!(warning.contains("--version"), "{warning}");
+    let (_, settings) = send(&server.addr(), "GET", "/api/settings", "");
+    assert_eq!(settings["server"]["restart_pending"], false, "{settings}");
+    assert!(world.execd().is_none(), "restarted into a broken orq");
+}
+
+/// `git` in `dir`, which must succeed; what it printed.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    text(&out.stdout).trim().to_string()
+}
+
+/// A merge-local run whose merge git holds once it starts moving a ref; let go when dropped.
+struct HeldMerge {
+    started: PathBuf,
+    release: PathBuf,
+}
+
+impl Drop for HeldMerge {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.release, "");
+    }
+}
+
+impl HeldMerge {
+    /// Waits, bounded, for git to be holding the merge.
+    fn wait_until_held(&self) {
+        let deadline = Instant::now() + WAIT;
+        while !self.started.exists() {
+            assert!(Instant::now() < deadline, "the merge never reached git");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl World {
+    /// A merge-local run of this repository, one commit ahead of `main` in its own worktree, past its
+    /// delivery review as the pipeline leaves it before the merge; and a `reference-transaction` hook
+    /// that, once armed, holds the first ref update git prepares (bounded) until the run is let go.
+    fn merge_local_run(&self, run_id: &str) -> HeldMerge {
+        use orq_orchestrator::{RunRecord, RunStore};
+        for (key, value) in [
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git(&self.repo, &["config", key, value]);
+        }
+        fs::write(self.repo.join("a.txt"), "a\n").unwrap();
+        git(&self.repo, &["add", "."]);
+        git(&self.repo, &["commit", "-q", "-m", "base"]);
+        let base_sha = git(&self.repo, &["rev-parse", "HEAD"]);
+        let worktree = self.root.join("worktrees").join(run_id);
+        let branch = format!("orq/{run_id}");
+        git(
+            &self.repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                worktree.to_str().unwrap(),
+            ],
+        );
+        fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
+        git(&worktree, &["add", "."]);
+        git(&worktree, &["commit", "-q", "-m", "mine"]);
+        let hooks = self.root.join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        let held = HeldMerge {
+            started: self.root.join("merge-held"),
+            release: self.root.join("merge-release"),
+        };
+        let arm = self.root.join("merge-armed");
+        let hook = hooks.join("reference-transaction");
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = prepared ] && [ -e '{arm}' ]; then\n  touch '{started}'\n  n=0\n  while [ ! -e '{release}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\nfi\nexit 0\n",
+                arm = arm.display(),
+                started = held.started.display(),
+                release = held.release.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        git(
+            &self.repo,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        fs::write(&arm, "").unwrap();
+        RunStore::new(&self.state())
+            .start_run(&RunRecord {
+                delivery: orq_core::project_settings::Delivery::MergeLocal,
+                run_id: run_id.into(),
+                project_id: "restart-project".into(),
+                feature_id: format!("F-{run_id}"),
+                remote: "origin".into(),
+                provider: "github".into(),
+                target_branch: "main".into(),
+                base_sha,
+                branch,
+                worktree,
+                repository: String::new(),
+                profiles: Default::default(),
+            })
+            .unwrap();
+        self.append_in(run_id, "stage.started", "gate", serde_json::json!({}));
+        self.append_in(run_id, "stage.completed", "gate", serde_json::json!({}));
+        self.append_in(
+            run_id,
+            "stage.started",
+            "delivery_review",
+            serde_json::json!({}),
+        );
+        self.append_in(
+            run_id,
+            "stage.completed",
+            "delivery_review",
+            serde_json::json!({}),
+        );
+        held
+    }
+}
+
+#[test]
+fn past_restart_max_wait_a_restart_waits_for_a_merge_the_merge_local_producer_has_begun() {
+    let world = World::new("mid-merge");
+    let installed = world.installed();
+    fs::write(
+        world.root.join("config/orq/config.toml"),
+        "restart_max_wait = 0\n",
+    )
+    .unwrap();
+    let held = world.merge_local_run("run-merge");
+    let server = world.serve(&installed);
+    // The merge as the pipeline makes it, held by git mid-way.
+    let store = orq_orchestrator::RunStore::new(&world.state());
+    let merging =
+        std::thread::spawn(move || orq_orchestrator::merge_into_base(&store, "run-merge"));
+    held.wait_until_held();
+    assert!(world.restart(&installed, &["--when-idle"]).status.success());
+    wait_for_pending(&server.addr());
+    holds(&world, &server, "restarted while git was merging");
+    drop(held);
+    let merged = merging.join().unwrap().unwrap();
+    assert!(
+        matches!(merged, orq_orchestrator::MergeOutcome::Merged { .. }),
+        "{merged:?}"
+    );
+    world.finish_run("run-merge");
+    assert_eq!(world.wait_for_exec(&server), world.serve_args());
 }
 
 /// Asserts, after the server has had time to look a few times, that it has not restarted.

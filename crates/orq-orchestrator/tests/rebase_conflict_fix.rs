@@ -269,7 +269,9 @@ fn a_failing_session_with_the_conflict_left_keeps_the_run_blocked_and_records_th
     assert_eq!(
         event_kinds(&w),
         [
+            "stage.started",
             "rebase.conflict",
+            "stage.completed",
             "stage.started",
             "stage.failed",
             "run.blocked"
@@ -302,7 +304,9 @@ fn a_session_that_cannot_start_keeps_the_run_blocked_and_records_the_failure() {
     assert_eq!(
         event_kinds(&w),
         [
+            "stage.started",
             "rebase.conflict",
+            "stage.completed",
             "stage.started",
             "stage.failed",
             "run.blocked"
@@ -325,7 +329,9 @@ fn a_session_that_finishes_the_rebase_and_then_exits_nonzero_is_still_resolved()
     assert_eq!(
         event_kinds(&w),
         [
+            "stage.started",
             "rebase.conflict",
+            "stage.completed",
             "stage.started",
             "stage.failed",
             "rebase.completed"
@@ -535,8 +541,9 @@ fn a_conflicting_file_with_spaces_unicode_and_glob_characters_is_named_as_it_is_
     let w = world_on("odd-name", true, name);
 
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events[0].kind, "rebase.conflict");
-    assert_eq!(events[0].payload["files"], serde_json::json!([name]));
+    // The rebase's stage starts before it.
+    assert_eq!(events[1].kind, "rebase.conflict");
+    assert_eq!(events[1].payload["files"], serde_json::json!([name]));
     let task = conflict_fix_task(&w.store, "run-1", &[], None).unwrap();
     assert!(
         task.contains(&format!("- {name}\n")),

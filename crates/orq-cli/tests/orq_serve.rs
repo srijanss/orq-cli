@@ -54,6 +54,8 @@ fn start(root: &Path, repo: &Path) -> Running {
     ] {
         command.env(name, root.join(dir));
     }
+    // No installed orq: a server looks at it from its start, and would restart into the machine's.
+    command.env("ORQ_INSTALLED_BINARY", root.join("no-installed-orq"));
     let mut child = command.spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut running = Running {
@@ -181,6 +183,7 @@ fn refused(root: &Path, repo: &Path) -> std::process::Output {
         ("XDG_DATA_HOME", root.join("data")),
         ("XDG_CONFIG_HOME", root.join("config")),
         ("HOME", root.join("home")),
+        ("ORQ_INSTALLED_BINARY", root.join("no-installed-orq")),
     ]);
     let mut guard = Running {
         child: command.spawn().unwrap(),

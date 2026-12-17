@@ -53,6 +53,8 @@ fn orq(root: &Path) -> Command {
     ] {
         command.env(name, root.join(dir));
     }
+    // No installed orq: a server looks at it from its start, and would restart into the machine's.
+    command.env("ORQ_INSTALLED_BINARY", root.join("no-installed-orq"));
     command
 }
 

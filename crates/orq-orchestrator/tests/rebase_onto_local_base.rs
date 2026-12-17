@@ -174,10 +174,14 @@ fn a_merge_local_run_is_rebased_onto_the_local_base_branch_ahead_of_the_remote()
     );
     assert!(w.worktree.join("local.txt").is_file());
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "rebase.completed");
-    assert_eq!(events[0].payload["target_sha"], local.as_str());
-    assert_eq!(events[0].payload["source"], "local");
+    // The rebase is a stage around git's work.
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["stage.started", "rebase.completed", "stage.completed"]
+    );
+    assert_eq!(events[1].payload["target_sha"], local.as_str());
+    assert_eq!(events[1].payload["source"], "local");
 }
 
 #[test]
@@ -208,12 +212,15 @@ fn a_conflict_with_work_merged_into_the_local_base_is_found_before_the_gate() {
         "{outcome:?}"
     );
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].kind, "rebase.conflict");
-    assert_eq!(events[0].payload["files"], serde_json::json!(["a.txt"]));
-    assert_eq!(events[0].payload["onto"], local.as_str());
-    assert_eq!(events[0].payload["where"], "before_gate");
-    assert_eq!(events[0].payload["source"], "local");
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        ["stage.started", "rebase.conflict", "stage.completed"]
+    );
+    assert_eq!(events[1].payload["files"], serde_json::json!(["a.txt"]));
+    assert_eq!(events[1].payload["onto"], local.as_str());
+    assert_eq!(events[1].payload["where"], "before_gate");
+    assert_eq!(events[1].payload["source"], "local");
 }
 
 #[test]
@@ -278,5 +285,7 @@ fn a_review_run_is_still_rebased_onto_the_remote_target_branch() {
     assert_eq!(git(&w.worktree, &["rev-parse", "HEAD~1"]), remote);
     assert!(!w.worktree.join("local.txt").exists());
     let events = w.store.events("run-1").unwrap();
-    assert_eq!(events[0].payload["source"], "remote");
+    // After the stage's start.
+    assert_eq!(events[1].kind, "rebase.completed");
+    assert_eq!(events[1].payload["source"], "remote");
 }

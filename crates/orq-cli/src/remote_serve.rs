@@ -763,8 +763,8 @@ fn held_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
 }
 
 /// Whether a run, by its events, is in a gate, a merge or a push: an accept (its tests, then its merge),
-/// a gate or rebase started, a gate passed whose merge follows, a merge done whose push may follow, or a
-/// push started.
+/// a gate, rebase or merge started, a gate or rebase passed whose merge follows, a merge done whose push
+/// may follow (or whose moved target is rebased onto), or a push started. A refused merge waits for a person.
 fn in_gate_merge_or_push(events: &[orq_orchestrator::Event]) -> bool {
     if orq_orchestrator::summarize_run(events).phase == orq_orchestrator::RunPhase::Accepting {
         return true;
@@ -779,6 +779,7 @@ fn in_gate_merge_or_push(events: &[orq_orchestrator::Event]) -> bool {
     let stage = last.stage.as_deref().unwrap_or_default();
     match last.kind.as_str() {
         "stage.started" => matches!(stage, "verify" | "gate" | "rebase" | "merge_local" | "push"),
+        "stage.completed" if stage == "merge_local" => last.payload["outcome"] != "refused",
         "stage.completed" => matches!(stage, "verify" | "gate" | "rebase"),
         "merge.completed" => true,
         _ => false,
@@ -839,9 +840,20 @@ fn waited_runs(state: &std::path::Path) -> Result<Vec<WaitedRun>, String> {
 
 /// Where the installed orq is: `ORQ_INSTALLED_BINARY` when set (tests name a stand-in), else /usr/local/bin/orq.
 pub(crate) fn installed_binary() -> PathBuf {
-    std::env::var_os("ORQ_INSTALLED_BINARY")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| PathBuf::from("/usr/local/bin/orq"), PathBuf::from)
+    installed_binary_in(|name| std::env::var_os(name))
+}
+
+/// [`installed_binary`] by the environment `var`. Under `ORQ_TEST_SANDBOX=1` with no stand-in named, a
+/// path nothing can be installed at: a test's server looks at the installed orq from its start, and must
+/// never take the machine's for news and restart into it.
+fn installed_binary_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(path) = var("ORQ_INSTALLED_BINARY").filter(|path| !path.is_empty()) {
+        return PathBuf::from(path);
+    }
+    if var(orq_core::storage::TEST_SANDBOX).is_some_and(|flag| flag == "1") {
+        return PathBuf::from("/dev/null/orq");
+    }
+    PathBuf::from("/usr/local/bin/orq")
 }
 
 /// This server's controls: it waits for the runs under `roots`, and restarts into [`restart_target`].
@@ -953,8 +965,8 @@ pub(crate) struct RestartControl {
     installed: PathBuf,
     /// The installed binary's `--version`, kept until its modification time changes.
     installed_version: std::sync::Mutex<Option<(std::time::SystemTime, Option<String>)>>,
-    /// The installed binary's modification time when it was last looked at for a new orq: the one
-    /// installed when the server started is no news.
+    /// The installed binary's modification time when it was last looked at for a new orq; none before the
+    /// first look, so the orq installed when the server started is looked at too.
     watched: std::sync::Mutex<Option<std::time::SystemTime>>,
     /// Why the installed orq is ignored, for the dashboard; none while it answers.
     installed_warning: std::sync::Mutex<Option<String>>,
@@ -988,12 +1000,12 @@ impl RestartControl {
         active: ActiveRuns,
         target: RestartTarget,
     ) -> Self {
-        let watched = modified(&installed);
         RestartControl {
             running,
             installed,
             installed_version: Default::default(),
-            watched: std::sync::Mutex::new(watched),
+            // Nothing looked at yet: the first look probes whatever orq is installed when the server starts.
+            watched: Default::default(),
             installed_warning: Default::default(),
             settings: Box::new(RestartSettings::default),
             active,
@@ -1099,13 +1111,8 @@ impl RestartControl {
         }
         let Some(version) = self.installed_version() else {
             self.warn_of_installed(Some(INSTALLED_UNANSWERING));
-            if self
-                .asked_by_install
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                // The orq it would restart into is the broken one now; a restart asked for now stays.
-                self.drop_waiting_restart();
-            }
+            // The orq it would restart into is the broken one now; a restart someone asked for stays.
+            self.drop_restart_asked_by_install();
             return Some(format!(
                 "orq serve: {} is ignored: {INSTALLED_UNANSWERING}",
                 self.installed.display()
@@ -1117,11 +1124,7 @@ impl RestartControl {
         }
         let asked = self
             .starts_the_installed()
-            .and_then(|()| self.restart_when_idle());
-        if asked.is_ok() {
-            self.asked_by_install
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
+            .and_then(|()| self.ask_restart_when_idle(true));
         Some(match asked {
             Ok(waiting) => format!(
                 "orq serve: {version} is installed: restart pending, waiting for {}",
@@ -1190,15 +1193,68 @@ impl RestartControl {
         (self.target)()
     }
 
+    /// Asks for a restart when idle; `by_install` when a new installed orq asks for it, not someone. Who
+    /// asked is set with the request, under its lock: a restart someone asked for stays theirs, so an
+    /// installed orq found broken later never drops it. Says how many runs it waits for.
+    fn ask_restart_when_idle(&self, by_install: bool) -> Result<usize, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.target()?;
+        {
+            let mut since = self.lock_pending_since();
+            let was_pending = self.pending.swap(true, SeqCst);
+            // The wait counts from the first ask: asking again does not start it over.
+            if !was_pending || since.is_none() {
+                *since = Some((std::time::Instant::now(), std::time::SystemTime::now()));
+            }
+            if !by_install {
+                self.asked_by_install.store(false, SeqCst);
+            } else if !was_pending {
+                self.asked_by_install.store(true, SeqCst);
+            }
+        }
+        if let Some(file) = &self.pending_file {
+            // Only other processes read it; a restart that could not note it still waits.
+            let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
+            let _ = std::fs::write(file, "");
+        }
+        Ok((self.active)().len())
+    }
+
+    fn lock_pending_since(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(std::time::Instant, std::time::SystemTime)>> {
+        self.pending_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Drops the restart waiting for idle, if one waits; says whether one did.
     fn drop_waiting_restart(&self) -> bool {
+        let mut since = self.lock_pending_since();
+        self.drop_waiting_restart_locked(&mut since)
+    }
+
+    /// Drops the restart waiting for idle only when a new installed orq alone asked for it, checked under
+    /// the same lock as an ask, so one someone asks for meanwhile stays.
+    fn drop_restart_asked_by_install(&self) {
+        let mut since = self.lock_pending_since();
+        if self
+            .asked_by_install
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.drop_waiting_restart_locked(&mut since);
+        }
+    }
+
+    /// [`Self::drop_waiting_restart`], with the request's lock held as `since`.
+    fn drop_waiting_restart_locked(
+        &self,
+        since: &mut Option<(std::time::Instant, std::time::SystemTime)>,
+    ) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.clear_pending_note();
         self.asked_by_install.store(false, SeqCst);
-        *self
-            .pending_since
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *since = None;
         self.pending.swap(false, SeqCst)
     }
 }
@@ -1222,26 +1278,7 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
     }
 
     fn restart_when_idle(&self) -> Result<usize, String> {
-        self.target()?;
-        // Asked for by someone, until look_at_installed says it asked.
-        self.asked_by_install
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        {
-            // The wait counts from the first ask: asking again does not start it over.
-            let mut since = self
-                .pending_since
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if !self.pending.swap(true, std::sync::atomic::Ordering::SeqCst) || since.is_none() {
-                *since = Some((std::time::Instant::now(), std::time::SystemTime::now()));
-            }
-        }
-        if let Some(file) = &self.pending_file {
-            // Only other processes read it; a restart that could not note it still waits.
-            let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
-            let _ = std::fs::write(file, "");
-        }
-        Ok((self.active)().len())
+        self.ask_restart_when_idle(false)
     }
 
     fn cancel_restart(&self) -> bool {
@@ -2496,12 +2533,21 @@ mod restart_control_tests {
             Ok(installed.clone()),
             installed.clone(),
         );
+        // The first look probes the orq installed when the server started: it differs from the running one.
+        let said = control
+            .look_at_installed()
+            .expect("another orq installed at start is news");
+        assert!(
+            said.contains("orq 1.0.1") && said.contains("waiting for 1 run"),
+            "{said}"
+        );
+        assert!(control.restart_pending());
+        assert!(control.cancel_restart());
         assert_eq!(
             control.look_at_installed(),
             None,
-            "the orq installed when the server started is no news"
+            "the same file is not asked again"
         );
-        assert!(!control.restart_pending());
         reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
         let said = control.look_at_installed().expect("a new orq is news");
         assert!(
@@ -2569,6 +2615,88 @@ mod restart_control_tests {
             control.notice()["installed_warning"].is_null(),
             "{}",
             control.notice()
+        );
+    }
+
+    #[test]
+    fn a_manual_ask_made_during_an_automatic_one_keeps_the_restart_when_a_broken_orq_replaces_the_new_one(
+    ) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        use std::sync::{OnceLock, Weak};
+        let dir = fresh_dir("manual-during-automatic");
+        let installed = script(&dir, "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)");
+        let me: Arc<OnceLock<Weak<RestartControl>>> = Arc::default();
+        let asked = Arc::new(AtomicBool::new(false));
+        let control = Arc::new(RestartControl::new(
+            "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)".into(),
+            installed.clone(),
+            Box::new({
+                let (me, asked) = (me.clone(), asked.clone());
+                move || {
+                    // Someone asks from the web while the automatic ask is under way.
+                    if !asked.swap(true, SeqCst) {
+                        if let Some(control) = me.get().and_then(Weak::upgrade) {
+                            control.restart_when_idle().unwrap();
+                        }
+                    }
+                    vec!["run-1".to_string()]
+                }
+            }),
+            Box::new({
+                let installed = installed.clone();
+                move || Ok(installed.clone())
+            }),
+        ));
+        me.set(Arc::downgrade(&control)).unwrap();
+        assert_eq!(control.look_at_installed(), None, "the running build");
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
+        assert!(control.look_at_installed().is_some(), "a new orq is news");
+        assert!(
+            asked.load(SeqCst),
+            "the manual ask came during the automatic one"
+        );
+        install_shell(&dir, "exit 139", 20);
+        assert!(
+            control.look_at_installed().is_some(),
+            "the broken orq is said"
+        );
+        assert!(
+            control.restart_pending(),
+            "a restart someone asked for is never dropped with a broken orq"
+        );
+    }
+
+    #[test]
+    fn a_sandboxed_test_server_never_looks_at_the_machines_installed_orq() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(var, _)| *var == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        assert_eq!(
+            installed_binary_in(env(&[])),
+            PathBuf::from("/usr/local/bin/orq")
+        );
+        assert_eq!(
+            installed_binary_in(env(&[("ORQ_INSTALLED_BINARY", "/opt/orq")])),
+            PathBuf::from("/opt/orq")
+        );
+        assert_eq!(
+            installed_binary_in(env(&[
+                ("ORQ_TEST_SANDBOX", "1"),
+                ("ORQ_INSTALLED_BINARY", "/opt/orq")
+            ])),
+            PathBuf::from("/opt/orq"),
+            "a test names its stand-in"
+        );
+        let sandboxed = installed_binary_in(env(&[("ORQ_TEST_SANDBOX", "1")]));
+        assert_ne!(sandboxed, PathBuf::from("/usr/local/bin/orq"));
+        assert!(
+            std::fs::metadata(&sandboxed).is_err(),
+            "nothing can be installed at {}",
+            sandboxed.display()
         );
     }
 
@@ -2747,6 +2875,33 @@ mod restart_control_tests {
         assert!(
             holds(&[("stage.failed", "verify"), ("run.accept_started", "accept")]),
             "an accept runs the tests and merges"
+        );
+    }
+
+    #[test]
+    fn a_finished_merge_holds_a_bounded_restart_unless_it_was_refused() {
+        let ended = |outcome: &str| orq_orchestrator::Event {
+            payload: serde_json::json!({ "outcome": outcome }),
+            ..staged("stage.completed", "merge_local")
+        };
+        let merging = |last: &str, outcome: &str| {
+            in_gate_merge_or_push(&[
+                staged("stage.started", "merge_local"),
+                staged(last, "merge_local"),
+                ended(outcome),
+            ])
+        };
+        assert!(
+            merging("merge.completed", "merged"),
+            "a merge done is followed by its push or its ending"
+        );
+        assert!(
+            merging("stage.started", "base_moved"),
+            "a target that moved is rebased onto and merged again"
+        );
+        assert!(
+            !merging("merge.refused", "refused"),
+            "a refused merge waits for a person"
         );
     }
 }

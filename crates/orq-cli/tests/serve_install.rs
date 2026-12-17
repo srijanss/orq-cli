@@ -46,9 +46,15 @@ impl World {
         let bin = root.join("installed bin");
         fs::create_dir_all(&bin).unwrap();
         let installed = bin.join("orq");
+        // It answers as the running build, so a server started here has no new orq to restart into.
+        let version = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+            .arg("--version")
+            .output()
+            .unwrap();
+        let version = String::from_utf8(version.stdout).unwrap();
         fs::write(
             &installed,
-            "#!/bin/sh\necho 'orq 9.9.9 (fffffff 2030-01-01T00:00:00Z)'\n",
+            format!("#!/bin/sh\necho '{}'\n", version.trim()),
         )
         .unwrap();
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
