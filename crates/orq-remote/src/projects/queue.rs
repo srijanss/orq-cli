@@ -1955,16 +1955,13 @@ pub(super) struct QuickFixes(std::collections::HashMap<String, String>);
 impl QuickFixes {
     pub(super) fn of(ledger: &[FeatureEntry]) -> Self {
         Self(
-            ledger
-                .iter()
-                .filter(|entry| entry.quick_fix)
-                .map(|entry| {
-                    (
-                        orq_orchestrator::feature_id(&entry.feature_name),
-                        entry.feature_name.clone(),
-                    )
-                })
-                .collect(),
+            orq_orchestrator::quick_fix_ids(
+                ledger
+                    .iter()
+                    .map(|entry| (entry.feature_name.as_str(), entry.quick_fix)),
+            )
+            .into_iter()
+            .collect(),
         )
     }
 

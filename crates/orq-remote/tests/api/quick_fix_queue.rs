@@ -601,6 +601,31 @@ fn a_quick_fix_whose_name_has_a_space_is_known_by_its_run() {
     );
 }
 
+/// A normal feature whose name gives the same id as a quick fix's (`Fix_button` and `Fix button`)
+/// cannot be told from it on a run, so neither gets the quick fix's way past the run limit.
+#[test]
+fn a_normal_feature_whose_id_a_quick_fix_shares_is_not_a_quick_fix() {
+    let s = setup("qfq-collide");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Fix button", "pending", true, &[]),
+            feature("Fix_button", "pending", false, &[]),
+            feature("N-01", "pending", false, &[]),
+        ]),
+        Some(1),
+    );
+    seed_run(&s.roots.state, &alpha, "run-n", "N-01");
+    queue_add(&s, "alpha", &["Fix_button"]);
+    round(&s);
+    assert!(
+        started(&s).is_empty(),
+        "the normal feature waits for the run limit: {:?}",
+        started(&s)
+    );
+}
+
 /// A quick fix approved from the web whose queue cannot be reached stays approved, and the answer
 /// says it was approved but not queued and how to queue it; an approval that is queued answers as
 /// before.

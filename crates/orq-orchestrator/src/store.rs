@@ -161,6 +161,32 @@ pub fn feature_id(name: &str) -> String {
         .collect()
 }
 
+/// The quick fixes of a ledger whose entries are `(name, quick fix)`, as (feature id, name). An id
+/// two entries' names share is left out: a run filed under it cannot be told for either, so
+/// neither runs as a quick fix.
+pub fn quick_fix_ids<'a>(
+    entries: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Vec<(String, String)> {
+    let mut named: std::collections::HashMap<String, (usize, &'a str, bool)> =
+        std::collections::HashMap::new();
+    let mut order = Vec::new();
+    for (name, quick_fix) in entries {
+        let id = feature_id(name);
+        let seen = named.entry(id.clone()).or_insert_with(|| {
+            order.push(id);
+            (0, name, quick_fix)
+        });
+        seen.0 += 1;
+    }
+    order
+        .into_iter()
+        .filter_map(|id| match named.get(&id) {
+            Some(&(1, name, true)) => Some((id, name.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Whether a run of `members` (feature ids, the first naming it) is a quick fix in a project whose
 /// quick fixes are `quick_fixes` (feature ids): a run of one quick-fix feature alone. A group is
 /// never a quick fix, whichever feature leads it.

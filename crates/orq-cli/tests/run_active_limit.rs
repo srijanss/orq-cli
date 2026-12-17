@@ -357,6 +357,49 @@ fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_leaves_the_quick_fix_lane_
     }
 }
 
+/// A normal feature whose name gives the same id as a quick fix's (`Fix_button` and `Fix button`)
+/// cannot be told from it on a run, so it does not get the quick fix's way past the run limit.
+#[test]
+fn a_normal_feature_whose_id_a_quick_fix_shares_waits_for_the_run_limit() {
+    let repo = repo();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
+            {"featureName": "Fix button", "dependsOn": [], "status": "pending", "quickFix": true},
+            {"featureName": "Fix_button", "dependsOn": [], "status": "pending"},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let home = home("quick-fix-collide");
+    save(&home, repo.root(), &limited(Some(1), None));
+    let record = RunRecord {
+        delivery: Default::default(),
+        run_id: "run-normal".into(),
+        project_id: orq_git::project_id(&project(repo.root())),
+        feature_id: "COM-01".into(),
+        remote: "origin".into(),
+        provider: "github".into(),
+        target_branch: "main".into(),
+        base_sha: "a".repeat(40),
+        branch: "orq/run-normal".into(),
+        worktree: repo.root().join(".claude/worktrees/run-normal"),
+        repository: String::new(),
+        profiles: BTreeMap::new(),
+    };
+    runs(&home)
+        .start_group_run(&record, &["COM-01".to_string()])
+        .unwrap();
+    let normal = start(repo.root(), &home, "Fix_button", &["--check"]);
+    assert_eq!(
+        normal.status.code(),
+        Some(EXIT_LIMIT),
+        "the normal feature waits for the limit: {}",
+        text(&normal.stderr)
+    );
+}
+
 fn start_with(
     repo: &Path,
     home: &Path,

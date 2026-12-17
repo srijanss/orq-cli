@@ -185,13 +185,17 @@ fn resumable_features(
     orq_orchestrator::resumable_members(&store, &pipeline::project_id(project), members)
 }
 
-/// The feature ids of the ledger's quick fixes, as the run store names a run's feature.
+/// The feature ids of the ledger's quick fixes, as the run store names a run's feature; an id
+/// another entry's name shares is none ([`orq_orchestrator::quick_fix_ids`]).
 fn quick_fixes(ledger: &[orq_features::FeatureEntry]) -> Vec<String> {
-    ledger
-        .iter()
-        .filter(|entry| entry.quick_fix)
-        .map(|entry| pipeline::slug(&entry.feature_name))
-        .collect()
+    orq_orchestrator::quick_fix_ids(
+        ledger
+            .iter()
+            .map(|entry| (entry.feature_name.as_str(), entry.quick_fix)),
+    )
+    .into_iter()
+    .map(|(id, _)| id)
+    .collect()
 }
 
 /// `orq run --repo <path> --feature <id> --remote <name> --target <branch>`: check that the
