@@ -458,10 +458,18 @@ impl RunStore {
     ) -> Result<Vec<LaneRun>, StoreError> {
         let runs = self.runs_where(|record| record.project_id == project_id)?;
         let active = crate::resume::active_runs(&runs);
+        // With no quick fixes no run is one, and no run's group is read.
+        let by_id: std::collections::HashMap<&str, _> = if quick_fixes.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            runs.iter()
+                .map(|(id, record, events)| (id.as_str(), (record, events)))
+                .collect()
+        };
         let mut lane = Vec::with_capacity(active.len());
         for (run_id, feature_id) in active {
-            let quick_fix = match runs.iter().find(|(id, _, _)| *id == run_id) {
-                Some((_, record, events)) => {
+            let quick_fix = match by_id.get(run_id.as_str()) {
+                Some((record, events)) => {
                     is_quick_fix_run(&crate::resume::members_of(record, events), quick_fixes)
                         && !self.holds_another_lock(project_id, &feature_id, &run_id)?
                 }
