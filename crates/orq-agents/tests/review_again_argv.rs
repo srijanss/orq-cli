@@ -35,6 +35,7 @@ fn request<'a>(implementer: &str, review_again: Option<ReviewAgain<'a>>) -> Impl
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
+        quick_fix: false,
         feature_specs: &[],
     }
 }

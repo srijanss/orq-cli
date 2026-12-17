@@ -68,6 +68,7 @@ fn prompt(reopened: &[&str]) -> String {
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
+        quick_fix: false,
     };
     adapter_for("claude")
         .unwrap()

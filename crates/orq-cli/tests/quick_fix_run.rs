@@ -1,0 +1,354 @@
+//! A quick fix (a ledger entry with `quickFix: true`) runs light: one session told to make the smallest change,
+//! with Sonnet when the entry names no model; a gate scoped to the changed files, the full suite left to CI; one
+//! review round; and it ends waiting for the person to merge it, whatever the project's delivery. A change that
+//! outgrows the lane stops as too big and goes back to the normal lane.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use orq_core::project_settings::{Delivery, ProjectSettings, SaveOutcome};
+use orq_core::storage::StorageRoots;
+use orq_core::store::Store;
+use orq_test_support::GitFixture;
+
+/// The orq binary with this test's own orq folders, kept beside its repository.
+fn orq(repo: &GitFixture) -> std::process::Command {
+    let home = repo.root().with_extension("orq-home");
+    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    command
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env_remove("HERDR_ACTIVE_PANE_CWD")
+        .env_remove("TDD_FEATURES_PATH")
+        .env_remove("TDD_CONFIG_PATH");
+    command
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn executable(path: &Path, body: &str) {
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// The project's delivery, saved in this machine's orq.db as the web saves it.
+fn save_delivery(home: &Path, repo: &Path, delivery: Delivery) {
+    let base = home.to_path_buf();
+    let roots = StorageRoots::resolve(&|name| match name {
+        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
+        "XDG_CONFIG_HOME" => Some(base.join("config").display().to_string()),
+        "XDG_STATE_HOME" => Some(base.join("state").display().to_string()),
+        "XDG_CACHE_HOME" => Some(base.join("cache").display().to_string()),
+        _ => None,
+    })
+    .unwrap();
+    roots.create_all().unwrap();
+    let mut store = Store::open(&roots.database()).unwrap();
+    let root = std::fs::canonicalize(repo).unwrap();
+    let revision = store.project_settings(&root).unwrap().revision;
+    let settings = ProjectSettings {
+        delivery,
+        ..ProjectSettings::default()
+    };
+    assert!(matches!(
+        store
+            .save_project_settings(&root, revision, &settings)
+            .unwrap(),
+        SaveOutcome::Saved { .. }
+    ));
+}
+
+/// What a quick-fix run left behind.
+struct Ran {
+    out: Output,
+    repo: GitFixture,
+    home: PathBuf,
+    remote: PathBuf,
+    main_before: String,
+}
+
+impl Ran {
+    fn said(&self) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&self.out.stdout),
+            String::from_utf8_lossy(&self.out.stderr)
+        )
+    }
+
+    /// The prompt and arguments the implement session was started with.
+    fn session_args(&self) -> String {
+        std::fs::read_to_string(self.home.join("args.txt"))
+            .unwrap_or_else(|_| panic!("no quick-fix session was started\n{}", self.said()))
+    }
+
+    /// The `.tdd-config.json` the session found in its worktree.
+    fn session_tdd_config(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.home.join("tdd-config.seen"))
+            .unwrap_or_else(|_| panic!("the worktree had no .tdd-config.json\n{}", self.said()));
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// The config the session's TDD server was pointed at.
+    fn session_tdd_config_path(&self) -> String {
+        std::fs::read_to_string(self.home.join("tdd-config-path.seen")).unwrap_or_default()
+    }
+
+    fn gated(&self) -> String {
+        std::fs::read_to_string(self.home.join("gated")).unwrap_or_default()
+    }
+
+    fn record(&self) -> orq_orchestrator::RunRecord {
+        let store = orq_orchestrator::RunStore::new(&self.home.join("state/orq"));
+        let id = store.run_ids().unwrap().pop().unwrap();
+        store.load(&id).unwrap()
+    }
+
+    fn gate_log(&self) -> String {
+        let id = self.record().run_id;
+        std::fs::read_to_string(self.home.join("state/orq/logs").join(id).join("gate.log"))
+            .unwrap_or_default()
+    }
+
+    fn entry(&self) -> serde_json::Value {
+        let ledger: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(self.repo.root().join(".tdd-features.json")).unwrap(),
+        )
+        .unwrap();
+        ledger.as_array().unwrap()[0].clone()
+    }
+}
+
+/// An `orq run` of the quick fix `fix` in a project whose delivery is merge-local, whose full gate and member gate
+/// each say which ran, and whose TDD config allows two review rounds. Its session writes `files` and commits.
+fn run(files: &[&str]) -> Ran {
+    run_with(files, "")
+}
+
+/// [`run`] with `settings`, lines of TOML, added to the project's run settings.
+fn run_with(files: &[&str], settings: &str) -> Ran {
+    let repo = GitFixture::new();
+    let home = repo.root().with_extension("orq-home");
+    std::fs::create_dir_all(home.join("config/orq")).unwrap();
+    let remote = repo.add_bare_remote();
+    git(repo.root(), &["branch", "-M", "main"]);
+    git(repo.root(), &["push", "--quiet", "origin", "main"]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let ssh = home.join("ssh");
+    executable(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    );
+    std::fs::write(
+        repo.root().join(".tdd-features.json"),
+        serde_json::json!([{"featureName": "fix", "status": "pending", "dependsOn": [], "testFile": "tests/fix_test.rs", "targetFiles": ["src/fix.rs"], "quickFix": true, "description": "Pad the button."}]).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.root().join(".tdd-config.json"),
+        "{\"adapter\": \"cargo-adapter\", \"maxAdapterTimeoutSeconds\": 900, \"reviewers\": {\"maxRounds\": 2}}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
+    let gated = home.join("gated");
+    std::fs::write(
+        repo.root().join(".orq/run.toml"),
+        format!(
+            "explain_failures = false\ngate = [\"sh\", \"-c\", \"echo full >> '{gated}'\"]\nmember_gate = [\"sh\", \"-c\", \"echo scoped >> '{gated}'\"]\n{settings}",
+            gated = gated.display()
+        ),
+    )
+    .unwrap();
+    save_delivery(&home, repo.root(), Delivery::MergeLocal);
+    let main_before = git(repo.root(), &["rev-parse", "main"]);
+
+    let github = orq_test_support::FakeProvider::builder()
+        .reply(&["pr", "list"], "[]\n")
+        .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
+        .build();
+    let mut agent = orq_test_support::FakeAgent::builder();
+    for file in files {
+        agent = agent.write_file(file, "changed\n");
+    }
+    let agent = agent.commit("fix: pad the button").build();
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let keep = format!(
+        "case \"$*\" in *'Quick fix'*) printf '%s' \"$*\" > '{args}'; cp .tdd-config.json '{config}'; printf '%s' \"$TDD_CONFIG_PATH\" > '{path}';; esac",
+        args = home.join("args.txt").display(),
+        config = home.join("tdd-config.seen").display(),
+        path = home.join("tdd-config-path.seen").display(),
+    );
+    executable(
+        &bin.join("claude"),
+        &format!(
+            "#!/bin/sh\n{keep}\nexec '{}' \"$@\"\n",
+            agent.path().display()
+        ),
+    );
+    let mut dirs = vec![bin, github.bin_dir()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+
+    let out = orq(&repo)
+        .args(["run", "--repo"])
+        .arg(repo.root())
+        .args([
+            "--feature",
+            "fix",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
+        .env("ORQ_FORGE", "gh")
+        .env("GIT_SSH_COMMAND", &ssh)
+        .env("PATH", std::env::join_paths(dirs).unwrap())
+        .output()
+        .unwrap();
+    Ran {
+        out,
+        repo,
+        home,
+        remote,
+        main_before,
+    }
+}
+
+/// What the session is told of the quick-fix lane.
+const QUICK_FIX_WORDING: [&str; 6] = [
+    "Quick fix: fix.",
+    "make the smallest change that gives the expected result",
+    "add or adjust one regression test when behaviour changes",
+    "run only the tests related to what changed",
+    "one external review round",
+    "no planning step",
+];
+
+#[test]
+fn test_acceptance_quick_fix_run_is_light() {
+    let ran = run(&["src/fix.rs"]);
+    let said = ran.said();
+
+    // The session: the quick-fix wording, and Sonnet, as the entry names no model.
+    let args = ran.session_args();
+    for wording in QUICK_FIX_WORDING {
+        assert!(args.contains(wording), "{wording:?} missing from:\n{args}");
+    }
+    assert!(args.contains("--model sonnet"), "{args}");
+
+    // One review round, in the worktree's TDD config the session's server reads; the project's is untouched.
+    let config = ran.session_tdd_config();
+    assert_eq!(config["reviewers"]["maxRounds"], 1, "{config}");
+    let worktree = ran.record().worktree;
+    assert_eq!(
+        Path::new(&ran.session_tdd_config_path()),
+        worktree.join(".tdd-config.json"),
+        "{said}"
+    );
+    let project: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(ran.repo.root().join(".tdd-config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(project["reviewers"]["maxRounds"], 2);
+
+    // The gate: the scoped one, never the full suite, and the log says so.
+    assert_eq!(ran.gated(), "scoped\n", "{said}");
+    assert!(
+        ran.gate_log().contains("full suite left to CI"),
+        "{}",
+        ran.gate_log()
+    );
+
+    // It waits for the person under a merge-local project: nothing merged, nothing pushed.
+    assert!(said.contains("state: needs_review"), "{said}");
+    assert!(said.contains("ready to merge"), "{said}");
+    assert!(said.contains("full suite left to CI"), "{said}");
+    assert_eq!(
+        git(ran.repo.root(), &["rev-parse", "main"]),
+        ran.main_before
+    );
+    let pushed = git(&ran.remote, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(pushed, "refs/heads/main", "nothing but main on the remote");
+    assert_ne!(ran.entry()["status"], "completed", "{said}");
+
+    // Too big for the lane: six files, or a migration. It stops, back to pending in the normal lane, its branch kept.
+    for files in [
+        &[
+            "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+        ][..],
+        &["app/migrations/0002_padding.py"][..],
+    ] {
+        let ran = run(files);
+        let said = ran.said();
+        assert!(
+            said.contains("too big for a quick fix"),
+            "{files:?}: {said}"
+        );
+        assert!(said.contains("state: blocked"), "{files:?}: {said}");
+        let entry = ran.entry();
+        assert_eq!(entry["status"], "pending", "{files:?}: {entry}");
+        assert_ne!(entry["quickFix"], true, "{files:?}: {entry}");
+        assert_eq!(ran.gated(), "", "{files:?}: no gate for a stopped run");
+        let branch = ran.record().branch;
+        assert!(
+            !git(ran.repo.root(), &["branch", "--list", &branch]).is_empty(),
+            "{files:?}: the branch {branch} is kept"
+        );
+        assert_eq!(
+            git(ran.repo.root(), &["rev-parse", "main"]),
+            ran.main_before
+        );
+    }
+}
+
+#[test]
+fn a_quick_fix_touching_a_security_path_the_project_lists_is_too_big() {
+    let ran = run_with(
+        &["app/accounts/views.py"],
+        "security_paths = [\"app/accounts\", \"config/secrets.py\"]\n",
+    );
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: app/accounts/views.py is on a security path"),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+    let entry = ran.entry();
+    assert_eq!(entry["status"], "pending", "{entry}");
+    assert_ne!(entry["quickFix"], true, "{entry}");
+    assert_eq!(ran.gated(), "", "no gate for a stopped run");
+
+    // A path that only starts like a listed one is not on it.
+    let ran = run_with(
+        &["app/accounts_list.py"],
+        "security_paths = [\"app/accounts\", \"config/secrets.py\"]\n",
+    );
+    let said = ran.said();
+    assert!(said.contains("ready to merge"), "{said}");
+}

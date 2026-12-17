@@ -35,6 +35,7 @@ fn request<'a>(continuing: Option<Continuing<'a>>) -> ImplementRequest<'a> {
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
+        quick_fix: false,
         feature_specs: &[],
     }
 }

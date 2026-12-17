@@ -357,6 +357,31 @@ fn the_variables_a_notifier_may_keep_are_a_setting() {
 }
 
 #[test]
+fn the_security_paths_a_quick_fix_may_not_touch_come_from_the_files_or_the_environment() {
+    let r = repo("securitypaths");
+    assert_eq!(load_run_settings(&r, &no_env).unwrap().security_paths, None);
+    shared(
+        &r,
+        "security_paths = [\"app/accounts\", \"config/secrets.py\"]\n",
+    );
+    assert_eq!(
+        load_run_settings(&r, &no_env).unwrap().security_paths,
+        Some(vec![
+            "app/accounts".to_string(),
+            "config/secrets.py".to_string()
+        ])
+    );
+
+    let env = |key: &str| (key == "ORQ_SECURITY_PATHS").then(|| "[\"payments\"]".to_string());
+    assert_eq!(
+        load_run_settings(&r, &env).unwrap().security_paths,
+        Some(vec!["payments".to_string()])
+    );
+
+    assert!(invalid("security_paths = \"app\"\n", "securitystring").contains("security_paths"));
+}
+
+#[test]
 fn the_variables_that_name_test_databases_come_from_the_files_or_the_environment_and_must_be_variable_names(
 ) {
     let r = repo("test-db-vars");

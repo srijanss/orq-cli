@@ -51,6 +51,9 @@ pub struct RunSettings {
     /// The git-ignored files of the main checkout a run's worktree gets. `None` leaves the default
     /// (the dotenv file, `.mcp.json`, `.mcpctl.toml`).
     pub local_files: Option<Vec<String>>,
+    /// The files and folders (paths from the repository root) a quick fix may not touch: one that does is too big
+    /// for the lane. `None` lists none.
+    pub security_paths: Option<Vec<String>>,
     /// The MCP servers of `.mcp.json` a run's session approves and `mcpctl setup` is run for. `None`
     /// approves every declared server and sets none up.
     pub mcp_servers: Option<Vec<String>>,
@@ -274,6 +277,7 @@ struct Layer {
     notify_env: Option<Vec<String>>,
     test_db_vars: Option<Vec<String>>,
     local_files: Option<Vec<String>>,
+    security_paths: Option<Vec<String>>,
     mcp_servers: Option<Vec<String>>,
     test_db_drop_cmd: Option<Vec<String>>,
     keep_test_db: Option<bool>,
@@ -311,6 +315,7 @@ impl Layer {
             notify_env: self.notify_env.or(lower.notify_env),
             test_db_vars: self.test_db_vars.or(lower.test_db_vars),
             local_files: self.local_files.or(lower.local_files),
+            security_paths: self.security_paths.or(lower.security_paths),
             mcp_servers: self.mcp_servers.or(lower.mcp_servers),
             test_db_drop_cmd: self.test_db_drop_cmd.or(lower.test_db_drop_cmd),
             keep_test_db: self.keep_test_db.or(lower.keep_test_db),
@@ -369,6 +374,7 @@ pub fn load_run_settings(
         notify_env: merged.notify_env,
         test_db_vars: merged.test_db_vars,
         local_files: merged.local_files,
+        security_paths: merged.security_paths,
         mcp_servers: merged.mcp_servers,
         test_db_drop_cmd: merged.test_db_drop_cmd,
         keep_test_db: merged.keep_test_db,
@@ -889,6 +895,9 @@ fn read_layer(path: &Path, label: &str) -> Result<Layer, SettingsError> {
                 layer.test_db_vars = Some(variable_names(&json_of(value)).map_err(|r| bad(&r))?)
             }
             "local_files" => layer.local_files = Some(argv(&json_of(value)).map_err(|r| bad(&r))?),
+            "security_paths" => {
+                layer.security_paths = Some(argv(&json_of(value)).map_err(|r| bad(&r))?)
+            }
             "mcp_servers" => layer.mcp_servers = Some(argv(&json_of(value)).map_err(|r| bad(&r))?),
             "test_db_drop_cmd" => {
                 layer.test_db_drop_cmd = Some(argv(&json_of(value)).map_err(|r| bad(&r))?)
@@ -1462,6 +1471,11 @@ fn env_layer(env: &dyn Fn(&str) -> Option<String>) -> Result<Layer, SettingsErro
     if let Some(v) = get("ORQ_LOCAL_FILES") {
         layer.local_files =
             Some(argv(&json("ORQ_LOCAL_FILES", &v)?).map_err(|r| invalid("ORQ_LOCAL_FILES", r))?);
+    }
+    if let Some(v) = get("ORQ_SECURITY_PATHS") {
+        layer.security_paths = Some(
+            argv(&json("ORQ_SECURITY_PATHS", &v)?).map_err(|r| invalid("ORQ_SECURITY_PATHS", r))?,
+        );
     }
     if let Some(v) = get("ORQ_MCP_SERVERS") {
         layer.mcp_servers =
