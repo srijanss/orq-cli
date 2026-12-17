@@ -525,11 +525,29 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
     };
     match promoted {
         Ok(entry) => {
+            if entry.quick_fix {
+                if let Err(why) = queue_quick_fix(&project, &entry) {
+                    eprintln!(
+                        "orq: the quick fix {id} was approved but could not be queued: {}",
+                        orq_core::redact::redact(&why)
+                    );
+                }
+            }
             println!("{}", entry_json(&entry));
             ExitCode::SUCCESS
         }
         Err(err) => fail(promote_error_text(&err, id)),
     }
+}
+
+/// A quick fix is approved once: it joins its project's queue as it becomes pending.
+fn queue_quick_fix(
+    project: &orq_git::Project,
+    entry: &orq_features::FeatureEntry,
+) -> Result<bool, String> {
+    let root = orq_git::main_checkout_root(project).unwrap_or_else(|| project.root.clone());
+    let (_, store, _) = crate::storage::open()?;
+    orq_remote::projects::queue_approved_quick_fix(&store, &root, entry, "cli")
 }
 
 /// `orq feature set-status ... --status completed`: allowed only for a feature a session of a run of

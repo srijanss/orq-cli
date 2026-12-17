@@ -208,6 +208,62 @@ fn a_start_at_the_limit_exits_3_with_the_reason_and_creates_nothing_and_starts_o
     assert_eq!(text(&ready.stdout), "state: ready\n");
 }
 
+/// A quick fix runs on top of the project's limit, one at a time, and its run takes no normal slot.
+#[test]
+fn a_quick_fix_starts_on_top_of_the_limit_one_at_a_time_and_holds_no_normal_slot() {
+    let repo = repo();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
+            {"featureName": "COM-02", "dependsOn": [], "status": "pending"},
+            {"featureName": "Q-01", "dependsOn": [], "status": "pending", "quickFix": true},
+            {"featureName": "Q-02", "dependsOn": [], "status": "pending", "quickFix": true},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let home = home("quick-fix");
+    save(&home, repo.root(), &limited(Some(1), None));
+    seed_active(&home, repo.root(), "run-seed", "COM-02");
+
+    let quick = start(repo.root(), &home, "Q-01", &["--check"]);
+    assert_eq!(quick.status.code(), Some(0), "{}", text(&quick.stderr));
+    assert_eq!(text(&quick.stdout), "state: ready\n");
+    let normal = start(repo.root(), &home, "COM-01", &["--check"]);
+    assert_eq!(
+        normal.status.code(),
+        Some(EXIT_LIMIT),
+        "{}",
+        text(&normal.stderr)
+    );
+
+    seed_active(&home, repo.root(), "run-quick", "Q-01");
+    let second = start(repo.root(), &home, "Q-02", &["--check"]);
+    assert_eq!(
+        second.status.code(),
+        Some(EXIT_LIMIT),
+        "never two quick fixes at once: {}",
+        text(&second.stderr)
+    );
+
+    append(
+        &home,
+        repo.root(),
+        "run-seed",
+        "COM-02",
+        "run.completed",
+        serde_json::json!({"ending": "review_ready"}),
+    );
+    let freed = start(repo.root(), &home, "COM-01", &["--check"]);
+    assert_eq!(
+        freed.status.code(),
+        Some(0),
+        "the quick fix's run takes no normal slot: {}",
+        text(&freed.stderr)
+    );
+}
+
 fn start_with(
     repo: &Path,
     home: &Path,

@@ -48,7 +48,7 @@ function QueueReviewWait({ queue }) {
 
 // What one queue entry's row holds, on a project's queue and on the all-projects one: its marker on the
 // timeline with its position, toned by its state; then its name, on the next line its state badge with
-// its MR and run links, and its reason under them; and, when given, the controls that reorder and remove it.
+// its quick-fix badge, its MR and run links, and its reason under them (why it waits); and, when given, the controls that reorder and remove it.
 // `rail` is the part of the rail down to the next entry (see queueRails), or null for the last entry.
 function QueueEntryRow({ entry, position, projectId, controls, rail }) {
   return (
@@ -59,6 +59,7 @@ function QueueEntryRow({ entry, position, projectId, controls, rail }) {
         <span className="queue-feature">{queueName(entry)}</span>
         <div className="queue-entry-meta">
           <QueueStateBadge state={entry.state} />
+          {entry.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
           <QueueMr entry={entry} />
           {typeof entry.run === "string" ? <OpenRun projectId={projectId} run={entry.run} /> : null}
         </div>

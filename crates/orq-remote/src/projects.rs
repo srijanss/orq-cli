@@ -11,8 +11,8 @@ mod push_target;
 mod queue;
 pub use queue::release::{HarnessAgent, ReleaseAgent};
 pub use queue::{
-    action_label, change_queue, project_queue_json, queue_json, start_queue_rounds, QueueRound,
-    QueueRounds, QUEUE_ROUND_EVERY,
+    action_label, change_queue, project_queue_json, queue_approved_quick_fix, queue_json,
+    start_queue_rounds, QueueRound, QueueRounds, QUEUE_ROUND_EVERY,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2484,12 +2484,26 @@ impl StoreProjects {
     }
 
     /// Why project `git`'s settings refuse a run start now, redacted for the page; `None` when it may start.
-    fn start_blocked_of(&self, git: &orq_git::Project) -> Result<Option<String>, String> {
+    /// With the `start` of a feature in the ledger, its runs are counted as the quick-fix lane counts them.
+    fn start_blocked_of(
+        &self,
+        git: &orq_git::Project,
+        start: Option<(&[orq_features::FeatureEntry], &str)>,
+    ) -> Result<Option<String>, String> {
         let settings = self.settings_of_git(git)?;
         let active = if settings.max_active_runs.is_some() {
-            orq_orchestrator::RunStore::new(&self.roots.state)
+            let active = orq_orchestrator::RunStore::new(&self.roots.state)
                 .active_project_runs(&orq_git::project_id(git))
-                .map_err(|error| format!("{error:?}"))?
+                .map_err(|error| format!("{error:?}"))?;
+            match start {
+                Some((ledger, feature)) => {
+                    match queue::counted_for_start(ledger, Some(feature), active) {
+                        Ok(counted) => counted,
+                        Err(why) => return Ok(Some(orq_core::redact::redact(&why))),
+                    }
+                }
+                None => active,
+            }
         } else {
             Vec::new()
         };
@@ -2876,7 +2890,11 @@ impl StoreProjects {
             ));
         };
         // Checked here so a refusal is the reason itself; the run checks again as it is recorded.
-        if let Some(why) = self.start_blocked_of(&git)? {
+        let start = match target {
+            Launch::One(feature) | Launch::Queued(feature) => Some((&ledger[..], feature)),
+            Launch::Group(_) => None,
+        };
+        if let Some(why) = self.start_blocked_of(&git, start)? {
             return Ok(RunStart::Refused(why));
         }
         // A person starting one feature by hand may start it before its dependency has landed, but is
@@ -4133,7 +4151,23 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let refused = |why: String| Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
         match orq_features::promote_feature(&orq_features::ledger_path(&git), feature) {
-            Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
+            Ok(entry) if !entry.quick_fix => Ok(RunControlOutcome::Done(feature.to_string())),
+            Ok(entry) => {
+                // A quick fix is approved once: it joins the queue as it becomes pending.
+                let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
+                let queued = orq_core::store::Store::open(&self.roots.database())
+                    .map_err(|error| error.to_string())
+                    .and_then(|store| {
+                        queue::queue_approved_quick_fix(&store, &root, &entry, "web")
+                    });
+                if let Err(why) = queued {
+                    eprintln!(
+                        "orq: the quick fix {feature} was approved but could not be queued: {}",
+                        orq_core::redact::redact(&why)
+                    );
+                }
+                Ok(RunControlOutcome::Done(feature.to_string()))
+            }
             Err(PromoteError::UnknownFeature(_))
             | Err(PromoteError::Ledger(LedgerError::Missing { .. })) => {
                 Ok(RunControlOutcome::Unknown)
@@ -4878,7 +4912,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        self.start_blocked_of(&git)
+        self.start_blocked_of(&git, None)
     }
 
     fn features(&self, id: &str) -> Result<Option<serde_json::Value>, String> {

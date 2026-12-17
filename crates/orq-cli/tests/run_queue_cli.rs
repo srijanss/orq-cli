@@ -247,3 +247,52 @@ fn a_queued_feature_whose_run_waits_for_design_files_is_listed_paused_with_its_r
 
     assert_eq!(s.ok(repo.root(), &["list"]), "landing-page  paused (run-d): Waiting for design files: add the files the run page lists, then resume\n");
 }
+
+#[test]
+fn approving_a_quick_fix_from_the_terminal_queues_it_and_a_normal_entry_not() {
+    let s = Sandbox::new("quick-fix-approve");
+    let repo = GitFixture::new();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "Q-01", "dependsOn": [], "status": "draft", "quickFix": true},
+            {"featureName": "N-01", "dependsOn": [], "status": "draft", "quickFix": false},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    for id in ["Q-01", "N-01"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
+        command
+            .args(["feature", "set-status", "--repo"])
+            .arg(repo.nested_dir())
+            .args(["--id", id, "--status", "pending"]);
+        command.env("HOME", &s.home);
+        command.env("XDG_DATA_HOME", s.home.join("data"));
+        command.env("XDG_STATE_HOME", s.home.join("state"));
+        command.env("XDG_CONFIG_HOME", s.home.join("config"));
+        command.env("XDG_CACHE_HOME", s.home.join("cache"));
+        command.env_remove("HERDR_ACTIVE_PANE_CWD");
+        command.env_remove("TDD_FEATURES_PATH");
+        let out = command.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{id}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let listed: serde_json::Value = s
+        .ok(repo.root(), &["list", "--json"])
+        .trim_end()
+        .parse()
+        .unwrap();
+    let names: Vec<&str> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["feature"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Q-01"], "{listed}");
+    assert_eq!(listed["entries"][0]["added_by"], "cli", "{listed}");
+}
