@@ -87,6 +87,7 @@ fn draft_fields(entry: &orq_features::FeatureEntry) -> Value {
         "test_file": entry.test_file,
         "target_files": entry.target_files,
         "depends_on": entry.depends_on,
+        "quick_fix": entry.quick_fix,
     })
 }
 

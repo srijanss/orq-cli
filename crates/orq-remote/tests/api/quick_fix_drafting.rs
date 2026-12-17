@@ -318,6 +318,59 @@ fn replacing_a_draft_stores_the_markers_quick_fix_and_clears_it_when_the_marker_
 }
 
 #[test]
+fn replacing_a_draft_is_refused_when_only_its_quick_fix_changed_meanwhile() {
+    let s = setup("quick-fix-replace-conflict");
+    let alpha = git_repo(&s.scan, "alpha");
+    std::fs::write(
+        alpha.join(".tdd-features.json"),
+        r#"[{"featureName":"dark-mode","description":"old text","status":"draft"}]"#,
+    )
+    .unwrap();
+    answer_with(
+        &s,
+        &json!({"name": "dark-mode", "description": "new text", "quick_fix": false}),
+    );
+    let (status, started) = send(
+        &s,
+        "POST",
+        "/api/projects/alpha/features/dark-mode/draft-with-claude",
+        json!({"notes": ""}),
+    );
+    assert_eq!(status, 200, "{started}");
+    let run = started["run"].as_str().unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, body) = send(
+            &s,
+            "GET",
+            &format!("/api/projects/alpha/runs/{run}/plan"),
+            Value::Null,
+        );
+        if body["plan"]["state"] != "running" || Instant::now() > deadline {
+            assert_eq!(body["plan"]["state"], "completed", "{body}");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let changed = r#"[{"featureName":"dark-mode","description":"old text","status":"draft","quickFix":true}]"#;
+    std::fs::write(alpha.join(".tdd-features.json"), changed).unwrap();
+
+    let (status, body) = send(
+        &s,
+        "POST",
+        &format!("/api/projects/alpha/runs/{run}/plan-replace"),
+        json!({}),
+    );
+
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        std::fs::read_to_string(alpha.join(".tdd-features.json")).unwrap(),
+        changed,
+        "the newer quick-fix choice is kept"
+    );
+}
+
+#[test]
 fn a_plan_prompt_has_the_rule_and_the_field_whatever_the_guidance_and_the_marker_takes_quick_fix() {
     let idea = orq_orchestrator::PlanIdea {
         title: "padding",
