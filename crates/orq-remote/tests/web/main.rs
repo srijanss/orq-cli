@@ -131,6 +131,7 @@ mod web_reference_styling;
 mod web_remote_actions_switch;
 mod web_report_detail;
 mod web_request_abort;
+mod web_restart_pending;
 mod web_resume_answer;
 mod web_resume_any;
 mod web_resumed_run;

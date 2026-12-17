@@ -589,6 +589,9 @@ fn wait_for_stop(restart: &RestartControl) -> Stop {
             last_look.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1));
         if asked || !looked_lately {
             last_look = Some(std::time::Instant::now());
+            if let Some(said) = restart.look_at_installed() {
+                println!("{said}");
+            }
             if restart.due() {
                 match restart.target() {
                     Ok(target) => return Stop::Restart(target),
@@ -749,12 +752,47 @@ fn active_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// A run a restart waits for: which it is, its project and feature, and the step it is in.
+/// The runs in a gate, a merge or a push, which hold even a restart past its `restart_max_wait`. A run
+/// that cannot be read is one, so the restart never goes over a run it could not look at.
+fn held_run_ids(state: &std::path::Path) -> Result<Vec<String>, String> {
+    Ok(waited_runs(state)?
+        .into_iter()
+        .filter(|run| run.held)
+        .map(|run| run.run_id)
+        .collect())
+}
+
+/// Whether a run, by its events, is in a gate, a merge or a push: an accept (its tests, then its merge),
+/// a gate or rebase started, a gate passed whose merge follows, a merge done whose push may follow, or a
+/// push started.
+fn in_gate_merge_or_push(events: &[orq_orchestrator::Event]) -> bool {
+    if orq_orchestrator::summarize_run(events).phase == orq_orchestrator::RunPhase::Accepting {
+        return true;
+    }
+    let Some(last) = events
+        .iter()
+        .rev()
+        .find(|event| event.kind.starts_with("stage.") || event.kind == "merge.completed")
+    else {
+        return false;
+    };
+    let stage = last.stage.as_deref().unwrap_or_default();
+    match last.kind.as_str() {
+        "stage.started" => matches!(stage, "verify" | "gate" | "rebase" | "merge_local" | "push"),
+        "stage.completed" => matches!(stage, "verify" | "gate" | "rebase"),
+        "merge.completed" => true,
+        _ => false,
+    }
+}
+
+/// A run a restart waits for: which it is, its project and feature, the step it is in, and whether it is
+/// in a gate, a merge or a push.
 struct WaitedRun {
     project: String,
     run_id: String,
     feature: String,
     step: Option<String>,
+    held: bool,
 }
 
 /// The runs a restart waits for, as [`active_run_ids`] counts them, with what each is doing.
@@ -791,6 +829,7 @@ fn waited_runs(state: &std::path::Path) -> Result<Vec<WaitedRun>, String> {
         .filter(|(run_id, _, _)| active.contains(run_id))
         .map(|(run_id, record, events)| WaitedRun {
             step: orq_orchestrator::summarize_run(&events).stage,
+            held: in_gate_merge_or_push(&events),
             project: record.project_id,
             feature: record.feature_id,
             run_id,
@@ -808,6 +847,7 @@ pub(crate) fn installed_binary() -> PathBuf {
 /// This server's controls: it waits for the runs under `roots`, and restarts into [`restart_target`].
 fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) -> RestartControl {
     let state = roots.state.clone();
+    let held_state = roots.state.clone();
     // Its own view of the projects, only to count the merges whose release and go have not been recorded.
     let projects = orq_remote::projects::StoreProjects::new(roots.clone(), scan_root);
     let installed = installed_binary();
@@ -815,6 +855,7 @@ fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) 
     // A server just started waits for no restart, whatever one before it under this pid left behind.
     let pending = pending_restart_file(roots, std::process::id());
     let _ = std::fs::remove_file(&pending);
+    let config = roots.config_file();
     RestartControl::new(
         format!("orq {BUILD}"),
         installed,
@@ -829,7 +870,72 @@ fn restart_control(roots: &orq_core::storage::StorageRoots, scan_root: PathBuf) 
     .managed_by_systemd(own_unit().is_some())
     .waits_for_merges(Box::new(move || projects.merges_unsettled()))
     .notes_pending_in(pending)
+    .with_settings(Box::new(move || {
+        RestartSettings::from_config(&std::fs::read_to_string(&config).unwrap_or_default())
+    }))
+    .holds_for(Box::new(move || {
+        held_run_ids(&held_state).unwrap_or_else(|why| vec![why])
+    }))
 }
+
+/// When `path` was last modified, or `None` when it cannot be read.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+/// What the dashboard says of an installed orq that fails its `--version`; it names no path.
+const INSTALLED_UNANSWERING: &str = "the installed orq does not answer --version, so this server keeps running and looks again when the file changes";
+
+/// The machine settings for restarts, from config.toml: `restart_on_new_binary` (on unless `false`) and
+/// `restart_max_wait`, in minutes (60 unless set).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RestartSettings {
+    /// Whether a new installed orq asks for a restart when idle by itself.
+    pub(crate) on_new_binary: bool,
+    /// How long a pending restart waits for every run to end before it also goes between gates,
+    /// merges and pushes.
+    pub(crate) max_wait: std::time::Duration,
+}
+
+impl Default for RestartSettings {
+    fn default() -> Self {
+        RestartSettings {
+            on_new_binary: true,
+            max_wait: std::time::Duration::from_secs(60 * 60),
+        }
+    }
+}
+
+impl RestartSettings {
+    /// The settings in a config.toml's `text`; the defaults for any that is unset or unreadable.
+    pub(crate) fn from_config(text: &str) -> Self {
+        let defaults = RestartSettings::default();
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            return defaults;
+        };
+        RestartSettings {
+            on_new_binary: doc
+                .get("restart_on_new_binary")
+                .and_then(|item| item.as_bool())
+                .unwrap_or(defaults.on_new_binary),
+            max_wait: doc
+                .get("restart_max_wait")
+                .and_then(|item| item.as_integer())
+                .and_then(|minutes| u64::try_from(minutes).ok())
+                .map_or(defaults.max_wait, |minutes| {
+                    std::time::Duration::from_secs(minutes.saturating_mul(60))
+                }),
+        }
+    }
+}
+
+/// Reads the restart settings as they are now.
+type ReadSettings = Box<dyn Fn() -> RestartSettings + Send + Sync>;
+
+/// How long the installed orq has to answer `--version` before it is ignored.
+const INSTALLED_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The runs a restart waits for, by id.
 type ActiveRuns = Box<dyn Fn() -> Vec<String> + Send + Sync>;
@@ -847,7 +953,18 @@ pub(crate) struct RestartControl {
     installed: PathBuf,
     /// The installed binary's `--version`, kept until its modification time changes.
     installed_version: std::sync::Mutex<Option<(std::time::SystemTime, Option<String>)>>,
+    /// The installed binary's modification time when it was last looked at for a new orq: the one
+    /// installed when the server started is no news.
+    watched: std::sync::Mutex<Option<std::time::SystemTime>>,
+    /// Why the installed orq is ignored, for the dashboard; none while it answers.
+    installed_warning: std::sync::Mutex<Option<String>>,
+    /// The machine's restart settings, read when they are needed.
+    settings: ReadSettings,
     active: ActiveRuns,
+    /// The runs in a gate, a merge or a push, which hold even a restart that has waited its longest.
+    held: ActiveRuns,
+    /// When the restart waiting for idle was asked for, to time its wait and to show; none while none waits.
+    pending_since: std::sync::Mutex<Option<(std::time::Instant, std::time::SystemTime)>>,
     target: RestartTarget,
     pending: std::sync::atomic::AtomicBool,
     now: std::sync::atomic::AtomicBool,
@@ -868,11 +985,17 @@ impl RestartControl {
         active: ActiveRuns,
         target: RestartTarget,
     ) -> Self {
+        let watched = modified(&installed);
         RestartControl {
             running,
             installed,
             installed_version: Default::default(),
+            watched: std::sync::Mutex::new(watched),
+            installed_warning: Default::default(),
+            settings: Box::new(RestartSettings::default),
             active,
+            held: Box::new(Vec::new),
+            pending_since: Default::default(),
             target,
             pending: Default::default(),
             now: Default::default(),
@@ -894,6 +1017,18 @@ impl RestartControl {
         if let Some(file) = &self.pending_file {
             let _ = std::fs::remove_file(file);
         }
+    }
+
+    /// Says how to read the machine's restart settings.
+    pub(crate) fn with_settings(mut self, settings: ReadSettings) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// Says how to find the runs in a gate, a merge or a push.
+    pub(crate) fn holds_for(mut self, held: ActiveRuns) -> Self {
+        self.held = held;
+        self
     }
 
     /// Says how to count the merges an idle restart also waits for.
@@ -928,11 +1063,62 @@ impl RestartControl {
                 return version.clone();
             }
         }
-        let version = crate::herdr_version(&self.installed.clone().into_os_string())
-            .map(|out| out.trim().to_string())
-            .filter(|out| !out.is_empty());
+        let version = crate::doctor::version_probe(
+            &self.installed.clone().into_os_string(),
+            INSTALLED_VERSION_TIMEOUT,
+        )
+        .map(|out| out.trim().to_string())
+        .filter(|out| !out.is_empty());
         *cached = Some((modified, version.clone()));
         version
+    }
+
+    /// Looks whether a new orq was installed since the last look, and if its version is not this build's,
+    /// asks for a restart when idle as `orq serve restart --when-idle` does. Says what it did, or `None`
+    /// when the file is unchanged, gone, or holds this build. Each change of the file is looked at once.
+    pub(crate) fn look_at_installed(&self) -> Option<String> {
+        use orq_core::remote_inbox::ServerControl;
+        let now = modified(&self.installed);
+        {
+            let mut watched = self
+                .watched
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *watched == now {
+                return None;
+            }
+            *watched = now;
+        }
+        now?;
+        if !(self.settings)().on_new_binary {
+            return None;
+        }
+        let Some(version) = self.installed_version() else {
+            self.warn_of_installed(Some(INSTALLED_UNANSWERING));
+            return Some(format!(
+                "orq serve: {} is ignored: {INSTALLED_UNANSWERING}",
+                self.installed.display()
+            ));
+        };
+        self.warn_of_installed(None);
+        if version == self.running || self.restart_pending() {
+            return None;
+        }
+        Some(match self.restart_when_idle() {
+            Ok(waiting) => format!(
+                "orq serve: {version} is installed: restart pending, waiting for {}",
+                runs(waiting)
+            ),
+            Err(why) => format!("orq serve: {version} is installed but cannot restart: {why}"),
+        })
+    }
+
+    /// Sets, or with `None` clears, the warning the dashboard shows about the installed orq.
+    fn warn_of_installed(&self, warning: Option<&str>) {
+        *self
+            .installed_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = warning.map(String::from);
     }
 
     /// Asks for a restart that waits for nothing.
@@ -940,12 +1126,28 @@ impl RestartControl {
         self.now.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Whether the server should restart now: asked to now, or asked to when idle, no run is active and
-    /// every merge's release and go is recorded.
+    /// Whether the server should restart now: asked to now, or asked to when idle, every merge's release
+    /// and go is recorded, and either no run is active or, once the restart has waited longer than
+    /// `restart_max_wait`, no run is in a gate, a merge or a push.
     pub(crate) fn due(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
-        self.now.load(SeqCst)
-            || (self.pending.load(SeqCst) && (self.active)().is_empty() && (self.merges)() == 0)
+        if self.now.load(SeqCst) {
+            return true;
+        }
+        if !self.pending.load(SeqCst) {
+            return false;
+        }
+        if (self.active)().is_empty() {
+            return (self.merges)() == 0;
+        }
+        let waited = self
+            .pending_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .map(|(since, _)| since.elapsed());
+        waited.is_some_and(|waited| waited >= (self.settings)().max_wait)
+            && (self.merges)() == 0
+            && (self.held)().is_empty()
     }
 
     /// The binary the restart starts.
@@ -974,8 +1176,16 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
 
     fn restart_when_idle(&self) -> Result<usize, String> {
         self.target()?;
-        self.pending
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            // The wait counts from the first ask: asking again does not start it over.
+            let mut since = self
+                .pending_since
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.pending.swap(true, std::sync::atomic::Ordering::SeqCst) || since.is_none() {
+                *since = Some((std::time::Instant::now(), std::time::SystemTime::now()));
+            }
+        }
         if let Some(file) = &self.pending_file {
             // Only other processes read it; a restart that could not note it still waits.
             let _ = std::fs::create_dir_all(file.parent().unwrap_or(file));
@@ -987,12 +1197,50 @@ impl orq_core::remote_inbox::ServerControl for RestartControl {
     fn cancel_restart(&self) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         self.clear_pending_note();
+        *self
+            .pending_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         // Both go: a restart asked for now that cannot go ahead is dropped the same way.
         self.now.swap(false, SeqCst) | self.pending.swap(false, SeqCst)
     }
 
     fn restart_pending(&self) -> bool {
         self.pending.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn notice(&self) -> serde_json::Value {
+        let mut notice = serde_json::Map::new();
+        if let Some(warning) = self
+            .installed_warning
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            notice.insert("installed_warning".into(), warning.into());
+        }
+        let since = *self
+            .pending_since
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (true, Some((_, at))) = (self.restart_pending(), since) {
+            let secs = at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            notice.insert(
+                "pending_restart".into(),
+                serde_json::json!({
+                    "since": orq_core::storage::readable_utc(secs).replace(' ', "T"),
+                    "runs": (self.active)(),
+                    "releases": (self.merges)(),
+                }),
+            );
+        }
+        if notice.is_empty() {
+            serde_json::Value::Null
+        } else {
+            notice.into()
+        }
     }
 }
 
@@ -2084,6 +2332,292 @@ mod restart_control_tests {
         assert!(file.exists(), "the restart waits");
         assert!(control.cancel_restart());
         assert!(!file.exists(), "the restart was cancelled");
+    }
+
+    /// A fresh directory for one test.
+    fn fresh_dir(tag: &str) -> PathBuf {
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-restart-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Installs `version` at `dir/orq` with a modification time later than any before it.
+    fn reinstall(dir: &std::path::Path, version: &str, seconds_later: u64) -> PathBuf {
+        let path = script(dir, version);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_later),
+            )
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn a_new_installed_orq_asks_for_a_restart_when_idle_once_for_each_change_of_the_file() {
+        let dir = fresh_dir("new-binary");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let control = control(
+            Arc::new(Mutex::new(vec!["run-1".to_string()])),
+            Ok(installed.clone()),
+            installed.clone(),
+        );
+        assert_eq!(
+            control.look_at_installed(),
+            None,
+            "the orq installed when the server started is no news"
+        );
+        assert!(!control.restart_pending());
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
+        let said = control.look_at_installed().expect("a new orq is news");
+        assert!(
+            said.contains("orq 2.0.0") && said.contains("waiting for 1 run"),
+            "{said}"
+        );
+        assert!(control.restart_pending());
+        assert!(control.cancel_restart());
+        assert_eq!(
+            control.look_at_installed(),
+            None,
+            "a cancelled restart is not asked again for the same file"
+        );
+        assert!(!control.restart_pending());
+    }
+
+    /// Installs at `dir/orq` a script running `body` (shell), with a modification time `seconds_later`.
+    fn install_shell(dir: &std::path::Path, body: &str, seconds_later: u64) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("orq");
+        let tmp = dir.join("orq.tmp");
+        std::fs::write(&tmp, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(
+                std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_later),
+            )
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn an_installed_orq_that_fails_its_version_is_ignored_with_a_warning_until_the_file_changes() {
+        let dir = fresh_dir("broken-binary");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let control = control(
+            Arc::new(Mutex::new(vec!["run-1".to_string()])),
+            Ok(installed.clone()),
+            installed.clone(),
+        );
+        assert_eq!(control.notice(), serde_json::Value::Null, "nothing to show");
+        install_shell(&dir, "exit 139", 10);
+        let said = control.look_at_installed().expect("a broken orq is said");
+        assert!(said.contains("--version"), "{said}");
+        assert!(!control.restart_pending());
+        let warning = control.notice()["installed_warning"]
+            .as_str()
+            .expect("a warning")
+            .to_string();
+        assert!(warning.contains("--version"), "{warning}");
+        assert!(!warning.contains(&dir.display().to_string()), "{warning}");
+        assert_eq!(
+            control.look_at_installed(),
+            None,
+            "the same file is not asked again"
+        );
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 20);
+        assert!(control.look_at_installed().is_some());
+        assert!(control.restart_pending());
+        assert!(
+            control.notice()["installed_warning"].is_null(),
+            "{}",
+            control.notice()
+        );
+    }
+
+    #[test]
+    fn an_installed_orq_slow_to_answer_its_version_is_given_ten_seconds() {
+        let dir = fresh_dir("slow-binary");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let control = control(Arc::default(), Ok(installed.clone()), installed.clone());
+        install_shell(
+            &dir,
+            "sleep 4; echo 'orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)'",
+            10,
+        );
+        let said = control.look_at_installed().expect("a new orq is news");
+        assert!(said.contains("orq 2.0.0"), "{said}");
+        assert!(control.notice()["installed_warning"].is_null());
+    }
+
+    #[test]
+    fn the_restart_settings_are_read_from_the_machine_config_with_their_defaults() {
+        let defaults = RestartSettings::from_config("remote_actions = true\n");
+        assert!(defaults.on_new_binary);
+        assert_eq!(defaults.max_wait, std::time::Duration::from_secs(60 * 60));
+        let set =
+            RestartSettings::from_config("restart_on_new_binary = false\nrestart_max_wait = 15\n");
+        assert!(!set.on_new_binary);
+        assert_eq!(set.max_wait, std::time::Duration::from_secs(15 * 60));
+        assert_eq!(
+            RestartSettings::from_config("not toml ["),
+            RestartSettings::default()
+        );
+    }
+
+    #[test]
+    fn with_restart_on_new_binary_off_a_new_installed_orq_asks_for_nothing() {
+        let dir = fresh_dir("setting-off");
+        let installed = script(&dir, "orq 1.0.1 (ccccccc 2026-01-02T00:00:00Z)");
+        let control = control(Arc::default(), Ok(installed.clone()), installed.clone())
+            .with_settings(Box::new(|| RestartSettings {
+                on_new_binary: false,
+                ..RestartSettings::default()
+            }));
+        reinstall(&dir, "orq 2.0.0 (ddddddd 2026-03-01T00:00:00Z)", 10);
+        assert_eq!(control.look_at_installed(), None);
+        assert!(!control.restart_pending());
+    }
+
+    #[test]
+    fn past_its_max_wait_a_restart_goes_when_no_run_is_held_and_no_release_is_owed() {
+        let held = Arc::new(Mutex::new(vec!["run-1".to_string()]));
+        let owed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_wait = Arc::new(Mutex::new(std::time::Duration::from_secs(3600)));
+        let read_wait = max_wait.clone();
+        let read_owed = owed.clone();
+        let control = control(
+            Arc::new(Mutex::new(vec!["run-1".to_string(), "run-2".to_string()])),
+            Ok(PathBuf::from("/usr/local/bin/orq")),
+            PathBuf::from("/nonexistent/orq"),
+        )
+        .with_settings(Box::new(move || RestartSettings {
+            max_wait: *read_wait.lock().unwrap(),
+            ..RestartSettings::default()
+        }))
+        .holds_for(Box::new({
+            let held = held.clone();
+            move || held.lock().unwrap().clone()
+        }))
+        .waits_for_merges(Box::new(move || {
+            read_owed.load(std::sync::atomic::Ordering::SeqCst)
+        }));
+        control.restart_when_idle().unwrap();
+        held.lock().unwrap().clear();
+        assert!(!control.due(), "runs are active and the wait is not over");
+        *max_wait.lock().unwrap() = std::time::Duration::ZERO;
+        held.lock().unwrap().push("run-1".into());
+        assert!(!control.due(), "a run is in a gate, a merge or a push");
+        held.lock().unwrap().clear();
+        owed.store(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(!control.due(), "a release is owed");
+        owed.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(control.due(), "the wait is over and nothing holds it");
+    }
+
+    #[test]
+    fn a_pending_restart_is_noticed_with_since_when_and_the_runs_and_releases_it_waits_for() {
+        let control = control(
+            Arc::new(Mutex::new(vec!["run-1".to_string()])),
+            Ok(PathBuf::from("/usr/local/bin/orq")),
+            PathBuf::from("/nonexistent/orq"),
+        )
+        .waits_for_merges(Box::new(|| 2));
+        assert_eq!(control.notice(), serde_json::Value::Null);
+        let before = std::time::SystemTime::now();
+        control.restart_when_idle().unwrap();
+        let notice = control.notice();
+        let pending = &notice["pending_restart"];
+        assert_eq!(pending["runs"], serde_json::json!(["run-1"]), "{notice}");
+        assert_eq!(pending["releases"], 2, "{notice}");
+        let since = pending["since"].as_str().expect("since when");
+        let at = |secs: u64| orq_core::storage::readable_utc(secs).replace(' ', "T");
+        let secs = before
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(
+            since == at(secs) || since == at(secs + 1),
+            "{since} is about {}",
+            at(secs)
+        );
+        control.restart_when_idle().unwrap();
+        assert_eq!(
+            control.notice()["pending_restart"]["since"],
+            since,
+            "asking again keeps the first time"
+        );
+        control.cancel_restart();
+        assert_eq!(control.notice(), serde_json::Value::Null);
+    }
+
+    fn staged(kind: &str, stage: &str) -> orq_orchestrator::Event {
+        orq_orchestrator::Event {
+            schema_version: 1,
+            event_id: format!("{kind}-{stage}"),
+            run_id: "run-1".into(),
+            project_id: "p".into(),
+            feature_id: "F-1".into(),
+            kind: kind.into(),
+            stage: Some(stage.into()),
+            attempt: 1,
+            occurred_at: "2026-01-01T00:00:00Z".into(),
+            payload: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn a_run_holds_a_bounded_restart_only_in_a_gate_a_merge_or_a_push() {
+        let holds = |events: &[(&str, &str)]| {
+            in_gate_merge_or_push(
+                &events
+                    .iter()
+                    .map(|(kind, stage)| staged(kind, stage))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let implementing = [("stage.started", "implement_and_review")];
+        assert!(!holds(&implementing));
+        assert!(holds(&[implementing[0], ("stage.started", "verify")]));
+        assert!(
+            holds(&[("stage.started", "verify"), ("stage.completed", "verify")]),
+            "a passed gate is followed by its merge"
+        );
+        assert!(!holds(&[
+            ("stage.started", "verify"),
+            ("stage.failed", "verify")
+        ]));
+        assert!(!holds(&[
+            ("stage.failed", "verify"),
+            ("stage.started", "gate_fix")
+        ]));
+        assert!(holds(&[
+            ("stage.completed", "verify"),
+            ("merge.completed", "merge_local")
+        ]));
+        assert!(holds(&[
+            ("merge.completed", "merge_local"),
+            ("stage.started", "push")
+        ]));
+        assert!(!holds(&[
+            ("stage.started", "push"),
+            ("stage.completed", "push")
+        ]));
+        assert!(!holds(&[
+            ("stage.completed", "push"),
+            ("stage.started", "ci")
+        ]));
+        assert!(
+            holds(&[("stage.failed", "verify"), ("run.accept_started", "accept")]),
+            "an accept runs the tests and merges"
+        );
     }
 }
 

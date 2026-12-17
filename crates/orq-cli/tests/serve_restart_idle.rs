@@ -48,18 +48,26 @@ impl World {
 
     /// A stand-in installed orq, outside any `target/` directory.
     fn installed(&self) -> PathBuf {
+        self.install(&format!("echo '{INSTALLED_VERSION}'; exit 0"))
+    }
+
+    /// Puts a stand-in orq at the installed path as an install does, by renaming a new file over it:
+    /// asked for `--version` it runs `version` (shell); started any other way it notes its arguments.
+    fn install(&self, version: &str) -> PathBuf {
         let dir = self.root.join("bin");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("orq");
         let record = self.root.join("execd");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{INSTALLED_VERSION}'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}.tmp' && mv '{}.tmp' '{}'\nexec sleep 30\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then {version}; fi\nprintf '%s\\n' \"$@\" > '{}.tmp' && mv '{}.tmp' '{}'\nexec sleep 30\n",
             record.display(),
             record.display(),
             record.display()
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        let new = dir.join("orq.new");
+        fs::write(&new, script).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&new, &path).unwrap();
         path
     }
 
@@ -254,6 +262,11 @@ impl World {
     }
 
     fn append(&self, run_id: &str, kind: &str, payload: serde_json::Value) {
+        self.append_in(run_id, kind, "gate", payload);
+    }
+
+    /// An event of `run_id` in `stage`.
+    fn append_in(&self, run_id: &str, kind: &str, stage: &str, payload: serde_json::Value) {
         let store = orq_orchestrator::RunStore::new(&self.state());
         let n = store.events(run_id).unwrap().len();
         store
@@ -264,7 +277,7 @@ impl World {
                 project_id: "restart-project".into(),
                 feature_id: format!("F-{run_id}"),
                 kind: kind.into(),
-                stage: Some("gate".into()),
+                stage: Some(stage.into()),
                 attempt: 1,
                 occurred_at: format!("2026-01-01T00:00:{n:02}Z"),
                 payload,
@@ -689,6 +702,179 @@ fn the_token_alone_cannot_restart_the_server_from_the_web() {
         "{body}"
     );
     assert!(world.execd().is_none());
+}
+
+const NEWER_VERSION: &str = "orq 10.0.0 (eeeeeee 2031-01-01T00:00:00Z)";
+
+#[test]
+fn a_new_installed_orq_makes_the_server_restart_when_idle_with_no_one_asking() {
+    let world = World::new("new-binary");
+    let installed = world.installed();
+    world.start_run("run-busy");
+    let server = world.serve(&installed);
+    // The server keeps the orq installed when it started; a new one installed while it runs is the news.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(world.execd().is_none(), "{}", server.output());
+    world.install(&format!("echo '{NEWER_VERSION}'; exit 0"));
+    let body = wait_for_pending(&server.addr());
+    assert_eq!(body["server"]["waiting_for"], 1, "{body}");
+    assert!(world.execd().is_none(), "restarted over an active run");
+    world.finish_run("run-busy");
+    assert_eq!(world.wait_for_exec(&server), world.serve_args());
+}
+
+/// Waits, bounded, for the dashboard's listing to say `done` of the server's notice; the listing.
+fn wait_for_notice(addr: &str, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let (status, body) = send(addr, "GET", "/api/projects", "");
+        if status == 200 && done(&body["server"]) {
+            return body;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the dashboard never showed it: {body}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_installed_orq_that_fails_its_version_is_ignored_with_a_warning_on_the_dashboard() {
+    let world = World::new("broken-binary");
+    let installed = world.installed();
+    world.start_run("run-busy");
+    let server = world.serve(&installed);
+    world.install("echo 'Segmentation fault' >&2; exit 139");
+    let body = wait_for_notice(&server.addr(), |server| {
+        server["installed_warning"].is_string()
+    });
+    let warning = body["server"]["installed_warning"].as_str().unwrap();
+    assert!(warning.contains("--version"), "{warning}");
+    assert!(
+        !warning.contains(&world.root.display().to_string()),
+        "the warning names no path: {warning}"
+    );
+    let (_, settings) = send(&server.addr(), "GET", "/api/settings", "");
+    assert_eq!(settings["server"]["restart_pending"], false, "{settings}");
+    // A good orq installed after it is news again, and clears the warning.
+    world.install(&format!("echo '{NEWER_VERSION}'; exit 0"));
+    let body = wait_for_pending(&server.addr());
+    assert_eq!(body["server"]["waiting_for"], 1, "{body}");
+    wait_for_notice(&server.addr(), |server| {
+        server["installed_warning"].is_null()
+    });
+}
+
+#[test]
+fn with_restart_on_new_binary_off_a_new_installed_orq_changes_nothing() {
+    let world = World::new("setting-off");
+    let installed = world.installed();
+    fs::write(
+        world.root.join("config/orq/config.toml"),
+        "restart_on_new_binary = false\n",
+    )
+    .unwrap();
+    let server = world.serve(&installed);
+    world.install(&format!("echo '{NEWER_VERSION}'; exit 0"));
+    // The server looks about once a second; with no run active a restart would go at once.
+    std::thread::sleep(Duration::from_millis(3000));
+    assert!(
+        world.execd().is_none(),
+        "restarted with the setting off: {}",
+        server.output()
+    );
+    let (_, body) = send(&server.addr(), "GET", "/api/settings", "");
+    assert_eq!(body["server"]["restart_pending"], false, "{body}");
+    assert_eq!(body["server"]["installed"], NEWER_VERSION, "{body}");
+}
+
+/// Asserts, after the server has had time to look a few times, that it has not restarted.
+fn holds(world: &World, server: &Running, why: &str) {
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(world.execd().is_none(), "{why}: {}", server.output());
+}
+
+#[test]
+fn past_restart_max_wait_a_restart_goes_between_a_runs_gate_merge_and_push_not_during_them() {
+    let world = World::new("max-wait");
+    let installed = world.installed();
+    fs::write(
+        world.root.join("config/orq/config.toml"),
+        "restart_max_wait = 0\n",
+    )
+    .unwrap();
+    world.start_run("run-long");
+    world.append_in("run-long", "stage.started", "verify", serde_json::json!({}));
+    let server = world.serve(&installed);
+    assert!(world.restart(&installed, &["--when-idle"]).status.success());
+    wait_for_pending(&server.addr());
+    holds(&world, &server, "restarted during a gate");
+    // A passed gate is followed by the merge.
+    world.append_in(
+        "run-long",
+        "stage.completed",
+        "verify",
+        serde_json::json!({}),
+    );
+    holds(&world, &server, "restarted between a gate and its merge");
+    world.append_in(
+        "run-long",
+        "merge.completed",
+        "merge_local",
+        serde_json::json!({}),
+    );
+    world.append_in("run-long", "stage.started", "push", serde_json::json!({}));
+    holds(&world, &server, "restarted during a push");
+    world.append_in("run-long", "stage.completed", "push", serde_json::json!({}));
+    world.append_in("run-long", "stage.started", "ci", serde_json::json!({}));
+    // The run goes on, waiting for its CI: the restart has waited long enough and goes now.
+    assert_eq!(world.wait_for_exec(&server), world.serve_args());
+}
+
+#[test]
+fn the_dashboard_shows_a_pending_restart_since_when_and_the_runs_it_waits_for() {
+    let world = World::new("record");
+    let installed = world.installed();
+    world.start_run("run-busy");
+    let server = world.serve(&installed);
+    let (_, body) = send(&server.addr(), "GET", "/api/projects", "");
+    assert!(body.get("server").is_none(), "nothing pending: {body}");
+    assert!(world.restart(&installed, &["--when-idle"]).status.success());
+    let body = wait_for_notice(&server.addr(), |server| {
+        server["pending_restart"].is_object()
+    });
+    let pending = &body["server"]["pending_restart"];
+    assert_eq!(pending["runs"], serde_json::json!(["run-busy"]), "{body}");
+    let since = pending["since"].as_str().unwrap_or_default();
+    assert!(
+        since.len() == 20 && since.ends_with('Z') && since.as_bytes()[10] == b'T',
+        "a UTC time: {body}"
+    );
+    let (_, body) = send(&server.addr(), "POST", "/api/server/restart/cancel", "");
+    assert_eq!(body["cancelled"], true, "{body}");
+    let (_, body) = send(&server.addr(), "GET", "/api/projects", "");
+    assert!(body.get("server").is_none(), "cancelled: {body}");
+    // The served app draws it on the dashboard.
+    use std::io::{Read, Write};
+    let addr = server.addr();
+    let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    write!(
+        stream,
+        "GET /app.react.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).unwrap();
+    let app = String::from_utf8_lossy(&reply);
+    for wanted in [
+        "data-restart-pending",
+        "pending_restart",
+        "installed_warning",
+    ] {
+        assert!(app.contains(wanted), "the served app has no {wanted:?}");
+    }
 }
 
 #[test]

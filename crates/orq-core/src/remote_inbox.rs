@@ -922,6 +922,11 @@ pub trait ServerControl: Send + Sync {
     fn cancel_restart(&self) -> bool;
     /// Whether a restart waits for the active runs to end.
     fn restart_pending(&self) -> bool;
+    /// What the dashboard shows of the server, such as a restart it waits to make or an installed orq it
+    /// ignores; `Null` when there is nothing to show.
+    fn notice(&self) -> Value {
+        Value::Null
+    }
 }
 
 /// How deleting a kept worktree from the web ended.
@@ -5678,6 +5683,12 @@ fn route(
                     let mut body = json!({ "projects": projects });
                     if let Some(machine) = provider.machine_runs().ok().flatten() {
                         body["machine"] = machine;
+                    }
+                    let notice = provider
+                        .server()
+                        .map_or(Value::Null, |server| server.notice());
+                    if !notice.is_null() {
+                        body["server"] = notice;
                     }
                     reply(200, body)
                 }

@@ -29,6 +29,12 @@ const VERSION_PROBE_MAX_BYTES: u64 = 1024;
 /// `<bin> --version` stdout, or `None` when it fails, cannot start or does not
 /// finish in time. The child is killed and reaped on every path.
 pub(crate) fn herdr_version(bin: &OsString) -> Option<String> {
+    version_probe(bin, VERSION_PROBE_TIMEOUT)
+}
+
+/// `<bin> --version` stdout, or `None` when it fails, cannot start or does not
+/// finish within `timeout`. The child is killed and reaped on every path.
+pub(crate) fn version_probe(bin: &OsString, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
 
@@ -52,9 +58,9 @@ pub(crate) fn herdr_version(bin: &OsString) -> Option<String> {
 
     // One deadline covers both the output and the process exiting: a child
     // that closes stdout and keeps running is cut off the same way.
-    let deadline = std::time::Instant::now() + VERSION_PROBE_TIMEOUT;
+    let deadline = std::time::Instant::now() + timeout;
     let bytes = rx
-        .recv_timeout(VERSION_PROBE_TIMEOUT)
+        .recv_timeout(timeout)
         .ok()
         .filter(|bytes| bytes.len() as u64 <= VERSION_PROBE_MAX_BYTES);
     let status = loop {

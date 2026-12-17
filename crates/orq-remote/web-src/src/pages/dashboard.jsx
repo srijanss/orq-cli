@@ -7,7 +7,7 @@ import { navigate } from "../router.js";
 import { parseFeatures } from "../lib/features.js";
 import { API_PROJECTS, API_TODO, RUN_ID, WAITING } from "../lib/paths.js";
 import { isCount, parseProjects, projectLabel } from "../lib/projects.js";
-import { epochTime } from "../lib/time.js";
+import { epochTime, validTime } from "../lib/time.js";
 import { Confirm, useTabInside } from "../components/dialogs.jsx";
 import { DraftWithOrqDialog } from "../components/draft-with-orq.jsx";
 import { FeatureEditor } from "../components/feature-editor.jsx";
@@ -24,9 +24,39 @@ function parseMachine(machine) {
   return ok ? machine : null;
 }
 
+// The server's own notice as the listing gives it: a restart it has pending (since when, the runs and the
+// after-merge releases it waits for) and why it ignores the installed orq, each null when there is none
+// or the answer is not one.
+function parseServer(server) {
+  const notice = server !== null && typeof server === "object" ? server : {};
+  const pending = notice.pending_restart ?? null;
+  const ok = pending !== null && typeof pending === "object" && validTime(pending.since) !== null
+    && Array.isArray(pending.runs) && pending.runs.every((run) => typeof run === "string")
+    && Number.isInteger(pending.releases) && pending.releases >= 0;
+  const warning = typeof notice.installed_warning === "string" ? notice.installed_warning : null;
+  return { pendingRestart: ok ? pending : null, installedWarning: warning };
+}
+
 export function parseDashboard(data) {
   const projects = parseProjects(data);
-  return projects === null ? null : { projects, machine: parseMachine(data.machine ?? null) };
+  return projects === null ? null : { projects, machine: parseMachine(data.machine ?? null), server: parseServer(data.server ?? null) };
+}
+
+// A UTC time as this browser's local HH:MM.
+function clockTime(at) {
+  const when = validTime(at);
+  const two = (n) => String(n).padStart(2, "0");
+  return two(when.getHours()) + ":" + two(when.getMinutes());
+}
+
+// The dashboard's line for serve's pending restart: how many runs it waits for, since when.
+function RestartPending({ pending }) {
+  const runs = pending.runs.length === 1 ? "1 run" : pending.runs.length + " runs";
+  return (
+    <p className="restart-pending" role="status" data-restart-pending>
+      Restart pending, waiting for {runs} (since <time dateTime={pending.since} title={pending.since}>{clockTime(pending.since)}</time>)
+    </p>
+  );
 }
 
 // The dashboard's read-only line for the machine's run limits: how many runs are active of its
@@ -435,7 +465,7 @@ function TodoStat({ todo }) {
 
 // The totals above the project cards; a project that could not be read adds nothing to the sums.
 // `todo` is the Todo list the app read (see useTodo).
-export function Dashboard({ projects, machine = null, token, todo = null }) {
+export function Dashboard({ projects, machine = null, server = null, token, todo = null }) {
   const [pins, setPins] = useState(readPins);
   const sum = (key) => projects.reduce((total, project) => total + (project.available && Number.isInteger(project[key]) ? project[key] : 0), 0);
   const toggle = (id) => {
@@ -455,6 +485,8 @@ export function Dashboard({ projects, machine = null, token, todo = null }) {
         <TodoStat todo={todo} />
       </div>
       {machine === null ? null : <MachineRuns machine={machine} />}
+      {server === null || server.pendingRestart === null ? null : <RestartPending pending={server.pendingRestart} />}
+      {server === null || server.installedWarning === null ? null : <p className="error-text" role="note" data-installed-warning>{server.installedWarning}</p>}
       {projects.length === 0 ? <p>No projects found.</p> : null}
       {pinned.length > 0 ? (
         <>

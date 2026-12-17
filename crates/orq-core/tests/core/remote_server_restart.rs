@@ -18,9 +18,14 @@ struct Control {
     pending: AtomicBool,
     asked: AtomicUsize,
     refuse: Option<String>,
+    notice: Value,
 }
 
 impl ServerControl for Control {
+    fn notice(&self) -> Value {
+        self.notice.clone()
+    }
+
     fn status(&self) -> Value {
         json!({"running": "orq 1.0.0 (aaaaaaa 2026-01-01T00:00:00Z)", "installed": "orq 1.0.1 (bbbbbbb 2026-02-01T00:00:00Z)", "newer_installed": true, "restart_pending": self.pending.load(Ordering::SeqCst), "waiting_for": 2})
     }
@@ -118,6 +123,25 @@ fn the_settings_carry_the_servers_status() {
         body["settings"]["remote_actions"], false,
         "the settings are still there: {body}"
     );
+}
+
+#[test]
+fn the_dashboards_listing_carries_the_servers_notice_only_when_it_has_one() {
+    let notice = json!({"installed_warning": "The installed orq does not answer --version"});
+    let (roots, fake) = setup(
+        "notice",
+        false,
+        Some(Control {
+            notice: notice.clone(),
+            ..Control::default()
+        }),
+    );
+    let (status, body) = send(&roots, &fake, "GET", "/api/projects", b"");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["server"], notice, "{body}");
+    let (roots, fake) = setup("no-notice", false, Some(Control::default()));
+    let (_, body) = send(&roots, &fake, "GET", "/api/projects", b"");
+    assert!(body.get("server").is_none(), "{body}");
 }
 
 /// The same request from a passkey session, which only such a session's request is given.

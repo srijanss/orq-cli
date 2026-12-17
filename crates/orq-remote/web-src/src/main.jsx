@@ -208,7 +208,7 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   if (hash === "/dashboard" || hash === "/") {
     return (
       <>
-        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <><PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />{banner}</>} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine }) => <Dashboard projects={projects} machine={machine} token={token} todo={todo} />} />
+        <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <><PageHeader title="Dashboard" subtitle="Monitor Orq projects and orchestration activity" onRefresh={() => setReloads(reloads + 1)} />{banner}</>} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseDashboard} draw={({ projects, machine, server }) => <Dashboard projects={projects} machine={machine} server={server} token={token} todo={todo} />} />
       </>
     );
   }
