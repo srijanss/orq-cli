@@ -819,6 +819,28 @@ fn starts_a_quick_fix(options: &Options<'_>) -> bool {
     matches!(options.features, [only] if options.quick_fixes.contains(&slug(only)))
 }
 
+/// When the quick fix `options` start no longer fits the lane, by what its branch changed so far, sends it
+/// back to the normal lane and returns the run's detail. `None` for a run that is no quick fix, or still fits.
+fn outgrown_quick_fix(
+    options: &Options<'_>,
+    record: &RunRecord,
+    events: &[orq_orchestrator::Event],
+    settings: &orq_orchestrator::RunSettings,
+) -> Result<Option<String>, StoreError> {
+    let [feature] = options.features else {
+        return Ok(None);
+    };
+    if !starts_a_quick_fix(options) {
+        return Ok(None);
+    }
+    let changed = changed_files(record, events).map_err(StoreError::Corrupt)?;
+    let security_paths = settings.security_paths.as_deref().unwrap_or_default();
+    Ok(too_big_for_quick_fix(&changed, security_paths).map(|why| {
+        let ledger = orq_features::ledger_path(options.project);
+        send_back_to_normal_lane(&ledger, &slug(feature), &why)
+    }))
+}
+
 /// The most files a quick fix may change and stay one.
 const QUICK_FIX_MAX_FILES: usize = 5;
 
@@ -4532,17 +4554,10 @@ fn stages(
                 return stopped(Ending::Failed, reason).map(Some);
             }
             // A quick fix that outgrew the lane goes back to the normal one before its gate runs.
-            if let [feature] = members {
-                if starts_a_quick_fix(options) {
-                    let changed = changed_files(record, &store.events(run_id)?)
-                        .map_err(StoreError::Corrupt)?;
-                    let security_paths = settings.security_paths.as_deref().unwrap_or_default();
-                    if let Some(why) = too_big_for_quick_fix(&changed, security_paths) {
-                        let ledger = orq_features::ledger_path(options.project);
-                        let detail = send_back_to_normal_lane(&ledger, feature, &why);
-                        return stopped(Ending::Blocked, detail).map(Some);
-                    }
-                }
+            if let Some(detail) =
+                outgrown_quick_fix(options, record, &store.events(run_id)?, &settings)?
+            {
+                return stopped(Ending::Blocked, detail).map(Some);
             }
         }
         Ok(None)
@@ -5239,6 +5254,12 @@ fn stages(
     // A quick fix that passed waits for the person to merge it, whatever the project's delivery: it is
     // neither merged nor pushed, and keeps its branch and worktree.
     if starts_a_quick_fix(options) && !options.publish {
+        // A rebase, design or gate fix since the session may have grown it past the lane.
+        if let Some(detail) =
+            outgrown_quick_fix(options, record, &store.events(run_id)?, &settings)?
+        {
+            return stopped(Ending::Blocked, detail);
+        }
         return stopped(
             Ending::NeedsReview,
             format!(

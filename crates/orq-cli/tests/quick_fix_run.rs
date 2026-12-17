@@ -374,3 +374,28 @@ fn a_quick_fix_never_runs_the_projects_full_gate() {
     assert!(said.contains("full suite left to CI"), "{said}");
     assert!(said.contains("ready to merge"), "{said}");
 }
+
+#[test]
+fn a_quick_fix_that_grows_after_its_session_is_still_too_big() {
+    // The session's own change is small; a later step (here the gate) commits a migration to the branch.
+    let ran = run_with(
+        &["src/fix.rs"],
+        "member_gate = [\"sh\", \"-c\", \"mkdir -p app/migrations && echo x > app/migrations/0003_grow.py && git add app && git -c user.name=t -c user.email=t@t.example commit -qm grow\"]\n",
+        false,
+    );
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: app/migrations/0003_grow.py"),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+    assert!(!said.contains("ready to merge"), "{said}");
+    let entry = ran.entry();
+    assert_eq!(entry["status"], "pending", "{entry}");
+    assert_ne!(entry["quickFix"], true, "{entry}");
+    let branch = ran.record().branch;
+    assert!(
+        !git(ran.repo.root(), &["branch", "--list", &branch]).is_empty(),
+        "the branch {branch} is kept"
+    );
+}
