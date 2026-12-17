@@ -185,37 +185,13 @@ fn resumable_features(
     orq_orchestrator::resumable_members(&store, &pipeline::project_id(project), members)
 }
 
-/// The project's run limit for a start of `features` under its `max_active` runs. A quick fix runs on
-/// top of the limit, one at a time: the limit is one higher for a quick fix's start and while a quick
-/// fix runs (its run takes no normal slot), and a second quick fix is held at the runs active now,
-/// with no limit as well.
-fn quick_fix_run_limit(
-    project: &orq_git::Project,
-    ledger: &[orq_features::FeatureEntry],
-    features: &[String],
-    max_active: Option<u8>,
-) -> Result<Option<u8>, String> {
-    if !ledger.iter().any(|entry| entry.quick_fix) {
-        return Ok(max_active);
-    }
-    let quick = |feature: &str| {
-        let feature = pipeline::slug(feature);
-        ledger
-            .iter()
-            .any(|entry| entry.quick_fix && pipeline::slug(&entry.feature_name) == feature)
-    };
-    let root = pipeline::state_root()
-        .ok_or("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set")?;
-    let active = orq_orchestrator::RunStore::new(&root)
-        .active_project_runs(&pipeline::project_id(project))
-        .map_err(|err| format!("cannot read the project's active runs: {err:?}"))?;
-    let starting = matches!(features, [only] if quick(only));
-    let running = active.iter().any(|(_, feature)| quick(feature));
-    Ok(match (starting, running) {
-        (true, true) => Some(u8::try_from(active.len()).unwrap_or(u8::MAX)),
-        (true, false) | (false, true) => max_active.map(|max| max.saturating_add(1)),
-        (false, false) => max_active,
-    })
+/// The feature ids of the ledger's quick fixes, as the run store names a run's feature.
+fn quick_fixes(ledger: &[orq_features::FeatureEntry]) -> Vec<String> {
+    ledger
+        .iter()
+        .filter(|entry| entry.quick_fix)
+        .map(|entry| pipeline::slug(&entry.feature_name))
+        .collect()
 }
 
 /// `orq run --repo <path> --feature <id> --remote <name> --target <branch>`: check that the
@@ -558,16 +534,11 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Err(message) => return fail(message),
     };
     let delivery = named_delivery.unwrap_or(project_settings.delivery);
-    let max_active_runs = match quick_fix_run_limit(
-        &project,
-        &ledger,
-        &features,
+    let quick_fixes = quick_fixes(&ledger);
+    let project_limits = (
         project_settings.max_active_runs,
-    ) {
-        Ok(max_active_runs) => max_active_runs,
-        Err(message) => return fail(message),
-    };
-    let project_limits = (max_active_runs, project_settings.min_free_disk_gb);
+        project_settings.min_free_disk_gb,
+    );
     let machine_limits = match load_machine_run_limits() {
         Ok(limits) => limits,
         Err(message) => return fail(message),
@@ -730,6 +701,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         answer: parsed.answer.as_deref(),
         max_active_runs: project_limits.0,
         min_free_disk_gb: project_limits.1,
+        quick_fixes: &quick_fixes,
         machine: machine_limits,
         // A detached runner has no terminal, so it stays headless; nobody watches an unattended one.
         interactive: !parsed.unattended && {

@@ -85,6 +85,9 @@ pub struct Options<'a> {
     /// count against it), and this much free disk, in GB, to start or resume a run.
     pub max_active_runs: Option<u8>,
     pub min_free_disk_gb: Option<u32>,
+    /// The project's quick fixes (feature ids): a quick fix runs on top of `max_active_runs`, one at
+    /// a time, and its run takes no normal slot, as [`orq_orchestrator::quick_fix_lane`] counts.
+    pub quick_fixes: &'a [String],
     /// The machine's settings, `[runs]` in the user's config: at most this many runs active at
     /// once across every project, and this much free disk to start or resume a run.
     pub machine: orq_features::MachineRunLimits,
@@ -758,7 +761,8 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
         }
     }
     // A blocked run holds no slot, so resuming one is a start; a paused one's resume keeps its slot.
-    let counted = options.max_active_runs.is_some() || machine.max_active.is_some();
+    let lane = !options.quick_fixes.is_empty();
+    let counted = options.max_active_runs.is_some() || machine.max_active.is_some() || lane;
     if counted && (!options.resume || resume_takes_a_slot(options, store)?) {
         if machine.max_active.is_some() {
             let active = store.active_machine_runs()?;
@@ -773,8 +777,24 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
                 ));
             }
         }
-        if options.max_active_runs.is_some() {
+        if options.max_active_runs.is_some() || lane {
             let active = store.active_project_runs(&project_id(options.project))?;
+            let active = match orq_orchestrator::quick_fix_lane(
+                starts_a_quick_fix(options),
+                active,
+                options.quick_fixes,
+            ) {
+                Ok(counted) => counted,
+                Err((run_id, feature_id)) => {
+                    let reason = StoreError::QuickFixRunning { run_id, feature_id }.to_string();
+                    return Err(run_limit_refused(
+                        options.run_id,
+                        store,
+                        reason,
+                        RunLimit::Project,
+                    ));
+                }
+            };
             if let Some(reason) =
                 orq_orchestrator::limit_refusal(name, options.max_active_runs, &active)
             {
@@ -788,6 +808,11 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
         }
     }
     Ok(())
+}
+
+/// Whether `options` start one feature that is one of the project's quick fixes.
+fn starts_a_quick_fix(options: &Options<'_>) -> bool {
+    matches!(options.features, [only] if options.quick_fixes.contains(&slug(only)))
 }
 
 /// The refusal of a start for the run `limit`, recorded under the run's id when it was launched
@@ -832,6 +857,7 @@ fn admission_limit_refusal(
                 .unwrap_or_else(|| format!("{project} is at its limit of active runs"));
             (reason, RunLimit::Project)
         }
+        StoreError::QuickFixRunning { .. } => (err.to_string(), RunLimit::Project),
         _ => return None,
     };
     Some(run_limit_refused(run_id, store, reason, limit))
@@ -965,7 +991,13 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         project: max_active.map(usize::from),
         machine: options.machine.max_active.filter(|_| takes_a_slot),
     };
-    match store.start_group_run_within(&record, &members, limits) {
+    // One quick fix at a time is checked again under the project's lock, as the limits are.
+    let quick_fixes = if takes_a_slot {
+        options.quick_fixes
+    } else {
+        &[]
+    };
+    match store.start_group_run_in_lane(&record, &members, limits, quick_fixes) {
         Ok(()) => {}
         Err(StoreError::FeatureBusy { active_run_id }) => {
             return Err(StartError::Busy(active_run_id))
@@ -6680,6 +6712,42 @@ mod tests {
                 .is_none()
         );
         assert_eq!(recorded_limit_refusal(&store, "run-busy"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A quick fix's runner the locked admission turns down because another quick fix started since
+    /// its own checks is refused as at the project's limit, recorded under its run id, and says why.
+    #[test]
+    fn a_locked_admission_refused_for_a_running_quick_fix_is_a_recorded_project_limit_refusal() {
+        use orq_orchestrator::{recorded_limit_refusal, RunLimit, RunLimits, RunStore, StoreError};
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-locked-quick-admission-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = RunStore::new(&dir);
+        let running = StoreError::QuickFixRunning {
+            run_id: "run-q".to_string(),
+            feature_id: "Q-01".to_string(),
+        };
+        match super::admission_limit_refusal(
+            Some("run-quick"),
+            "alpha",
+            &store,
+            &running,
+            RunLimits::default(),
+        ) {
+            Some(super::StartError::Limit(reason)) => assert_eq!(
+                reason,
+                "the quick fix Q-01 is running (run-q): one quick fix runs at a time"
+            ),
+            other => panic!(
+                "not a limit refusal: {}",
+                other.map_or("none", |_| "another refusal")
+            ),
+        }
+        assert_eq!(
+            recorded_limit_refusal(&store, "run-quick").map(|r| r.limit),
+            Some(RunLimit::Project)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

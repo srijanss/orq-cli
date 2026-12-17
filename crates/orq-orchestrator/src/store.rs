@@ -109,6 +109,11 @@ pub enum StoreError {
     MachineAtLimit {
         active: Vec<(String, String)>,
     },
+    /// A quick fix's start while another quick fix of the project runs: one runs at a time.
+    QuickFixRunning {
+        run_id: String,
+        feature_id: String,
+    },
     NotFound(String),
     Io(std::io::Error),
     Corrupt(String),
@@ -128,6 +133,10 @@ impl std::fmt::Display for StoreError {
             StoreError::MachineAtLimit { active } => {
                 write!(f, "the machine already has {} active runs", active.len())
             }
+            StoreError::QuickFixRunning { run_id, feature_id } => write!(
+                f,
+                "the quick fix {feature_id} is running ({run_id}): one quick fix runs at a time"
+            ),
             StoreError::NotFound(id) => write!(f, "run {id} not found"),
             StoreError::Io(err) => write!(f, "run store I/O error: {err}"),
             StoreError::Corrupt(why) => write!(f, "run record is corrupt: {why}"),
@@ -136,6 +145,25 @@ impl std::fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+/// The project's `active` runs (run id, feature id) a start is counted against, in a project whose
+/// quick fixes are `quick_fixes` (feature ids): a quick fix's start counts none, and is refused while
+/// another quick fix runs (`Err` names that run); any other start counts the runs that are not quick
+/// fixes. With no quick fixes every run counts.
+pub fn quick_fix_lane(
+    starting_quick: bool,
+    active: Vec<(String, String)>,
+    quick_fixes: &[String],
+) -> Result<Vec<(String, String)>, (String, String)> {
+    let (quick, other): (Vec<_>, Vec<_>) = active
+        .into_iter()
+        .partition(|(_, feature)| quick_fixes.contains(feature));
+    match (starting_quick, quick.into_iter().next()) {
+        (true, Some(going)) => Err(going),
+        (true, None) => Ok(Vec::new()),
+        (false, _) => Ok(other),
+    }
+}
 
 /// The limits on active runs a start is held to; `None` is no limit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -284,6 +312,21 @@ impl RunStore {
         members: &[String],
         limits: RunLimits,
     ) -> Result<(), StoreError> {
+        self.start_group_run_in_lane(record, members, limits, &[])
+    }
+
+    /// [`RunStore::start_group_run_within`] in a project whose quick fixes are `quick_fixes` (feature
+    /// ids): a quick fix's start (one feature) runs on top of the project's limit, refused while
+    /// another quick fix runs, and any other start counts only the runs that are not quick fixes, as
+    /// [`quick_fix_lane`] counts them. The check and the start are made under the project's lock, with
+    /// no project limit as well.
+    pub fn start_group_run_in_lane(
+        &self,
+        record: &RunRecord,
+        members: &[String],
+        limits: RunLimits,
+        quick_fixes: &[String],
+    ) -> Result<(), StoreError> {
         let _machine = match limits.machine {
             Some(max_active) => {
                 let guard = self.machine_guard()?;
@@ -295,12 +338,21 @@ impl RunStore {
             }
             None => None,
         };
-        let Some(max_active) = limits.project else {
+        if limits.project.is_none() && quick_fixes.is_empty() {
             return self.start_group_run(record, members);
-        };
+        }
         let _project = self.project_guard(&record.project_id)?;
-        let active = self.active_project_runs(&record.project_id)?;
-        if active.len() >= max_active {
+        let starting_quick = members.len() == 1 && quick_fixes.contains(&record.feature_id);
+        let active = quick_fix_lane(
+            starting_quick,
+            self.active_project_runs(&record.project_id)?,
+            quick_fixes,
+        )
+        .map_err(|(run_id, feature_id)| StoreError::QuickFixRunning { run_id, feature_id })?;
+        if limits
+            .project
+            .is_some_and(|max_active| active.len() >= max_active)
+        {
             return Err(StoreError::ProjectAtLimit { active });
         }
         self.start_group_run(record, members)

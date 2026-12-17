@@ -268,7 +268,8 @@ pub use stop::{
     owner_state, owner_state_in, run_ending_lock, stop_run, terminate_process, OwnerState,
 };
 pub use store::{
-    Claim, DiscardedRun, Event, RoleProfile, RunLimits, RunRecord, RunStore, StoreError,
+    quick_fix_lane, Claim, DiscardedRun, Event, RoleProfile, RunLimits, RunRecord, RunStore,
+    StoreError,
 };
 pub use target_push::{
     push_target, target_push_state, PushCommit, TargetPush, TargetPushOutcome, TargetPushState,

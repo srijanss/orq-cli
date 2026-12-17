@@ -185,6 +185,78 @@ fn of_starts_racing_at_a_limit_of_one_exactly_one_is_recorded() {
     assert_eq!(store.run_ids().unwrap().len(), 1);
 }
 
+/// A quick fix starts on top of the project's limit and holds no normal slot; of quick fixes racing
+/// to start, with no limit as well, exactly one is recorded, the check made under the project's lock.
+#[test]
+fn quick_fixes_start_on_top_of_the_limit_and_of_quick_fixes_racing_exactly_one_is_recorded() {
+    use orq_orchestrator::RunLimits;
+    let store = store("quick-lane");
+    let quick: Vec<String> = ["Q-01", "Q-02"].map(String::from).to_vec();
+    let one = RunLimits {
+        project: Some(1),
+        machine: None,
+    };
+    let start = |run_id: &str, feature: &str| {
+        store.start_group_run_in_lane(
+            &record("p", run_id, feature),
+            &[feature.to_string()],
+            one,
+            &quick,
+        )
+    };
+    start("run-n", "N-01").unwrap();
+    start("run-q", "Q-01").expect("a quick fix goes on top of the limit");
+    match start("run-m", "N-02") {
+        Err(StoreError::ProjectAtLimit { active: counted }) => assert_eq!(
+            counted,
+            vec![active("run-n", "N-01")],
+            "the quick fix holds no normal slot"
+        ),
+        other => panic!("expected the limit to refuse the start, got {other:?}"),
+    }
+    match start("run-q2", "Q-02") {
+        Err(StoreError::QuickFixRunning { run_id, feature_id }) => {
+            assert_eq!((run_id.as_str(), feature_id.as_str()), ("run-q", "Q-01"))
+        }
+        other => panic!("expected the running quick fix to refuse the start, got {other:?}"),
+    }
+
+    let starters = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(starters));
+    let root = orq_test_support::process_temp_dir().join(format!(
+        "orq-project-run-limit-{}-quick-race",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let outcomes: Vec<Result<(), StoreError>> = (0..starters)
+        .map(|n| {
+            let (root, barrier) = (root.clone(), barrier.clone());
+            std::thread::spawn(move || {
+                let store = RunStore::new(&root);
+                let feature = format!("Q{n}");
+                let quick: Vec<String> = (0..starters).map(|n| format!("Q{n}")).collect();
+                let run = record("p", &format!("run-{n}"), &feature);
+                barrier.wait();
+                store.start_group_run_in_lane(&run, &[feature], RunLimits::default(), &quick)
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|starter| starter.join().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes.iter().filter(|outcome| outcome.is_ok()).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Ok(()) | Err(StoreError::QuickFixRunning { .. }))),
+        "{outcomes:?}"
+    );
+}
+
 #[test]
 fn resuming_a_run_holding_no_slot_takes_one_and_resuming_a_paused_or_pausing_one_keeps_the_slot_it_holds(
 ) {
