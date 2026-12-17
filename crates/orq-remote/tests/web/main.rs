@@ -66,6 +66,7 @@ mod web_feature_kind;
 mod web_feature_mobile_select;
 mod web_feature_promote;
 mod web_feature_promote_marked;
+mod web_feature_quick_fix;
 mod web_feature_swipe;
 mod web_features_archive;
 mod web_features_awaiting_delivery;

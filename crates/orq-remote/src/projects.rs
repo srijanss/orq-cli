@@ -4106,6 +4106,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "test_file": entry.test_file.as_deref().map(redact),
             "target_files": entry.target_files.iter().map(|path| redact(path)).collect::<Vec<_>>(),
             "kind": entry.kind.as_str(),
+            "quick_fix": entry.quick_fix,
             "effort": entry.effort.as_deref().map(redact),
             "model": entry.model.as_deref().map(redact),
         });
@@ -4288,6 +4289,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     .clone()
                     .filter(|paths| !paths.is_empty()),
                 kind,
+                quick_fix: fields.quick_fix.unwrap_or(false),
                 effort: nonempty(&fields.effort),
                 model: nonempty(&fields.model),
             };
@@ -4337,6 +4339,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             target_files: list(&fields.target_files, &current.target_files)
                 .filter(|paths| *paths != current.target_files),
             kind: kind.filter(|kind| *kind != current.kind),
+            quick_fix: fields.quick_fix.filter(|flag| *flag != current.quick_fix),
             effort: differs(text(&fields.effort, &current.effort), &current.effort),
             model: differs(text(&fields.model, &current.model), &current.model),
         };
@@ -4355,7 +4358,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Ok(_) => Ok(FeatureSave::Saved),
             Err(EditFieldsError::UnknownFeature) => Ok(FeatureSave::Unknown),
             Err(EditFieldsError::Invalid(why)) => refused(why.to_string()),
-            Err(why @ EditFieldsError::KindLocked { .. }) => refused(why.to_string()),
+            Err(
+                why @ (EditFieldsError::KindLocked { .. } | EditFieldsError::QuickFixLocked { .. }),
+            ) => refused(why.to_string()),
             Err(EditFieldsError::Save(error)) => save_error(error),
             Err(EditFieldsError::Malformed) => {
                 Err("the ledger could not be edited safely".to_string())
@@ -4905,7 +4910,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .map(|entry| {
                 let kind = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" };
                 let package = design_package_of(&root, &entry.feature_name, entry.description.as_deref()).map(|package| orq_core::redact::redact(&package));
-                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "design_package": package});
+                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix, "design_package": package});
                 for (key, value) in [("effort", &entry.effort), ("model", &entry.model)] {
                     if let Some(value) = value {
                         shown[key] = serde_json::Value::String(orq_core::redact::redact(value));

@@ -158,6 +158,7 @@ fn candidate(index: usize, value: &Value) -> Result<Candidate, ExtractError> {
         test_file: string(index, map, "testFile")?,
         target_files: strings(index, map, "targetFiles")?,
         kind: None,
+        quick_fix: false,
         effort: None,
         model: None,
     };

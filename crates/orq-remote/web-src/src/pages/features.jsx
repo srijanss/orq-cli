@@ -657,6 +657,7 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                     {markable(feature) ? <input type="checkbox" className="feature-mark" data-mark={feature.name} aria-label={"Mark " + feature.name} checked={marked.includes(keyOf(feature))} onChange={() => toggle(keyOf(feature))} /> : null}
                     <a className="feature-link" href={featureHref(feature.projectId, feature.name)} data-feature-open={feature.name} onClick={(event) => { if (selecting && markable(feature)) return; if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(feature.projectId, feature.name)); } }}>{feature.name}</a>
                     <FrontendBadge kind={feature.kind} />
+                    {feature.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
                     {showProject ? <span className="feature-project"data-feature-project={feature.projectId}>{feature.projectName}</span> : null}
                   </td>
                   <td>
@@ -812,6 +813,7 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             <div className="feature-detail-line">
               <h2>{feature.name}</h2>
               <FeatureState status={feature.status} />
+              {feature.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
             </div>
             <p className="feature-detail-sub">{[...(validTime(facts.updated) === null ? [] : [<Fragment key="u">{"Updated "}<Moment at={facts.updated} /></Fragment>]), ...(validTime(feature.recorded_at ?? null) === null ? [] : [<Fragment key="r">{"Recorded "}<Moment at={feature.recorded_at} /></Fragment>])].flatMap((part, index) => (index === 0 ? [part] : [" · ", part]))}</p>
             <p className="feature-detail-sub" data-ledger-kind>{"Kind: " + ledgerKindOf(feature.ledger_kind)}</p>

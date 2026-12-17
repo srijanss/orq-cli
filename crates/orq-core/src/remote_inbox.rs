@@ -962,6 +962,8 @@ pub struct FeatureInput {
     pub target_files: Option<Vec<String>>,
     /// The ledger kind (tdd, refactor, chore or investigate), as sent; the project side checks the value.
     pub kind: Option<String>,
+    /// Whether the feature is a quick fix, as sent; left out (or null) leaves it as it is.
+    pub quick_fix: Option<bool>,
     /// The implementer's effort and model for the feature, as sent; empty clears one, and the project side
     /// checks them against the implementer's harness.
     pub effort: Option<String>,
@@ -2383,7 +2385,7 @@ fn feature_save_fields(
     let Some(Value::Object(fields)) = body.get("fields") else {
         return Err(bad());
     };
-    const FIELDS: [&str; 9] = [
+    const FIELDS: [&str; 10] = [
         "name",
         "description",
         "depends_on",
@@ -2391,6 +2393,7 @@ fn feature_save_fields(
         "test_file",
         "target_files",
         "kind",
+        "quick_fix",
         "effort",
         "model",
     ];
@@ -2416,6 +2419,11 @@ fn feature_save_fields(
         Some(Value::Bool(value)) => Some(*value),
         _ => return Err(bad()),
     };
+    let quick_fix = match fields.get("quick_fix") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return Err(bad()),
+    };
     let input = FeatureInput {
         name: text("name")?,
         description: text("description")?,
@@ -2424,6 +2432,7 @@ fn feature_save_fields(
         test_file: text("test_file")?,
         target_files: names("target_files")?,
         kind: text("kind")?,
+        quick_fix,
         effort: text("effort")?,
         model: text("model")?,
     };

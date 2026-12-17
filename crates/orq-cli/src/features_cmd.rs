@@ -219,6 +219,8 @@ struct FieldFlags {
     test_file: Option<String>,
     target_files: Option<Vec<String>>,
     kind: Option<orq_features::LedgerKind>,
+    /// Whether the feature is a quick fix; `no` clears it on edit.
+    quick_fix: Option<bool>,
     /// The implementer's thinking level; empty clears it on edit.
     effort: Option<String>,
     /// The implementer's model; empty clears it on edit.
@@ -258,6 +260,13 @@ fn parse_field_flags(args: &[OsString]) -> Result<FieldFlags, String> {
                     orq_features::LEDGER_KINDS
                 ))?)
             }
+            "--quick-fix" => {
+                flags.quick_fix = Some(match text()?.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    other => return Err(format!("--quick-fix must be yes or no, not {other:?}")),
+                })
+            }
             "--parallelizable" => {
                 flags.parallelizable = Some(match text()?.as_str() {
                     "yes" => true,
@@ -287,6 +296,9 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
         map.insert("targetFiles".into(), entry.target_files.clone().into());
     }
     map.insert("kind".into(), entry.kind.as_str().into());
+    if entry.quick_fix {
+        map.insert("quickFix".into(), true.into());
+    }
     if let Some(effort) = &entry.effort {
         map.insert("effort".into(), effort.clone().into());
     }
@@ -390,6 +402,7 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
+        quick_fix: flags.quick_fix.unwrap_or(false),
         // A new draft has nothing to clear, so an empty value is left out.
         effort: flags.effort.filter(|effort| !effort.is_empty()),
         model: flags.model.filter(|model| !model.is_empty()),
@@ -440,6 +453,7 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
+        quick_fix: flags.quick_fix,
         effort: flags.effort,
         model: flags.model,
     };

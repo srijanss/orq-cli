@@ -97,9 +97,9 @@ fn a_project_lists_its_own_ledger_features_in_order_with_status_and_dependencies
     assert_eq!(
         features,
         json!([
-            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "kind": "standard", "ledger_kind": "tdd", "design_package": null},
-            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "design_package": null},
-            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "design_package": null}
+            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "kind": "standard", "ledger_kind": "tdd", "quick_fix": false, "design_package": null},
+            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "quick_fix": false, "design_package": null},
+            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "quick_fix": false, "design_package": null}
         ]),
         "{body}"
     );

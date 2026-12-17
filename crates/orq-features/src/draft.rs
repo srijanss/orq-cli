@@ -59,6 +59,8 @@ pub struct FeatureDraft {
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
     pub kind: Option<LedgerKind>,
+    /// A quick fix: written (as `quickFix`) only when true.
+    pub quick_fix: bool,
     /// The implementer's thinking level for this feature's runs.
     pub effort: Option<String>,
     /// The implementer's model for this feature's runs.
@@ -85,6 +87,9 @@ impl FeatureDraft {
         fields.push(("status", json!("draft")));
         if let Some(kind) = self.kind {
             fields.push(("kind", json!(kind.as_str())));
+        }
+        if self.quick_fix {
+            fields.push(("quickFix", json!(true)));
         }
         if let Some(test_file) = &self.test_file {
             fields.push(("testFile", json!(test_file)));

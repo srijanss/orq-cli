@@ -24,6 +24,7 @@ fn draft(name: &str, depends: &[&str]) -> FeatureDraft {
         test_file: None,
         target_files: None,
         kind: None,
+        quick_fix: false,
         effort: None,
         model: None,
     }

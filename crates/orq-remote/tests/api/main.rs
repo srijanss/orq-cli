@@ -40,6 +40,7 @@ mod projects_feature_fields;
 mod projects_feature_implementer;
 mod projects_feature_kind;
 mod projects_feature_promote;
+mod projects_feature_quick_fix;
 mod projects_feature_save;
 mod projects_features;
 mod projects_features_archive;
