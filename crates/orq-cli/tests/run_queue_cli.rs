@@ -296,3 +296,51 @@ fn approving_a_quick_fix_from_the_terminal_queues_it_and_a_normal_entry_not() {
     assert_eq!(names, ["Q-01"], "{listed}");
     assert_eq!(listed["entries"][0]["added_by"], "cli", "{listed}");
 }
+
+/// A quick fix whose queue cannot be reached is still approved: the terminal says it was not queued
+/// and how to queue it.
+#[test]
+fn a_quick_fix_approved_when_its_queue_cannot_be_opened_stays_approved_and_says_how_to_queue_it() {
+    let s = Sandbox::new("quick-fix-unqueued");
+    let repo = GitFixture::new();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "Q-01", "dependsOn": [], "status": "draft", "quickFix": true},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    // A file where the data folder should be: the queue's database cannot be opened.
+    let not_a_folder = s.home.join("data-file");
+    std::fs::write(&not_a_folder, "").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
+    command
+        .args(["feature", "set-status", "--repo"])
+        .arg(repo.root())
+        .args(["--id", "Q-01", "--status", "pending"]);
+    command.env("HOME", &s.home);
+    command.env("XDG_DATA_HOME", &not_a_folder);
+    command.env("XDG_STATE_HOME", s.home.join("state"));
+    command.env("XDG_CONFIG_HOME", s.home.join("config"));
+    command.env("XDG_CACHE_HOME", s.home.join("cache"));
+    command.env_remove("HERDR_ACTIVE_PANE_CWD");
+    command.env_remove("TDD_FEATURES_PATH");
+    let out = command.output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the approval stands: {stderr}");
+
+    let ledger: serde_json::Value = std::fs::read_to_string(repo.root().join(".tdd-features.json"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(ledger[0]["status"], "pending", "{ledger}");
+    assert!(
+        stderr.contains("the quick fix Q-01 was approved but could not be queued"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("orq queue add Q-01"),
+        "it says how to queue it: {stderr}"
+    );
+}

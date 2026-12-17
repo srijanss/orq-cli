@@ -528,7 +528,8 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
             if entry.quick_fix {
                 if let Err(why) = queue_quick_fix(&project, &entry) {
                     eprintln!(
-                        "orq: the quick fix {id} was approved but could not be queued: {}",
+                        "orq: the quick fix {id} was approved but could not be queued: {}\n\
+                         orq: queue it with `orq queue add {id} --repo <path>`",
                         orq_core::redact::redact(&why)
                     );
                 }
