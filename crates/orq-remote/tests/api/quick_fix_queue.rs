@@ -377,6 +377,29 @@ fn under_the_machine_limit_a_quick_fix_is_the_next_start_and_still_waits_for_a_s
 }
 
 #[test]
+fn a_project_with_no_run_limit_refuses_starting_a_second_quick_fix_by_hand() {
+    let s = setup("qfq-unlimited");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("Q-01", "pending", true, &[]),
+            feature("Q-02", "pending", true, &[]),
+            feature("N-01", "pending", false, &[]),
+        ]),
+        None,
+    );
+    seed_run(&s.roots.state, &alpha, "run-quick", "Q-01");
+    let (status, body) = send(&s, "POST", "/api/projects/alpha/features/Q-02/runs", b"");
+    assert_ne!(status, 202, "never two quick fixes at once: {body}");
+    assert!(body.to_string().contains("Q-01"), "{body}");
+    assert!(started(&s).is_empty());
+
+    let (status, body) = send(&s, "POST", "/api/projects/alpha/features/N-01/runs", b"");
+    assert_eq!(status, 202, "a normal start is not held: {body}");
+}
+
+#[test]
 fn test_acceptance_approved_quick_fix_starts_first() {
     let s = setup("qfq-acceptance");
     let alpha = git_repo(

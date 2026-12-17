@@ -187,18 +187,16 @@ fn resumable_features(
 
 /// The project's run limit for a start of `features` under its `max_active` runs. A quick fix runs on
 /// top of the limit, one at a time: the limit is one higher for a quick fix's start and while a quick
-/// fix runs (its run takes no normal slot), and a second quick fix is held at the runs active now.
+/// fix runs (its run takes no normal slot), and a second quick fix is held at the runs active now,
+/// with no limit as well.
 fn quick_fix_run_limit(
     project: &orq_git::Project,
     ledger: &[orq_features::FeatureEntry],
     features: &[String],
     max_active: Option<u8>,
 ) -> Result<Option<u8>, String> {
-    let Some(max_active) = max_active else {
-        return Ok(None);
-    };
     if !ledger.iter().any(|entry| entry.quick_fix) {
-        return Ok(Some(max_active));
+        return Ok(max_active);
     }
     let quick = |feature: &str| {
         let feature = pipeline::slug(feature);
@@ -213,11 +211,11 @@ fn quick_fix_run_limit(
         .map_err(|err| format!("cannot read the project's active runs: {err:?}"))?;
     let starting = matches!(features, [only] if quick(only));
     let running = active.iter().any(|(_, feature)| quick(feature));
-    Ok(Some(match (starting, running) {
-        (true, true) => u8::try_from(active.len()).unwrap_or(u8::MAX),
-        (true, false) | (false, true) => max_active.saturating_add(1),
+    Ok(match (starting, running) {
+        (true, true) => Some(u8::try_from(active.len()).unwrap_or(u8::MAX)),
+        (true, false) | (false, true) => max_active.map(|max| max.saturating_add(1)),
         (false, false) => max_active,
-    }))
+    })
 }
 
 /// `orq run --repo <path> --feature <id> --remote <name> --target <branch>`: check that the

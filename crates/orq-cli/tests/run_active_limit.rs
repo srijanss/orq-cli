@@ -264,6 +264,38 @@ fn a_quick_fix_starts_on_top_of_the_limit_one_at_a_time_and_holds_no_normal_slot
     );
 }
 
+/// A project with no run limit still runs one quick fix at a time; its other starts are not held.
+#[test]
+fn a_project_with_no_run_limit_still_runs_one_quick_fix_at_a_time() {
+    let repo = repo();
+    orq_test_support::write_ledger_bytes(
+        repo.root(),
+        serde_json::json!([
+            {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
+            {"featureName": "Q-01", "dependsOn": [], "status": "pending", "quickFix": true},
+            {"featureName": "Q-02", "dependsOn": [], "status": "pending", "quickFix": true},
+        ])
+        .to_string()
+        .as_bytes(),
+    );
+    let home = home("quick-fix-unlimited");
+    save(&home, repo.root(), &limited(None, None));
+
+    let first = start(repo.root(), &home, "Q-02", &["--check"]);
+    assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
+
+    seed_active(&home, repo.root(), "run-quick", "Q-01");
+    let second = start(repo.root(), &home, "Q-02", &["--check"]);
+    assert_eq!(
+        second.status.code(),
+        Some(EXIT_LIMIT),
+        "never two quick fixes at once, with no run limit either: {}",
+        text(&second.stderr)
+    );
+    let normal = start(repo.root(), &home, "COM-01", &["--check"]);
+    assert_eq!(normal.status.code(), Some(0), "{}", text(&normal.stderr));
+}
+
 fn start_with(
     repo: &Path,
     home: &Path,

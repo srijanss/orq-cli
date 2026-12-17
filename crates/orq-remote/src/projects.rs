@@ -2491,11 +2491,14 @@ impl StoreProjects {
         start: Option<(&[orq_features::FeatureEntry], &str)>,
     ) -> Result<Option<String>, String> {
         let settings = self.settings_of_git(git)?;
-        let active = if settings.max_active_runs.is_some() {
+        // One quick fix at a time holds with no run limit as well.
+        let quick_lane =
+            start.is_some_and(|(ledger, _)| ledger.iter().any(|entry| entry.quick_fix));
+        let active = if settings.max_active_runs.is_some() || quick_lane {
             let active = orq_orchestrator::RunStore::new(&self.roots.state)
                 .active_project_runs(&orq_git::project_id(git))
                 .map_err(|error| format!("{error:?}"))?;
-            match start {
+            let counted = match start {
                 Some((ledger, feature)) => {
                     match queue::counted_for_start(ledger, Some(feature), active) {
                         Ok(counted) => counted,
@@ -2503,6 +2506,10 @@ impl StoreProjects {
                     }
                 }
                 None => active,
+            };
+            match settings.max_active_runs {
+                Some(_) => counted,
+                None => Vec::new(),
             }
         } else {
             Vec::new()
