@@ -365,6 +365,23 @@ fn a_quick_fix_touching_a_security_path_the_project_lists_is_too_big() {
 }
 
 #[test]
+fn a_security_path_listed_with_dots_or_extra_slashes_still_counts() {
+    for listed in ["./app/accounts", "app//accounts/", "./app/./accounts//"] {
+        let ran = run_with(
+            &["app/accounts/views.py"],
+            &format!("security_paths = [\"{listed}\"]\n"),
+            true,
+        );
+        let said = ran.said();
+        assert!(
+            said.contains("too big for a quick fix: app/accounts/views.py is on a security path"),
+            "{listed}: {said}"
+        );
+        assert_eq!(ran.entry()["status"], "pending", "{listed}");
+    }
+}
+
+#[test]
 fn a_quick_fix_never_runs_the_projects_full_gate() {
     // The project's gate is its full suite, and it sets no member gate to scope it.
     let ran = run_with(&["src/fix.rs"], "", false);

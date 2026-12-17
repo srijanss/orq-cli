@@ -841,6 +841,23 @@ fn outgrown_quick_fix(
     }))
 }
 
+/// `listed`, a path the project gives from its root, in the form git names changed files: no `.` parts,
+/// repeated, leading or trailing slashes, and `..` resolved; empty for the root itself. `None` for one
+/// that leaves the repository, which no changed file can be on.
+fn repo_relative(listed: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in listed.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 /// The most files a quick fix may change and stay one.
 const QUICK_FIX_MAX_FILES: usize = 5;
 
@@ -848,10 +865,15 @@ const QUICK_FIX_MAX_FILES: usize = 5;
 /// not: too many files, a migration, a dependency or lock file, or a file on one of the project's
 /// `security_paths` (a file, or a folder and all under it).
 fn too_big_for_quick_fix(changed: &[String], security_paths: &[String]) -> Option<String> {
+    let security_paths: Vec<String> = security_paths
+        .iter()
+        .filter_map(|listed| repo_relative(listed))
+        .collect();
     let on_security_path = |path: &&String| {
         security_paths.iter().any(|listed| {
-            let listed = listed.trim_end_matches('/');
-            path.as_str() == listed
+            let listed = listed.as_str();
+            listed.is_empty()
+                || path.as_str() == listed
                 || path
                     .strip_prefix(listed)
                     .is_some_and(|rest| rest.starts_with('/'))
