@@ -455,3 +455,24 @@ fn a_private_config_keeps_its_permissions_when_limited_and_restored() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), CARRIED);
     assert_eq!(mode(), 0o600, "restored");
 }
+
+/// Files beside the config that orq did not make survive limiting it in place and putting it back, whatever their
+/// names.
+#[test]
+fn limiting_and_restoring_a_config_leaves_the_files_beside_it_alone() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("neighbours");
+    std::fs::write(worktree.join(TDD_CONFIG), CARRIED).unwrap();
+    let neighbour = worktree.join(format!("{TDD_CONFIG}.orq-replace"));
+    std::fs::write(&neighbour, "mine\n").unwrap();
+
+    limit_review_rounds(&worktree, 1).unwrap();
+    assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "mine\n");
+    orq_orchestrator::release_review_round_limit(&worktree);
+
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+        CARRIED
+    );
+    assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), "mine\n");
+}

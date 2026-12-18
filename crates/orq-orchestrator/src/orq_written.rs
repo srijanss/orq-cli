@@ -247,35 +247,53 @@ fn is_regular_file(path: &Path) -> bool {
 /// until it takes the permissions of the regular file it replaces.
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let permissions = std::fs::symlink_metadata(path)
         .ok()
         .filter(|meta| meta.is_file())
         .map(|meta| meta.permissions());
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".orq-replace");
-    let temp = path.with_file_name(name);
-    match std::fs::remove_file(&temp) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            match permissions {
-                Some(permissions) => file.set_permissions(permissions),
-                None => Ok(()),
-            }
+    let (temp, mut file) = private_file_beside(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| match permissions {
+            Some(permissions) => file.set_permissions(permissions),
+            None => Ok(()),
         })
         .and_then(|()| std::fs::rename(&temp, path));
+    // Only the file this call made is removed; nothing that was already there is touched.
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
     written
+}
+
+/// A private file newly made beside `path`, under a name no file had, opened for writing.
+fn private_file_beside(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    let mut tries = 0;
+    loop {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(
+            ".orq-replace-{}-{nanos}-{}",
+            std::process::id(),
+            MADE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temp = path.with_file_name(name);
+        let opened = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp);
+        tries += 1;
+        match opened {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 16 => {}
+            opened => return opened.map(|file| (temp, file)),
+        }
+    }
 }
 
 /// Whether the files at `a` and `b` both read and hold the same bytes.
