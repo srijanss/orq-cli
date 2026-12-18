@@ -9,7 +9,7 @@ use std::process::Command;
 
 use orq_orchestrator::{
     check_answer_reaches_session, drop_quick_fix, merge_quick_fix_check, merge_quick_fix_run,
-    plan_resume, summarize_run, Event, RunPhase, RunRecord, RunStore,
+    plan_resume, quick_fix_ready, summarize_run, Event, RunPhase, RunRecord, RunStore,
 };
 use serde_json::{json, Value};
 
@@ -239,6 +239,31 @@ fn a_quick_fix_with_commits_after_its_gate_is_not_merged_untested() {
         merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete).unwrap_err();
     assert!(refused.contains("after its related tests ran"), "{refused}");
     assert_eq!(git(&run.repo, &["show", "main:page.css"]), "padding: 4px");
+}
+
+#[test]
+fn a_quick_fix_its_target_cannot_take_yet_stays_ready_to_merge() {
+    let run = quick_fix("blocked", READY);
+    // The target's checkout has its own uncommitted change to the file the fix changes.
+    fs::write(run.repo.join("page.css"), "padding: 5px\n").unwrap();
+    let complete = |_: &str, features: &[String], _: &str| Ok(features.to_vec());
+    merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete)
+        .expect_err("the target cannot take it now");
+    let events = run.store.events("run-1").unwrap();
+    assert!(
+        quick_fix_ready(&events),
+        "it stays ready to merge: {:?}",
+        summarize_run(&events)
+    );
+    assert!(
+        events.iter().any(|event| event.kind == "run.accept_failed"),
+        "the refused merge is shown"
+    );
+
+    git(&run.repo, &["checkout", "--", "page.css"]);
+    merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete)
+        .expect("merged once the checkout is clean");
+    assert_eq!(git(&run.repo, &["show", "main:page.css"]), "padding: 8px");
 }
 
 #[test]

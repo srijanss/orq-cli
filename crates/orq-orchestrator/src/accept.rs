@@ -451,9 +451,14 @@ fn accept_or_merge(
                 }
                 _ => Ok(Delivered::ReviewReady),
             })
-            // A held run its target cannot take is recorded as a failure, so it stays held.
+            // A held run, or a quick fix, its target cannot take is recorded as a failure, so it stays held
+            // or ready to merge, and can be merged once the target can take it.
             .and_then(|delivered| match delivered {
-                Delivered::Blocked { reason } if landing == Landing::MergeHeld => Err(reason),
+                Delivered::Blocked { reason }
+                    if matches!(landing, Landing::MergeHeld | Landing::QuickFix) =>
+                {
+                    Err(reason)
+                }
                 delivered => Ok(delivered),
             })
     };
