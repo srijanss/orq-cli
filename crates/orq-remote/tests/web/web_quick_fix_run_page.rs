@@ -181,6 +181,30 @@ fn a_cut_diff_is_warned_of_next_to_merge_and_a_whole_one_is_not() {
 }
 
 #[test]
+fn a_round_the_limit_cut_before_any_file_never_says_no_changes() {
+    let Some(out) = page_with(
+        |fix| {
+            fix["rounds"][0]["diff"] = json!([]);
+            fix["rounds"][0]["diff_state"] = json!("truncated");
+            fix["rounds"][0]["truncated"] = json!(true);
+        },
+        Vec::new(),
+        Vec::new(),
+    ) else {
+        return;
+    };
+    let shown = texts(&out);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Not shown: diff limit reached."),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "No changes."), "{shown:?}");
+    assert_eq!(count(&out, "[data-quick-fix-cut]"), 1);
+}
+
+#[test]
 fn send_back_needs_a_note_and_resumes_the_run_with_it() {
     let Some(out) = page(
         vec![

@@ -14,7 +14,7 @@ const text = (value) => (typeof value === "string" ? value : "");
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
 // What an empty diff says: "no changes" only when nothing changed; a diff the limit left unread or git could not read says so.
-const EMPTY_DIFF = { not_shown: "Not shown: diff limit reached.", unreadable: "Could not read the diff." };
+const EMPTY_DIFF = { not_shown: "Not shown: diff limit reached.", truncated: "Not shown: diff limit reached.", unreadable: "Could not read the diff." };
 
 // Whether a diff (or a round) was cut: the limit stopped it, was reached before it, or git could not read it.
 const isCut = (part) => part !== null && typeof part === "object" && (part.truncated === true || Object.hasOwn(EMPTY_DIFF, part.diff_state));
