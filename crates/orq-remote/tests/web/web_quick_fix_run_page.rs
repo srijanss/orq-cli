@@ -205,6 +205,39 @@ fn a_round_the_limit_cut_before_any_file_never_says_no_changes() {
 }
 
 #[test]
+fn an_unreadable_diff_says_so_warns_next_to_merge_and_never_says_no_changes() {
+    let Some(out) = page_with(
+        |fix| {
+            fix["diff"] = json!([]);
+            fix["diff_state"] = json!("unreadable");
+            fix["truncated"] = json!(true);
+            fix["base"] = json!("abc1234");
+            fix["branch"] = json!("orq/q-2");
+            fix["rounds"][0]["diff"] = json!([]);
+            fix["rounds"][0]["diff_state"] = json!("unreadable");
+            fix["rounds"][0]["truncated"] = json!(true);
+        },
+        Vec::new(),
+        Vec::new(),
+    ) else {
+        return;
+    };
+    let shown = texts(&out);
+    assert!(
+        shown.iter().any(|text| text == "Could not read the diff."),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "No changes."), "{shown:?}");
+    assert_eq!(count(&out, "[data-quick-fix-cut]"), 1);
+    assert_eq!(count(&out, "[data-quick-fix-merge]"), 1);
+    let warning = shown
+        .iter()
+        .find(|text| text.contains("do not merge on what is here alone"))
+        .unwrap_or_else(|| panic!("no warning in {shown:?}"));
+    assert!(warning.contains("git diff abc1234..orq/q-2"), "{warning}");
+}
+
+#[test]
 fn send_back_needs_a_note_and_resumes_the_run_with_it() {
     let Some(out) = page(
         vec![

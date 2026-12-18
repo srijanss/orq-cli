@@ -470,6 +470,37 @@ fn a_quick_fix_page_says_when_the_diff_limit_cut_what_it_shows() {
 }
 
 #[test]
+fn a_diff_git_cannot_read_is_unreadable_and_cut_never_no_changes() {
+    let s = setup("quick-fix-diff-unreadable");
+    let repo = git_repo(&s, &["qd"]);
+    ready_quick_fix(&s, &repo, "qd");
+    // The worktree's git link points nowhere, so every git command run in it fails.
+    let worktree = RunStore::new(&s.roots.state).load("qd").unwrap().worktree;
+    std::fs::write(
+        worktree.join(".git"),
+        "gitdir: /nonexistent/orq-test-gitdir\n",
+    )
+    .unwrap();
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qd",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["diff_state"], "unreadable", "{quick_fix}");
+    assert_eq!(quick_fix["diff_note"], "could not read the diff");
+    assert_eq!(quick_fix["truncated"], true, "{quick_fix}");
+    assert_eq!(quick_fix["diff"], json!([]));
+    let round = &quick_fix["rounds"][0];
+    assert_eq!(round["diff_state"], "unreadable", "{round}");
+    assert_eq!(round["truncated"], true, "{round}");
+}
+
+#[test]
 fn the_files_not_shown_are_named_after_a_long_run_of_files_shown_whole() {
     let s = setup("quick-fix-diff-cut-late");
     let repo = git_repo(&s, &["qd"]);
