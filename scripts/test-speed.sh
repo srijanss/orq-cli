@@ -142,13 +142,25 @@ const started = performance.now();
 // The harness evaluates the bundle with vm.Script(...).runInContext, once per scenario: the mark is taken when
 // that returns. Only the one-node-per-scenario run (a bundle and a scenario as arguments) is measured here; a
 // harness server pays node start and the bundle's compile once, so its per-scenario phases are not these.
+// jsdom runs scripts of its own through vm too while it builds the window, so only the Script the harness
+// compiles from the bundle's own file name counts.
 let loaded;
 const vm = require("node:vm");
-const runInContext = vm.Script.prototype.runInContext;
-vm.Script.prototype.runInContext = function (...args) {
-    const result = runInContext.apply(this, args);
-    if (loaded === undefined) loaded = performance.now();
-    return result;
+const bundle = process.argv[2];
+const Script = vm.Script;
+vm.Script = class extends Script {
+    constructor(code, options) {
+        super(code, options);
+        const name = typeof options === "string" ? options : options && options.filename;
+        if (name === bundle) {
+            const run = this.runInContext;
+            this.runInContext = (...args) => {
+                const result = run.apply(this, args);
+                if (loaded === undefined) loaded = performance.now();
+                return result;
+            };
+        }
+    }
 };
 process.on("exit", () => {
     const end = performance.now();

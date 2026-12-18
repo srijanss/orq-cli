@@ -69,7 +69,10 @@ const require = createRequire(new URL("../web-src/package.json", import.meta.url
 const { JSDOM } = require("jsdom");
 const { window } = new JSDOM();
 for (const until = Date.now() + 600; Date.now() < until; ) {}
-new vm.Script(readFileSync(process.argv[2], "utf8")).runInContext(vm.createContext({ Date }));
+// A script of its own first, as jsdom runs while it builds a window: it is not the bundle.
+new vm.Script("1", { filename: "internal.js" }).runInContext(vm.createContext({}));
+for (const until = Date.now() + 300; Date.now() < until; ) {}
+new vm.Script(readFileSync(process.argv[2], "utf8"), { filename: process.argv[2] }).runInContext(vm.createContext({ Date }));
 await new Promise((resolve) => setTimeout(resolve, 200));
 "#,
             ),
@@ -86,7 +89,7 @@ await new Promise((resolve) => setTimeout(resolve, 200));
     let scenario = milliseconds(&said, "scenario:");
     let whole = milliseconds(&said, "whole harness:");
     assert!(
-        loaded >= 700,
+        loaded >= 950,
         "the harness's own setup is part of loading: {said}"
     );
     assert!(scenario >= 190, "the scenario's timer is in it: {said}");
