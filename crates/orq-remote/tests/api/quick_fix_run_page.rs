@@ -294,6 +294,11 @@ fn ending_once(s: &Setup, run: &str, ending: &str) -> Value {
 /// Run `qd` sent back with `note` as `qd-2`, which went round again in the same worktree and branch, changing
 /// the padding to 6px, and is ready again.
 fn sent_back(s: &Setup, note: &str) {
+    sent_back_changing(s, note, true);
+}
+
+/// As `sent_back`, but the second round changes nothing when `change` is false.
+fn sent_back_changing(s: &Setup, note: &str, change: bool) {
     let store = RunStore::new(&s.roots.state);
     let first = store.load("qd").unwrap();
     let project = first.project_id.clone();
@@ -311,12 +316,14 @@ fn sent_back(s: &Setup, note: &str) {
             .append_event(&event(&project, "qd", 4 + n, kind, None, payload))
             .unwrap();
     }
-    std::fs::write(
-        first.worktree.join("page.css"),
-        "body {\n  padding: 6px;\n}\n",
-    )
-    .unwrap();
-    git(&first.worktree, &["commit", "-q", "-am", "the note"]);
+    if change {
+        std::fs::write(
+            first.worktree.join("page.css"),
+            "body {\n  padding: 6px;\n}\n",
+        )
+        .unwrap();
+        git(&first.worktree, &["commit", "-q", "-am", "the note"]);
+    }
     let head = git(&first.worktree, &["rev-parse", "HEAD"]);
     store
         .create(&RunRecord {
@@ -421,6 +428,71 @@ fn a_quick_fix_page_shows_at_most_a_mebibyte_of_diff_in_all() {
         in_all <= 1024 * 1024,
         "the page shows {in_all} bytes of diff"
     );
+}
+
+#[test]
+fn a_quick_fix_page_says_when_the_diff_limit_cut_what_it_shows() {
+    let s = setup("quick-fix-diff-cut");
+    let repo = git_repo(&s, &["qd"]);
+    ready_quick_fix(&s, &repo, "qd");
+    // big.txt (1.5 MiB) sorts before page.css: it uses the whole budget and page.css is never reached.
+    let worktree = RunStore::new(&s.roots.state).load("qd").unwrap().worktree;
+    let line = format!("{}\n", "x".repeat(99));
+    std::fs::write(worktree.join("big.txt"), line.repeat(15 * 1024 + 512)).unwrap();
+    git(&worktree, &["add", "big.txt"]);
+    sent_back(&s, "make it 6px");
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qd-2",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["truncated"], true, "{quick_fix}");
+    assert_eq!(quick_fix["diff_state"], "truncated");
+    let omitted: Vec<&str> = quick_fix["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(omitted.contains(&"page.css"), "{omitted:?}");
+    assert_eq!(quick_fix["branch"], "orq/qd");
+    for round in quick_fix["rounds"].as_array().unwrap() {
+        assert_eq!(round["diff"], json!([]), "{round}");
+        assert_eq!(round["diff_state"], "not_shown", "{round}");
+        assert_eq!(round["diff_note"], "not shown: diff limit reached");
+        assert_eq!(round["truncated"], true);
+    }
+}
+
+#[test]
+fn a_small_quick_fix_is_complete_and_a_round_that_changed_nothing_says_so() {
+    let s = setup("quick-fix-diff-complete");
+    let repo = git_repo(&s, &["qd"]);
+    ready_quick_fix(&s, &repo, "qd");
+    sent_back_changing(&s, "nothing more", false);
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qd-2",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["truncated"], false, "{quick_fix}");
+    assert_eq!(quick_fix["diff_state"], "complete");
+    assert_eq!(quick_fix["omitted"], json!([]));
+    let rounds = quick_fix["rounds"].as_array().unwrap();
+    assert_eq!(rounds[0]["diff_state"], "complete", "{quick_fix}");
+    assert_eq!(rounds[1]["diff_state"], "no_changes", "{quick_fix}");
+    assert_eq!(rounds[1]["diff_note"], "no changes");
+    assert_eq!(rounds[1]["truncated"], false);
 }
 
 #[test]

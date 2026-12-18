@@ -7,7 +7,8 @@ use crate::web_deps;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 7] = [
+const SELECTORS: [&str; 8] = [
+    "[data-quick-fix-cut]",
     "[data-quick-fix]",
     "[data-quick-fix-file]",
     "[data-quick-fix-merge]",
@@ -39,11 +40,22 @@ fn quick_fix() -> Value {
 /// The page of ready quick fix `q-2` after `steps`, with the replies to its actions after the page's own;
 /// `None` when the web dependencies are not installed.
 fn page(steps: Vec<Value>, replies: Vec<Value>) -> Option<Value> {
+    page_with(|_| {}, steps, replies)
+}
+
+/// As `page`, with the quick fix changed by `change` first.
+fn page_with(
+    change: impl FnOnce(&mut Value),
+    steps: Vec<Value>,
+    replies: Vec<Value>,
+) -> Option<Value> {
     if !web_deps::ready() {
         return None;
     }
+    let mut fix = quick_fix();
+    change(&mut fix);
     let run = json!({"run_id": "q-2", "feature": "f-q", "state": "needs_review", "stage": null, "started_at": null,
-        "updated_at": null, "target_branch": "main", "quick_fix": quick_fix()});
+        "updated_at": null, "target_branch": "main", "quick_fix": fix});
     let projects = json!({"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]});
     let mut responses = vec![
         json!({"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}}),
@@ -128,6 +140,44 @@ fn a_ready_quick_fix_page_shows_the_diff_and_the_three_actions() {
             "{wanted:?} not in {shown:?}"
         );
     }
+}
+
+#[test]
+fn a_cut_diff_is_warned_of_next_to_merge_and_a_whole_one_is_not() {
+    let Some(whole) = page(Vec::new(), Vec::new()) else {
+        return;
+    };
+    assert_eq!(count(&whole, "[data-quick-fix-cut]"), 0);
+
+    let Some(cut) = page_with(
+        |fix| {
+            fix["truncated"] = json!(true);
+            fix["diff_state"] = json!("truncated");
+            fix["omitted"] = json!(["page.css", "z.txt"]);
+            fix["base"] = json!("abc1234");
+            fix["branch"] = json!("orq/q-2");
+            fix["rounds"][0]["diff"] = json!([]);
+            fix["rounds"][0]["diff_state"] = json!("not_shown");
+        },
+        Vec::new(),
+        Vec::new(),
+    ) else {
+        return;
+    };
+    assert_eq!(count(&cut, "[data-quick-fix-cut]"), 1);
+    assert_eq!(count(&cut, "[data-quick-fix-merge]"), 1);
+    let shown = texts(&cut);
+    let warning = shown
+        .iter()
+        .find(|text| text.contains("Not shown: page.css, z.txt."))
+        .unwrap_or_else(|| panic!("no warning in {shown:?}"));
+    assert!(warning.contains("git diff abc1234..orq/q-2"), "{warning}");
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Not shown: diff limit reached."),
+        "{shown:?}"
+    );
 }
 
 #[test]

@@ -13,10 +13,16 @@ const TEST_RESULTS = { passed: "passed", failed: "failed", skipped: "were skippe
 const text = (value) => (typeof value === "string" ? value : "");
 const listOf = (value) => (Array.isArray(value) ? value : []);
 
+// What an empty diff says: "no changes" only when nothing changed; a diff the limit left unread or git could not read says so.
+const EMPTY_DIFF = { not_shown: "Not shown: diff limit reached.", unreadable: "Could not read the diff." };
+
+// Whether a diff (or a round) was cut: the limit stopped it, was reached before it, or git could not read it.
+const isCut = (part) => part !== null && typeof part === "object" && (part.truncated === true || Object.hasOwn(EMPTY_DIFF, part.diff_state));
+
 // A diff as the server shows it: each file's path, then its hunks.
-function Diff({ files }) {
+function Diff({ files, state }) {
   const shown = listOf(files).filter((file) => file !== null && typeof file === "object" && typeof file.path === "string");
-  if (shown.length === 0) return <p className="muted">No changes.</p>;
+  if (shown.length === 0) return <p className="muted" data-quick-fix-empty={text(state) || "no_changes"}>{Object.hasOwn(EMPTY_DIFF, state) ? EMPTY_DIFF[state] : "No changes."}</p>;
   return (
     <ul>
       {shown.map((file) => (
@@ -71,11 +77,27 @@ function Rounds({ rounds }) {
                 <span>{round.note}</span>
               </p>
             )}
-            <Diff files={round.diff} />
+            <Diff files={round.diff} state={round.diff_state} />
           </li>
         ))}
       </ol>
     </>
+  );
+}
+
+// Above the diff and next to Merge when anything was cut: which files are not shown and how to see them.
+function CutWarning({ fix }) {
+  const rounds = listOf(fix.rounds);
+  if (!isCut(fix) && !rounds.some(isCut)) return null;
+  const names = [fix, ...rounds].flatMap((part) => (part !== null && typeof part === "object" ? listOf(part.omitted) : [])).filter((name) => typeof name === "string");
+  const unique = [...new Set(names)];
+  const range = text(fix.base) === "" || text(fix.branch) === "" ? "" : "git diff " + fix.base + ".." + fix.branch;
+  return (
+    <p role="alert" className="error-text" data-quick-fix-cut>
+      {"Part of this diff is not shown, so do not merge on what is here alone." +
+        (unique.length === 0 ? "" : " Not shown: " + unique.join(", ") + ".") +
+        (range === "" ? "" : " To see all of it, run `" + range + "` in the worktree.")}
+    </p>
   );
 }
 
@@ -139,8 +161,9 @@ export function QuickFix({ run, control }) {
     <section className="delivery-review quick-fix" data-quick-fix aria-label="Quick fix">
       <h3>Quick fix ready to merge</h3>
       {actions}
+      <CutWarning fix={fix} />
       <h4>Changes</h4>
-      <Diff files={fix.diff} />
+      <Diff files={fix.diff} state={fix.diff_state} />
       <h4>Tests</h4>
       <RelatedTests tests={fix.tests} />
       <p className="muted" data-quick-fix-full-suite>{text(fix.full_suite) || "full suite left to CI"}</p>

@@ -501,16 +501,18 @@ fn quick_fix_shown(
     let mut budget = MAX_QUICK_FIX_DIFF;
     let diff = diff_shown(worktree, &base, "HEAD", &mut budget);
     let rounds = quick_fix_rounds(store, record, events, &base, logs_root, &mut budget);
-    let shown = serde_json::json!({
+    let mut shown = serde_json::json!({
         "ready": true,
         "target": record.target_branch,
-        "diff": diff,
+        "base": base,
+        "branch": record.branch,
         "tests": quick_fix_tests(events),
         "review": review,
         "full_suite": "full suite left to CI",
         "rounds": rounds,
         "actions": ["merge", "send_back", "drop"],
     });
+    diff.add_to(&mut shown);
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()
 }
@@ -586,28 +588,114 @@ fn quick_fix_rounds(
         .iter()
         .map(|(run, events)| {
             let head = gate_head(events).unwrap_or_else(|| "HEAD".to_string());
-            let shown = serde_json::json!({
+            let mut shown = serde_json::json!({
                 "run": run,
                 "note": resume_answer(events, &logs_root.join(run)),
-                "diff": diff_shown(&record.worktree, &from, &head, budget),
             });
+            diff_shown(&record.worktree, &from, &head, budget).add_to(&mut shown);
             from = head;
             shown
         })
         .collect()
 }
 
+/// A diff as the quick fix's page shows it: the files read, how complete that is, and the files it did not show.
+struct DiffShown {
+    files: Vec<serde_json::Value>,
+    /// `complete`, `no_changes`, `truncated` (the limit stopped the read), `not_shown` (the limit was reached before
+    /// it) or `unreadable` (git could not say).
+    state: &'static str,
+    /// The files not shown whole, by name, when git can name them.
+    omitted: Vec<String>,
+}
+
+impl DiffShown {
+    fn empty(state: &'static str) -> Self {
+        Self {
+            files: Vec::new(),
+            state,
+            omitted: Vec::new(),
+        }
+    }
+
+    /// Whether the person is not seeing everything that changed.
+    fn cut(&self) -> bool {
+        matches!(self.state, "truncated" | "not_shown" | "unreadable")
+    }
+
+    fn note(&self) -> &'static str {
+        match self.state {
+            "no_changes" => "no changes",
+            "truncated" => "diff limit reached: the files listed are not shown whole",
+            "not_shown" => "not shown: diff limit reached",
+            "unreadable" => "could not read the diff",
+            _ => "",
+        }
+    }
+
+    /// Adds this diff to the page object `into`: the files as `diff`, and what is said of how complete it is.
+    fn add_to(&self, into: &mut serde_json::Value) {
+        if let Some(into) = into.as_object_mut() {
+            into.insert("diff".into(), self.files.clone().into());
+            into.insert("diff_state".into(), self.state.into());
+            into.insert("diff_note".into(), self.note().into());
+            into.insert("truncated".into(), self.cut().into());
+            into.insert("omitted".into(), self.omitted.clone().into());
+        }
+    }
+}
+
+/// The most files named as not shown.
+const MAX_OMITTED_FILES: usize = 50;
+
+/// The names of the files `git diff from to` changes in `worktree`, at most `MAX_OMITTED_FILES` of them.
+fn changed_names(worktree: &Path, from: &str, to: &str) -> Vec<String> {
+    let Some(out) = git_bytes_at_most(
+        worktree,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to,
+            "--",
+        ],
+        64 * 1024,
+    ) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .take(MAX_OMITTED_FILES)
+        .map(str::to_string)
+        .collect()
+}
+
 /// The files `git diff from to` changes in `worktree`, in order, each with its hunks (header and lines, as text).
-/// Empty when git cannot say; at most `budget` bytes of it are read, and what is read is taken from `budget`.
-fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Vec<serde_json::Value> {
+/// At most `budget` bytes of it are read, and what is read is taken from `budget`; what the limit cut, or git could
+/// not say, is marked so the page never shows a partial diff as complete.
+fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> DiffShown {
     let named = |name: &str| {
         (!name.is_empty() && name.chars().all(|c| c.is_ascii_hexdigit())) || name == "HEAD"
     };
-    if !named(from) || !named(to) || from == to || *budget == 0 {
-        return Vec::new();
+    if !named(from) || !named(to) {
+        return DiffShown::empty("unreadable");
+    }
+    if from == to {
+        return DiffShown::empty("no_changes");
+    }
+    if *budget == 0 {
+        return DiffShown {
+            omitted: changed_names(worktree, from, to),
+            ..DiffShown::empty("not_shown")
+        };
     }
     // Reading the page runs no program the project configures: no external diff and no textconv driver.
-    let Some(diff) = git_bytes_at_most(
+    // One byte more than the budget says whether the limit cut anything.
+    let Some(mut diff) = git_bytes_at_most(
         worktree,
         &[
             "diff",
@@ -618,10 +706,12 @@ fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Vec<
             to,
             "--",
         ],
-        *budget,
+        *budget + 1,
     ) else {
-        return Vec::new();
+        return DiffShown::empty("unreadable");
     };
+    let truncated = diff.len() > *budget;
+    diff.truncate(*budget);
     *budget -= diff.len();
     let diff = String::from_utf8_lossy(&diff);
     let mut files: Vec<(String, Vec<String>)> = Vec::new();
@@ -643,10 +733,35 @@ fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Vec<
             }
         }
     }
-    files
-        .into_iter()
-        .map(|(path, hunks)| serde_json::json!({"path": path, "hunks": hunks}))
-        .collect()
+    let mut omitted = Vec::new();
+    if truncated {
+        // The last file read is cut inside, so it is named with the ones never reached.
+        let whole: Vec<&str> = files
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        omitted = changed_names(worktree, from, to)
+            .into_iter()
+            .filter(|name| !whole.contains(&name.as_str()))
+            .collect();
+    }
+    let state = if truncated {
+        "truncated"
+    } else if files.is_empty() {
+        "no_changes"
+    } else {
+        "complete"
+    };
+    DiffShown {
+        files: files
+            .into_iter()
+            .map(|(path, hunks)| serde_json::json!({"path": path, "hunks": hunks}))
+            .collect(),
+        state,
+        omitted,
+    }
 }
 
 /// What `git args` prints in `dir`, trimmed at its end; `None` when it fails.
