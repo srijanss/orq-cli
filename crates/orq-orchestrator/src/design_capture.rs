@@ -241,9 +241,10 @@ pub struct QuickFixShot {
 
 /// Whether a changed file is something a page is made of: a template, stylesheet or script, not a test of one.
 fn makes_a_page(path: &str) -> bool {
-    const KINDS: [&str; 22] = [
+    const KINDS: [&str; 24] = [
         "html", "htm", "jinja", "jinja2", "j2", "njk", "hbs", "ejs", "erb", "twig", "liquid",
-        "astro", "vue", "svelte", "jsx", "tsx", "css", "scss", "sass", "less", "js", "mjs",
+        "astro", "vue", "svelte", "jsx", "tsx", "css", "scss", "sass", "less", "js", "mjs", "ts",
+        "mts",
     ];
     let lower = path.to_ascii_lowercase();
     let Some((_, kind)) = lower.rsplit_once('.') else {
@@ -253,7 +254,10 @@ fn makes_a_page(path: &str) -> bool {
         .split('/')
         .any(|part| matches!(part, "tests" | "test" | "__tests__" | "node_modules"))
         || lower.contains(".test.")
-        || lower.contains(".spec.");
+        || lower.contains(".spec.")
+        // A type declaration says what a script is, not what a page does.
+        || lower.ends_with(".d.ts")
+        || lower.ends_with(".d.mts");
     KINDS.contains(&kind) && !in_tests
 }
 

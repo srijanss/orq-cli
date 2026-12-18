@@ -113,6 +113,25 @@ fn a_change_to_no_template_stylesheet_or_script_gets_no_screenshots_and_a_projec
     }
 }
 
+#[test]
+fn a_change_to_a_typescript_module_gets_screenshots_but_one_to_its_tests_or_declarations_does_not()
+{
+    let with_start = settings(Some(vec!["serve".to_string()]));
+    for changed in ["web/src/menu.ts", "web/src/menu.mts"] {
+        let (shots, _) = shoot("quick-fix-pages-ts", None, &[changed], &never);
+        assert!(shots.is_some(), "{changed}");
+    }
+    for changed in [
+        "web/src/menu.test.ts",
+        "web/src/menu.spec.ts",
+        "web/src/types.d.ts",
+        "web/tests/menu.ts",
+    ] {
+        let (shots, _) = shoot("quick-fix-pages-ts", Some(&with_start), &[changed], &never);
+        assert_eq!(shots, None, "{changed}");
+    }
+}
+
 /// What a real capture writes for `run`: one PNG per page and viewport (the route `/wide/` wider than the
 /// viewport, the route `/down/` not loading), and its record.
 fn fake_capture(run: &CaptureRun) -> CaptureOutcome {
