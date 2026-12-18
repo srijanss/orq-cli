@@ -1887,7 +1887,9 @@ fn queue_json_with(
             .map(|entry| entry.feature.clone())
     });
     let quick_going = quick_going.as_deref();
-    let entries: Vec<Value> = ordered(&queue.entries, ledger, quick)
+    // Each entry with where it is listed: those with a run going first, by when it started. The
+    // states (and the one `next`) are worked out in the order the queue starts them, not this one.
+    let mut listed: Vec<((u8, i64), Value)> = ordered(&queue.entries, ledger, quick)
         .into_iter()
         .map(|entry| {
             let quick_fix = quick.starts(entry);
@@ -1926,7 +1928,11 @@ fn queue_json_with(
                 waiting_for_review = Some(json!({"feature": entry.feature, "label": entry_label(entry), "mr_url": mr_url}));
             }
             let action = entry.action.as_ref();
-            json!({
+            let place = match (&entry.run, state) {
+                (Some(run), "running" | "paused") => (0, run_started_at(run)),
+                _ => (1, 0),
+            };
+            let json = json!({
                 "feature": entry.feature,
                 "kind": action.map_or("start", |action| action.kind.as_str()),
                 "quick_fix": quick_fix,
@@ -1941,10 +1947,23 @@ fn queue_json_with(
                 "implementer": profiles.map(|p| &p.implementer),
                 "reviewer": profiles.map(|p| &p.reviewer),
                 "mr_url": mr_url,
-            })
+            });
+            (place, json)
         })
         .collect();
+    // A stable sort: the entries sharing a place keep the order they have.
+    listed.sort_by_key(|(place, _)| *place);
+    let entries: Vec<Value> = listed.into_iter().map(|(_, json)| json).collect();
     json!({"entries": entries, "count": entries.len(), "paused": queue.paused, "waiting_for_review": waiting_for_review})
+}
+
+/// When run `run` started, in seconds, as its id (`run-<seconds>-<pid>-<sequence>`) tells; a run
+/// whose id does not tell is taken as the latest.
+fn run_started_at(run: &str) -> i64 {
+    run.strip_prefix("run-")
+        .and_then(|rest| rest.split('-').next())
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(i64::MAX)
 }
 
 /// The quick fixes of a project's ledger, read from it once per queue operation: each by the id runs

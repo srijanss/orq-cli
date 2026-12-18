@@ -469,6 +469,58 @@ fn test_acceptance_approved_quick_fix_starts_first() {
     );
 }
 
+/// The list shows the entries with a run going first, in the order they started, and then the
+/// ones not started, in the order the queue starts them: the order of the start itself is the same.
+#[test]
+fn the_queue_list_shows_the_running_entries_first() {
+    let s = setup("qfq-list-order");
+    git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("N-01", "pending", false, &[]),
+            feature("N-02", "pending", false, &[]),
+            feature("N-03", "pending", false, &[]),
+            feature("Q-01", "draft", true, &[]),
+            feature("Q-02", "draft", true, &[]),
+        ]),
+        Some(1),
+    );
+    queue_add(&s, "alpha", &["N-01", "N-02", "N-03"]);
+    round(&s);
+    approve(&s, "alpha", "Q-01");
+    round(&s);
+    approve(&s, "alpha", "Q-02");
+    round(&s);
+    assert_eq!(started(&s), ["N-01", "Q-01"], "the second quick fix waits");
+
+    let listed = queue(&s, "alpha");
+    let order: Vec<(&str, &str)> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["feature"].as_str().unwrap(), e["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("N-01", "running"),
+            ("Q-01", "running"),
+            ("Q-02", "waiting"),
+            ("N-02", "next"),
+            ("N-03", "queued"),
+        ],
+        "{listed}"
+    );
+    let waiting = entry(&s, "alpha", "Q-02").unwrap();
+    assert!(
+        waiting["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("Q-01")),
+        "{waiting}"
+    );
+}
+
 /// The page's wait comes from the project's active runs, the set a start is checked against: a
 /// quick fix started by hand outside the queue holds the queued one, which says so.
 #[test]
