@@ -467,6 +467,21 @@ pub trait ProjectsProvider {
         ))
     }
 
+    /// Sends run `run` of project `id` back from its delivery review: the findings at `findings` (their
+    /// positions in the review) and the owner's `note` become the task of a session on its branch, and
+    /// the run carries on as a resume does. A provider that cannot says so.
+    fn send_back_run(
+        &self,
+        _id: &str,
+        _run: &str,
+        _findings: &[usize],
+        _note: &str,
+    ) -> Result<RunControlOutcome, String> {
+        Ok(RunControlOutcome::Refused(
+            "this server cannot send a run back".to_string(),
+        ))
+    }
+
     /// Resumes run `run` of project `id`, a frontend run that ended needing review or failed in its
     /// design review step, with a person's design `issues` (the JSON array `orq run resume
     /// --design-issues` reads) for one extra correction round. A provider that cannot says so.
@@ -3797,6 +3812,93 @@ fn discard_run(
     }
 }
 
+/// Sends a run back from its delivery review for the web, with the findings and note of the body
+/// (`{"findings": [positions], "note": "..."}`), if actions are on, and leaves an audit line for the
+/// attempt as run.send_back.
+fn send_back_run(
+    roots: &StorageRoots,
+    provider: Option<&dyn ProjectsProvider>,
+    id: &str,
+    run: &str,
+    body: &[u8],
+) -> Response {
+    use crate::remote_audit::{record, Attempt, Outcome};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let failed = "the run could not be sent back";
+    let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
+        let _ = record(
+            roots,
+            &Attempt {
+                identity: "web",
+                action: "run.send_back",
+                project: id,
+                run,
+                outcome,
+                reason,
+            },
+            now,
+        );
+    };
+    if !remote_actions_on(roots) {
+        audit(Outcome::Refused, None, Some("remote actions are off"));
+        return error(404, "not found");
+    }
+    if !plain_run_id(run) {
+        audit(Outcome::Refused, None, Some("not a run id"));
+        return error(404, "not found");
+    }
+    let refusal = body_refusal(body, &["findings", "note"]);
+    let fields = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+    let findings = fields["findings"].as_array().and_then(|findings| {
+        findings
+            .iter()
+            .map(|at| at.as_u64().and_then(|at| usize::try_from(at).ok()))
+            .collect::<Option<Vec<usize>>>()
+    });
+    let note = match fields.get("note") {
+        None | Some(Value::Null) => Some(""),
+        Some(Value::String(note)) => crate::store::run_queue::checked_answer(note)
+            .ok()
+            .map(Option::unwrap_or_default),
+        Some(_) => None,
+    };
+    let (None, Some(findings), Some(note)) = (&refusal, findings, note) else {
+        audit(Outcome::Refused, Some(run), Some("bad request body"));
+        return refusal
+            .unwrap_or_else(|| error(400, "the request body is not one this action takes"));
+    };
+    // The audit line says which findings went back, and the start of the note, redacted on the way in.
+    let positions: Vec<String> = findings.iter().map(usize::to_string).collect();
+    let mut summary = format!("findings {}", positions.join(", "));
+    let note_words = note.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !note_words.is_empty() {
+        summary.push_str(&format!("; note: {note_words}"));
+    }
+    match provider.map(|provider| provider.send_back_run(id, run, &findings, note)) {
+        Some(Ok(RunControlOutcome::Done(now_run))) => {
+            audit(Outcome::Allowed, Some(run), Some(&summary));
+            reply(202, json!({ "run": now_run }))
+        }
+        Some(Ok(RunControlOutcome::Refused(why))) => {
+            audit(Outcome::Refused, Some(run), Some(&why));
+            reply(409, json!({ "error": why }))
+        }
+        // The reason can name a path on this machine, so the caller is only told it failed; the server's
+        // own log, which only the operator reads, says why.
+        Some(Err(why)) => {
+            log_line(&launch_failure_line("run.send_back", id, run, &why));
+            audit(Outcome::Refused, Some(run), Some(failed));
+            error(500, failed)
+        }
+        _ => {
+            audit(Outcome::Refused, None, Some("no such project or run"));
+            error(404, "not found")
+        }
+    }
+}
+
 /// Cleans up a merged run for the web, as its Clean up card asks: only with actions on, from a passkey
 /// session (`passkey`), and with the press confirmed (`{"confirm": true}`). Every attempt is audited as
 /// `run.cleanup`.
@@ -5504,6 +5606,12 @@ fn route(
         .flatten()
     {
         return discard_run(roots, provider, id, run, body);
+    }
+    if let Some((id, run)) = (request.method == "POST")
+        .then(|| run_target(path, "send-back"))
+        .flatten()
+    {
+        return send_back_run(roots, provider, id, run, body);
     }
     if let Some((id, run)) = (request.method == "POST")
         .then(|| run_target(path, "cleanup"))

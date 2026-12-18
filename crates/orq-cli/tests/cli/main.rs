@@ -16,6 +16,7 @@
 mod capability_missing_skipped_with_event;
 mod chore_kind_run;
 mod ci_fix_failure_log_has_job_logs;
+mod delivery_review_send_back;
 mod delivery_review_stage;
 mod design_benchmark_cli;
 mod design_group_member_gate;

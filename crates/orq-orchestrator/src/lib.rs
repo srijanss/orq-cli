@@ -10,6 +10,7 @@ mod cleanup;
 mod conflict_fix;
 mod delivery_review;
 mod delivery_review_post;
+mod delivery_send_back;
 mod design_benchmark;
 mod design_capture;
 mod design_infer;
@@ -95,6 +96,10 @@ pub use delivery_review::{
     DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use delivery_review_post::post_delivery_review;
+pub use delivery_send_back::{
+    ready_for_review, send_back_delivery_review, sent_back_before, sent_back_since_ending,
+    SEND_BACK_LIMIT,
+};
 pub use design_benchmark::{
     run_design_benchmark, Agreement, BenchmarkTotals, CaseResult, DesignBenchmarkOutcome,
     DesignBenchmarkRun, RepeatResult,

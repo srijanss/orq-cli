@@ -1,8 +1,10 @@
 // A run's delivery review: its verdict, a row per area (those with findings first and by severity, the
 // ones that do not apply collapsed) and what was found where.
 import { useState } from "react";
-import { controlPath } from "../api.js";
+import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { StatusPill } from "../badge.jsx";
+import { Icon } from "../icons.jsx";
+import { Confirm } from "./dialogs.jsx";
 import { RunAction } from "./run-action.jsx";
 
 const VERDICTS = { ready: "Ready", "check findings": "Check findings", hold: "Hold" };
@@ -58,10 +60,12 @@ function Place({ place }) {
   );
 }
 
-function Finding({ finding, title }) {
+// A finding; with `choose`, a checkbox that picks it (by `index`, its place in the review) for a send back.
+function Finding({ finding, title, index, choose }) {
   return (
     <li data-delivery-finding>
       <p className="delivery-area-head">
+        {choose !== null ? <input type="checkbox" data-send-back-finding={index} aria-label={"Send back: " + finding.problem} checked={choose.chosen.has(index)} onChange={() => choose.toggle(index)} /> : null}
         <Severity severity={finding.severity} />
         <strong>{title}</strong>
       </p>
@@ -90,6 +94,53 @@ function Held({ runId, control }) {
   );
 }
 
+// Sends the run back to a session with the chosen findings (by their place in the review) and an optional
+// note, after asking; the run may be sent back `left` more times.
+function SendBack({ runId, control, chosen, left }) {
+  const [phase, setPhase] = useState("idle");
+  const [note, setNote] = useState("");
+  const [said, setSaid] = useState("");
+  const findings = [...chosen].sort((a, b) => a - b);
+  const send = async () => {
+    setPhase("sending");
+    let why = "The action could not be completed.";
+    try {
+      const response = await actionRequest(controlPath(control, "runs/" + encodeURIComponent(runId) + "/send-back"), control.token, { findings, note: note.trim() });
+      if (response.status === 401) return;
+      const body = await jsonOrNull(response);
+      if (response.ok) {
+        const next = body !== null && typeof body.run === "string" ? body.run : "";
+        setSaid(next === "" ? "Sent back." : "Sent back as run " + next + ".");
+        setPhase("done");
+        control.onDone();
+        return;
+      }
+      if (response.status === 403) why = "Not allowed.";
+      else if (body !== null && typeof body.error === "string") why = body.error;
+    } catch (unreachable) {
+      why = "The server could not be reached.";
+    }
+    setSaid(why);
+    setPhase("asking");
+  };
+  const times = left === 1 ? "once more" : left + " more times";
+  return (
+    <div className="run-action delivery-send-back" data-send-back-left={left}>
+      <p className="muted">{"Tick the findings to fix and send the run back to a session; it can be sent back " + times + "."}</p>
+      <label className="field">
+        <span>Note (optional)</span>
+        <textarea data-send-back-note rows={2} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
+      </label>
+      {phase === "idle" ? <button type="button" data-send-back disabled={findings.length === 0} onClick={() => { setSaid(""); setPhase("asking"); }}><Icon name="rotate" size={16} />Send back</button> : null}
+      {phase === "asking" || phase === "sending" ? (
+        <Confirm question={"Send " + runId + " back to fix " + (findings.length === 1 ? "1 finding" : findings.length + " findings") + "?"} answer="Yes, send back" tone="primary" busy={phase === "sending"} blocked={findings.length === 0} onConfirm={send} onCancel={() => setPhase("idle")} />
+      ) : null}
+      {phase === "sending" ? <span role="status">Sending…</span> : null}
+      {said !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{said}</span> : null}
+    </div>
+  );
+}
+
 export function DeliveryReview({ review, runId, control }) {
   if (review.status === "unavailable") {
     return (
@@ -103,7 +154,18 @@ export function DeliveryReview({ review, runId, control }) {
 
 function Reviewed({ review, runId, control }) {
   const areas = Array.isArray(review.areas) ? review.areas : [];
-  const found = Array.isArray(review.findings) ? [...review.findings].sort((a, b) => rank(a.severity) - rank(b.severity)) : [];
+  // Each finding keeps its place in the review, which a send back names, however the page orders them.
+  const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
+  const [chosen, setChosen] = useState(() => new Set());
+  const toggle = (index) => setChosen((was) => {
+    const now = new Set(was);
+    if (now.has(index)) now.delete(index);
+    else now.add(index);
+    return now;
+  });
+  const left = review.send_back !== null && typeof review.send_back === "object" && Number.isInteger(review.send_back.left) ? review.send_back.left : null;
+  const sending = left !== null && left > 0 && control !== null && found.length > 0;
+  const choose = sending ? { chosen, toggle } : null;
   const titles = new Map(areas.map((area) => [area.area, area.title]));
   const look = Array.isArray(review.where_to_look) ? review.where_to_look : [];
   const fixes = Array.isArray(review.fix_commits) ? review.fix_commits : [];
@@ -127,7 +189,9 @@ function Reviewed({ review, runId, control }) {
       {found.length > 0 ? (
         <>
           <h4>Findings</h4>
-          <ul className="delivery-findings">{found.map((finding, index) => <Finding key={index} finding={finding} title={titles.get(finding.area) ?? finding.area} />)}</ul>
+          <ul className="delivery-findings">{found.map(({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />)}</ul>
+          {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} /> : null}
+          {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: merge or stop this run.</p> : null}
         </>
       ) : null}
       {look.length > 0 ? (

@@ -671,7 +671,7 @@ fn outcome_of(stored: Value) -> DeliveryReviewOutcome {
     }
 }
 
-fn record_event(
+pub(crate) fn record_event(
     store: &RunStore,
     record: &RunRecord,
     kind: &str,

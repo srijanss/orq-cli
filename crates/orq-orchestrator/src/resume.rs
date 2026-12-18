@@ -510,7 +510,11 @@ fn plan(
     {
         phase = RunPhase::Merged;
     }
+    // A run the owner sent back from its delivery review goes round again from its session with the
+    // chosen findings, also one that ended with its review ready.
+    let delivery_sent_back = crate::delivery_send_back::sent_back_since_ending(&events);
     match phase {
+        RunPhase::Completed if delivery_sent_back => {}
         // Waiting for design files: resumed once they are there, its package checked again first.
         RunPhase::Failed
         | RunPhase::Blocked
@@ -557,7 +561,12 @@ fn plan(
         }
     }
     // The saved path is only trusted after it proves to be this repository's checkout of the
-    // run's branch: the agent and the setup commands run there. A deleted one is said to be gone.
+    // run's branch: the agent and the setup commands run there. A deleted one is said to be gone,
+    // unless its run was sent back from its delivery review: its cleanup removed it, and it is made
+    // again on the branch.
+    if !from.worktree.exists() && delivery_sent_back {
+        crate::delivery_send_back::remake_worktree(repo, &from)?;
+    }
     if !from.worktree.exists() {
         return Err(format!(
             "{}: the worktree {} no longer exists; start a new run instead",
@@ -612,7 +621,7 @@ fn plan(
     let design_round = design_issues || crate::design_loop::design_grant_waiting(&events);
     // A quick fix ready to merge that the person sends back goes round again from its session, with
     // their note: its related tests and review round run again as they did.
-    let sent_back = crate::accept::quick_fix_ready(&events);
+    let sent_back = crate::accept::quick_fix_ready(&events) || delivery_sent_back;
     let review_again = match summarize_run(&events).phase {
         RunPhase::NeedsReview if design_round || sent_back => None,
         RunPhase::NeedsReview => Some(
@@ -676,7 +685,9 @@ fn plan(
         };
     }
     let skip_implement = implement_finished(&events) && !stopped_by_review && !sent_back;
-    let session_why = if sent_back {
+    let session_why = if delivery_sent_back {
+        "the run was sent back from its delivery review".to_string()
+    } else if sent_back {
         "the quick fix was sent back to its session".to_string()
     } else if stopped_by_review {
         format!(

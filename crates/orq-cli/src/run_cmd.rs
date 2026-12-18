@@ -1602,6 +1602,8 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
             }
         },
     };
+    // A run sent back from its delivery review, also one that ended with its review ready, goes round
+    // again from its session.
     let stopped = store
         .events(&run_id)
         .map(|events| {
@@ -1611,7 +1613,7 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
                     | orq_orchestrator::RunPhase::Blocked
                     | orq_orchestrator::RunPhase::NeedsReview
                     | orq_orchestrator::RunPhase::DesignFilesNeeded
-            )
+            ) || orq_orchestrator::sent_back_since_ending(&events)
         })
         .unwrap_or(false);
     let next = if stopped {

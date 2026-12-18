@@ -80,6 +80,7 @@ mod remote_run_build_report;
 mod remote_run_control;
 mod remote_run_discard;
 mod remote_run_model;
+mod remote_run_send_back;
 mod remote_run_start;
 mod remote_run_start_options;
 mod remote_run_start_warning;

@@ -445,6 +445,18 @@ fn delivery_review_shown(
         }
         places
     };
+    let ended = store.load(run).ok().zip(store.events(run).ok());
+    let held = ended
+        .as_ref()
+        .is_some_and(|(record, events)| orq_orchestrator::held_by_delivery_review(record, events));
+    // A run waiting on its review may be sent back with some of its findings, up to the limit.
+    let send_back = ended
+        .as_ref()
+        .filter(|(record, events)| held || orq_orchestrator::ready_for_review(record, events))
+        .and_then(|_| orq_orchestrator::sent_back_before(store, run).ok())
+        .map(|sent| {
+            serde_json::json!({"left": orq_orchestrator::SEND_BACK_LIMIT.saturating_sub(sent)})
+        });
     let shown = serde_json::json!({
         "status": stored["status"],
         "reason": stored["reason"],
@@ -454,9 +466,8 @@ fn delivery_review_shown(
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
         "not_posted": stored["not_posted"],
-        "held": store.load(run).ok().zip(store.events(run).ok()).is_some_and(|(record, events)| {
-            orq_orchestrator::held_by_delivery_review(&record, &events)
-        }),
+        "held": held,
+        "send_back": send_back,
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()
@@ -4438,6 +4449,50 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 answer: Some(answer),
                 review_again: false,
             },
+        )
+    }
+
+    /// Sends `run` back from its delivery review: the chosen findings and the note become the task of the
+    /// session it is resumed with. Whether it may resume is checked first, so a refused resume records no send
+    /// back.
+    fn send_back_run(
+        &self,
+        id: &str,
+        run: &str,
+        findings: &[usize],
+        note: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+        use orq_core::remote_inbox::RunControlOutcome;
+        let Some((project, store)) = self.own_run(id, run)? else {
+            return Ok(RunControlOutcome::Unknown);
+        };
+        if let Some(busy) = self.being_accepted(run) {
+            return Ok(RunControlOutcome::Refused(busy));
+        }
+        let Some(launcher) = &self.launcher else {
+            return Ok(RunControlOutcome::Refused(
+                "this server cannot resume runs".to_string(),
+            ));
+        };
+        if let Some(why) = self.resume_over_limit(&project, &store, run)? {
+            return Ok(RunControlOutcome::Refused(why));
+        }
+        let task = match orq_orchestrator::send_back_delivery_review(&store, run, findings, note) {
+            Ok(task) => task,
+            // A store that cannot be read or written is for this machine's operator.
+            Err(why) if why.starts_with("cannot ") => return Err(why),
+            Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
+        };
+        carried_on(
+            launcher.resume_with(
+                &project.path,
+                run,
+                &ResumeRequest {
+                    answer: Some(&task),
+                    review_again: false,
+                },
+            ),
+            &project.path,
         )
     }
 

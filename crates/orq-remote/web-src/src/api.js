@@ -26,6 +26,7 @@ export const ROUTES = {
     "/api/projects/{project}/runs/{run}/push-ci",
     "/api/projects/{project}/runs/{run}/merge-set-aside",
     "/api/projects/{project}/runs/{run}/merge-anyway",
+    "/api/projects/{project}/runs/{run}/send-back",
     "/api/projects/{project}/runs/{run}/build-report",
     "/api/projects/{project}/runs/{run}/discard",
     "/api/projects/{project}/runs/{run}/cleanup",
