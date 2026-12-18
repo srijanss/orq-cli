@@ -25,7 +25,8 @@ struct Launcher {
 impl RunLauncher for Launcher {
     fn start(&self, repo: &Path, feature: &str) -> Result<String, LaunchError> {
         let mut started = self.started.lock().unwrap();
-        let run = format!("run-{}-{feature}", started.len() + 1);
+        // As a real id reads, `run-<seconds>-<pid>-<sequence>`: all started in the same second.
+        let run = format!("run-1000-1-{}-{feature}", started.len() + 1);
         started.push((feature.to_string(), run.clone()));
         seed_run(&self.state, repo, &run, feature);
         Ok(run)

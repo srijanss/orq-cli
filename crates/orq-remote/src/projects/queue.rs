@@ -1889,7 +1889,7 @@ fn queue_json_with(
     let quick_going = quick_going.as_deref();
     // Each entry with where it is listed: those with a run going first, by when it started. The
     // states (and the one `next`) are worked out in the order the queue starts them, not this one.
-    let mut listed: Vec<((u8, i64), Value)> = ordered(&queue.entries, ledger, quick)
+    let mut listed: Vec<((u8, (i64, i64)), Value)> = ordered(&queue.entries, ledger, quick)
         .into_iter()
         .map(|entry| {
             let quick_fix = quick.starts(entry);
@@ -1930,7 +1930,7 @@ fn queue_json_with(
             let action = entry.action.as_ref();
             let place = match (&entry.run, state) {
                 (Some(run), "running" | "paused") => (0, run_started_at(run)),
-                _ => (1, 0),
+                _ => (1, (0, 0)),
             };
             let json = json!({
                 "feature": entry.feature,
@@ -1957,13 +1957,17 @@ fn queue_json_with(
     json!({"entries": entries, "count": entries.len(), "paused": queue.paused, "waiting_for_review": waiting_for_review})
 }
 
-/// When run `run` started, in seconds, as its id (`run-<seconds>-<pid>-<sequence>`) tells; a run
-/// whose id does not tell is taken as the latest.
-fn run_started_at(run: &str) -> i64 {
-    run.strip_prefix("run-")
-        .and_then(|rest| rest.split('-').next())
-        .and_then(|seconds| seconds.parse().ok())
-        .unwrap_or(i64::MAX)
+/// When run `run` started, as its id (`run-<seconds>-<pid>-<sequence>`) tells: the second, then the
+/// sequence, which orders the runs one process names within the same second. A run whose id does
+/// not tell is taken as the latest.
+fn run_started_at(run: &str) -> (i64, i64) {
+    let mut parts = run.strip_prefix("run-").unwrap_or_default().split('-');
+    let seconds = parts.next().and_then(|seconds| seconds.parse().ok());
+    let sequence = parts.nth(1).and_then(|sequence| sequence.parse().ok());
+    match seconds {
+        Some(seconds) => (seconds, sequence.unwrap_or(0)),
+        None => (i64::MAX, 0),
+    }
 }
 
 /// The quick fixes of a project's ledger, read from it once per queue operation: each by the id runs
