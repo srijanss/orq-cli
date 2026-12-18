@@ -600,9 +600,18 @@ fn diff_shown(worktree: &Path, from: &str, to: &str) -> Vec<serde_json::Value> {
     if !named(from) || !named(to) || from == to {
         return Vec::new();
     }
+    // Reading the page runs no program the project configures: no external diff and no textconv driver.
     let Some(diff) = git_text(
         worktree,
-        &["diff", "--no-color", "--no-ext-diff", from, to, "--"],
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            from,
+            to,
+            "--",
+        ],
     ) else {
         return Vec::new();
     };

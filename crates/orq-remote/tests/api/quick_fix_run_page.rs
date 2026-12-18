@@ -384,6 +384,40 @@ fn a_quick_fix_sent_back_keeps_each_rounds_note_and_diff() {
 }
 
 #[test]
+fn reading_the_page_runs_no_diff_driver_the_project_configures() {
+    let s = setup("quick-fix-textconv");
+    let repo = git_repo(&s, &["qt"]);
+    ready_quick_fix(&s, &repo, "qt");
+    // A textconv driver for page.css that leaves a mark when git runs it.
+    let mark = repo.join("textconv-ran");
+    git(
+        &repo,
+        &[
+            "config",
+            "diff.mark.textconv",
+            &format!("touch '{}' && cat", mark.display()),
+        ],
+    );
+    std::fs::write(
+        repo.join(".git").join("info").join("attributes"),
+        "page.css diff=mark\n",
+    )
+    .unwrap();
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qt",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["diff"][0]["path"], "page.css", "{quick_fix}");
+    assert!(!mark.exists(), "the page ran the project's textconv driver");
+}
+
+#[test]
 fn test_acceptance_quick_fix_merges_or_goes_back() {
     let s = setup("quick-fix-run-page");
     let repo = git_repo(&s, &["qa", "qb", "qc"]);
