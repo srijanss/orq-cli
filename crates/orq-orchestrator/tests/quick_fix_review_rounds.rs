@@ -435,3 +435,23 @@ fn a_limit_that_fails_after_the_config_was_kept_puts_the_original_back() {
         );
     }
 }
+
+/// A private config stays private: limiting it in place and putting it back keep its permissions.
+#[test]
+fn a_private_config_keeps_its_permissions_when_limited_and_restored() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("private");
+    let path = worktree.join(TDD_CONFIG);
+    std::fs::write(&path, CARRIED).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+
+    limit_review_rounds(&worktree, 1).unwrap();
+    assert_eq!(config(&path)["reviewers"]["maxRounds"], 1);
+    assert_eq!(mode(), 0o600, "limited");
+
+    orq_orchestrator::release_review_round_limit(&worktree);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CARRIED);
+    assert_eq!(mode(), 0o600, "restored");
+}

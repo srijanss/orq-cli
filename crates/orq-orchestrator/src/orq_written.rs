@@ -243,9 +243,15 @@ fn is_regular_file(path: &Path) -> bool {
 }
 
 /// Puts `bytes` at `path` whole, through a new file beside it renamed over it: a link put at `path` is replaced
-/// rather than followed, and a failure leaves `path` as it was rather than half written.
+/// rather than followed, and a failure leaves `path` as it was rather than half written. The new file is private
+/// until it takes the permissions of the regular file it replaces.
 fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let permissions = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .map(|meta| meta.permissions());
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".orq-replace");
     let temp = path.with_file_name(name);
@@ -256,8 +262,15 @@ fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&temp)
-        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            match permissions {
+                Some(permissions) => file.set_permissions(permissions),
+                None => Ok(()),
+            }
+        })
         .and_then(|()| std::fs::rename(&temp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
