@@ -4483,17 +4483,19 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Err(why) if why.starts_with("cannot ") => return Err(why),
             Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
         };
-        carried_on(
-            launcher.resume_with(
-                &project.path,
-                run,
-                &ResumeRequest {
-                    answer: Some(&task),
-                    review_again: false,
-                },
-            ),
+        let resumed = launcher.resume_with(
             &project.path,
-        )
+            run,
+            &ResumeRequest {
+                answer: Some(&task),
+                review_again: false,
+            },
+        );
+        // A resume that never started leaves the run waiting on its delivery review, not sent back.
+        if resumed.is_err() {
+            orq_orchestrator::cancel_send_back(&store, run)?;
+        }
+        carried_on(resumed, &project.path)
     }
 
     /// Checks a person's design issues as `orq run resume --design-issues` does, against the run's viewports,

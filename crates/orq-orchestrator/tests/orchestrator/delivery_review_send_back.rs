@@ -416,6 +416,24 @@ fn a_send_back_whose_resume_never_started_does_not_count_toward_the_limit() {
         .expect("one send back was resumed, so one is left");
 }
 
+#[test]
+fn a_cancelled_send_back_leaves_the_run_not_sent_back_and_does_not_count() {
+    // The send back's resume was refused: the send back is cancelled, and the run is resumed some
+    // other way later.
+    let w = held("cancel", &three_findings());
+    send_back_delivery_review(&w.store, "run-1", &[0], "").unwrap();
+
+    orq_orchestrator::cancel_send_back(&w.store, "run-1").unwrap();
+
+    let events = w.store.events("run-1").unwrap();
+    assert!(!orq_orchestrator::sent_back_since_ending(&events));
+    resumed_and_held_again(&w, "run-1", "run-2", &three_findings());
+    send_back_delivery_review(&w.store, "run-2", &[0], "").unwrap();
+    resumed_and_held_again(&w, "run-2", "run-3", &three_findings());
+    send_back_delivery_review(&w.store, "run-3", &[1], "")
+        .expect("only one send back was resumed, so one is left");
+}
+
 /// The review-delivery run's delivery review found `findings` and the run ended ready for review;
 /// its CI passed, so its worktree was cleaned up (the branch is kept).
 fn ready_for_review(tag: &str, findings: &Value) -> World {

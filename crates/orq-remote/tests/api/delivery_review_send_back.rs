@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 
 const HELD: &str = "held by delivery review: 1 critical finding; the branch and worktree are kept";
 
-/// Records the resumes it is asked for and starts nothing.
+/// Records the resumes it is asked for and starts nothing; the resume of `r-refused` is refused and that
+/// of `r-failed` fails.
 #[derive(Default)]
 struct Launcher {
     resumed: Mutex<Vec<(String, Option<String>)>>,
@@ -38,7 +39,11 @@ impl RunLauncher for Launcher {
             .lock()
             .unwrap()
             .push((run.to_string(), request.answer.map(str::to_string)));
-        Ok(format!("{run}-again"))
+        match run {
+            "r-refused" => Err(LaunchError::Refused("the run's checks said no".into())),
+            "r-failed" => Err(LaunchError::Failed("orq could not be run".into())),
+            _ => Ok(format!("{run}-again")),
+        }
     }
 }
 
@@ -295,4 +300,28 @@ fn a_held_run_is_resumed_with_exactly_the_chosen_findings_at_most_twice_and_its_
             .any(|row| row["action"] == "run.send_back" && row["outcome"] == "allowed"),
         "{audit:?}"
     );
+}
+
+#[test]
+fn a_send_back_whose_resume_is_refused_or_fails_leaves_the_run_not_sent_back() {
+    let s = setup("delivery-review-send-back-launch");
+    ended(&s, "r-refused", HELD, &[]);
+    ended(&s, "r-failed", HELD, &[]);
+
+    assert_eq!(
+        send_back(&s, "r-refused", json!({"findings": [0]})),
+        (409, json!({"error": "the run's checks said no"}))
+    );
+    assert_eq!(send_back(&s, "r-failed", json!({"findings": [0]})).0, 500);
+
+    let store = RunStore::new(&s.roots.state);
+    for run in ["r-refused", "r-failed"] {
+        let events = store.events(run).unwrap();
+        assert!(
+            !orq_orchestrator::sent_back_since_ending(&events),
+            "{run}: a later resume must not take the send back's path without its findings"
+        );
+        assert_eq!(shown_send_back(&s, run), json!({"left": 2}), "{run}");
+    }
+    assert_eq!(s.launcher.resumed.lock().unwrap().len(), 2);
 }

@@ -17,6 +17,34 @@ pub const SENT_BACK: &str = "delivery_review.sent_back";
 /// How many times a run (with the runs it carries on) may be sent back; after that it is merged or
 /// stopped.
 pub const SEND_BACK_LIMIT: usize = 2;
+/// The event that withdraws the run's last send back, whose resume was refused or failed.
+pub const SEND_BACK_CANCELLED: &str = "delivery_review.send_back_cancelled";
+
+/// Withdraw `run_id`'s last send back, as its resume never started: the run waits on its delivery
+/// review again, and the send back counts for nothing.
+pub fn cancel_send_back(store: &RunStore, run_id: &str) -> Result<(), String> {
+    let record = store
+        .load(run_id)
+        .map_err(|e| format!("cannot read {run_id}: {e:?}"))?;
+    record_event(store, &record, SEND_BACK_CANCELLED, json!({}))
+        .map_err(|e| format!("cannot record the cancelled send back of {run_id}: {e:?}"))
+}
+
+/// Whether a send back in `events` was not withdrawn by a cancel before the next send back.
+fn kept_send_back(events: &[Event]) -> bool {
+    let (mut kept, mut open) = (false, false);
+    for event in events {
+        match event.kind.as_str() {
+            SENT_BACK => {
+                kept |= open;
+                open = true;
+            }
+            SEND_BACK_CANCELLED => open = false,
+            _ => {}
+        }
+    }
+    kept || open
+}
 
 /// Record that `run_id` is sent back from its delivery review with the findings at `chosen`
 /// (positions in the stored review's findings) and `note`, and give the task its session is
@@ -102,7 +130,12 @@ pub fn sent_back_since_ending(events: &[Event]) -> bool {
     events
         .iter()
         .rev()
-        .find(|e| matches!(e.kind.as_str(), "run.completed" | "run.resumed" | SENT_BACK))
+        .find(|e| {
+            matches!(
+                e.kind.as_str(),
+                "run.completed" | "run.resumed" | SENT_BACK | SEND_BACK_CANCELLED
+            )
+        })
         .is_some_and(|e| e.kind == SENT_BACK)
 }
 
@@ -169,7 +202,7 @@ pub fn sent_back_before(store: &RunStore, run_id: &str) -> Result<usize, String>
             break;
         }
         events = read(&from)?;
-        if events.iter().any(|e| e.kind == SENT_BACK) {
+        if kept_send_back(&events) {
             count += 1;
         }
         seen.push(from);
