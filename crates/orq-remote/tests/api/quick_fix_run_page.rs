@@ -384,6 +384,46 @@ fn a_quick_fix_sent_back_keeps_each_rounds_note_and_diff() {
 }
 
 #[test]
+fn a_quick_fix_page_shows_at_most_a_mebibyte_of_diff_in_all() {
+    let s = setup("quick-fix-diff-budget");
+    let repo = git_repo(&s, &["qd"]);
+    ready_quick_fix(&s, &repo, "qd");
+    // Round two adds a file of 1.5 MiB: the whole diff and round two's diff both hold it.
+    let worktree = RunStore::new(&s.roots.state).load("qd").unwrap().worktree;
+    let line = format!("{}\n", "x".repeat(99));
+    std::fs::write(worktree.join("big.txt"), line.repeat(15 * 1024 + 512)).unwrap();
+    git(&worktree, &["add", "big.txt"]);
+    sent_back(&s, "make it 6px");
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qd-2",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["diff"][0]["path"], "big.txt");
+    let shown = |diff: &Value| -> usize {
+        diff.as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|file| file["hunks"].as_array().cloned().unwrap_or_default())
+            .map(|hunk| hunk.as_str().unwrap_or_default().len())
+            .sum()
+    };
+    let rounds = quick_fix["rounds"].as_array().cloned().unwrap_or_default();
+    let in_all =
+        shown(&quick_fix["diff"]) + rounds.iter().map(|r| shown(&r["diff"])).sum::<usize>();
+    assert!(in_all > 0);
+    assert!(
+        in_all <= 1024 * 1024,
+        "the page shows {in_all} bytes of diff"
+    );
+}
+
+#[test]
 fn reading_the_page_runs_no_diff_driver_the_project_configures() {
     let s = setup("quick-fix-textconv");
     let repo = git_repo(&s, &["qt"]);

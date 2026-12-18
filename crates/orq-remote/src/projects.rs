@@ -497,14 +497,18 @@ fn quick_fix_shown(
                     .collect()
             })
             .unwrap_or_default();
+    // One budget for the whole diff and each round's, so the rounds do not multiply what is read.
+    let mut budget = MAX_QUICK_FIX_DIFF;
+    let diff = diff_shown(worktree, &base, "HEAD", &mut budget);
+    let rounds = quick_fix_rounds(store, record, events, &base, logs_root, &mut budget);
     let shown = serde_json::json!({
         "ready": true,
         "target": record.target_branch,
-        "diff": diff_shown(worktree, &base, "HEAD"),
+        "diff": diff,
         "tests": quick_fix_tests(events),
         "review": review,
         "full_suite": "full suite left to CI",
-        "rounds": quick_fix_rounds(store, record, events, &base, logs_root),
+        "rounds": rounds,
         "actions": ["merge", "send_back", "drop"],
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
@@ -554,13 +558,15 @@ fn gate_head(events: &[orq_orchestrator::Event]) -> Option<String> {
 }
 
 /// Each round of the quick fix `record`, oldest first: the run it went in, the note it was sent back with (none for
-/// the first) and its diff, from the head the round before ended at (`base` for the first) to the head this one did.
+/// the first) and its diff, from the head the round before ended at (`base` for the first) to the head this one did,
+/// read from what is left of `budget`.
 fn quick_fix_rounds(
     store: &orq_orchestrator::RunStore,
     record: &orq_orchestrator::RunRecord,
     events: &[orq_orchestrator::Event],
     base: &str,
     logs_root: &Path,
+    budget: &mut usize,
 ) -> Vec<serde_json::Value> {
     // The runs it went round in, newest first: each resumed the one before, in the same worktree.
     let mut chain = vec![(record.run_id.clone(), events.to_vec())];
@@ -583,7 +589,7 @@ fn quick_fix_rounds(
             let shown = serde_json::json!({
                 "run": run,
                 "note": resume_answer(events, &logs_root.join(run)),
-                "diff": diff_shown(&record.worktree, &from, &head),
+                "diff": diff_shown(&record.worktree, &from, &head, budget),
             });
             from = head;
             shown
@@ -592,16 +598,16 @@ fn quick_fix_rounds(
 }
 
 /// The files `git diff from to` changes in `worktree`, in order, each with its hunks (header and lines, as text).
-/// Empty when git cannot say; at most [`MAX_SHOWN_DIFF`] of it is read.
-fn diff_shown(worktree: &Path, from: &str, to: &str) -> Vec<serde_json::Value> {
+/// Empty when git cannot say; at most `budget` bytes of it are read, and what is read is taken from `budget`.
+fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Vec<serde_json::Value> {
     let named = |name: &str| {
         (!name.is_empty() && name.chars().all(|c| c.is_ascii_hexdigit())) || name == "HEAD"
     };
-    if !named(from) || !named(to) || from == to {
+    if !named(from) || !named(to) || from == to || *budget == 0 {
         return Vec::new();
     }
     // Reading the page runs no program the project configures: no external diff and no textconv driver.
-    let Some(diff) = git_text(
+    let Some(diff) = git_bytes_at_most(
         worktree,
         &[
             "diff",
@@ -612,10 +618,12 @@ fn diff_shown(worktree: &Path, from: &str, to: &str) -> Vec<serde_json::Value> {
             to,
             "--",
         ],
+        *budget,
     ) else {
         return Vec::new();
     };
-    let diff: String = diff.chars().take(MAX_SHOWN_DIFF as usize).collect();
+    *budget -= diff.len();
+    let diff = String::from_utf8_lossy(&diff);
     let mut files: Vec<(String, Vec<String>)> = Vec::new();
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
@@ -654,6 +662,34 @@ fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
+/// What `git args` prints in `dir`, at most `limit` bytes of it: git is stopped once that much is read, so a large
+/// output is never held whole. `None` when git fails before then.
+fn git_bytes_at_most(dir: &Path, args: &[&str], limit: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = Vec::new();
+    let read = child.stdout.take().map(|stdout| {
+        // The pipe closes when this is dropped, so git stops writing even before it is killed.
+        stdout.take(limit as u64).read_to_end(&mut out)
+    });
+    let full = out.len() >= limit;
+    if full {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok()?;
+    (matches!(read, Some(Ok(_))) && (full || status.success())).then_some(out)
+}
+
+/// The most of a quick fix's diff its page reads, for its whole diff and its rounds' together.
+const MAX_QUICK_FIX_DIFF: usize = 1024 * 1024;
 /// The most of a run's reviewed diff read to show hunks of it.
 const MAX_SHOWN_DIFF: u64 = 16 * 1024 * 1024;
 /// How many lines of a hunk are shown before and after the line asked for.
