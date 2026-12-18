@@ -138,25 +138,22 @@ web() {
     # starts with the process: up to here, up to the bundle having been evaluated, and up to exit.
     cat >"$tmp/marks.cjs" <<'JS'
 const { appendFileSync } = require("fs");
-const { createRequire } = require("module");
 const started = performance.now();
-const jsdom = createRequire(process.env.WEB_PACKAGE)("jsdom");
+// The harness evaluates the bundle with vm.Script(...).runInContext, once per scenario: the mark is taken when
+// that returns. Only the one-node-per-scenario run (a bundle and a scenario as arguments) is measured here; a
+// harness server pays node start and the bundle's compile once, so its per-scenario phases are not these.
 let loaded;
-jsdom.JSDOM = class extends jsdom.JSDOM {
-    constructor(...args) {
-        super(...args);
-        const page = this.window;
-        const evaluate = page.eval;
-        page.eval = (source) => {
-            page.eval = evaluate;
-            const result = evaluate(source);
-            loaded = performance.now();
-            return result;
-        };
-    }
+const vm = require("node:vm");
+const runInContext = vm.Script.prototype.runInContext;
+vm.Script.prototype.runInContext = function (...args) {
+    const result = runInContext.apply(this, args);
+    if (loaded === undefined) loaded = performance.now();
+    return result;
 };
 process.on("exit", () => {
-    const phases = [started, loaded - started, performance.now() - loaded];
+    const end = performance.now();
+    if (loaded === undefined) loaded = end;
+    const phases = [started, loaded - started, end - loaded];
     appendFileSync(process.env.WEB_MARKS, phases.map(Math.floor).join(" ") + "\n");
 });
 JS

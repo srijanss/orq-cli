@@ -176,39 +176,39 @@ alone in its own process, or sets it on the `orq` process it starts.
 | 7 | 15.2 | 5.6–5.8 | shorter wait for Chromium's first answer. What is left is starting a real browser and server, and stopping them |
 | 8 | 9.9 | < 2.5 | 230 keys are copied into the store file first; the store still has to refuse the one that goes past its size |
 | 9 | 12.2 | < 2.5 | waits for the push sender to have nothing in flight instead of sleeping |
-| 10 | not measured | unchanged | the time is `cargo build -p orq-cli --bin orq`, which the helper runs once per test process so no stale binary is tested. Under nextest every test is its own process |
+| 10 | not measured: the session that wrote this could not run `cargo nextest run`, `cargo test` of a checked-out older commit or any script | not measured: same reason | the time is `cargo build -p orq-cli --bin orq`, which the helper runs once per test process so no stale binary is tested. Under nextest every test is its own process |
 | 11 | 4.4 | 4.3–4.8 | unchanged: the 80 saves are durable writes, and their order is what is checked |
 | 12 | 10.6 | 3.6–3.9 | shorter send timeout; that the real one is 10 s is checked at compile time |
 | 13 | 10.7 | < 2.5 | shorter wait for the detached run to register |
 | 14 | 10.2 | 3.2–3.3 | shorter wait for `pi` to list its models |
 | 15 | 10.2 | < 2.5 | the fake `ssh` sleeps 0.2 s instead of 1 s |
 | 16 | 10.0 | < 2.5 | shorter wait for the detached run to register |
-| 17 | 20.9 | unchanged | one headless Chromium start per page measured. Loading the pages side by side was tried: other layout tests then took about twice as long |
-| 18 | not measured | unchanged | runs `cargo nextest run`, which is what it checks |
-| 19 | not measured | unchanged | the same |
-| 20 | not measured | unchanged | as row 10 |
+| 17 | 20.9 | not measured: as row 10 | one headless Chromium start per page measured. Loading the pages side by side was tried: other layout tests then took about twice as long |
+| 18 | not measured: as row 10 | not measured: as row 10 | runs `cargo nextest run`, which is what it checks |
+| 19 | not measured: as row 10 | not measured: as row 10 | the same |
+| 20 | not measured: as row 10 | not measured: as row 10 | as row 10 |
 | 21 | 9.3 | 3.8–4.0 | waits for the push sender instead of sleeping |
-| 22 | 11.6 | unchanged | as row 17 |
+| 22 | 11.6 | not measured: as row 10 | as row 17 |
 | 23 | 7.2 | < 2.5 | waits for the descendant to say it has left the session, and then for what it says |
 | 24 | 7.2 | 4.2–4.4 | the driver's grace period is no longer than its deadline |
 | 25 | 8.7 | 7.6 | unchanged: it needs a log over the 8 MiB read cap, redacted by an unoptimised build |
 | 26 | 4.9 | < 2.5 | the reviews are seeded in one transaction |
 | 27 | 6.9 | < 2.5 | waits for the push sender instead of sleeping |
-| 28 | not measured | unchanged | no sleep or timeout to wait out: each scenario starts node, jsdom and the bundle (section 4, `web-tests-share-node-harness`) |
+| 28 | not measured: as row 10 | not measured: as row 10 | no sleep or timeout to wait out: each scenario starts node, jsdom and the bundle (section 4, `web-tests-share-node-harness`) |
 | 29 | 7.2 | < 2.5 | waits for the descendants to be killed instead of sleeping 3 s twice |
 | 30 | 6.5–8.6 | 7.2–9.1 | no change beyond the load: the time is the `orq` runs themselves, with no CI wait to shorten |
 | 31 | 6.0 | < 2.5 | 499 of the items are inserted in one statement |
 | 32 | 5.7–8.1 | 6.5–8.5 | as row 30 |
 | 33 | 5.2–7.6 | 6.0–8.0 | as row 30 |
-| 34 | not measured | unchanged | as row 28 |
+| 34 | not measured: as row 10 | not measured: as row 10 | as row 28 |
 | 35 | 5.8 | 4.8–5.9 | no real change: many pushes against a hanging endpoint, and a fixed 0.5 s to see that no more sends start |
 | 36 | 7.5 | 2.7–3.0 | its three cases run side by side |
-| 37 | not measured | unchanged | as row 28 |
+| 37 | not measured: as row 10 | not measured: as row 10 | as row 28 |
 | 38 | 6.8 | < 2.5 | reads the stream until the expected items arrive instead of for a fixed time |
 | 39 | 5.3 | < 2.5 | 8 lanes of 25 rounds side by side, each with its own folder |
 | 40 | 5.3 | < 2.5 | shorter wait for `pi` to list its models |
 | 41 | 5.3 | 3.2–3.4 | shorter wait for `pi`; the rest is the server and the page |
-| 42 | not measured | unchanged | as row 28 |
+| 42 | not measured: as row 10 | not measured: as row 10 | as row 28 |
 | 43 | 5.3 | 3.3–3.4 | as row 41 |
 | 44 | 5.2 | < 2.5 | shorter wait for `pi` to list its models |
 | 45 | 5.1 | < 2.5 | shorter wait for the ledger lock |
@@ -279,10 +279,50 @@ the one scenario that failed, while (b) would have moved every scenario out of R
   or the `web-src` dependencies the web tests still skip.
 - A socket path of 100 bytes or more (a long `TMPDIR`) falls back to one node per scenario, the old way.
 
-Measured through the project's test runner (`run_tests`, same machine, one run each, build included):
+What changed: node start and the bundle's load (jsdom, compile) are now paid once per server, not once per test. The
+"jsdom and bundle" row of the table above is therefore the cost of the old one-node-per-scenario run, and the
+per-test split of that table (node start 14 ms, jsdom and bundle 304 ms, scenario 74 ms) was taken before the
+server. It is not re-measured here (see below); a test through the server pays roughly the scenario phase plus a
+socket round trip.
+
+`scripts/test-speed.sh web` now marks "jsdom and bundle" where the harness evaluates the bundle: it wraps
+`vm.Script.prototype.runInContext`, which `web_react_harness.mjs` calls, instead of `page.eval`, which it no longer
+calls (that left the mark undefined and the phases NaN). It measures the one-node-per-scenario run (`node
+web_react_harness.mjs <bundle> <scenario>`), the fallback of a long `TMPDIR`. It does not measure the harness
+server, whose per-scenario time is the scenario phase alone.
+
+**Not re-measured in this session.** The session that wrote this could not run `scripts/test-speed.sh` (a script,
+`node` and `cargo nextest run` were all refused), so there is no new `web` result and no `gate` wall time. Run
+`scripts/test-speed.sh web` and `scripts/test-speed.sh gate` and put the result here.
+
+From the gate.log of `run-1796955590-1064197-1` (the run that added the harness server), through
+`scripts/test-speed.sh report` (nextest, 4 CPUs, other load not recorded). The log shows the `orq-web-harness`
+setup script ran (SETUP PASS):
+
+| | before (this doc, 2026-12-10) | after (that gate.log) | wall time |
+|---|---:|---:|---:|
+| nextest test run (Summary line) | 793 s | 696 s | - |
+| all tests summed | 3,169 s | 2,779 s | - |
+| orq-remote::web summed | 1,268 s | 752 s | - |
+
+The wall-time column is "-": a log has no time stamps per test, so it gives no per-binary wall time, and
+`scripts/test-speed.sh gate` (which keeps a JUnit file) was not run in this session. With 752 s summed on 4 CPUs,
+`orq-remote::web` cannot be under about 190 s of wall time. **The goal of `orq-remote::web` well under a minute of
+wall time is not met**: it is at least three times off, and 752 s summed against a minute on 4 CPUs (240 s of CPU)
+means the summed time would have to drop by about two thirds more.
+
+Measured separately through the project's test runner (`run_tests`, same machine, one run each, build included):
 `-p orq-remote --test web --test api --test ask_orq_tools_menu --test ask_orq_action_forms`, 3,267 tests, took
 929 s before and 522 s after; the `web` binary alone (1,350 tests) took 231 s. These are not the nextest wall times
-of the tables above; `scripts/test-speed.sh` has not been run again yet.
+of the tables above.
+
+### What is left
+
+Between 752 s summed and the goal, the report's slowest web tests are the headless Chromium layout tests
+(`web_long_words_layout`, `web_ask_orq_layout`: one browser start per page measured) and the push rounds with real
+timeouts (`web_push_dispatch`: server start, a hanging endpoint, a fixed 0.5 s to see that no more sends start). A
+re-run of `report` on a JUnit file will give the new top 50; the rows above name the causes known from the code. No
+feature is drafted for them here.
 
 ## 5. Build
 
@@ -322,10 +362,13 @@ the tests running beside it. Two tests that rerun one of their own tests in a ch
 module path now (`test_timing::…`, `remote_launch_failure_log::…`). The same 1,306 tests pass before and after.
 
 Measured with `cargo build -p orq-core --tests --config build.incremental=false`, each time into a new, empty
-`--target-dir`, twice before the change and twice after, on the 4-CPU VM. The pilot measured orq-core alone, not
-`--workspace`: four empty workspace builds need about 38 GB and the disk had 35 GB free, and this run could not
-remove a `target/` or zero and read sccache's statistics (`sccache` is not a command it may run). The orq-core test
-binaries are the only thing the change touches, so the difference is the same in a workspace build.
+`--target-dir`, twice before the change and twice after, on the 4-CPU VM, without sccache statistics. The pilot
+measured orq-core alone, not `--workspace`: four empty workspace builds need about 38 GB and the disk had 35 GB free,
+and that session could not remove a `target/` or zero and read sccache's statistics (`sccache` is not a command it
+may run). The workspace effect is not measured; the orq-core numbers below are all there is, and they are not
+evidence that a workspace build changes by the same amount.
+
+orq-core-only measurements:
 
 | build | orq-core test binaries | time | `target/` | load (1 min) |
 |---|---:|---:|---:|---|
