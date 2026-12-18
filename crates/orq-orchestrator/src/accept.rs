@@ -291,7 +291,7 @@ fn check_quick_fix(store: &RunStore, run_id: &str) -> Result<crate::store::RunRe
 }
 
 /// The head a run's gate last passed at: the `head_sha` of its last completed verify stage.
-fn gate_head(events: &[crate::Event]) -> Option<String> {
+pub(crate) fn gate_head(events: &[crate::Event]) -> Option<String> {
     events
         .iter()
         .rev()

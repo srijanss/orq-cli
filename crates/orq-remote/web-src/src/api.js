@@ -23,6 +23,7 @@ export const ROUTES = {
     "/api/projects/{project}/runs/{run}/review-again",
     "/api/projects/{project}/runs/{run}/stop",
     "/api/projects/{project}/runs/{run}/accept",
+    "/api/projects/{project}/runs/{run}/push-ci",
     "/api/projects/{project}/runs/{run}/merge-set-aside",
     "/api/projects/{project}/runs/{run}/merge-anyway",
     "/api/projects/{project}/runs/{run}/build-report",

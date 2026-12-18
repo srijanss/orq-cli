@@ -9,7 +9,10 @@ use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const MR: &str = "https://gitlab.example/o/r/-/merge_requests/7";
-const SELECTORS: [&str; 17] = [
+const SELECTORS: [&str; 20] = [
+    "[data-quick-fix-push-ci]",
+    "[data-quick-fix-ci]",
+    "[data-quick-fix-ci-log]",
     "[data-quick-fix-screenshots]",
     "[data-quick-fix-page]",
     "[data-quick-fix-shot]",
@@ -372,6 +375,87 @@ fn merge_accepts_the_run_and_drop_stops_it() {
     assert_eq!(
         posts(&out),
         vec![("/api/projects/alpha/runs/q-2/stop".to_string(), json!({}))]
+    );
+}
+
+/// A quick fix that changed `.gitlab-ci.yml`, in CI `state`, offering `actions`.
+fn ci_change(fix: &mut Value, state: &str, actions: Value) {
+    fix["actions"] = actions;
+    fix["ci"] = json!({"files": [".gitlab-ci.yml"], "state": state, "failing": [], "log_tail": "", "reason": "", "send_back_note": ""});
+}
+
+#[test]
+fn a_quick_fix_that_changed_ci_files_offers_push_and_watch_instead_of_merge() {
+    let Some(out) = page_with(
+        |fix| {
+            ci_change(
+                fix,
+                "not_pushed",
+                json!(["push_and_watch_ci", "send_back", "drop"]),
+            )
+        },
+        vec![
+            json!({"click": "[data-quick-fix-push-ci]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+        vec![json!({"status": 202, "json": {"run": "q-2"}})],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-quick-fix-merge]"), 0);
+    assert_eq!(count(&out, "[data-quick-fix-ci]"), 1);
+    let shown = texts(&out);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains(".gitlab-ci.yml") && text.contains("watch")),
+        "{shown:?}"
+    );
+    assert_eq!(
+        posts(&out),
+        vec![(
+            "/api/projects/alpha/runs/q-2/push-ci".to_string(),
+            json!({})
+        )]
+    );
+}
+
+#[test]
+fn a_failed_pipeline_shows_the_job_log_tail_and_sends_back_with_the_note_filled_in() {
+    let note = "The CI pipeline failed after the branch was pushed: pipeline 4.\n\nFix it so the pipeline passes.";
+    let Some(out) = page_with(
+        |fix| {
+            ci_change(fix, "failed", json!(["send_back", "drop"]));
+            fix["ci"]["failing"] = json!(["pipeline 4"]);
+            fix["ci"]["log_tail"] = json!("error: unknown key `scrip`");
+            fix["ci"]["send_back_note"] = json!(note);
+        },
+        vec![
+            json!({"click": "[data-quick-fix-send-back]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+        vec![json!({"status": 202, "json": {"run": "q-3"}})],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-quick-fix-merge]"), 0);
+    assert_eq!(count(&out, "[data-quick-fix-push-ci]"), 0);
+    assert_eq!(count(&out, "[data-quick-fix-ci-log]"), 1);
+    let shown = texts(&out);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("unknown key `scrip`")),
+        "{shown:?}"
+    );
+    assert_eq!(
+        posts(&out),
+        vec![(
+            "/api/projects/alpha/runs/q-2/resume".to_string(),
+            json!({"answer": note})
+        )]
     );
 }
 

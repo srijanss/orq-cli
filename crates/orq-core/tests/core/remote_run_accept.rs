@@ -179,6 +179,50 @@ fn merging_a_held_run_anyway_is_an_audited_action_a_passkey_session_steps_up_for
 }
 
 #[test]
+fn pushing_a_quick_fixs_ci_files_to_watch_their_pipeline_is_an_audited_action() {
+    let roots = roots("push-ci");
+    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let fake = Fake {
+        asked: Mutex::new(Vec::new()),
+    };
+    let post = |run: &str| {
+        let config = RemoteConfig {
+            token: "tok".into(),
+        };
+        let path = format!("/api/projects/p-1/runs/{run}/push-ci");
+        let request = Request {
+            method: "POST",
+            path: &path,
+            peer: "127.0.0.1".parse().unwrap(),
+            authorization: Some("Bearer tok"),
+        };
+        let r = handle_with(&roots, &config, "p", "p", &request, &fake);
+        (r.status, r.body)
+    };
+
+    assert_eq!(post("r-ok"), (202, json!({"run": "r-ok"})));
+    assert_eq!(
+        post("r-broken"),
+        (
+            500,
+            json!({"error": "the run's CI files could not be pushed"})
+        )
+    );
+    assert_eq!(
+        fake.asked.lock().unwrap()[0],
+        ("r-ok".to_string(), RunControl::PushAndWatchCi)
+    );
+    let row = |o: &str, r: &str| ("run.push_ci".to_string(), o.to_string(), r.to_string());
+    assert_eq!(
+        audit(&roots),
+        [
+            row("allowed", ""),
+            row("refused", "the run's CI files could not be pushed"),
+        ]
+    );
+}
+
+#[test]
 fn only_a_post_accepts_a_run() {
     let roots = roots("methods");
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();

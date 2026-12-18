@@ -465,7 +465,8 @@ fn delivery_review_shown(
 /// What the page of a quick fix ready to merge shows at its top, redacted: its diff against its target, the related
 /// tests its gate ran and their result, its review round's findings and how each was settled, that the full suite is
 /// left to CI, each round it went (with the note it was sent back with and that round's diff), and the actions it
-/// takes. Only a merge-local project's quick fix is merged here: one of a project that delivers by review that
+/// takes (a change to CI files is pushed and watched first: `ci` says how that stands, and `ci_watching` that this
+/// server is watching it now). Only a merge-local project's quick fix is merged here: one of a project that delivers by review that
 /// stopped ready to merge is offered Drop and why it is not merged, and one that opened its review (`quick_fix`,
 /// the ledger marks its feature a quick fix) shows that review's link. `None` for any other run.
 fn quick_fix_shown(
@@ -474,6 +475,7 @@ fn quick_fix_shown(
     events: &[orq_orchestrator::Event],
     logs_root: &Path,
     quick_fix: bool,
+    ci_watching: bool,
 ) -> Option<serde_json::Value> {
     if !orq_orchestrator::quick_fix_ready(events) {
         let review_url = orq_orchestrator::review_url(events).filter(|_| quick_fix)?;
@@ -530,7 +532,34 @@ fn quick_fix_shown(
         "screenshots": quick_fix_screenshots_shown(&logs_root.join(&record.run_id)),
     });
     match refused {
-        None => shown["actions"] = serde_json::json!(["merge", "send_back", "drop"]),
+        None => {
+            let ci_files = orq_orchestrator::quick_fix_changed_files(record)
+                .map(|names| orq_orchestrator::ci_files_changed(&names))
+                .unwrap_or_default();
+            if ci_files.is_empty() {
+                shown["actions"] = serde_json::json!(["merge", "send_back", "drop"]);
+            } else {
+                // A change to CI files is merged once its pipeline passed: it is pushed and watched first.
+                let head = git_text(worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
+                let mut ci = orq_orchestrator::quick_fix_ci_state(events, &head);
+                if ci.state == "watching" && !ci_watching {
+                    // Nothing is watching: the server went down in the middle of it.
+                    ci.state = "errored".into();
+                    ci.reason = "the watch ended before it found a result; push it again".into();
+                }
+                shown["actions"] = match ci.state.as_str() {
+                    "passed" => serde_json::json!(["merge", "send_back", "drop"]),
+                    "failed" => serde_json::json!(["send_back", "drop"]),
+                    "watching" => serde_json::json!([]),
+                    _ => serde_json::json!(["push_and_watch_ci", "send_back", "drop"]),
+                };
+                let send_back_note = ci_send_back_note(&ci);
+                shown["ci"] = serde_json::json!({
+                    "files": ci_files, "state": ci.state, "failing": ci.failing,
+                    "log_tail": ci.log_tail, "reason": ci.reason, "send_back_note": send_back_note,
+                });
+            }
+        }
         Some(why) => {
             shown["actions"] = serde_json::json!(["drop"]);
             shown["merge_refused"] = why.into();
@@ -539,6 +568,24 @@ fn quick_fix_shown(
     diff.add_to(&mut shown);
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()
+}
+
+/// The note a quick fix whose pipeline failed is sent back with, filled in for the person to edit: what failed and the
+/// end of the failing job's log. Empty for a pipeline that did not fail.
+fn ci_send_back_note(ci: &orq_orchestrator::QuickFixCi) -> String {
+    if ci.state != "failed" {
+        return String::new();
+    }
+    let mut note = format!(
+        "The CI pipeline failed after the branch was pushed: {}.",
+        ci.failing.join(", ")
+    );
+    if !ci.log_tail.trim().is_empty() {
+        note.push_str("\n\nThe end of the failing job's log:\n");
+        note.push_str(ci.log_tail.trim_end());
+    }
+    note.push_str("\n\nFix it so the pipeline passes.");
+    note
 }
 
 /// The related tests a quick fix's gate last ran, from its last verify stage event: `passed`, `failed` or `skipped`,
@@ -1785,6 +1832,16 @@ fn quick_fix_ready(store: &orq_orchestrator::RunStore, run: &str) -> bool {
         .is_ok_and(|events| orq_orchestrator::quick_fix_ready(&events))
 }
 
+/// Why the ready quick fix `run` in `store` is not merged yet: it changed CI files and its pipeline has not passed
+/// at its head. `None` when it may be merged as far as CI goes.
+fn quick_fix_ci_unmerged(store: &orq_orchestrator::RunStore, run: &str) -> Option<String> {
+    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else {
+        return None;
+    };
+    let head = git_text(&record.worktree, &["rev-parse", "HEAD"])?;
+    orq_orchestrator::quick_fix_ci_merge_refusal(&record, &events, &head)
+}
+
 /// Whether run `run` in `store` is a quick fix that opened its PR/MR: the ledger of the project at `repo` marks its
 /// feature a quick fix and the run has a review.
 fn quick_fix_in_review(repo: &Path, store: &orq_orchestrator::RunStore, run: &str) -> bool {
@@ -2348,6 +2405,10 @@ pub struct StoreProjects {
     plan_timeout: Option<std::time::Duration>,
     /// The program the target push's GitHub branch lookup runs; `gh` when unset.
     gh: Option<PathBuf>,
+    /// The program a quick fix's CI watch asks GitLab through; `glab` when unset.
+    glab: Option<PathBuf>,
+    /// How a quick fix's CI watch waits; the pipeline's own waits (15 s polls, 30 min) when unset.
+    ci_wait: Option<orq_orchestrator::CiWaitConfig>,
     /// The program asked which models take images when a design role is saved; `pi` on PATH when unset.
     pi: Option<PathBuf>,
     /// The program an Ask orq turn starts; `claude` when unset.
@@ -2506,6 +2567,8 @@ impl StoreProjects {
             plan_agent: None,
             plan_timeout: None,
             gh: None,
+            glab: None,
+            ci_wait: None,
             pi: None,
             chat_agent: None,
             chat_time_limit: None,
@@ -2610,6 +2673,18 @@ impl StoreProjects {
     /// Has the target push ask GitHub about its branch through `gh` instead of the `gh` on PATH.
     pub fn with_gh(mut self, gh: PathBuf) -> Self {
         self.gh = Some(gh);
+        self
+    }
+
+    /// Has a quick fix's CI watch ask GitLab through `glab` instead of the `glab` on PATH.
+    pub fn with_glab(mut self, glab: PathBuf) -> Self {
+        self.glab = Some(glab);
+        self
+    }
+
+    /// Has a quick fix's CI watch wait as `config` says instead of the pipeline's own waits.
+    pub fn with_ci_wait(mut self, config: orq_orchestrator::CiWaitConfig) -> Self {
+        self.ci_wait = Some(config);
         self
     }
 
@@ -3246,6 +3321,12 @@ impl StoreProjects {
                 orq_orchestrator::accept_run_delivering,
             )
         };
+        // A quick fix that changed CI files is merged once its pipeline passed, whatever a client asks.
+        if !held && quick_fix_ready(&store, run) {
+            if let Some(why) = quick_fix_ci_unmerged(&store, run) {
+                return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
+            }
+        }
         // A failed git command is for this machine's operator; any other answer is why the run cannot be accepted.
         match check(&store, run) {
             Ok(()) => {}
@@ -3271,6 +3352,63 @@ impl StoreProjects {
                 eprintln!(
                     "orq serve: accepting {run_id} failed: {}",
                     orq_core::redact::redact(&why)
+                );
+            }
+        });
+        Ok(RunControlOutcome::Done(run.to_string()))
+    }
+
+    /// The page's Push and watch CI of a ready quick fix that changed CI files: the run is checked now (its CI
+    /// files parse), and its branch (never its target) is then pushed and its pipeline watched in the background,
+    /// recorded on the run for every device. The run is held like an accept's, so nothing else acts on it meanwhile.
+    fn push_and_watch_ci(
+        &self,
+        store: orq_orchestrator::RunStore,
+        run: &str,
+    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
+        use orq_core::remote_inbox::RunControlOutcome;
+        let mut accepting = self
+            .accepting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if accepting.contains(run) {
+            return Ok(RunControlOutcome::Refused(format!(
+                "{run} is already being pushed or merged"
+            )));
+        }
+        // A failed git command is for this machine's operator; any other answer is why it cannot be pushed.
+        match orq_orchestrator::quick_fix_ci_check(&store, run) {
+            Ok(_) => {}
+            Err(why) if why.starts_with("git ") => return Err(why),
+            Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
+        }
+        let record = store.load(run).map_err(|error| format!("{error:?}"))?;
+        let program = match record.provider.as_str() {
+            "github" => self.gh.clone().unwrap_or_else(|| PathBuf::from("gh")),
+            _ => self.glab.clone().unwrap_or_else(|| PathBuf::from("glab")),
+        };
+        let config = self
+            .ci_wait
+            .clone()
+            .unwrap_or_else(|| orq_orchestrator::CiWaitConfig {
+                enabled: true,
+                poll_interval: std::time::Duration::from_secs(15),
+                timeout: std::time::Duration::from_secs(30 * 60),
+                command_timeout: std::time::Duration::from_secs(60),
+                no_ci_grace: std::time::Duration::from_secs(90),
+            });
+        accepting.insert(run.to_string());
+        drop(accepting);
+        let (in_flight, run_id) = (self.accepting.clone(), run.to_string());
+        let logs = self.roots.state.join("logs").join(run);
+        std::thread::spawn(move || {
+            let _release = Released(in_flight, run_id.clone());
+            if let Err(why) = orq_orchestrator::push_and_watch_quick_fix_ci(
+                &store, &run_id, &program, &logs, &config,
+            ) {
+                eprintln!(
+                    "orq serve: watching the CI of {run_id} failed: {}",
+                    orq_core::redact::redact(&format!("{why:?}"))
                 );
             }
         });
@@ -4256,6 +4394,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
             RunControl::Accept => self.accept(&project.path, store, run),
             RunControl::MergeAnyway => self.accept_in_background(&project.path, store, run, true),
+            RunControl::PushAndWatchCi => self.push_and_watch_ci(store, run),
             RunControl::BuildReport => self.build_report_now(&project, run),
             RunControl::MergeSetAside => {
                 // Only a run whose last merge was refused over the checkout's changes may set them aside.
@@ -6030,8 +6169,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 .find(|entry| entry.feature_name == record.feature_id);
             let logs_root = self.roots.state.join("logs");
             let quick_fix = entry.is_some_and(|entry| entry.quick_fix);
+            let ci_watching = self.being_accepted(run).is_some();
             if let Some(quick_fix) =
-                quick_fix_shown(&store, &record, &events, &logs_root, quick_fix)
+                quick_fix_shown(&store, &record, &events, &logs_root, quick_fix, ci_watching)
             {
                 shown["quick_fix"] = quick_fix;
             }

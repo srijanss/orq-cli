@@ -247,6 +247,8 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
     };
     // What the run was before an accept started, given back when the accept fails.
     let mut before_accept: Option<(RunPhase, Option<String>, Option<String>)> = None;
+    // Between a quick fix's `quick_fix.ci_started` and `quick_fix.ci_finished`.
+    let mut watching_ci = false;
     for event in events {
         let phase = match event.kind.as_str() {
             // A start with no result since the last one keeps what the run goes back to: it was accepting already.
@@ -277,6 +279,21 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
                     output: text("output"),
                     at: event.occurred_at.clone(),
                 });
+                continue;
+            }
+            // A quick fix's CI is pushed and watched while it waits for the person: the push and CI stages
+            // that watch writes do not make it a working run again.
+            crate::ci_wait::QUICK_FIX_CI_STARTED => {
+                watching_ci = true;
+                continue;
+            }
+            crate::ci_wait::QUICK_FIX_CI_FINISHED => {
+                watching_ci = false;
+                continue;
+            }
+            "stage.started" | "stage.completed" | "stage.skipped" | "stage.failed"
+                if watching_ci && matches!(event.stage.as_deref(), Some("push" | "ci")) =>
+            {
                 continue;
             }
             // A requested pause or a pause itself outlives the stages that finish around it.

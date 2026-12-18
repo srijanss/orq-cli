@@ -17,13 +17,13 @@ use orq_remote::projects::{LaunchError, ResumeRequest, RunLauncher, StoreProject
 use serde_json::{json, Value};
 
 /// How a ready quick fix's run ends: waiting for the person to merge it.
-const READY: &str =
+pub(crate) const READY: &str =
     "ready to merge: the quick fix waits for you to merge it; a quick fix's gate runs only \
                      the tests for the files it changed; full suite left to CI";
 
 /// Records the resumes it is asked for and starts nothing.
 #[derive(Default)]
-struct Launcher {
+pub(crate) struct Launcher {
     resumed: Mutex<Vec<(String, Option<String>)>>,
     started: Mutex<Vec<String>>,
 }
@@ -48,14 +48,14 @@ impl RunLauncher for Launcher {
     }
 }
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
+pub(crate) struct Setup {
+    pub(crate) scan: PathBuf,
+    pub(crate) roots: StorageRoots,
     launcher: Arc<Launcher>,
     tested: Arc<Mutex<Vec<String>>>,
 }
 
-fn setup(label: &str) -> Setup {
+pub(crate) fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
     let roots = StorageRoots {
         data: base.join("data"),
@@ -83,7 +83,7 @@ fn provider(s: &Setup) -> StoreProjects {
         }))
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args([
             "-c",
@@ -127,7 +127,7 @@ fn git_repo(s: &Setup, runs: &[&str]) -> PathBuf {
     path
 }
 
-fn event(
+pub(crate) fn event(
     project: &str,
     run: &str,
     n: usize,
@@ -246,7 +246,7 @@ fn quick_fix_ended(s: &Setup, repo: &Path, run: &str, delivery: Delivery, review
     }
 }
 
-fn send(
+pub(crate) fn send(
     s: &Setup,
     provider: &StoreProjects,
     method: &str,

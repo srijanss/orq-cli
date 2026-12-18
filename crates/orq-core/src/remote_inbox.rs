@@ -1021,6 +1021,9 @@ pub enum RunControl {
     BuildReport,
     /// Merge a merge-local run although the delivery review holds it.
     MergeAnyway,
+    /// Push the branch of a ready quick fix that changed CI files (never its target branch) and watch the
+    /// pipeline of the pushed head.
+    PushAndWatchCi,
 }
 
 /// How a Clean up of a merged run ended.
@@ -1465,6 +1468,7 @@ fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
         "merge-set-aside" => Some((id, run, RunControl::MergeSetAside)),
         "build-report" => Some((id, run, RunControl::BuildReport)),
         "merge-anyway" => Some((id, run, RunControl::MergeAnyway)),
+        "push-ci" => Some((id, run, RunControl::PushAndWatchCi)),
         _ => None,
     }
 }
@@ -3414,6 +3418,7 @@ fn control_run(
         RunControl::MergeSetAside => ("run.merge_set_aside", "the run could not be merged"),
         RunControl::BuildReport => ("run.build_report", "the review report could not be built"),
         RunControl::MergeAnyway => ("run.merge_anyway", "the run could not be merged"),
+        RunControl::PushAndWatchCi => ("run.push_ci", "the run's CI files could not be pushed"),
     };
     let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
         let _ = record(

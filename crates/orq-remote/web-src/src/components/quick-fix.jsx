@@ -156,9 +156,11 @@ function Screenshots({ record, source }) {
 }
 
 // Send back with a note: the run resumes in its own session with the note; a blank note is not sent.
-function SendBack({ runId, control }) {
+// `initial` is the note it starts with (a failed CI pipeline's note); what the person types replaces it.
+function SendBack({ runId, control, initial }) {
   const [phase, setPhase] = useState("idle");
-  const [note, setNote] = useState("");
+  const [typed, setTyped] = useState(null);
+  const note = typed === null ? initial : typed;
   const [said, setSaid] = useState("");
   const send = async () => {
     setPhase("sending");
@@ -189,7 +191,7 @@ function SendBack({ runId, control }) {
         <Confirm question={"Send " + runId + " back to its session with this note?"} answer="Yes, send back" tone="primary" busy={phase === "sending"} blocked={note.trim() === ""} onConfirm={send} onCancel={() => setPhase("idle")}>
           <label className="field">
             <span>What is still wrong</span>
-            <textarea data-quick-fix-note rows={3} value={note} maxLength={8000} onChange={(event) => setNote(event.target.value)} />
+            <textarea data-quick-fix-note rows={3} value={note} maxLength={8000} onChange={(event) => setTyped(event.target.value)} />
           </label>
         </Confirm>
       ) : null}
@@ -224,6 +226,52 @@ function QuickFixInReview({ fix, source }) {
   );
 }
 
+const CI_POLL_MS = 3000;
+
+// What the CI watch of a quick fix that changed CI files says: nothing is merged before its pipeline passed.
+const CI_SAYS = {
+  not_pushed: "Its branch is not pushed yet: push it and watch CI before merging.",
+  watching: "Its branch is pushed; watching its pipeline…",
+  passed: "The pipeline passed.",
+  failed: "The pipeline failed.",
+};
+
+// While the pipeline is watched, the page reads the run again every few seconds until the watch is over.
+function CiSection({ ci, control }) {
+  const state = text(ci.state);
+  useEffect(() => {
+    if (state !== "watching" || control === null) return undefined;
+    const timer = setInterval(control.onDone, CI_POLL_MS);
+    return () => clearInterval(timer);
+  }, [state, control]);
+  const files = listOf(ci.files).filter((file) => typeof file === "string");
+  const failing = listOf(ci.failing).filter((name) => typeof name === "string");
+  const says = Object.hasOwn(CI_SAYS, state) ? CI_SAYS[state] : "The watch ended without a result" + (text(ci.reason) === "" ? "." : ": " + ci.reason);
+  return (
+    <div data-quick-fix-ci={state}>
+      <h4>CI</h4>
+      <p>{"It changed " + files.join(", ") + ". " + says + (state === "failed" && failing.length > 0 ? " Failing: " + failing.join(", ") + "." : "")}</p>
+      {text(ci.log_tail) === "" ? null : <pre className="delivery-hunk" data-quick-fix-ci-log>{ci.log_tail}</pre>}
+    </div>
+  );
+}
+
+// After the push is accepted the watch starts a moment later: read the run again until it says so.
+function PushAndWatch({ runId, target, path, control }) {
+  const [pushed, setPushed] = useState(false);
+  useEffect(() => {
+    if (!pushed) return undefined;
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      control.onDone();
+      if (ticks >= 10) setPushed(false);
+    }, CI_POLL_MS);
+    return () => clearInterval(timer);
+  }, [pushed]);
+  return <RunAction kind="quick-fix-push-ci" tone="primary" icon="arrowUp" label="Push and watch CI" question={"Push the branch of " + runId + " and watch its pipeline? " + target + " is not pushed."} path={path} token={control.token} onDone={() => { setPushed(true); control.onDone(); }} done={() => "Pushing the branch of " + runId + " and watching its pipeline."} />;
+}
+
 export function QuickFix({ run, control, source = null }) {
   const fix = run.quick_fix;
   if (fix === null || typeof fix !== "object") return null;
@@ -234,8 +282,9 @@ export function QuickFix({ run, control, source = null }) {
   // Only a merge-local project's quick fix is merged here; the server says which ways on it offers.
   const actions = control === null || !RUN_ID.test(run.run_id) ? null : (
     <div className="run-actions">
+      {offered.includes("push_and_watch_ci") ? <PushAndWatch runId={run.run_id} target={target} path={path("push-ci")} control={control} /> : null}
       {offered.includes("merge") ? <RunAction kind="quick-fix-merge" tone="primary" icon="check" label={"Merge into " + target} question={"Merge " + run.run_id + " into " + target + "? Its full suite is left to CI."} path={path("accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null}
-      {offered.includes("send_back") ? <SendBack runId={run.run_id} control={control} /> : null}
+      {offered.includes("send_back") ? <SendBack runId={run.run_id} control={control} initial={isObject(fix.ci) ? text(fix.ci.send_back_note) : ""} /> : null}
       {offered.includes("drop") ? <RunAction kind="quick-fix-drop" tone="danger" label="Drop" question={"Drop " + run.run_id + "? It ends without merging, its entry goes back to pending, and its branch is kept."} path={path("stop")} token={control.token} onDone={control.onDone} done={() => "Dropped " + run.run_id + "."} /> : null}
     </div>
   );
@@ -245,6 +294,7 @@ export function QuickFix({ run, control, source = null }) {
       <h3>{refused === "" ? "Quick fix ready to merge" : "Quick fix not merged here"}</h3>
       {refused === "" ? null : <p data-quick-fix-merge-refused>{refused}</p>}
       {actions}
+      {isObject(fix.ci) ? <CiSection ci={fix.ci} control={control} /> : null}
       <CutWarning fix={fix} />
       <h4>Changes</h4>
       <Diff files={fix.diff} state={fix.diff_state} />
