@@ -1,5 +1,5 @@
 //! A run of a frontend feature uses the frontend steps; a grouped run with a frontend feature is a design group
-//! (tests/design_group_run.rs), and every other run starts as today.
+//! (tests/cli/design_group_run.rs), and every other run starts as today.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -46,7 +46,7 @@ fn check_group(repo: &GitFixture, group: &str) -> Output {
 }
 
 /// The project can run its design steps: a `[design]` table and a claude design reviewer, so a frontend run is
-/// not refused for its design setup (tests/run_refuses_frontend_without_design.rs).
+/// not refused for its design setup (tests/cli/run_refuses_frontend_without_design.rs).
 fn design_ready(repo: &GitFixture) {
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     std::fs::write(

@@ -57,7 +57,7 @@ fn mark_frontend(repo: &GitFixture, feature: &str) {
 }
 
 /// The project can run its design steps: a `[design]` table and a claude design reviewer, so a frontend
-/// run is not refused for its design setup (tests/run_refuses_frontend_without_design.rs).
+/// run is not refused for its design setup (tests/cli/run_refuses_frontend_without_design.rs).
 fn design_ready(repo: &GitFixture) {
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     std::fs::write(

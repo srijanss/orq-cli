@@ -9,11 +9,11 @@ The gate fails on these; a failed gate costs a gate-fix session and about 13 min
   call the web "read-only". Every `--flag` on a documented `orq serve` line, and every documented
   `orq remote passkey` command, must be in the CLI's usage line. Change a flag, a command or the setting names
   `remote_control` / `ORQ_REMOTE_CONTROL` and the guide together.
-  Enforced by crates/orq-cli/tests/remote_docs.rs.
+  Enforced by crates/orq-cli/tests/cli/remote_docs.rs.
 - Web feature view: the web source (crates/orq-remote/web-src/src, any file) and the built bundle crates/orq-remote/web/app.react.js
   both keep `data-ledger-kind`, `data-field-kind` and `ledger_kind`, and the draft editor offers the kinds
   `tdd`, `refactor`, `chore` and `investigate`. After editing the source, rebuild the bundle with `node build.mjs` in crates/orq-remote/web-src.
-  Enforced by crates/orq-cli/tests/feature_kind.rs.
+  Enforced by crates/orq-cli/tests/cli/feature_kind.rs.
 - Formatting: format only the files you changed, with `cargo fmt -- <file>...`; never `cargo fmt` on the whole
   workspace or a package. A formatting-only change in a file outside the feature's files is reverted, and
   `cargo fmt -- <file>` can reformat other files too: `git restore` any you did not mean to change.

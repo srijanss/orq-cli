@@ -110,11 +110,11 @@ fn the_web_feature_view_rule_and_its_check_read_the_web_source_not_main_jsx_alon
          crates/orq-remote/web/app.react.js both keep `data-ledger-kind`, `data-field-kind` and `ledger_kind`, \
          and the draft editor offers the kinds `tdd`, `refactor`, `chore` and `investigate`. After editing the \
          source, rebuild the bundle with `node build.mjs` in crates/orq-remote/web-src. Enforced by \
-         crates/orq-cli/tests/feature_kind.rs."
+         crates/orq-cli/tests/cli/feature_kind.rs."
     );
 
-    let check =
-        std::fs::read_to_string(workspace.join("crates/orq-cli/tests/feature_kind.rs")).unwrap();
+    let check = std::fs::read_to_string(workspace.join("crates/orq-cli/tests/cli/feature_kind.rs"))
+        .unwrap();
     assert!(
         check.contains("orq_test_support::web_source()"),
         "the rule's check reads the web source, any file"

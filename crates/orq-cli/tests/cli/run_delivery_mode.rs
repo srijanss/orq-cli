@@ -1364,7 +1364,7 @@ fn merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_a
         ("HERDR_TAB_ID", "w1:t1".as_ref()),
         ("HERDR_WORKSPACE_ID", "w1".as_ref()),
     ];
-    let name = "merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_and_still_merges";
+    let name = "run_delivery_mode::merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_and_still_merges";
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     executable(

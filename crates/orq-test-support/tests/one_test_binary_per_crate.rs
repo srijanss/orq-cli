@@ -52,6 +52,11 @@ const MERGED: &[MergedCrate] = &[
         ],
     },
     MergedCrate {
+        name: "orq-cli",
+        binary: "cli",
+        separate: &[],
+    },
+    MergedCrate {
         name: "orq-orchestrator",
         binary: "orchestrator",
         separate: &[

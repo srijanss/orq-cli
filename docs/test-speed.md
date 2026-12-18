@@ -423,6 +423,46 @@ dependencies, so the share saved is smaller than for a cold build.
 The measurement target dirs `/tmp/orq-orch-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
 person to remove (`rm -rf`).
 
-Doing the same for the other crates (397 more files under `tests/`, most in orq-orchestrator, orq-cli and
-orq-features, whose binaries link more of the workspace than orq-core's) would likely take most of the remaining
-~7 GB out of `target/` and cut the 81 s fully cached workspace build to well under half.
+### One test binary for orq-cli (2026-12-19)
+
+orq-cli's files under `tests/` are now modules of one test binary, `crates/orq-cli/tests/cli/main.rs`
+(`--test cli`): all 119 of them. nextest names its tests `orq-cli::cli <file>::<test>`, so the rows of sections 2 and 3
+that name `orq-cli::<file>` are now `orq-cli::cli <file>::…`. No file stays its own binary: none sets or removes an
+environment variable in its own process (`set_var` / `remove_var`), none installs a `#[global_allocator]`, and none
+depends on being alone in its process (the variables some tests need are set on a child `Command`, and
+`project_setup_new_file_modes` and `storage_maintenance` change umask and rlimit only in a `pre_exec` of the child).
+The two tests that rerun themselves in a child of the binary through `in_own_process_with_env`
+(`feature_effort_model::with_a_pi_implementer_a_run_is_refused_before_any_session_when_pi_cannot_list_its_models` and
+`run_delivery_mode::merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_and_still_merges`) name
+themselves by module path now, and the selector strings in `tdd_edit_guard`'s fixtures name `--test cli`. Scratch
+directories are `process_temp_dir()` joined with a name per test, and the only two prefixes two files shared
+(`orq-reviewer-switch-`, `orq-run-stop-`) are used with different tags, so the files do not collide in one process.
+CLAUDE.md names `crates/orq-cli/tests/cli/remote_docs.rs` and `crates/orq-cli/tests/cli/feature_kind.rs` now (and
+`claude_md_rules.rs` and `web_source.rs` in orq-test-support read those paths). `crates/orq-test-support/tests/
+one_test_binary_per_crate.rs` covers orq-cli with an empty list of files that stay separate.
+
+Test counts, `run_tests` on `-p orq-cli` (unit and integration tests, as `cargo test` runs them): 2,138 passed, 0 failed
+before and 2,138 passed, 0 failed after. No test was changed, removed or skipped beyond the names and paths above.
+(`cargo nextest list` is blocked in the sessions that made this change, so the counts are `cargo test`'s.)
+
+Measured as for orq-core: `cargo build -p orq-cli --tests --config build.incremental=false` into a new, empty
+`--target-dir`, twice before the change and twice after, on the 4-CPU VM, without sccache statistics (the dependencies
+came from sccache in all four, since the machine had built them before).
+
+| build | orq-cli test binaries | time | `target/` | load (1 min) |
+|---|---:|---:|---:|---|
+| before, first | 120 (119 files + the unit tests of `orq`) | 36.5 s | 2.3 GB | 5.1 when it ended |
+| before, second | 120 | 36.3 s | 2.3 GB | 7.0 when it ended |
+| after, first | 2 (`cli`, the unit tests of `orq`) | 24.0 s | 556 MB | 4.6 when it ended |
+| after, second | 2 | 24.3 s | 556 MB | 4.2 when it ended |
+
+That is about 12 s (a third) of build time and 1.7 GB of `target/` less for this crate, some 15 MB and 100 ms per
+binary removed. The after builds ran under less load than the before builds. Both builds were mostly cached
+dependencies, so the share saved is smaller than for a cold build.
+
+The measurement target dirs `/tmp/orq-cli-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
+person to remove (`rm -rf`): the session that made this change may not run `rm` or `cargo clean`.
+
+Doing the same for the other crates (the files under the `tests/` of orq-features, orq-agents, orq-git and orq-herdr,
+whose binaries link more of the workspace than orq-core's) would likely take most of the remaining `target/` out and
+cut the 81 s fully cached workspace build further.

@@ -214,7 +214,7 @@ fn red_allows_an_edit_to_the_test_file() {
 fn red_allows_any_edit_when_the_test_target_is_not_a_file() {
     let w = world("red-selector");
     for test in [
-        "-p orq-cli --test tdd_edit_guard",
+        "-p orq-cli --test cli tdd_edit_guard",
         "-p orq-cli --bin orq a_final_line_longer_than_the_buffer",
         "orq_cli::project_cmd::tests::a_final_line_longer_than_the_buffer",
         "",
@@ -263,7 +263,7 @@ fn a_test_file_not_yet_created_is_still_the_only_file_red_allows() {
 #[test]
 fn a_selector_test_target_leaves_implement_and_verify_checked() {
     let w = world("selector-other-phases");
-    let selector = "-p orq-cli --test tdd_edit_guard";
+    let selector = "-p orq-cli --test cli tdd_edit_guard";
     w.level("implement", selector, &[TARGET_FILE]);
     assert_eq!(
         refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))),
