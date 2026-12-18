@@ -179,7 +179,8 @@ fn limit_config(
             .map_err(|e| format!("{TDD_CONFIG} could not be kept to restore: {e}"))?;
     }
     write_config(&copy, &limited)?;
-    write_config(&path, &limited)?;
+    replace_file(&path, config_text(&limited)?.as_bytes())
+        .map_err(|e| format!("{TDD_CONFIG}: {e}"))?;
     if orqs {
         if let Some(note) = record_orq_written_file(worktree, TDD_CONFIG).pop() {
             return Err(note);
@@ -200,11 +201,12 @@ pub fn release_review_round_limit(worktree: &Path) -> Vec<String> {
     let path = worktree.join(TDD_CONFIG);
     let original = git_dir.join(ORIGINAL_TDD_CONFIG);
     let copy = git_dir.join(LIMITED_TDD_CONFIG);
-    // A config limited in place is put back as it was, while it is still what orq made it; orq's carried copy
-    // stays orq's.
-    if original.is_file() && same_bytes(&path, &copy) {
+    // A config limited in place is put back as it was, while it is still what orq made it: a regular file, never
+    // one swapped for a link, whose target is not the worktree's to write. orq's carried copy stays orq's.
+    if original.is_file() && is_regular_file(&path) && same_bytes(&path, &copy) {
         let orqs = is_unchanged_orq_file(worktree, TDD_CONFIG);
-        match std::fs::copy(&original, &path) {
+        let restored = std::fs::read(&original).and_then(|bytes| replace_file(&path, &bytes));
+        match restored {
             Ok(_) if orqs => notes.extend(record_orq_written_file(worktree, TDD_CONFIG)),
             Ok(_) => {}
             Err(e) => notes.push(format!(
@@ -228,6 +230,34 @@ pub fn release_review_round_limit(worktree: &Path) -> Vec<String> {
         notes.extend(record_orq_written_file(worktree, TDD_CONFIG));
     }
     notes
+}
+
+/// Whether `path` is a regular file, not a link to one.
+fn is_regular_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// Puts `bytes` at `path` whole, through a new file beside it renamed over it: a link put at `path` is replaced
+/// rather than followed, and a failure leaves `path` as it was rather than half written.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".orq-replace");
+    let temp = path.with_file_name(name);
+    match std::fs::remove_file(&temp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| file.write_all(bytes))
+        .and_then(|()| std::fs::rename(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 /// Whether the files at `a` and `b` both read and hold the same bytes.
@@ -273,9 +303,14 @@ fn with_round_limit(path: &Path, rounds: u64) -> Result<serde_json::Value, Strin
 
 /// Writes `config` to `path` as pretty JSON ending in a newline.
 fn write_config(path: &Path, config: &serde_json::Value) -> Result<(), String> {
+    std::fs::write(path, config_text(config)?).map_err(|e| format!("{TDD_CONFIG}: {e}"))
+}
+
+/// `config` as pretty JSON ending in a newline.
+fn config_text(config: &serde_json::Value) -> Result<String, String> {
     let mut text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
     text.push('\n');
-    std::fs::write(path, text).map_err(|e| format!("{TDD_CONFIG}: {e}"))
+    Ok(text)
 }
 
 /// Whether `name` is one of the files orq writes into a worktree as content, so a copy that no

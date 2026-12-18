@@ -285,3 +285,27 @@ fn a_config_that_cannot_be_limited_leaves_no_limit_behind() {
         );
     }
 }
+
+/// A worktree's config swapped for a link after orq limited it in place is not followed when the run leaves the
+/// lane: the file it points at, even one holding exactly the limited config, is left as it is, and so is the link.
+#[test]
+fn leaving_the_lane_never_writes_through_a_config_swapped_for_a_link() {
+    let repo = GitFixture::new();
+    std::fs::write(repo.root().join(TDD_CONFIG), CARRIED).unwrap();
+    let worktree = repo.add_linked_worktree("linked");
+    orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+    limit_review_rounds(&worktree, 1).unwrap();
+    let limited = std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap();
+    let elsewhere = repo.root().join("elsewhere.json");
+    std::fs::write(&elsewhere, &limited).unwrap();
+    std::fs::remove_file(worktree.join(TDD_CONFIG)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, worktree.join(TDD_CONFIG)).unwrap();
+
+    orq_orchestrator::release_review_round_limit(&worktree);
+
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), limited);
+    assert_eq!(
+        std::fs::read_link(worktree.join(TDD_CONFIG)).unwrap(),
+        elsewhere
+    );
+}
