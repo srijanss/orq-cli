@@ -226,6 +226,22 @@ fn a_quick_fix_sent_back_with_a_note_starts_its_session_again_in_the_same_worktr
 }
 
 #[test]
+fn a_quick_fix_with_commits_after_its_gate_is_not_merged_untested() {
+    let run = quick_fix("stale-gate", READY);
+    let worktree = run.repo.join(".claude/worktrees/run-1");
+    fs::write(worktree.join("page.css"), "padding: 99px\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "after the gate"]);
+    let refused = merge_quick_fix_check(&run.store, "run-1").unwrap_err();
+    assert!(refused.starts_with("run-1 is "), "{refused}");
+    assert!(refused.contains("after its related tests ran"), "{refused}");
+    let complete = |_: &str, features: &[String], _: &str| Ok(features.to_vec());
+    let refused =
+        merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete).unwrap_err();
+    assert!(refused.contains("after its related tests ran"), "{refused}");
+    assert_eq!(git(&run.repo, &["show", "main:page.css"]), "padding: 4px");
+}
+
+#[test]
 fn only_a_ready_quick_fix_is_merged_so() {
     let run = quick_fix("not-ready", "the review escalated: 1 finding open");
     let refused = merge_quick_fix_check(&run.store, "run-1").unwrap_err();

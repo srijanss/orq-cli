@@ -239,7 +239,24 @@ fn check_quick_fix(store: &RunStore, run_id: &str) -> Result<crate::store::RunRe
     if !quick_fix_ready(&events) {
         return Err(format!("{run_id} is not a quick fix ready to merge"));
     }
+    // It merges untested only at the head its related tests passed at.
+    let head = git(&record.worktree, &["rev-parse", "HEAD"])?;
+    if gate_head(&events).as_deref() != Some(head.trim()) {
+        return Err(format!(
+            "{run_id} is not a quick fix ready to merge: its head changed after its related tests ran; \
+             send it back to run them again"
+        ));
+    }
     Ok(record)
+}
+
+/// The head a run's gate last passed at: the `head_sha` of its last completed verify stage.
+fn gate_head(events: &[crate::Event]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.kind == "stage.completed" && event.stage.as_deref() == Some("verify"))
+        .and_then(|event| event.payload.get("head_sha")?.as_str().map(str::to_string))
 }
 
 /// Puts features of a project back to `pending`: `(project id, features)`, returning those it put back.
