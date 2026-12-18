@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use orq_core::project_settings::Delivery;
+use orq_core::store::run_queue::MAX_ANSWER_CHARS;
 use serde_json::{json, Value};
 
 use crate::delivery_review::{held_by_delivery_review, record_event, stored_delivery_review};
@@ -66,6 +67,14 @@ pub fn send_back_delivery_review(
         })
         .collect::<Result<Vec<&Value>, String>>()?;
     let note = note.trim();
+    // The task reaches the session as the resume's answer: one the resume would refuse is not recorded.
+    let task = task(&picked, note);
+    if task.chars().count() > MAX_ANSWER_CHARS {
+        return Err(format!(
+            "the chosen findings are too long to send back at once (the session's task is at most \
+             {MAX_ANSWER_CHARS} characters); choose fewer findings or a shorter note"
+        ));
+    }
     record_event(
         store,
         &record,
@@ -73,7 +82,7 @@ pub fn send_back_delivery_review(
         json!({ "findings": chosen, "note": note }),
     )
     .map_err(|e| format!("cannot record the send back of {run_id}: {e:?}"))?;
-    Ok(task(&picked, note))
+    Ok(task)
 }
 
 /// Whether the review-delivery run ended with its review ready and was not resumed since: its
@@ -177,7 +186,20 @@ fn task(findings: &[&Value], note: &str) -> String {
          the TDD cycle does; a finding about anything else needs no test. Fix only these findings.\n",
     );
     for (n, finding) in findings.iter().enumerate() {
-        let text = |key: &str| finding[key].as_str().unwrap_or("").trim().to_string();
+        // A resume's answer holds no control character but a new line or tab: any other is a space.
+        let text = |key: &str| {
+            finding[key]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .map(|c| match c {
+                    '\n' | '\t' => c,
+                    c if c.is_control() => ' ',
+                    c => c,
+                })
+                .collect::<String>()
+        };
         let line = finding["line"]
             .as_u64()
             .map(|line| format!(":{line}"))

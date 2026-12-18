@@ -295,6 +295,48 @@ fn a_send_back_with_no_finding_or_one_the_review_lacks_is_refused_and_nothing_is
     assert!(sent_back_events(&w).is_empty());
 }
 
+#[test]
+fn a_send_back_whose_task_is_too_long_for_a_resume_answer_is_refused_and_nothing_is_recorded() {
+    // Each finding's problem is in its task three times: about 4,600 characters a finding.
+    let long = |n: usize| format!("mine.txt {} {n}", "drops the orders ".repeat(90));
+    let w = held(
+        "too-long",
+        &json!([
+            finding("critical", "functional_correctness", &long(1)),
+            finding("medium", "testing", &long(2)),
+        ]),
+    );
+
+    let refused = send_back_delivery_review(&w.store, "run-1", &[0, 1], "").unwrap_err();
+
+    assert!(
+        refused.contains("too long") && refused.contains("choose fewer findings"),
+        "{refused}"
+    );
+    assert!(sent_back_events(&w).is_empty());
+    assert!(send_back_delivery_review(&w.store, "run-1", &[1], "").is_ok());
+}
+
+#[test]
+fn a_control_character_in_a_finding_does_not_reach_the_task_a_resume_answer_refuses() {
+    let w = held(
+        "control",
+        &json!([finding(
+            "critical",
+            "functional_correctness",
+            "mine.txt drops\r the\u{1b}[31m orders"
+        )]),
+    );
+
+    let task = send_back_delivery_review(&w.store, "run-1", &[0], "").unwrap();
+
+    assert!(
+        orq_core::store::run_queue::checked_answer(&task).is_ok(),
+        "{task:?}"
+    );
+    assert!(task.contains("mine.txt drops  the [31m orders"), "{task:?}");
+}
+
 /// `from` was sent back and resumed as `run_id`, on its branch and worktree, whose delivery review
 /// holds it again with `findings`.
 fn resumed_and_held_again(w: &World, from: &str, run_id: &str, findings: &Value) {
