@@ -190,3 +190,64 @@ fn a_worktree_that_leaves_the_quick_fix_lane_gets_the_usual_round_limit_back() {
         2
     );
 }
+
+/// The main checkout's own untracked config, allowing three rounds, carried into worktrees as orq's copy.
+const CARRIED: &str = "{\"adapter\": \"cargo-adapter\", \"reviewers\": {\"maxRounds\": 3}}\n";
+
+/// A quick fix limited in the carried copy of the main checkout's config gets that copy back as it was when it
+/// leaves the lane, still orq's to refresh; one someone changed since is theirs and stays.
+#[test]
+fn a_carried_config_limited_for_a_quick_fix_is_restored_when_it_leaves_the_lane() {
+    let repo = GitFixture::new();
+    std::fs::write(repo.root().join(TDD_CONFIG), CARRIED).unwrap();
+    let worktree = repo.add_linked_worktree("carried");
+    orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+    let carried = std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap();
+    assert_eq!(
+        config(&worktree.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        3
+    );
+    limit_review_rounds(&worktree, 1).unwrap();
+    assert_eq!(
+        config(&worktree.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        1
+    );
+
+    assert_eq!(
+        orq_orchestrator::release_review_round_limit(&worktree),
+        Vec::<String>::new()
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+        carried
+    );
+    let start = round_one_left_open(&worktree);
+    assert_eq!(
+        orq_orchestrator::escalated_review(&worktree, &start).unwrap(),
+        None,
+        "round 1 of 3 goes on"
+    );
+    // Still orq's copy: a later carry refreshes it from the main checkout.
+    std::fs::write(repo.root().join(TDD_CONFIG), CARRIED.replace('3', "4")).unwrap();
+    orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+    assert_eq!(
+        config(&worktree.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        4
+    );
+
+    // Changed by someone after orq limited it: kept as it is.
+    let edited = repo.add_linked_worktree("carried-edited");
+    orq_orchestrator::carry_local_files(repo.root(), &edited, None);
+    limit_review_rounds(&edited, 1).unwrap();
+    std::fs::write(
+        edited.join(TDD_CONFIG),
+        "{\"reviewers\": {\"maxRounds\": 2}}\n",
+    )
+    .unwrap();
+    orq_orchestrator::release_review_round_limit(&edited);
+    assert_eq!(
+        config(&edited.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        2
+    );
+}
