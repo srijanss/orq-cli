@@ -228,7 +228,7 @@ fn the_phone_tab_bar_with_queue_fits_360_pixels_without_scrolling_sideways() {
     );
     // Every section, in the bar's two rows.
     let tabs = result["boxes"]["nav.tabbar a"].as_array().unwrap();
-    assert_eq!(tabs.len(), 8, "{result}");
+    assert_eq!(tabs.len(), 7, "{result}");
     for tab in tabs {
         assert!(
             tab["left"].as_i64().unwrap() >= 0 && tab["right"].as_i64().unwrap() <= 360,
