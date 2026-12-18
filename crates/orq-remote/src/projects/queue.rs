@@ -44,7 +44,7 @@ struct RoundStart {
     run: String,
     /// The queue entry it was started for.
     feature: String,
-    /// Started for a quick fix: it holds the project's quick-fix lane, not a normal slot.
+    /// Started for a quick fix: it holds the project's quick-fix lane as well as its slot.
     quick_fix: bool,
 }
 
@@ -352,8 +352,12 @@ impl StoreProjects {
             self.push_queue_news(id, "queue_paused", Some(&run));
         }
         // A merge's release lands, or is refused, before the next run starts: its worktree is cut from the target.
-        // A run waiting for review holds every start but a quick fix's, below.
-        if queue.paused.is_some() || round.restart_pending || after_merge::release_pending(root) {
+        // A run waiting for review holds every start, a quick fix's as well.
+        if queue.paused.is_some()
+            || round.restart_pending
+            || after_merge::release_pending(root)
+            || in_review
+        {
             return Ok(false);
         }
         if let Some(hours) = &settings.queue_hours {
@@ -370,9 +374,6 @@ impl StoreProjects {
                 continue;
             }
             let quick = quick_fixes.starts(entry);
-            if in_review && !quick {
-                continue;
-            }
             match &entry.action {
                 None if start_wait(&ledger, &unlanded, &entry.feature).is_err() => continue,
                 None => {}
@@ -456,6 +457,10 @@ impl StoreProjects {
             if orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
                 .is_some()
             {
+                // A quick fix the limit holds says it waits for a free slot: it was approved to go at once.
+                if start == Some(true) {
+                    LimitWaits::of(&self.roots, git).add(&entry.feature);
+                }
                 return Ok(started);
             }
             let machine_active = match machine.limits.max_active {
@@ -2034,9 +2039,9 @@ impl QuickFixes {
 }
 
 /// The project's `active` runs, as (run, feature), that count against its run limit for a start
-/// (`start`: whether it starts a quick fix): a quick fix runs on top of the limit, one at a time, so
-/// it counts none but waits (why, as the error) while another quick fix is going; any other start
-/// counts the runs that are not quick fixes. Without a start (a run action), every run counts.
+/// (`start`: whether it starts a quick fix): every run counts, a running quick fix as one like any
+/// other, and a quick fix's start waits (why, as the error) while another quick fix is going: one
+/// quick fix runs at a time.
 pub(super) fn counted_for_start(
     quick: &QuickFixes,
     start: Option<bool>,

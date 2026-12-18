@@ -85,8 +85,9 @@ pub struct Options<'a> {
     /// count against it), and this much free disk, in GB, to start or resume a run.
     pub max_active_runs: Option<u8>,
     pub min_free_disk_gb: Option<u32>,
-    /// The project's quick fixes (feature ids): a quick fix runs on top of `max_active_runs`, one at
-    /// a time, and its run takes no normal slot, as [`orq_orchestrator::quick_fix_lane`] counts.
+    /// The project's quick fixes (feature ids): a quick fix counts as one active run against
+    /// `max_active_runs` like any other, and runs one at a time, as
+    /// [`orq_orchestrator::quick_fix_lane`] counts.
     pub quick_fixes: &'a [String],
     /// The machine's settings, `[runs]` in the user's config: at most this many runs active at
     /// once across every project, and this much free disk to start or resume a run.

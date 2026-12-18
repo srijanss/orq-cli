@@ -1,6 +1,7 @@
 //! The quick-fix lane in the queue: approving a quick fix queues it, it goes ahead of the other
-//! entries and starts on top of the project's run limit and past runs waiting for review, one quick
-//! fix at a time. Its dependencies and the queue's own holds (a pause) still hold it.
+//! entries, one quick fix at a time, and counts as one active run against the project's run limit
+//! like any other. Its dependencies, the run limits, a run waiting for review and the queue's own
+//! holds (a pause) still hold it.
 
 use crate::web_deps;
 
@@ -25,10 +26,20 @@ struct Launcher {
 impl RunLauncher for Launcher {
     fn start(&self, repo: &Path, feature: &str) -> Result<String, LaunchError> {
         let mut started = self.started.lock().unwrap();
-        // As a real id reads, `run-<seconds>-<pid>-<sequence>`: all started in the same second.
-        let run = format!("run-1000-1-{}-{feature}", started.len() + 1);
+        // As a real id reads, `run-<seconds>-<pid>-<sequence>`: all started in the same second. The
+        // feature goes in by its id, as a name may hold a space no run id may.
+        let run = format!(
+            "run-1000-1-{}-{}",
+            started.len() + 1,
+            orq_orchestrator::feature_id(feature)
+        );
         started.push((feature.to_string(), run.clone()));
-        seed_run(&self.state, repo, &run, feature);
+        seed_run(
+            &self.state,
+            repo,
+            &run,
+            &orq_orchestrator::feature_id(feature),
+        );
         Ok(run)
     }
 
@@ -304,8 +315,10 @@ fn approving_a_quick_fix_from_the_web_queues_it_and_a_normal_entry_not() {
     assert_eq!(q["entries"][0]["added_by"], json!("web"), "{q}");
 }
 
+/// With `queue_wait_for_review` on (the default), a run waiting for review holds a queued quick fix as
+/// it holds the other entries; once the review is done the quick fix starts first.
 #[test]
-fn a_run_waiting_for_review_holds_the_normal_entries_but_not_a_quick_fix() {
+fn a_run_waiting_for_review_holds_a_quick_fix_too() {
     let s = setup("qfq-review");
     git_repo(
         &s,
@@ -329,11 +342,26 @@ fn a_run_waiting_for_review_holds_the_normal_entries_but_not_a_quick_fix() {
     round(&s);
     assert_eq!(
         started(&s),
-        ["N-01", "Q-01"],
-        "a quick fix does not wait for a review"
+        ["N-01"],
+        "a quick fix waits for the review like the other entries"
     );
-    let held = entry(&s, "alpha", "N-02").unwrap();
-    assert_ne!(held["state"], json!("running"), "{held}");
+    let listed = queue(&s, "alpha");
+    assert_eq!(
+        listed["waiting_for_review"]["feature"],
+        json!("N-01"),
+        "{listed}"
+    );
+    let quick = entry(&s, "alpha", "Q-01").unwrap();
+    assert_eq!(quick["run"], Value::Null, "{quick}");
+    assert_ne!(quick["state"], json!("running"), "{quick}");
+
+    merged(&s, &run_of(&s, "N-01"));
+    round(&s);
+    assert_eq!(
+        started(&s),
+        ["N-01", "Q-01", "N-02"],
+        "once the review is done, the quick fix starts first"
+    );
 }
 
 #[test]
@@ -423,15 +451,31 @@ fn test_acceptance_approved_quick_fix_starts_first() {
     round(&s);
     assert!(started(&s).is_empty(), "the project is at its limit");
 
-    // Approving a quick fix queues it, and it starts in the next round, before the normal entries.
+    // Approving a quick fix queues it; it counts against the limit like any run, so it waits for a
+    // free slot, and says so.
     approve(&s, "alpha", "Q-01");
     let queued = entry(&s, "alpha", "Q-01").expect("an approved quick fix is queued");
     assert_eq!(queued["quick_fix"], json!(true), "the page shows its badge");
     round(&s);
+    assert!(
+        started(&s).is_empty(),
+        "the quick fix waits for the project's one slot: {:?}",
+        started(&s)
+    );
+    let waiting = entry(&s, "alpha", "Q-01").unwrap();
+    assert_eq!(
+        (&waiting["state"], &waiting["reason"]),
+        (&json!("waiting"), &json!("run limit reached")),
+        "it waits for a free slot: {waiting}"
+    );
+
+    // Once the running run ends, the quick fix takes the free slot before the normal entries.
+    merged(&s, "run-running");
+    round(&s);
     assert_eq!(
         started(&s),
         ["Q-01"],
-        "the quick fix goes on top of the limit"
+        "the quick fix starts first once a slot frees"
     );
 
     // A second quick fix waits for the first, and says so.
@@ -470,6 +514,58 @@ fn test_acceptance_approved_quick_fix_starts_first() {
     );
 }
 
+/// A quick fix the project's run limit holds is listed waiting for a free slot, still the entry to
+/// start next, the others queued behind it; once it starts, it no longer says it waits.
+#[test]
+fn a_quick_fix_held_by_the_run_limit_is_listed_waiting_for_a_free_slot() {
+    let s = setup("qfq-limit-wait");
+    let alpha = git_repo(
+        &s,
+        "alpha",
+        json!([
+            feature("RUNNING", "pending", false, &[]),
+            feature("N-01", "pending", false, &[]),
+            feature("Q-01", "draft", true, &[]),
+        ]),
+        Some(1),
+    );
+    seed_run(&s.roots.state, &alpha, "run-running", "RUNNING");
+    queue_add(&s, "alpha", &["N-01"]);
+    approve(&s, "alpha", "Q-01");
+    round(&s);
+    let listed = queue(&s, "alpha");
+    let shown: Vec<(&str, &str, &Value)> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["feature"].as_str().unwrap(),
+                e["state"].as_str().unwrap(),
+                &e["reason"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Q-01", "waiting", &json!("run limit reached")),
+            ("N-01", "queued", &Value::Null),
+        ],
+        "{listed}"
+    );
+
+    merged(&s, "run-running");
+    round(&s);
+    assert_eq!(started(&s), ["Q-01"]);
+    let going = entry(&s, "alpha", "Q-01").unwrap();
+    assert_eq!(
+        (&going["state"], &going["reason"]),
+        (&json!("running"), &Value::Null),
+        "{going}"
+    );
+}
+
 /// The list shows the entries with a run going first, in the order they started, and then the
 /// ones not started, in the order the queue starts them: the order of the start itself is the same.
 #[test]
@@ -485,12 +581,13 @@ fn the_queue_list_shows_the_running_entries_first() {
             feature("Q-01", "draft", true, &[]),
             feature("Q-02", "draft", true, &[]),
         ]),
-        Some(1),
+        Some(2),
     );
-    queue_add(&s, "alpha", &["N-01", "N-02", "N-03"]);
+    queue_add(&s, "alpha", &["N-01"]);
     round(&s);
     approve(&s, "alpha", "Q-01");
     round(&s);
+    queue_add(&s, "alpha", &["N-02", "N-03"]);
     approve(&s, "alpha", "Q-02");
     round(&s);
     assert_eq!(started(&s), ["N-01", "Q-01"], "the second quick fix waits");
@@ -588,8 +685,8 @@ fn under_the_machine_limit_a_project_whose_quick_fix_lane_is_taken_is_ranked_by_
     );
 }
 
-/// A group is never a quick fix, though a quick fix leads it: in the queue it holds a normal slot and
-/// leaves the quick-fix lane free.
+/// A group is never a quick fix, though a quick fix leads it: in the queue it holds a slot and leaves
+/// the quick-fix lane free, so a quick fix takes the project's other slot, ahead of a normal entry.
 #[test]
 fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_not_the_quick_fix_lane() {
     let s = setup("qfq-group");
@@ -602,7 +699,7 @@ fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_not_the_quick_fix_lane() {
             feature("N-02", "pending", false, &[]),
             feature("Q-02", "pending", true, &[]),
         ]),
-        Some(1),
+        Some(2),
     );
     seed_run(&s.roots.state, &alpha, "run-group", "Q-01");
     let runs = RunStore::new(&s.roots.state);
@@ -647,15 +744,16 @@ fn a_quick_fix_whose_name_has_a_space_is_known_by_its_run() {
         "it names the quick fix as the ledger does: {waiting}"
     );
     round(&s);
-    assert_eq!(
-        started(&s),
-        ["N-01"],
-        "the quick fix's run holds the lane and no normal slot"
+    assert!(
+        started(&s).is_empty(),
+        "the quick fix's run holds the lane and the project's one slot: {:?}",
+        started(&s)
     );
 }
 
 /// A normal feature whose name gives the same id as a quick fix's (`Fix_button` and `Fix button`)
-/// cannot be told from it on a run, so neither gets the quick fix's way past the run limit.
+/// cannot be told from it on a run, so the normal one is not a quick fix: a running quick fix does
+/// not hold it as a second quick fix, and it takes a free slot like any entry.
 #[test]
 fn a_normal_feature_whose_id_a_quick_fix_shares_is_not_a_quick_fix() {
     let s = setup("qfq-collide");
@@ -665,17 +763,19 @@ fn a_normal_feature_whose_id_a_quick_fix_shares_is_not_a_quick_fix() {
         json!([
             feature("Fix button", "pending", true, &[]),
             feature("Fix_button", "pending", false, &[]),
-            feature("N-01", "pending", false, &[]),
+            feature("Q-01", "pending", true, &[]),
         ]),
-        Some(1),
+        Some(2),
     );
-    seed_run(&s.roots.state, &alpha, "run-n", "N-01");
+    seed_run(&s.roots.state, &alpha, "run-quick", "Q-01");
     queue_add(&s, "alpha", &["Fix_button"]);
+    let listed = entry(&s, "alpha", "Fix_button").unwrap();
+    assert_eq!(listed["quick_fix"], json!(false), "{listed}");
     round(&s);
-    assert!(
-        started(&s).is_empty(),
-        "the normal feature waits for the run limit: {:?}",
-        started(&s)
+    assert_eq!(
+        started(&s),
+        ["Fix_button"],
+        "no quick fix, it takes the free slot though a quick fix runs"
     );
 }
 

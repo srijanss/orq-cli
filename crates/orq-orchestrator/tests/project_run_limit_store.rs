@@ -185,36 +185,46 @@ fn of_starts_racing_at_a_limit_of_one_exactly_one_is_recorded() {
     assert_eq!(store.run_ids().unwrap().len(), 1);
 }
 
-/// A quick fix starts on top of the project's limit and holds no normal slot; of quick fixes racing
-/// to start, with no limit as well, exactly one is recorded, the check made under the project's lock.
+/// A quick fix counts as one active run against the project's limit, like any run: its start is
+/// refused at the limit, and a running quick fix counts in every other start's count. Of quick fixes
+/// racing to start, with no limit as well, exactly one is recorded, the check made under the
+/// project's lock.
 #[test]
-fn quick_fixes_start_on_top_of_the_limit_and_of_quick_fixes_racing_exactly_one_is_recorded() {
+fn quick_fixes_count_toward_the_limit_and_of_quick_fixes_racing_exactly_one_is_recorded() {
     use orq_orchestrator::RunLimits;
     let store = store("quick-lane");
     let quick: Vec<String> = ["Q-01", "Q-02"].map(String::from).to_vec();
-    let one = RunLimits {
-        project: Some(1),
+    let limit = |project| RunLimits {
+        project,
         machine: None,
     };
-    let start = |run_id: &str, feature: &str| {
+    let start = |run_id: &str, feature: &str, project: Option<usize>| {
         store.start_group_run_in_lane(
             &record("p", run_id, feature),
             &[feature.to_string()],
-            one,
+            limit(project),
             &quick,
         )
     };
-    start("run-n", "N-01").unwrap();
-    start("run-q", "Q-01").expect("a quick fix goes on top of the limit");
-    match start("run-m", "N-02") {
+    start("run-n", "N-01", Some(1)).unwrap();
+    match start("run-q", "Q-01", Some(1)) {
         Err(StoreError::ProjectAtLimit { active: counted }) => assert_eq!(
             counted,
             vec![active("run-n", "N-01")],
-            "the quick fix holds no normal slot"
+            "a quick fix's start counts the project's runs"
+        ),
+        other => panic!("expected the limit to refuse the quick fix, got {other:?}"),
+    }
+    start("run-q", "Q-01", Some(2)).expect("a quick fix takes a free slot");
+    match start("run-m", "N-02", Some(2)) {
+        Err(StoreError::ProjectAtLimit { active: counted }) => assert_eq!(
+            counted,
+            vec![active("run-n", "N-01"), active("run-q", "Q-01")],
+            "the running quick fix holds a slot"
         ),
         other => panic!("expected the limit to refuse the start, got {other:?}"),
     }
-    match start("run-q2", "Q-02") {
+    match start("run-q2", "Q-02", None) {
         Err(StoreError::QuickFixRunning { run_id, feature_id }) => {
             assert_eq!((run_id.as_str(), feature_id.as_str()), ("run-q", "Q-01"))
         }

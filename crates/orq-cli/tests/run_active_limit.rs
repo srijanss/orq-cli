@@ -208,9 +208,10 @@ fn a_start_at_the_limit_exits_3_with_the_reason_and_creates_nothing_and_starts_o
     assert_eq!(text(&ready.stdout), "state: ready\n");
 }
 
-/// A quick fix runs on top of the project's limit, one at a time, and its run takes no normal slot.
+/// A quick fix counts as one active run against the project's limit, like any run: its start is
+/// refused at the limit, its running run holds a slot, and only one runs at a time.
 #[test]
-fn a_quick_fix_starts_on_top_of_the_limit_one_at_a_time_and_holds_no_normal_slot() {
+fn a_quick_fix_counts_toward_the_limit_and_runs_one_at_a_time() {
     let repo = repo();
     orq_test_support::write_ledger_bytes(
         repo.root(),
@@ -226,26 +227,23 @@ fn a_quick_fix_starts_on_top_of_the_limit_one_at_a_time_and_holds_no_normal_slot
     let home = home("quick-fix");
     save(&home, repo.root(), &limited(Some(1), None));
     seed_active(&home, repo.root(), "run-seed", "COM-02");
+    let name = project(repo.root()).name;
 
     let quick = start(repo.root(), &home, "Q-01", &["--check"]);
-    assert_eq!(quick.status.code(), Some(0), "{}", text(&quick.stderr));
-    assert_eq!(text(&quick.stdout), "state: ready\n");
-    let normal = start(repo.root(), &home, "COM-01", &["--check"]);
     assert_eq!(
-        normal.status.code(),
+        quick.status.code(),
         Some(EXIT_LIMIT),
-        "{}",
-        text(&normal.stderr)
+        "a quick fix waits for the limit: {}",
+        text(&quick.stderr)
     );
-
-    seed_active(&home, repo.root(), "run-quick", "Q-01");
-    let second = start(repo.root(), &home, "Q-02", &["--check"]);
-    assert_eq!(
-        second.status.code(),
-        Some(EXIT_LIMIT),
-        "never two quick fixes at once: {}",
-        text(&second.stderr)
+    assert!(
+        text(&quick.stderr).contains(&format!(
+            "{name} already has 1 active run (run-seed, COM-02)"
+        )),
+        "it says the project is at its limit: {}",
+        text(&quick.stderr)
     );
+    assert_eq!(text(&quick.stdout), "", "{}", text(&quick.stdout));
 
     append(
         &home,
@@ -255,12 +253,34 @@ fn a_quick_fix_starts_on_top_of_the_limit_one_at_a_time_and_holds_no_normal_slot
         "run.completed",
         serde_json::json!({"ending": "review_ready"}),
     );
-    let freed = start(repo.root(), &home, "COM-01", &["--check"]);
+    let freed = start(repo.root(), &home, "Q-01", &["--check"]);
+    assert_eq!(freed.status.code(), Some(0), "{}", text(&freed.stderr));
+    assert_eq!(text(&freed.stdout), "state: ready\n");
+
+    seed_active(&home, repo.root(), "run-quick", "Q-01");
+    let normal = start(repo.root(), &home, "COM-01", &["--check"]);
     assert_eq!(
-        freed.status.code(),
-        Some(0),
-        "the quick fix's run takes no normal slot: {}",
-        text(&freed.stderr)
+        normal.status.code(),
+        Some(EXIT_LIMIT),
+        "the running quick fix holds the project's one slot: {}",
+        text(&normal.stderr)
+    );
+    assert!(
+        text(&normal.stderr).contains("already has 1 active run (run-quick, Q-01)"),
+        "{}",
+        text(&normal.stderr)
+    );
+    let second = start(repo.root(), &home, "Q-02", &["--check"]);
+    assert_eq!(
+        second.status.code(),
+        Some(EXIT_LIMIT),
+        "never two quick fixes at once: {}",
+        text(&second.stderr)
+    );
+    assert!(
+        text(&second.stderr).contains("one quick fix runs at a time"),
+        "{}",
+        text(&second.stderr)
     );
 }
 
@@ -296,8 +316,8 @@ fn a_project_with_no_run_limit_still_runs_one_quick_fix_at_a_time() {
     assert_eq!(normal.status.code(), Some(0), "{}", text(&normal.stderr));
 }
 
-/// A group is never a quick fix, though a quick fix leads it: it holds a normal slot and leaves the
-/// quick-fix lane free, from its start, before it has recorded its members, and after.
+/// A group is never a quick fix, though a quick fix leads it: it holds a slot and leaves the quick-fix
+/// lane free, from its start, before it has recorded its members, and after.
 #[test]
 fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_leaves_the_quick_fix_lane_free() {
     let repo = repo();
@@ -347,10 +367,17 @@ fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_leaves_the_quick_fix_lane_
             "{}",
             text(&normal.stderr)
         );
+        // A quick fix waits for the slot the group holds, not for a quick fix to finish.
         let quick = start(repo.root(), &home, "Q-02", &["--check"]);
         assert_eq!(
             quick.status.code(),
-            Some(0),
+            Some(EXIT_LIMIT),
+            "the group holds the one slot (members recorded: {recorded}): {}",
+            text(&quick.stderr)
+        );
+        assert!(
+            text(&quick.stderr).contains("already has 1 active run (run-group, Q-01)")
+                && !text(&quick.stderr).contains("one quick fix runs at a time"),
             "the group is no quick fix (members recorded: {recorded}): {}",
             text(&quick.stderr)
         );
@@ -358,7 +385,7 @@ fn a_group_led_by_a_quick_fix_holds_a_normal_slot_and_leaves_the_quick_fix_lane_
 }
 
 /// A normal feature whose name gives the same id as a quick fix's (`Fix_button` and `Fix button`)
-/// cannot be told from it on a run, so it does not get the quick fix's way past the run limit.
+/// cannot be told from it on a run, so it is no quick fix: it waits for the run limit like any start.
 #[test]
 fn a_normal_feature_whose_id_a_quick_fix_shares_waits_for_the_run_limit() {
     let repo = repo();

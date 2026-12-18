@@ -203,22 +203,21 @@ pub struct LaneRun {
     pub quick_fix: bool,
 }
 
-/// The project's `active` runs a start is counted against, as (run id, feature id): a quick fix's
-/// start (`starting_quick`) counts none, and is refused while another quick fix runs (`Err` names
-/// that run); any other start counts the runs that are not quick fixes.
+/// The project's `active` runs a start is counted against, as (run id, feature id): every one of
+/// them, a running quick fix as well, since a quick fix counts as one active run like any other. A
+/// quick fix's start (`starting_quick`) is refused while another quick fix runs (`Err` names that
+/// run): one quick fix runs at a time.
 pub fn quick_fix_lane(
     starting_quick: bool,
     active: Vec<LaneRun>,
 ) -> Result<Vec<(String, String)>, (String, String)> {
-    let (quick, other): (Vec<_>, Vec<_>) = active.into_iter().partition(|run| run.quick_fix);
-    match (starting_quick, quick.into_iter().next()) {
-        (true, Some(going)) => Err((going.run_id, going.feature_id)),
-        (true, None) => Ok(Vec::new()),
-        (false, _) => Ok(other
-            .into_iter()
-            .map(|run| (run.run_id, run.feature_id))
-            .collect()),
+    if let Some(going) = active.iter().find(|run| starting_quick && run.quick_fix) {
+        return Err((going.run_id.clone(), going.feature_id.clone()));
     }
+    Ok(active
+        .into_iter()
+        .map(|run| (run.run_id, run.feature_id))
+        .collect())
 }
 
 /// The limits on active runs a start is held to; `None` is no limit.
@@ -372,10 +371,10 @@ impl RunStore {
     }
 
     /// [`RunStore::start_group_run_within`] in a project whose quick fixes are `quick_fixes` (feature
-    /// ids): a quick fix's start (one feature) runs on top of the project's limit, refused while
-    /// another quick fix runs, and any other start counts only the runs that are not quick fixes, as
-    /// [`quick_fix_lane`] counts them. The check and the start are made under the project's lock, with
-    /// no project limit as well.
+    /// ids): every start counts all the project's active runs against its limit, a running quick fix
+    /// as one like any other, and a quick fix's start (one feature) is refused while another quick
+    /// fix runs, as [`quick_fix_lane`] counts them. The check and the start are made under the
+    /// project's lock, with no project limit as well.
     pub fn start_group_run_in_lane(
         &self,
         record: &RunRecord,
