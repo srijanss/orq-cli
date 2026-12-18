@@ -844,6 +844,22 @@ fn outgrown_quick_fix(
     )
 }
 
+/// The last step before a review delivery is ready: the final design step, then, when it did not stop the run,
+/// the quick-fix lane check (`outgrown`, a detail when the change no longer fits), which sees every commit the
+/// design step made. `Some` with how the run stops.
+fn design_then_lane_check(
+    design: impl FnOnce() -> Result<Option<Report>, StoreError>,
+    outgrown: impl FnOnce() -> Result<Option<String>, StoreError>,
+) -> Result<Option<Report>, StoreError> {
+    if let Some(stop) = design()? {
+        return Ok(Some(stop));
+    }
+    match outgrown()? {
+        Some(detail) => stopped(Ending::Blocked, detail).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// `listed`, a path the project gives from its root, in the form git names changed files: no `.` parts,
 /// repeated, leading or trailing slashes, and `..` resolved; empty for the root itself. `None` for one
 /// that leaves the repository, which no changed file can be on.
@@ -5755,7 +5771,11 @@ fn stages(
     let mut detail = None;
     // A CI fix since the design passed gets a verification review before the review is ready.
     if ready {
-        if let Some(stop) = design()? {
+        // The design step may commit more (a correction round and its code review): the lane is checked again
+        // after it, so a quick fix it grew past the limits stops here too.
+        if let Some(stop) = design_then_lane_check(design, || {
+            outgrown_quick_fix(options, record, &store.events(run_id)?, settings)
+        })? {
             return Ok(stop);
         }
         // The final review of what the review request holds is reported with it and never blocks it. The
@@ -6654,6 +6674,7 @@ fn ci_verdict(outcome: CiFixOutcome) -> CiOutcome {
 #[cfg(test)]
 mod tests {
     use super::ahead_count;
+    use std::cell::Cell;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
@@ -6663,6 +6684,48 @@ mod tests {
             stdout: stdout.as_bytes().to_vec(),
             stderr: b"fatal: bad object\n".to_vec(),
         }
+    }
+
+    /// The quick-fix lane is checked after the final design step, so a quick fix the design correction grew past
+    /// the lane stops as too big; a design step that stops the run is not followed by the check.
+    #[test]
+    fn the_lane_check_runs_after_the_design_step_and_only_when_it_did_not_stop_the_run() {
+        use super::{design_then_lane_check, stopped, Ending};
+        // The design step commits a sixth file; only a check made after it sees it.
+        let committed = Cell::new(false);
+        let stop = design_then_lane_check(
+            || {
+                committed.set(true);
+                Ok(None)
+            },
+            || {
+                Ok(committed
+                    .get()
+                    .then(|| "too big for a quick fix: it changes 6 files".to_string()))
+            },
+        )
+        .unwrap()
+        .expect("the quick fix grown by the design step stops");
+        assert_eq!(stop.ending.name(), "blocked");
+        assert!(stop.detail.unwrap().contains("too big for a quick fix"));
+
+        // One that still fits goes on.
+        let fits = design_then_lane_check(|| Ok(None), || Ok(None)).unwrap();
+        assert!(fits.is_none());
+
+        // A design step that stops the run keeps its own ending, and the lane is not checked.
+        let checked = Cell::new(false);
+        let design_stop = design_then_lane_check(
+            || stopped(Ending::NeedsReview, "design needs review").map(Some),
+            || {
+                checked.set(true);
+                Ok(Some("too big".to_string()))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(design_stop.ending.name(), "needs_review");
+        assert!(!checked.get());
     }
 
     /// The implement session is told the crates its branch changed that have a tests folder, each once,
