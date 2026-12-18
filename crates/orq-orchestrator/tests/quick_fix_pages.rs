@@ -274,6 +274,61 @@ fn the_named_pages_are_captured_at_375_and_1280_and_a_wide_one_is_flagged() {
 }
 
 #[test]
+fn a_page_that_loads_at_one_viewport_and_not_the_other_keeps_its_screenshot_and_says_what_is_missing(
+) {
+    let design = settings(Some(vec!["serve".to_string()]));
+    // `/a/` loads at desktop and answers 500 at mobile; `/b/` loads at both.
+    let capture = |run: &CaptureRun| {
+        let CaptureOutcome::Captured(mut record) = fake_capture(run) else {
+            unreachable!()
+        };
+        for page in &mut record.pages {
+            if page.route == "/a/" && page.viewport == "mobile" {
+                page.image = None;
+                page.image_width = None;
+                page.image_height = None;
+                page.failure = Some("the page answered 500".to_string());
+            }
+        }
+        CaptureOutcome::Captured(record)
+    };
+    let changed = vec!["static/site.css".to_string()];
+    let notes = vec!["Pages: /a/ /b/".to_string()];
+    let shots = serde_json::to_value(
+        capture_quick_fix_pages(
+            &QuickFixPagesRun {
+                worktree: &folder("quick-fix-pages-partial-worktree"),
+                design: Some(&design),
+                changed: &changed,
+                notes: &notes,
+                run_logs: &folder("quick-fix-pages-partial-logs"),
+                env: &[],
+            },
+            &capture,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(shots["status"], "captured", "{shots}");
+    let a = &shots["pages"][0];
+    assert_eq!(a["route"], "/a/");
+    assert_eq!(a["screenshots"].as_array().unwrap().len(), 1, "{shots}");
+    assert_eq!(a["screenshots"][0]["viewport"], "desktop");
+    let missing = a["not_captured"].as_str().unwrap();
+    assert!(
+        missing.contains("mobile") && missing.contains("the page answered 500"),
+        "{shots}"
+    );
+    // A page with both screenshots has nothing missing.
+    assert_eq!(
+        shots["pages"][1]["screenshots"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(shots["pages"][1]["not_captured"], Value::Null, "{shots}");
+}
+
+#[test]
 fn a_capture_that_is_blocked_or_a_session_that_names_no_page_says_why_and_does_not_fail() {
     let design = settings(Some(vec!["serve".to_string()]));
     let changed = vec!["static/site.css".to_string()];

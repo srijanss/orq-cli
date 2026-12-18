@@ -358,12 +358,32 @@ fn shoot_named_pages(
                     })
                 })
                 .collect::<Vec<_>>();
-            let failure = taken.filter_map(|page| page.failure.clone()).next();
-            let not_captured = match (screenshots.is_empty(), failure) {
-                (true, Some(failure)) => Some(failure),
-                (true, None) => Some("the capture made no screenshot of the page".to_string()),
-                (false, _) => None,
-            };
+            let not_captured =
+                if screenshots.is_empty() {
+                    let failure = taken.filter_map(|page| page.failure.clone()).next();
+                    Some(failure.unwrap_or_else(|| {
+                        "the capture made no screenshot of the page".to_string()
+                    }))
+                } else {
+                    // A page shot at one viewport and not the other says which is missing, and why.
+                    let missing: Vec<String> = viewports
+                        .iter()
+                        .filter(|viewport| {
+                            !screenshots
+                                .iter()
+                                .any(|shot| shot.viewport == viewport.name)
+                        })
+                        .map(|viewport| {
+                            let why = taken
+                                .clone()
+                                .find(|page| page.viewport == viewport.name)
+                                .and_then(|page| page.failure.clone())
+                                .unwrap_or_else(|| "the capture made no screenshot".to_string());
+                            format!("at {}: {why}", viewport.name)
+                        })
+                        .collect();
+                    (!missing.is_empty()).then(|| missing.join("; "))
+                };
             QuickFixPage {
                 route: route.clone(),
                 screenshots,
