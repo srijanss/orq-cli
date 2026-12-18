@@ -835,10 +835,13 @@ fn outgrown_quick_fix(
     }
     let changed = changed_files(record, events).map_err(StoreError::Corrupt)?;
     let security_paths = settings.security_paths.as_deref().unwrap_or_default();
-    Ok(too_big_for_quick_fix(&changed, security_paths).map(|why| {
-        let ledger = orq_features::ledger_path(options.project);
-        send_back_to_normal_lane(&ledger, &slug(feature), &why)
-    }))
+    let generated = generated_files(&record.worktree, &changed);
+    Ok(
+        too_big_for_quick_fix(&changed, &generated, security_paths).map(|why| {
+            let ledger = orq_features::ledger_path(options.project);
+            send_back_to_normal_lane(&ledger, &slug(feature), &why)
+        }),
+    )
 }
 
 /// `listed`, a path the project gives from its root, in the form git names changed files: no `.` parts,
@@ -861,10 +864,52 @@ fn repo_relative(listed: &str) -> Option<String> {
 /// The most files a quick fix may change and stay one.
 const QUICK_FIX_MAX_FILES: usize = 5;
 
+/// The paths of `changed` the repository at `worktree` marks as generated: the git attribute
+/// `linguist-generated` set or true, or `diff` unset (`-diff`), read in one `git check-attr` call. When
+/// the attributes cannot be read, none: every file then counts.
+fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(output) = Command::new("git")
+        .arg("-C")
+        .arg(worktree)
+        .args(["check-attr", "-z", "linguist-generated", "diff", "--"])
+        .args(changed)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path and attribute.
+    let fields: Vec<&[u8]> = output.stdout.split(|b| *b == 0).collect();
+    let mut generated: Vec<String> = Vec::new();
+    for entry in fields.chunks_exact(3) {
+        let (path, attribute, value) = (entry[0], entry[1], entry[2]);
+        let marked = match attribute {
+            b"linguist-generated" => value == b"set" || value == b"true",
+            b"diff" => value == b"unset",
+            _ => false,
+        };
+        let path = String::from_utf8_lossy(path).into_owned();
+        if marked && !generated.contains(&path) {
+            generated.push(path);
+        }
+    }
+    generated
+}
+
 /// Why a quick fix that changed `changed` (paths from the worktree root) no longer fits the lane, if it does
 /// not: too many files, a migration, a dependency or lock file, or a file on one of the project's
-/// `security_paths` (a file, or a folder and all under it).
-fn too_big_for_quick_fix(changed: &[String], security_paths: &[String]) -> Option<String> {
+/// `security_paths` (a file, or a folder and all under it). The file count skips the `generated` paths; every
+/// other rule counts them.
+fn too_big_for_quick_fix(
+    changed: &[String],
+    generated: &[String],
+    security_paths: &[String],
+) -> Option<String> {
     let security_paths: Vec<String> = security_paths
         .iter()
         .filter_map(|listed| repo_relative(listed))
@@ -882,10 +927,19 @@ fn too_big_for_quick_fix(changed: &[String], security_paths: &[String]) -> Optio
     if let Some(path) = changed.iter().find(on_security_path) {
         return Some(format!("{path} is on a security path"));
     }
-    if changed.len() > QUICK_FIX_MAX_FILES {
+    let counted = changed
+        .iter()
+        .filter(|path| !generated.contains(path))
+        .count();
+    if counted > QUICK_FIX_MAX_FILES {
+        let skipped = changed.len() - counted;
+        let skipped = if skipped == 0 {
+            String::new()
+        } else {
+            format!(" ({skipped} generated not counted)")
+        };
         return Some(format!(
-            "it changes {} files, more than {QUICK_FIX_MAX_FILES}",
-            changed.len()
+            "it changes {counted} files{skipped}, more than {QUICK_FIX_MAX_FILES}"
         ));
     }
     let is_migration = |path: &&String| {

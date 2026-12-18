@@ -168,6 +168,8 @@ struct Setup<'a> {
     entry: Option<serde_json::Value>,
     /// Arguments added to `orq run`.
     args: &'a [&'a str],
+    /// The project's committed `.gitattributes`, when it has one.
+    attributes: &'a str,
 }
 
 fn run_in(setup: &Setup<'_>) -> Ran {
@@ -189,6 +191,22 @@ fn run_in(setup: &Setup<'_>) -> Ran {
         for (key, value) in fields {
             entry[key] = value.clone();
         }
+    }
+    if !setup.attributes.is_empty() {
+        std::fs::write(repo.root().join(".gitattributes"), setup.attributes).unwrap();
+        git(repo.root(), &["add", ".gitattributes"]);
+        git(
+            repo.root(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.example",
+                "commit",
+                "-qm",
+                "attributes",
+            ],
+        );
     }
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
@@ -558,4 +576,105 @@ fn a_quick_fix_that_grows_after_its_session_is_still_too_big() {
         !git(ran.repo.root(), &["branch", "--list", &branch]).is_empty(),
         "the branch {branch} is kept"
     );
+}
+
+/// Attributes marking everything under `gen/` as generated, and `dist/` as no-diff.
+const GENERATED_ATTRIBUTES: &str = "gen/* linguist-generated\ndist/* -diff\n";
+
+const HAND_WRITTEN: [&str; 6] = [
+    "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+];
+
+#[test]
+fn generated_files_do_not_count_toward_the_quick_fix_file_limit() {
+    // Four hand-written files and three generated ones: seven in all, but only four count.
+    let mut files = HAND_WRITTEN[..4].to_vec();
+    files.extend(["gen/one.js", "gen/two.js", "dist/three.js"]);
+    let ran = run_in(&Setup {
+        files: &files,
+        member_gate: true,
+        attributes: GENERATED_ATTRIBUTES,
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(!said.contains("too big for a quick fix"), "{said}");
+    assert!(said.contains("ready to merge"), "{said}");
+    assert_eq!(ran.entry()["quickFix"], true, "{said}");
+}
+
+#[test]
+fn too_many_hand_written_files_still_send_a_quick_fix_back_and_the_reason_names_the_skipped_count()
+{
+    let mut files = HAND_WRITTEN.to_vec();
+    files.extend(["gen/one.js", "gen/two.js", "dist/three.js"]);
+    let ran = run_in(&Setup {
+        files: &files,
+        member_gate: true,
+        attributes: GENERATED_ATTRIBUTES,
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains(
+            "too big for a quick fix: it changes 6 files (3 generated not counted), more than 5"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+    assert_ne!(ran.entry()["quickFix"], true, "{said}");
+}
+
+#[test]
+fn a_generated_file_in_a_migrations_folder_still_sends_a_quick_fix_back() {
+    let ran = run_in(&Setup {
+        files: &["src/a.rs", "app/migrations/0002_gen.py"],
+        member_gate: true,
+        attributes: "app/migrations/* linguist-generated\n",
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: app/migrations/0002_gen.py is a migration"),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+}
+
+#[test]
+fn a_generated_file_on_a_security_path_still_sends_a_quick_fix_back() {
+    let ran = run_in(&Setup {
+        files: &["src/a.rs", "app/accounts/views.py"],
+        settings: "security_paths = [\"app/accounts\"]\n",
+        member_gate: true,
+        attributes: "app/accounts/* linguist-generated\n",
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: app/accounts/views.py is on a security path"),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+}
+
+#[test]
+fn without_a_gitattributes_every_changed_file_counts() {
+    let ran = run_in(&Setup {
+        files: &[
+            "src/a.rs",
+            "gen/one.js",
+            "gen/two.js",
+            "gen/three.js",
+            "dist/four.js",
+            "dist/five.js",
+        ],
+        member_gate: true,
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: it changes 6 files, more than 5"),
+        "{said}"
+    );
+    assert!(!said.contains("generated not counted"), "{said}");
 }

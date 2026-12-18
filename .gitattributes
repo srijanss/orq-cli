@@ -1,2 +1,3 @@
 crates/orq-remote/web/app.react.js -diff
 crates/orq-remote/web/app.react.js.stamp -diff
+crates/orq-remote/web/sw.js linguist-generated
