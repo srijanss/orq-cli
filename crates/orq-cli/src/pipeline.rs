@@ -839,7 +839,14 @@ fn outgrown_quick_fix(
     Ok(
         too_big_for_quick_fix(&changed, &generated, security_paths).map(|why| {
             let ledger = orq_features::ledger_path(options.project);
-            send_back_to_normal_lane(&ledger, &slug(feature), &why)
+            let detail = send_back_to_normal_lane(&ledger, &slug(feature), &why);
+            // Back in the normal lane, the worktree reviews as the project's config allows.
+            let notes = orq_orchestrator::release_review_round_limit(&record.worktree);
+            if notes.is_empty() {
+                detail
+            } else {
+                format!("{detail} ({})", notes.join("; "))
+            }
         }),
     )
 }

@@ -20,6 +20,16 @@ const CANDIDATES: [&str; 6] = [
 /// The project's TDD config, carried in from the main checkout.
 const TDD_CONFIG: &str = ".tdd-config.json";
 const MANIFEST: &str = "orq-written.json";
+/// In the worktree's git directory: the copy of a tracked TDD config with a quick fix's round limit.
+const LIMITED_TDD_CONFIG: &str = "orq-tdd-config.json";
+/// In the worktree's git directory: the review round limit orq set for the run (a quick fix's one round).
+const ROUND_LIMIT: &str = "orq-review-round-limit";
+
+/// The review round limit [`limit_review_rounds`] recorded for `worktree`'s run, if it did.
+pub(crate) fn recorded_round_limit(worktree: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(git_dir(worktree)?.join(ROUND_LIMIT)).ok()?;
+    text.trim().parse().ok().filter(|&limit| limit > 0)
+}
 
 /// What `path` is now: a link's target, or a regular file's content hash. `None` for anything else.
 fn fingerprint(worktree: &Path, name: &str) -> Option<String> {
@@ -40,9 +50,13 @@ fn fingerprint(worktree: &Path, name: &str) -> Option<String> {
 }
 
 fn manifest_path(worktree: &Path) -> Option<PathBuf> {
+    git_dir(worktree).map(|dir| dir.join(MANIFEST))
+}
+
+/// The worktree's own git directory, outside its files.
+fn git_dir(worktree: &Path) -> Option<PathBuf> {
     let out = git_raw(worktree, &["rev-parse", "--absolute-git-dir"]).ok()?;
-    out.success
-        .then(|| PathBuf::from(out.stdout.trim()).join(MANIFEST))
+    out.success.then(|| PathBuf::from(out.stdout.trim()))
 }
 
 /// Records what orq wrote into `worktree`, so cleanup and reap can tell it from the agent's own work.
@@ -100,23 +114,98 @@ pub(crate) fn record_orq_written_file(worktree: &Path, name: &str) -> Vec<String
     }
 }
 
-/// Sets `reviewers.maxRounds` to `rounds` in the worktree's TDD config, as a quick-fix run allows: the main
-/// checkout's config is left as it is. orq's carried copy stays recorded as orq's. Returns the config's path,
-/// for the TDD server to read, or why it was not written: a config the branch tracks is the branch's own.
+/// Gives a quick-fix worktree's TDD server a config with `reviewers.maxRounds` set to `rounds`; the main
+/// checkout's config is left as it is. An untracked config is changed in place (orq's carried copy stays
+/// recorded as orq's); with none, orq writes one holding only the limit, kept out of the branch and recorded
+/// as orq's; a config the branch tracks is never changed, and the limit goes into a copy of it in the
+/// worktree's git directory. Returns the path the TDD server is to read, or why there is none.
 pub fn limit_review_rounds(worktree: &Path, rounds: u64) -> Result<PathBuf, String> {
     let tracked = git_raw(worktree, &["ls-files", "--error-unmatch", "--", TDD_CONFIG])
         .map_err(|e| format!("whether {TDD_CONFIG} is tracked could not be checked: {e:?}"))?;
-    if tracked.success {
-        return Err(format!(
-            "the branch tracks {TDD_CONFIG}, so its review round limit is the branch's own"
-        ));
-    }
     let path = worktree.join(TDD_CONFIG);
-    if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-        return Err(format!("the worktree has no {TDD_CONFIG} to limit"));
+    let git_dir = git_dir(worktree).ok_or_else(|| {
+        "the worktree's git directory could not be found to record the round limit in".to_string()
+    })?;
+    // orq's own reading of the review loop holds to the limit whatever any config says.
+    std::fs::write(git_dir.join(ROUND_LIMIT), format!("{rounds}\n"))
+        .map_err(|e| format!("the round limit could not be recorded: {e}"))?;
+    if tracked.success {
+        // The branch's own file is never changed, so nothing of the limit can reach a commit and nothing
+        // needs restoring before delivery: the server reads a limited copy in the worktree's git directory.
+        let copy = git_dir.join(LIMITED_TDD_CONFIG);
+        write_config(&copy, &with_round_limit(&path, rounds)?)?;
+        return Ok(copy);
+    }
+    if std::fs::symlink_metadata(&path).is_err() {
+        // No config at all: orq writes one holding only the limit, kept out of the branch and recorded as orq's.
+        crate::local_files::exclude_locally(worktree, TDD_CONFIG)
+            .map_err(|why| format!("{TDD_CONFIG} could not be kept out of the branch: {why}"))?;
+        write_config(
+            &path,
+            &serde_json::json!({"reviewers": {"maxRounds": rounds}}),
+        )?;
+        if let Some(note) = record_orq_written_file(worktree, TDD_CONFIG).pop() {
+            return Err(note);
+        }
+        return Ok(path);
     }
     let orqs = is_unchanged_orq_file(worktree, TDD_CONFIG);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{TDD_CONFIG}: {e}"))?;
+    write_config(&path, &with_round_limit(&path, rounds)?)?;
+    if orqs {
+        if let Some(note) = record_orq_written_file(worktree, TDD_CONFIG).pop() {
+            return Err(note);
+        }
+    }
+    Ok(path)
+}
+
+/// Undoes [`limit_review_rounds`] for a worktree whose run is not a quick fix (one that outgrew the lane and
+/// goes on in the normal one): orq's recorded limit and its limited copy go, and so does a config orq wrote
+/// only to hold the limit, while nobody has changed it. Returns a note on a problem.
+pub fn release_review_round_limit(worktree: &Path) -> Vec<String> {
+    let Some(git_dir) = git_dir(worktree) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let mut remove = |path: &Path| match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => notes.push(format!(
+            "a quick fix's review round limit could not be lifted: {}: {:?}",
+            path.display(),
+            e.kind()
+        )),
+        _ => {}
+    };
+    remove(&git_dir.join(ROUND_LIMIT));
+    remove(&git_dir.join(LIMITED_TDD_CONFIG));
+    let path = worktree.join(TDD_CONFIG);
+    if is_unchanged_orq_file(worktree, TDD_CONFIG) && holds_only_a_round_limit(&path) {
+        remove(&path);
+        notes.extend(record_orq_written_file(worktree, TDD_CONFIG));
+    }
+    notes
+}
+
+/// Whether the config at `path` is the one [`limit_review_rounds`] writes where there was none.
+fn holds_only_a_round_limit(path: &Path) -> bool {
+    let config = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let reviewers = config
+        .as_ref()
+        .and_then(|config| config.as_object())
+        .filter(|config| config.len() == 1)
+        .and_then(|config| config.get("reviewers")?.as_object());
+    reviewers.is_some_and(|reviewers| {
+        reviewers.len() == 1 && reviewers.get("maxRounds").is_some_and(|n| n.is_u64())
+    })
+}
+
+/// The TDD config at `path`, a regular file holding a JSON object, with `reviewers.maxRounds` set to `rounds`.
+fn with_round_limit(path: &Path, rounds: u64) -> Result<serde_json::Value, String> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("the worktree's {TDD_CONFIG} is not a regular file"));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{TDD_CONFIG}: {e}"))?;
     let mut config: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{TDD_CONFIG}: {e}"))?;
     let Some(config_object) = config.as_object_mut() else {
@@ -129,15 +218,14 @@ pub fn limit_review_rounds(worktree: &Path, rounds: u64) -> Result<PathBuf, Stri
         *reviewers = serde_json::json!({});
     }
     reviewers["maxRounds"] = rounds.into();
-    let mut text = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    Ok(config)
+}
+
+/// Writes `config` to `path` as pretty JSON ending in a newline.
+fn write_config(path: &Path, config: &serde_json::Value) -> Result<(), String> {
+    let mut text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
     text.push('\n');
-    std::fs::write(&path, text).map_err(|e| format!("{TDD_CONFIG}: {e}"))?;
-    if orqs {
-        if let Some(note) = record_orq_written_file(worktree, TDD_CONFIG).pop() {
-            return Err(note);
-        }
-    }
-    Ok(path)
+    std::fs::write(path, text).map_err(|e| format!("{TDD_CONFIG}: {e}"))
 }
 
 /// Whether `name` is one of the files orq writes into a worktree as content, so a copy that no
@@ -188,7 +276,8 @@ mod tests {
     }
 
     /// A quick fix's worktree gets one review round in orq's copy of the TDD config, which stays orq's; the
-    /// main checkout's config is untouched, and a branch that tracks its own config is left as it is.
+    /// main checkout's config is untouched, a branch that tracks its own config is left as it is (the limit
+    /// goes into a copy outside its files), and one written where there was none is orq's.
     #[test]
     fn a_quick_fix_worktree_s_tdd_config_allows_one_review_round() {
         let repo = orq_test_support::GitFixture::new();
@@ -229,11 +318,22 @@ mod tests {
             "-qm",
             "config",
         ]);
-        let why = limit_review_rounds(&tracked, 1).unwrap_err();
-        assert!(why.contains("tracks"), "{why}");
+        let copy = limit_review_rounds(&tracked, 1).unwrap();
+        assert_eq!(copy, git_dir(&tracked).unwrap().join(LIMITED_TDD_CONFIG));
+        assert_eq!(config(&copy)["reviewers"]["maxRounds"], 1);
         assert_eq!(
             std::fs::read_to_string(tracked.join(TDD_CONFIG)).unwrap(),
             main
         );
+        assert!(
+            !is_unchanged_orq_file(&tracked, TDD_CONFIG),
+            "the branch's own"
+        );
+
+        // None at all: the one orq writes is orq's.
+        let bare = repo.add_linked_worktree("bare");
+        let written = limit_review_rounds(&bare, 1).unwrap();
+        assert_eq!(written, bare.join(TDD_CONFIG));
+        assert!(is_unchanged_orq_file(&bare, TDD_CONFIG), "orq's");
     }
 }

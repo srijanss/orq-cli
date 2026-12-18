@@ -197,7 +197,7 @@ pub use notify::{
     notification_message, review_ready_message, send_notification, send_notification_with,
     wants_notification,
 };
-pub use orq_written::{limit_review_rounds, record_orq_written};
+pub use orq_written::{limit_review_rounds, record_orq_written, release_review_round_limit};
 pub use outcome::{check_implement_outcome, record_implement_unfinished, ImplementCheck};
 pub use pane::{record_pane, run_pane, PaneRef};
 pub use push_stage::{push_run_branch, push_run_branch_with, PushOutcome, RetryPolicy};

@@ -1,0 +1,192 @@
+//! A quick fix's worktree gets one review round, whatever TDD config it has: none, orq's carried copy, or one
+//! its branch tracks. Neither the branch's own file nor the main checkout is changed by it, and orq's own
+//! reading of an escalated review stops at that one round too.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use orq_orchestrator::limit_review_rounds;
+use orq_test_support::GitFixture;
+use serde_json::Value;
+
+const TDD_CONFIG: &str = ".tdd-config.json";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn config(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// What `git status` lists in `dir`, ignored files left out.
+fn status(dir: &Path) -> String {
+    git(dir, &["status", "--porcelain"])
+}
+
+#[test]
+fn a_quick_fix_worktree_with_no_tdd_config_gets_one_holding_only_the_limit() {
+    let repo = GitFixture::new();
+    let worktree: PathBuf = repo.add_linked_worktree("none");
+
+    let served = limit_review_rounds(&worktree, 1).unwrap();
+
+    assert_eq!(served, worktree.join(TDD_CONFIG));
+    assert_eq!(
+        config(&served),
+        serde_json::json!({"reviewers": {"maxRounds": 1}})
+    );
+    // Kept out of the branch: git does not list it, so no commit picks it up.
+    assert_eq!(status(&worktree), "");
+    assert!(
+        !repo.root().join(TDD_CONFIG).exists(),
+        "main checkout untouched"
+    );
+}
+
+/// A branch whose own config allows three rounds, committed in the main checkout and so tracked in the worktree.
+const TRACKED: &str =
+    "{\"adapter\": \"cargo-adapter\", \"reviewers\": {\"maxRounds\": 3, \"reviewer\": \"pi\"}}\n";
+
+fn tracked_worktree(repo: &GitFixture, name: &str) -> PathBuf {
+    std::fs::write(repo.root().join(TDD_CONFIG), TRACKED).unwrap();
+    git(repo.root(), &["add", "--force", TDD_CONFIG]);
+    git(repo.root(), &["commit", "-qm", "tdd config"]);
+    repo.add_linked_worktree(name)
+}
+
+#[test]
+fn a_tracked_tdd_config_is_limited_in_a_copy_that_never_reaches_the_branch() {
+    let repo = GitFixture::new();
+    let worktree = tracked_worktree(&repo, "tracked");
+
+    let served = limit_review_rounds(&worktree, 1).unwrap();
+
+    // The server reads a copy with the branch's settings and one round, outside the worktree's files.
+    assert!(!served.starts_with(&worktree), "{}", served.display());
+    let copy = config(&served);
+    assert_eq!(copy["reviewers"]["maxRounds"], 1, "{copy}");
+    assert_eq!(copy["reviewers"]["reviewer"], "pi", "{copy}");
+    assert_eq!(copy["adapter"], "cargo-adapter", "{copy}");
+    // The branch's file is as it was: nothing to commit, nothing to restore.
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+        TRACKED
+    );
+    assert_eq!(status(&worktree), "");
+    assert_eq!(
+        std::fs::read_to_string(repo.root().join(TDD_CONFIG)).unwrap(),
+        TRACKED,
+        "main checkout untouched"
+    );
+}
+
+/// A review ledger in `worktree` whose round 1, of a commit on top of the branch's start, left a medium finding
+/// open. Returns the start.
+fn round_one_left_open(worktree: &Path) -> String {
+    let start = git(worktree, &["rev-parse", "HEAD"]);
+    std::fs::write(worktree.join("fix.txt"), "fix\n").unwrap();
+    git(worktree, &["add", "fix.txt"]);
+    git(worktree, &["commit", "-qm", "fix"]);
+    let head = git(worktree, &["rev-parse", "HEAD"]);
+    let finding = serde_json::json!({
+        "id": "open-one", "severity": "medium", "file": "fix.txt", "line": 1, "category": "bugs",
+        "claim": "still wrong", "status": "open", "reviewer": "pi", "model": "m",
+    });
+    let scope = format!("review:{start}");
+    let round = serde_json::json!({
+        "start": start, "head": head, "reviewer": "pi", "model": "m", "findings": [finding.clone()],
+        "round": 1, "recordedAt": "2026-12-18T12:00:00+00:00",
+    });
+    std::fs::write(
+        worktree.join(".tdd-review-rounds.json"),
+        serde_json::json!({ &scope: [round] }).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        worktree.join(".tdd-review-findings.json"),
+        serde_json::json!({ &scope: [finding] }).to_string(),
+    )
+    .unwrap();
+    start
+}
+
+#[test]
+fn a_quick_fix_review_escalates_after_one_round_whatever_the_branch_s_config_allows() {
+    let repo = GitFixture::new();
+
+    // Another run on a branch allowing three rounds goes on after one.
+    let normal = tracked_worktree(&repo, "normal");
+    let start = round_one_left_open(&normal);
+    assert_eq!(
+        orq_orchestrator::escalated_review(&normal, &start).unwrap(),
+        None
+    );
+
+    // A quick fix on such a branch stops at its one round.
+    let quick = repo.add_linked_worktree("quick");
+    limit_review_rounds(&quick, 1).unwrap();
+    let start = round_one_left_open(&quick);
+    let review = orq_orchestrator::escalated_review(&quick, &start)
+        .unwrap()
+        .expect("a quick fix's review escalates at round 1");
+    assert_eq!(review.rounds, 1);
+    assert_eq!(config(&quick.join(TDD_CONFIG))["reviewers"]["maxRounds"], 3);
+}
+
+/// A quick fix that outgrew the lane goes on as a normal run in the same worktree: it gets the usual rounds back,
+/// and the config orq wrote only to hold the limit goes.
+#[test]
+fn a_worktree_that_leaves_the_quick_fix_lane_gets_the_usual_round_limit_back() {
+    let repo = GitFixture::new();
+    let worktree = repo.add_linked_worktree("outgrown");
+    limit_review_rounds(&worktree, 1).unwrap();
+
+    orq_orchestrator::release_review_round_limit(&worktree);
+
+    assert!(
+        !worktree.join(TDD_CONFIG).exists(),
+        "orq's limit-only config is gone"
+    );
+    let start = round_one_left_open(&worktree);
+    assert_eq!(
+        orq_orchestrator::escalated_review(&worktree, &start).unwrap(),
+        None,
+        "round 1 of 3 goes on"
+    );
+
+    // A config someone changed since orq wrote it is theirs and stays.
+    let edited = repo.add_linked_worktree("edited");
+    limit_review_rounds(&edited, 1).unwrap();
+    std::fs::write(
+        edited.join(TDD_CONFIG),
+        "{\"reviewers\": {\"maxRounds\": 2}}\n",
+    )
+    .unwrap();
+    orq_orchestrator::release_review_round_limit(&edited);
+    assert_eq!(
+        config(&edited.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        2
+    );
+}

@@ -219,10 +219,13 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// The review loop's round limit: `reviewers.maxRounds` in the worktree's TDD config, which the TDD
-/// server escalates at; [`DEFAULT_ROUND_LIMIT`] when it sets no positive whole number there, or has no
-/// config it can read.
+/// The review loop's round limit: the one orq set for the run (a quick fix's one round), whatever the
+/// config says; else `reviewers.maxRounds` in the worktree's TDD config, which the TDD server escalates
+/// at; [`DEFAULT_ROUND_LIMIT`] when it sets no positive whole number there, or has no config it can read.
 fn round_limit(worktree: &Path) -> u64 {
+    if let Some(limit) = crate::orq_written::recorded_round_limit(worktree) {
+        return limit;
+    }
     read_json(&worktree.join(CONFIG_FILE))
         .ok()
         .flatten()

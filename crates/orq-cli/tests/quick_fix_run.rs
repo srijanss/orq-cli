@@ -109,6 +109,18 @@ impl Ran {
         serde_json::from_str(&text).unwrap()
     }
 
+    /// What the config the session's TDD server was pointed at held.
+    fn session_served_tdd_config(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.home.join("tdd-config-served.seen"))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "the session's server was pointed at no config\n{}",
+                    self.said()
+                )
+            });
+        serde_json::from_str(&text).unwrap()
+    }
+
     /// The config the session's TDD server was pointed at.
     fn session_tdd_config_path(&self) -> String {
         std::fs::read_to_string(self.home.join("tdd-config-path.seen")).unwrap_or_default()
@@ -180,6 +192,17 @@ struct Setup<'a> {
     /// With files, the run waits for CI on a GitLab whose pipeline fails until a CI fix session writes these
     /// files, commits them and makes it pass; without, CI is not checked and the forge is GitHub.
     ci_fix_files: &'a [&'a str],
+    /// The project's TDD config; the main checkout's own, untracked and allowing two rounds, when not given.
+    tdd_config: Option<TddConfig>,
+}
+
+/// A TDD config other than the main checkout's untracked one.
+#[derive(Debug, Clone, Copy)]
+enum TddConfig {
+    /// Committed with this text, so every branch tracks it.
+    Tracked(&'static str),
+    /// None anywhere.
+    Missing,
 }
 
 /// The review a GitLab run opens.
@@ -221,6 +244,22 @@ fn run_in(setup: &Setup<'_>) -> Ran {
             ],
         );
     }
+    if let Some(TddConfig::Tracked(text)) = setup.tdd_config {
+        std::fs::write(repo.root().join(".tdd-config.json"), text).unwrap();
+        git(repo.root(), &["add", "--force", ".tdd-config.json"]);
+        git(
+            repo.root(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.example",
+                "commit",
+                "-qm",
+                "tdd config",
+            ],
+        );
+    }
     let remote = repo.add_bare_remote();
     git(repo.root(), &["branch", "-M", "main"]);
     git(repo.root(), &["push", "--quiet", "origin", "main"]);
@@ -243,11 +282,13 @@ fn run_in(setup: &Setup<'_>) -> Ran {
         serde_json::json!([entry]).to_string(),
     )
     .unwrap();
-    std::fs::write(
-        repo.root().join(".tdd-config.json"),
-        "{\"adapter\": \"cargo-adapter\", \"maxAdapterTimeoutSeconds\": 900, \"reviewers\": {\"maxRounds\": 2}}\n",
-    )
-    .unwrap();
+    if setup.tdd_config.is_none() {
+        std::fs::write(
+            repo.root().join(".tdd-config.json"),
+            "{\"adapter\": \"cargo-adapter\", \"maxAdapterTimeoutSeconds\": 900, \"reviewers\": {\"maxRounds\": 2}}\n",
+        )
+        .unwrap();
+    }
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     let gated = home.join("gated");
     let member_gate = if member_gate {
@@ -299,10 +340,11 @@ fn run_in(setup: &Setup<'_>) -> Ran {
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let keep = format!(
-        "case \"$*\" in *'Quick fix'*) printf '%s' \"$*\" > '{args}'; cp .tdd-config.json '{config}'; printf '%s' \"$TDD_CONFIG_PATH\" > '{path}';; esac",
+        "case \"$*\" in *'Quick fix'*) printf '%s' \"$*\" > '{args}'; cp .tdd-config.json '{config}'; printf '%s' \"$TDD_CONFIG_PATH\" > '{path}'; cp \"$TDD_CONFIG_PATH\" '{served}' 2>/dev/null;; esac",
         args = home.join("args.txt").display(),
         config = home.join("tdd-config.seen").display(),
         path = home.join("tdd-config-path.seen").display(),
+        served = home.join("tdd-config-served.seen").display(),
     );
     // A CI fix session (told by `ORQ_UNRELATED_FAILURE_FILE`) writes the CI fix files, commits them and makes CI pass.
     let ci_status = home.join("ci-status");
@@ -453,6 +495,110 @@ fn test_acceptance_quick_fix_run_is_light() {
             git(ran.repo.root(), &["rev-parse", "main"]),
             ran.main_before
         );
+    }
+}
+
+/// One review round holds when the branch tracks its own TDD config allowing three, and when there is no config at
+/// all; neither the branch's file nor the main checkout is changed by it.
+#[test]
+fn a_quick_fix_reviews_once_whether_its_branch_tracks_a_tdd_config_or_has_none() {
+    let tracked = "{\"adapter\": \"cargo-adapter\", \"reviewers\": {\"maxRounds\": 3}}\n";
+    for config in [TddConfig::Tracked(tracked), TddConfig::Missing] {
+        let ran = run_in(&Setup {
+            files: &["src/fix.rs"],
+            member_gate: true,
+            tdd_config: Some(config),
+            ..Setup::default()
+        });
+        let said = ran.said();
+        assert!(said.contains("state: needs_review"), "{config:?}: {said}");
+
+        // The session's TDD server reads a config allowing one round.
+        let served = ran.session_served_tdd_config();
+        assert_eq!(
+            served["reviewers"]["maxRounds"], 1,
+            "{config:?}: {served}\n{said}"
+        );
+
+        // The delivered branch holds the fix and nothing of the limit.
+        let branch = ran.record().branch;
+        let changed = git(
+            ran.repo.root(),
+            &["diff", "--name-only", &format!("main...{branch}")],
+        );
+        assert_eq!(changed, "src/fix.rs", "{config:?}");
+        let main_config = ran.repo.root().join(".tdd-config.json");
+        match config {
+            TddConfig::Tracked(text) => {
+                assert_eq!(served["adapter"], "cargo-adapter", "{served}");
+                assert_eq!(
+                    git(
+                        ran.repo.root(),
+                        &["show", &format!("{branch}:.tdd-config.json")]
+                    ),
+                    text.trim_end()
+                );
+                assert_eq!(std::fs::read_to_string(&main_config).unwrap(), text);
+            }
+            TddConfig::Missing => {
+                assert!(!main_config.exists(), "the main checkout gets no config");
+                assert_eq!(
+                    git(
+                        ran.repo.root(),
+                        &["ls-tree", "--name-only", &branch, ".tdd-config.json"]
+                    ),
+                    ""
+                );
+            }
+        }
+    }
+}
+
+/// A quick fix sent back to the normal lane as too big leaves its worktree with none of the one-round limit, so a
+/// resumed run reviews as the project's config allows.
+#[test]
+fn a_quick_fix_sent_back_as_too_big_drops_its_one_round_limit() {
+    let tracked = "{\"adapter\": \"cargo-adapter\", \"reviewers\": {\"maxRounds\": 3}}\n";
+    for config in [TddConfig::Tracked(tracked), TddConfig::Missing] {
+        let ran = run_in(&Setup {
+            files: &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+            ],
+            member_gate: true,
+            tdd_config: Some(config),
+            ..Setup::default()
+        });
+        let said = ran.said();
+        assert!(
+            said.contains("too big for a quick fix"),
+            "{config:?}: {said}"
+        );
+        assert_eq!(
+            ran.session_served_tdd_config()["reviewers"]["maxRounds"],
+            1,
+            "{config:?}: the session itself had one round"
+        );
+
+        let worktree = ran.record().worktree;
+        let git_dir = git(&worktree, &["rev-parse", "--absolute-git-dir"]);
+        let left: Vec<String> = std::fs::read_dir(&git_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("orq-review") || name == "orq-tdd-config.json")
+            .collect();
+        assert!(left.is_empty(), "{config:?}: {left:?} left in {git_dir}");
+        let config_file = worktree.join(".tdd-config.json");
+        match config {
+            TddConfig::Tracked(text) => {
+                assert_eq!(std::fs::read_to_string(&config_file).unwrap(), text);
+            }
+            TddConfig::Missing => {
+                assert!(
+                    !config_file.exists(),
+                    "{config:?}: orq's limit-only config is gone"
+                );
+            }
+        }
     }
 }
 
