@@ -5744,6 +5744,14 @@ fn stages(
         }
     };
     let ready = matches!(ci, CiOutcome::Passed | CiOutcome::Skipped);
+    // A CI fix may have grown a quick fix past the lane since its gate checked it: it then stops as too big,
+    // and never ends ready without the delivery review the lane skips.
+    if ready {
+        if let Some(detail) = outgrown_quick_fix(options, record, &store.events(run_id)?, settings)?
+        {
+            return stopped(Ending::Blocked, detail);
+        }
+    }
     let mut detail = None;
     // A CI fix since the design passed gets a verification review before the review is ready.
     if ready {

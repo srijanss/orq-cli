@@ -177,7 +177,13 @@ struct Setup<'a> {
     session_attributes: &'a str,
     /// The project's delivery; merge-local when not given.
     delivery: Option<Delivery>,
+    /// With files, the run waits for CI on a GitLab whose pipeline fails until a CI fix session writes these
+    /// files, commits them and makes it pass; without, CI is not checked and the forge is GitHub.
+    ci_fix_files: &'a [&'a str],
 }
+
+/// The review a GitLab run opens.
+const MR_URL: &str = "https://gitlab.example/o/r/-/merge_requests/3";
 
 fn run_in(setup: &Setup<'_>) -> Ran {
     let Setup {
@@ -267,12 +273,19 @@ fn run_in(setup: &Setup<'_>) -> Ran {
     );
     let main_before = git(repo.root(), &["rev-parse", "main"]);
 
+    let ci = !setup.ci_fix_files.is_empty();
     let github = orq_test_support::FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
         .reply(
             &["pr", "view"],
             "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n",
+        )
+        .reply(&["mr", "list"], "[]\n")
+        .reply(&["mr", "create"], &format!("{MR_URL}\n"))
+        .reply(
+            &["mr", "view"],
+            &format!("{{\"iid\":3,\"web_url\":\"{MR_URL}\"}}\n"),
         )
         .build();
     let mut agent = orq_test_support::FakeAgent::builder();
@@ -291,12 +304,42 @@ fn run_in(setup: &Setup<'_>) -> Ran {
         config = home.join("tdd-config.seen").display(),
         path = home.join("tdd-config-path.seen").display(),
     );
+    // A CI fix session (told by `ORQ_UNRELATED_FAILURE_FILE`) writes the CI fix files, commits them and makes CI pass.
+    let ci_status = home.join("ci-status");
+    let ci_fix = if ci {
+        let writes: String = setup
+            .ci_fix_files
+            .iter()
+            .map(|file| {
+                format!("mkdir -p \"$(dirname '{file}')\"; echo ci > '{file}'; git add '{file}'; ")
+            })
+            .collect();
+        format!(
+            "if [ -n \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; {writes}\
+             git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m 'fix: CI'; \
+             echo success > '{status}'; exit 0; fi",
+            status = ci_status.display()
+        )
+    } else {
+        String::new()
+    };
     for harness in ["claude", "pi"] {
         executable(
             &bin.join(harness),
             &format!(
-                "#!/bin/sh\n{keep}\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\n{ci_fix}\n{keep}\nexec '{}' \"$@\"\n",
                 agent.path().display()
+            ),
+        );
+    }
+    if ci {
+        // A `glab` ahead of the fake: the pipeline of any commit failed, until the CI fix makes it pass.
+        executable(
+            &bin.join("glab"),
+            &format!(
+                "#!/bin/sh\nall=\"$*\"\ncase \"$all\" in\n  *'pipelines?sha='*)\n    sha=${{all##*pipelines?sha=}}\n    sha=${{sha%%&*}}\n    status=failed\n    if [ -f '{status}' ]; then status=$(cat '{status}'); fi\n    printf '[{{\"id\":4,\"sha\":\"%s\",\"status\":\"%s\"}}]\\n' \"$sha\" \"$status\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
+                fake = github.glab().display(),
+                status = ci_status.display(),
             ),
         );
     }
@@ -306,17 +349,12 @@ fn run_in(setup: &Setup<'_>) -> Ran {
     let out = orq(&repo)
         .args(["run", "--repo"])
         .arg(repo.root())
-        .args([
-            "--feature",
-            "fix",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
+        .args(["--feature", "fix", "--remote", "origin", "--target", "main"])
+        .args(if ci { &[][..] } else { &["--no-ci-check"][..] })
         .args(setup.args)
-        .env("ORQ_FORGE", "gh")
+        .env("ORQ_FORGE", if ci { "glab" } else { "gh" })
+        // The fake forge answers at once: do not sit out the real pause between CI polls.
+        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .output()
@@ -467,6 +505,35 @@ fn a_quick_fix_in_a_review_project_opens_its_review_instead_of_waiting_to_be_mer
     let store = orq_orchestrator::RunStore::new(&ran.home.join("state/orq"));
     let reviewed = orq_orchestrator::stored_delivery_review(&store, &ran.record().run_id).unwrap();
     assert!(reviewed.is_none(), "{reviewed:?}");
+}
+
+#[test]
+fn a_quick_fix_a_ci_fix_grew_past_the_lane_stops_rather_than_ending_review_ready() {
+    // One file from its session, five more from the CI fix: six files, too big for a quick fix.
+    let ran = run_in(&Setup {
+        files: &["src/fix.rs"],
+        member_gate: true,
+        delivery: Some(Delivery::Review),
+        ci_fix_files: &["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs"],
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        ran.home.join("ci-status").exists(),
+        "no CI fix session ran: {said}"
+    );
+
+    // It stops as too big, back to the normal lane, rather than ending ready without its delivery review.
+    assert!(said.contains("too big for a quick fix"), "{said}");
+    assert!(said.contains("state: blocked"), "{said}");
+    assert!(!said.contains("state: review_ready"), "{said}");
+    let entry = ran.entry();
+    assert_eq!(entry["status"], "pending", "{entry}");
+    assert_ne!(entry["quickFix"], true, "{entry}");
+    assert_eq!(
+        git(ran.repo.root(), &["rev-parse", "main"]),
+        ran.main_before
+    );
 }
 
 #[test]
