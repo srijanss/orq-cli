@@ -397,8 +397,8 @@ each named with its reason in main.rs, because each sets an environment variable
 `in_own_process_with_env`, `accept_environment` and `design_capture`) name it by its module path now, and
 `design_issue_needs_file`'s `include_str!` paths gained one `../`. `crates/orq-test-support/tests/
 one_test_binary_per_crate.rs` fails when a new `.rs` file sits directly under the `tests/` of orq-core, orq-remote or
-orq-orchestrator without being on that crate's list of files that stay separate (orq-remote's list also holds twelve
-files added after its merge that are not yet modules of `api/main.rs`).
+orq-orchestrator without being on that crate's list of files that stay separate (orq-remote's list also held twelve
+files added after its merge that were not yet modules of `api/main.rs`; they are now, see the last section).
 
 Test counts, `run_tests` on `-p orq-orchestrator` (unit and integration tests, as `cargo test` runs them): 3,034 passed,
 0 failed before and 3,034 passed, 0 failed after. No test was changed, removed or skipped beyond the paths above.
@@ -504,6 +504,70 @@ the share saved is smaller than for a cold build.
 The measurement target dirs `/tmp/orq-features-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
 person to remove (`rm -rf`): the session that made this change may not run `rm` or `cargo clean`.
 
-Doing the same for the other crates (the files under the `tests/` of orq-agents, orq-git and orq-herdr, whose binaries
-link more of the workspace than orq-core's) would likely take most of the remaining `target/` out and cut the 81 s fully
-cached workspace build further.
+### One test binary for orq-agents, orq-git, orq-herdr and orq-test-support (2026-12-19)
+
+The last four crates with files under `tests/` are done, so every crate with integration tests is one test binary now:
+`crates/orq-agents/tests/agents/main.rs` (all 23 files), `crates/orq-herdr/tests/herdr/main.rs` (all 5),
+`crates/orq-git/tests/git/main.rs` (11 of 17) and `crates/orq-test-support/tests/test_support/main.rs` (16 of 19), each
+run with `--test <name>`. nextest names their tests `orq-agents::agents <file>::<test>`, `orq-git::git …`,
+`orq-herdr::herdr …` and `orq-test-support::test_support …`. The same change moved the 13 orq-remote files added by the
+Ask Orq group (the twelve `ask_orq_*.rs` files and `review_stale_change.rs`, 143 tests) into
+`crates/orq-remote/tests/api/main.rs` as modules; two of them took `use crate::web_deps;` for the `mod web_deps;`
+they had, and one `#[path]` to orq-core's `passkey_support` gained a `../`.
+
+Nine files stay their own binaries, each named with its reason in main.rs:
+- orq-git: `fetch_times_out` (sets and removes `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_NOSYSTEM`, `PATH` and the fetch timeout variable), `pull_target` (puts a fake `git` first on `PATH`),
+  `resolve_git_unavailable` (sets `PATH` to hide git), `resolve_inherited_env` (sets `GIT_DIR`, `GIT_WORK_TREE` and
+  `GIT_COMMON_DIR`), `resolve_not_a_repo` (sets `GIT_CEILING_DIRECTORIES`) and `run_worktree` (calls `set_current_dir`,
+  which moves every relative path of the tests beside it). The feature's spec expected five; reading the files found
+  six.
+- orq-test-support: `fake_agent_paths` and `private_temp_dirs` (both set `TMPDIR`) and `fixture_isolation` (sets
+  `GIT_CONFIG_GLOBAL`).
+- orq-agents and orq-herdr: none; no file sets a variable, changes the directory or installs an allocator.
+
+Tests that name themselves changed with the move: the `--exact` child names in `process_temp_dir` and `own_process_env`
+and the `in_own_process_with_env` name in `sandboxed_orq` are module paths now, `sandboxed_orq` and `nextest_retries`
+run `--test test_support` with a `-E 'test(=<module>::<test>)'` filter, and `claude_md_rules` expects CLAUDE.md to name
+`crates/orq-test-support/tests/test_support/no_shared_temp_dirs.rs` (it does). The selectors text in
+`crates/orq-agents/src/lib.rs` now shows `--test agents changed_crates_prompt::` and tells a session to name a module of
+a merged binary with a filter after `--test <name>`; `changed_crates_prompt` checks that text. The
+`one_test_binary_per_crate` guard (now at `crates/orq-test-support/tests/test_support/one_test_binary_per_crate.rs`)
+covers all nine crates; its only exceptions are the four `ORQ_TEST_FREE_DISK_BYTES` files of orq-remote, the six of
+orq-git, the three of orq-test-support, the two of orq-features, the eleven of orq-orchestrator and orq-core's
+`redact_memory`. Every guard still scans every crate's `src` and `tests`, subfolders included.
+
+Test counts, `run_tests` on `-p orq-agents -p orq-git -p orq-herdr -p orq-test-support -p orq-remote` (unit,
+integration and doc tests, as `cargo test` runs them): 2,485 passed, 0 failed before and 2,482 passed, 0 failed after.
+The difference of 3 is not a lost test: the baseline run inside the refactor feature ran the feature's own target (the
+guard `one_test_binary_per_crate`, 3 tests) a second time on top of the sweep, as for orq-cli above. The `#[test]`
+functions per moved file are identical before and after: orq-agents 120, orq-git 68, orq-herdr 18, orq-test-support 78
+and orq-remote's 13 files 143. No test was changed, removed or skipped beyond the names and paths above.
+(`cargo nextest list` is blocked in the session that made this change, so the counts are `cargo test`'s.)
+
+Measured as for orq-core: `cargo build -p orq-agents -p orq-git -p orq-herdr -p orq-test-support -p orq-remote --tests
+--config build.incremental=false` into a new, empty `--target-dir`, twice before the change and twice after, on the
+4-CPU VM, without sccache statistics (the dependencies came from sccache in all four, since the machine had built them
+before). The five crates' build includes orq-core, orq-features and orq-orchestrator as dependencies, which have one
+test binary each already, so only these crates' own test binaries differ:
+
+| build | their integration-test binaries | time | `target/` | load (1 min) |
+|---|---:|---:|---:|---|
+| before, first | 77 (23 + 17 + 5 + 19 files, 13 orq-remote files) | 66 s | 1.9 GB | 3.7 when it ended |
+| before, second | 77 | 51 s | 1.9 GB | 4.9 when it ended |
+| after, first | 13 (`agents`, `herdr`, `git` and 6 files, `test_support` and 3 files) | 33.8 s | 912 MB | about 2.4 when it started |
+| after, second | 13 | 34.4 s | 912 MB | about 2.4 when it started |
+
+That is about 17 to 32 s (a third to a half) of build time and 1 GB of `target/` less for these five crates, some 15 MB
+per binary removed. The before builds ran under about the same load as the after builds or more, so the time saved is
+not an artefact of the load, but with a load of 2 to 5 on 4 CPUs the times are not exact.
+
+The measurement target dirs `/tmp/orq-small-measure-before-1`, `-before-2`, `-after-1` and `-after-2`, and the
+workspace ones below (`-ws-1`, `-ws-2`), are left for a person to remove (`rm -rf`): the session that made this change
+may not run `rm` or `cargo clean`.
+
+**The whole group.** With orq-core, orq-orchestrator, orq-cli, orq-features, orq-remote and these four crates done,
+`cargo build --workspace --tests --config build.incremental=false` into a new, empty `--target-dir` takes 73 s the
+first time and 63 s the second (cached), with a `target/` of 1.5 GB (load about 5.5 at the end), against section 5's
+126 s, 81 s and 9.4 GB before the group. That is about 22% of the cached time and 84% of `target/` saved. (The workspace build was measured only after the group:
+the before numbers are section 5's.)
