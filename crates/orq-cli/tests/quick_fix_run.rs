@@ -630,6 +630,33 @@ fn too_many_hand_written_files_still_send_a_quick_fix_back_and_the_reason_names_
 }
 
 #[test]
+fn only_a_set_or_true_linguist_generated_and_an_unset_diff_skip_a_file() {
+    // `=true` skips; `=false` and a set `diff` do not. Eight changed files, two of them skipped.
+    let ran = run_in(&Setup {
+        files: &[
+            "src/a.rs",
+            "src/b.rs",
+            "src/c.rs",
+            "src/d.rs",
+            "src/e.rs",
+            "gen/one.js",
+            "gen/two.js",
+            "dist/three.js",
+        ],
+        member_gate: true,
+        attributes: "gen/* linguist-generated=true\nsrc/* linguist-generated=false\ndist/* diff\n",
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains(
+            "too big for a quick fix: it changes 6 files (2 generated not counted), more than 5"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_quick_fix_that_marks_its_own_files_generated_still_counts_them() {
     // Six hand-written files, and the session itself commits a rule calling them all generated.
     let ran = run_in(&Setup {
