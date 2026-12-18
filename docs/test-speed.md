@@ -466,6 +466,44 @@ dependencies, so the share saved is smaller than for a cold build.
 The measurement target dirs `/tmp/orq-cli-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
 person to remove (`rm -rf`): the session that made this change may not run `rm` or `cargo clean`.
 
-Doing the same for the other crates (the files under the `tests/` of orq-features, orq-agents, orq-git and orq-herdr,
-whose binaries link more of the workspace than orq-core's) would likely take most of the remaining `target/` out and
-cut the 81 s fully cached workspace build further.
+### One test binary for orq-features (2026-12-19)
+
+orq-features' files under `tests/` are now modules of one test binary,
+`crates/orq-features/tests/features/main.rs` (`--test features`): 85 of the 87 files. nextest names its tests
+`orq-features::features <file>::<test>`, so a row of sections 2 and 3 that names `orq-features::<file>` is now
+`orq-features::features <file>::…`. Two files stay their own binaries, each named with its reason in main.rs:
+`ledger_location` calls `std::env::set_var("TDD_FEATURES_PATH", ...)` in its own process (the other ledger tests
+resolve their ledger path in the same process), and `settings_bare_relative_path` calls `std::env::set_current_dir`,
+which moves every relative path of the tests beside it. None installs a `#[global_allocator]`. The one test that reruns
+itself in a child of the binary through `in_own_process_with_env`
+(`archive::archiving_waits_for_the_ledger_lock_and_writes_nothing_when_it_stays_held`) names itself by module path now,
+and the run command in `mvp11_end_to_end_demo`'s doc comment and in `docs/mvp-1.1-release-notes.md` is `--test features
+mvp11_end_to_end_demo`, as is the path of `mcp_compat_fixtures.rs` in those notes. `crates/orq-test-support/tests/
+one_test_binary_per_crate.rs` covers orq-features with those two files on its list.
+
+Test counts, `run_tests` on `-p orq-features` (unit and integration tests, as `cargo test` runs them): 353 passed,
+0 failed before and 353 passed, 0 failed after. (Inside a refactor feature `run_tests` reported 706 both times, exactly
+twice 353, as for orq-cli above.) No test was changed, removed or skipped beyond the names and paths above.
+(`cargo nextest list` is blocked in the sessions that made this change, so the counts are `cargo test`'s.)
+
+Measured as for orq-core: `cargo build -p orq-features --tests --config build.incremental=false` into a new, empty
+`--target-dir`, twice before the change and twice after, on the 4-CPU VM, without sccache statistics (the dependencies
+came from sccache in all four, since the machine had built them before).
+
+| build | orq-features test binaries | time | `target/` | load (1 min) |
+|---|---:|---:|---:|---|
+| before, first | 88 (87 files + the unit tests of the library) | 17.1 s | 1.4 GB | not read |
+| before, second | 88 | 16.6 s | 1.4 GB | 6.0 when it ended |
+| after, first | 4 (`features`, 2 separate files, unit tests) | 7.0 s | 275 MB | 4.4 when it ended |
+| after, second | 4 | 7.3 s | 275 MB | 3.8 when it ended |
+
+That is about 10 s (60%) of build time and 1.1 GB of `target/` less for this crate, some 13 MB and 120 ms per binary
+removed. The after builds ran under less load than the before builds. Both builds were mostly cached dependencies, so
+the share saved is smaller than for a cold build.
+
+The measurement target dirs `/tmp/orq-features-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
+person to remove (`rm -rf`): the session that made this change may not run `rm` or `cargo clean`.
+
+Doing the same for the other crates (the files under the `tests/` of orq-agents, orq-git and orq-herdr, whose binaries
+link more of the workspace than orq-core's) would likely take most of the remaining `target/` out and cut the 81 s fully
+cached workspace build further.

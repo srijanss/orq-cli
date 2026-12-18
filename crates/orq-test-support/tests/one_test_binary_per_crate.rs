@@ -57,6 +57,14 @@ const MERGED: &[MergedCrate] = &[
         separate: &[],
     },
     MergedCrate {
+        name: "orq-features",
+        binary: "features",
+        separate: &[
+            ("ledger_location.rs", "sets TDD_FEATURES_PATH in its own process"),
+            ("settings_bare_relative_path.rs", "changes the working directory of its own process"),
+        ],
+    },
+    MergedCrate {
         name: "orq-orchestrator",
         binary: "orchestrator",
         separate: &[

@@ -15,13 +15,13 @@
 
 ## Demo
 
-`cargo test -p orq-features --test mvp11_end_to_end_demo` creates a feature by
+`cargo test -p orq-features --test features mvp11_end_to_end_demo` creates a feature by
 hand and from a spec with a fake agent in a disposable repository, promotes it
 to `pending`, and reads the file the way the TDD MCP server does.
 
 ## Schema items resolved against MCP-produced ledgers
 
-Checked by `crates/orq-features/tests/mcp_compat_fixtures.rs`:
+Checked by `crates/orq-features/tests/features/mcp_compat_fixtures.rs`:
 
 - Status vocabulary: `draft`, `pending`, `in_progress`, `completed`,
   `abandoned` are recognised; any other value is kept verbatim, never coerced

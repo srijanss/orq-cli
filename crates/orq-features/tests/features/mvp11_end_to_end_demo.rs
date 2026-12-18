@@ -1,6 +1,6 @@
 //! MVP 1.1 demo: create a feature by hand and from a spec with a fake
 //! agent in a disposable repository, promote it, and read the result the way
-//! the TDD MCP server does. Run: `cargo test -p orq-features --test mvp11_end_to_end_demo`.
+//! the TDD MCP server does. Run: `cargo test -p orq-features --test features mvp11_end_to_end_demo`.
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
