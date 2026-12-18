@@ -1,0 +1,191 @@
+//! The run page of a quick fix ready to merge: at the top, the diff, the related tests and the review round,
+//! "full suite left to CI", each round's note and diff, and the three ways on: Merge into {target}, Send back
+//! with a note, Drop.
+
+use crate::web_deps;
+
+use serde_json::{json, Value};
+
+const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
+const SELECTORS: [&str; 7] = [
+    "[data-quick-fix]",
+    "[data-quick-fix-file]",
+    "[data-quick-fix-merge]",
+    "[data-quick-fix-send-back]",
+    "[data-quick-fix-drop]",
+    "[data-quick-fix-note]",
+    "[data-quick-fix-round]",
+];
+
+fn quick_fix() -> Value {
+    json!({
+        "ready": true,
+        "target": "main",
+        "diff": [{"path": "page.css", "hunks": ["@@ -1,3 +1,3 @@\n body {\n-  padding: 4px;\n+  padding: 8px;\n }"]}],
+        "tests": {"result": "passed", "commands": ["cargo test --test page"], "reason": null},
+        "review": [
+            {"id": "F1", "severity": "medium", "category": "bug", "file": "page.css", "line": 2, "claim": "too wide", "status": "fixed"},
+            {"id": "F2", "severity": "low", "category": "style", "file": "page.css", "line": 1, "claim": "a nit", "status": "rejected"},
+        ],
+        "full_suite": "full suite left to CI",
+        "rounds": [
+            {"run": "q-1", "note": null, "diff": [{"path": "page.css", "hunks": ["@@ -2 +2 @@\n-  padding: 4px;\n+  padding: 6px;"]}]},
+            {"run": "q-2", "note": "make it 8px", "diff": [{"path": "page.css", "hunks": ["@@ -2 +2 @@\n-  padding: 6px;\n+  padding: 8px;"]}]},
+        ],
+        "actions": ["merge", "send_back", "drop"],
+    })
+}
+
+/// The page of ready quick fix `q-2` after `steps`, with the replies to its actions after the page's own;
+/// `None` when the web dependencies are not installed.
+fn page(steps: Vec<Value>, replies: Vec<Value>) -> Option<Value> {
+    if !web_deps::ready() {
+        return None;
+    }
+    let run = json!({"run_id": "q-2", "feature": "f-q", "state": "needs_review", "stage": null, "started_at": null,
+        "updated_at": null, "target_branch": "main", "quick_fix": quick_fix()});
+    let projects = json!({"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]});
+    let mut responses = vec![
+        json!({"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}}),
+        json!({"status": 200, "json": projects}),
+        json!({"status": 200, "stream": [], "end": "hold"}),
+    ];
+    responses.extend(replies);
+    let mut all = vec![json!({"submit": TOKEN})];
+    all.extend(steps);
+    let scenario = json!({"url": "/projects/alpha/orchestrations/q-2", "responses": responses, "steps": all, "selectors": SELECTORS});
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(serde_json::from_slice(&output.stdout).unwrap())
+}
+
+fn last(out: &Value) -> &Value {
+    out["frames"].as_array().unwrap().last().unwrap()
+}
+
+fn count(out: &Value, selector: &str) -> u64 {
+    last(out)["settled"]["matches"][selector].as_u64().unwrap()
+}
+
+fn texts(out: &Value) -> Vec<String> {
+    last(out)["settled"]["texts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(String::from)
+        .collect()
+}
+
+fn posts(out: &Value) -> Vec<(String, Value)> {
+    out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["method"] == "POST")
+        .map(|r| {
+            (
+                r["url"].as_str().unwrap().to_string(),
+                serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_ready_quick_fix_page_shows_the_diff_and_the_three_actions() {
+    let Some(out) = page(Vec::new(), Vec::new()) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-quick-fix]"), 1);
+    assert_eq!(count(&out, "[data-quick-fix-merge]"), 1);
+    assert_eq!(count(&out, "[data-quick-fix-send-back]"), 1);
+    assert_eq!(count(&out, "[data-quick-fix-drop]"), 1);
+    assert_eq!(count(&out, "[data-quick-fix-round]"), 2);
+    let shown = texts(&out);
+    for wanted in [
+        "Merge into main",
+        "Send back",
+        "Drop",
+        "page.css",
+        "@@ -1,3 +1,3 @@\n body {\n-  padding: 4px;\n+  padding: 8px;\n }",
+        "Related tests passed: cargo test --test page",
+        "full suite left to CI",
+        "F1 (medium): too wide — fixed",
+        "F2 (low): a nit — rejected",
+        "make it 8px",
+    ] {
+        assert!(
+            shown.iter().any(|text| text == wanted),
+            "{wanted:?} not in {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn send_back_needs_a_note_and_resumes_the_run_with_it() {
+    let Some(out) = page(
+        vec![
+            json!({"click": "[data-quick-fix-send-back]"}),
+            json!({"set": "[data-quick-fix-note]", "value": "make it 6px"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+        vec![json!({"status": 202, "json": {"run": "q-3"}})],
+    ) else {
+        return;
+    };
+
+    assert_eq!(
+        posts(&out),
+        vec![(
+            "/api/projects/alpha/runs/q-2/resume".to_string(),
+            json!({"answer": "make it 6px"})
+        )]
+    );
+    let shown = texts(&out);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Sent back with your note as run q-3."),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn merge_accepts_the_run_and_drop_stops_it() {
+    let Some(out) = page(
+        vec![
+            json!({"click": "[data-quick-fix-merge]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+        vec![json!({"status": 202, "json": {"run": "q-2"}})],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        posts(&out),
+        vec![("/api/projects/alpha/runs/q-2/accept".to_string(), json!({}))]
+    );
+
+    let Some(out) = page(
+        vec![
+            json!({"click": "[data-quick-fix-drop]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+        vec![json!({"status": 202, "json": {"run": "q-2"}})],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        posts(&out),
+        vec![("/api/projects/alpha/runs/q-2/stop".to_string(), json!({}))]
+    );
+}

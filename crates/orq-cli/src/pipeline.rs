@@ -5285,7 +5285,8 @@ fn stages(
         return stopped(
             Ending::NeedsReview,
             format!(
-                "ready to merge: the quick fix waits for you to merge it; {FULL_SUITE_LEFT_TO_CI}"
+                "{}; {FULL_SUITE_LEFT_TO_CI}",
+                orq_orchestrator::QUICK_FIX_READY
             ),
         );
     }

@@ -67,10 +67,11 @@ mod test_failures;
 mod worktree_databases;
 
 pub use accept::{
-    accept_check, accept_run, accept_run_by, accept_run_delivering, fail_interrupted_accept,
-    merge_accepted_check, merge_accepted_run, merge_after_accept_pending, merge_held_check,
-    merge_held_run, run_steps, run_steps_with_env, run_worktree_tests, CompleteFeatures,
-    ACCEPT_INTERRUPTED,
+    accept_check, accept_run, accept_run_by, accept_run_delivering, drop_quick_fix,
+    fail_interrupted_accept, merge_accepted_check, merge_accepted_run, merge_after_accept_pending,
+    merge_held_check, merge_held_run, merge_quick_fix_check, merge_quick_fix_run, quick_fix_ready,
+    run_steps, run_steps_with_env, run_worktree_tests, CompleteFeatures, ReopenFeatures,
+    ACCEPT_INTERRUPTED, QUICK_FIX_READY,
 };
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,

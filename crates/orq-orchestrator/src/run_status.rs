@@ -305,9 +305,10 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
             // The explicit ending of the run: it wins over everything inferred before it.
             "run.completed" => match event.payload.get("ending").and_then(|e| e.as_str()) {
                 // `planned`: a planning run (Draft with Claude) that left its draft. `completed`: an
-                // investigate run that left its report.
+                // investigate run that left its report. `dropped`: a quick fix the person dropped.
                 Some(
-                    "review_ready" | "resumed" | "pushed" | "merged" | "planned" | "completed",
+                    "review_ready" | "resumed" | "pushed" | "merged" | "planned" | "completed"
+                    | "dropped",
                 ) => RunPhase::Completed,
                 Some("failed") => RunPhase::Failed,
                 Some("blocked") => RunPhase::Blocked,

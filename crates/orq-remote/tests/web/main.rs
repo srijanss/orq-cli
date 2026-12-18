@@ -123,6 +123,7 @@ mod web_pwa_build;
 mod web_queue_actions_design;
 mod web_queue_design;
 mod web_queue_run_actions;
+mod web_quick_fix_run_page;
 mod web_react_asset;
 mod web_react_build;
 mod web_react_harness_errors;

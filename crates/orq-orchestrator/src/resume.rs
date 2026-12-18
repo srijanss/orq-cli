@@ -610,8 +610,11 @@ fn plan(
     // without either, nothing says what to review, so it is not resumed as new work.
     // A design run given a person's issues goes on with its design review step instead.
     let design_round = design_issues || crate::design_loop::design_grant_waiting(&events);
+    // A quick fix ready to merge that the person sends back goes round again from its session, with
+    // their note: its related tests and review round run again as they did.
+    let sent_back = crate::accept::quick_fix_ready(&events);
     let review_again = match summarize_run(&events).phase {
-        RunPhase::NeedsReview if design_round => None,
+        RunPhase::NeedsReview if design_round || sent_back => None,
         RunPhase::NeedsReview => Some(
             crate::review_escalation::review_left_open(&from.worktree, &from.base_sha)
                 .map_err(|e| format!("{}: cannot read the review ledger: {e}", from.run_id))?
@@ -672,8 +675,10 @@ fn plan(
             found.ok().flatten()
         };
     }
-    let skip_implement = implement_finished(&events) && !stopped_by_review;
-    let session_why = if stopped_by_review {
+    let skip_implement = implement_finished(&events) && !stopped_by_review && !sent_back;
+    let session_why = if sent_back {
+        "the quick fix was sent back to its session".to_string()
+    } else if stopped_by_review {
         format!(
             "the run ended because of its review: {}",
             summary.reason.as_deref().unwrap_or_default()

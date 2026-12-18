@@ -16,6 +16,7 @@ import { DesignFilesNeeded, DesignGroup, DesignReview, useLiveDesign } from "../
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
+import { QuickFix } from "../components/quick-fix.jsx";
 import { Moment } from "../components/moment.jsx";
 import { Unpushed } from "../components/push.jsx";
 import { DesignStoppedNote, RowActions } from "../components/row-actions.jsx";
@@ -905,6 +906,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <RunImplementer run={run} />
         </div>
       </div>
+      <QuickFix run={run} control={control} />
       {typeof run.delivery_review === "object" && run.delivery_review !== null ? <DeliveryReview review={run.delivery_review} runId={run.run_id} control={control} /> : null}
       <InvestigateReport run={run} control={control} projectId={projectId} />
       {run.design_files_needed !== null && typeof run.design_files_needed === "object" ? <DesignFilesNeeded run={run} control={control} /> : null}

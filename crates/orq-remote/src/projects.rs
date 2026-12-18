@@ -462,6 +462,189 @@ fn delivery_review_shown(
     serde_json::from_slice(&redacted).ok()
 }
 
+/// What the page of a quick fix ready to merge shows at its top, redacted: its diff against its target, the related
+/// tests its gate ran and their result, its review round's findings and how each was settled, that the full suite is
+/// left to CI, each round it went (with the note it was sent back with and that round's diff), and the actions it
+/// takes. `None` for any other run.
+fn quick_fix_shown(
+    store: &orq_orchestrator::RunStore,
+    record: &orq_orchestrator::RunRecord,
+    events: &[orq_orchestrator::Event],
+    logs_root: &Path,
+) -> Option<serde_json::Value> {
+    if !orq_orchestrator::quick_fix_ready(events) {
+        return None;
+    }
+    let worktree = &record.worktree;
+    let target = format!("refs/heads/{}", record.target_branch);
+    let base = git_text(worktree, &["merge-base", &target, "HEAD"])
+        .unwrap_or_else(|| record.base_sha.clone());
+    let review: Vec<serde_json::Value> =
+        orq_orchestrator::last_review(worktree, &record.base_sha)
+            .ok()
+            .flatten()
+            .map(|review| {
+                review
+                    .findings
+                    .iter()
+                    .map(|finding| {
+                        serde_json::json!({
+                            "id": finding.id, "severity": finding.severity, "category": finding.category,
+                            "file": finding.file, "line": finding.line, "claim": finding.claim,
+                            "status": finding.status,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    let shown = serde_json::json!({
+        "ready": true,
+        "target": record.target_branch,
+        "diff": diff_shown(worktree, &base, "HEAD"),
+        "tests": quick_fix_tests(events),
+        "review": review,
+        "full_suite": "full suite left to CI",
+        "rounds": quick_fix_rounds(store, record, events, &base, logs_root),
+        "actions": ["merge", "send_back", "drop"],
+    });
+    let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
+    serde_json::from_slice(&redacted).ok()
+}
+
+/// The related tests a quick fix's gate last ran, from its last verify stage event: `passed`, `failed` or `skipped`,
+/// with each command as one line and the reason it gave.
+fn quick_fix_tests(events: &[orq_orchestrator::Event]) -> serde_json::Value {
+    let Some(last) = events.iter().rev().find(|event| {
+        event.stage.as_deref() == Some("verify")
+            && matches!(
+                event.kind.as_str(),
+                "stage.completed" | "stage.failed" | "stage.skipped"
+            )
+    }) else {
+        return serde_json::Value::Null;
+    };
+    let result = match last.kind.as_str() {
+        "stage.completed" => "passed",
+        "stage.failed" => "failed",
+        _ => "skipped",
+    };
+    let commands: Vec<String> = last.payload["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|command| match command.as_array() {
+            Some(words) => words
+                .iter()
+                .filter_map(|word| word.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => command.as_str().unwrap_or_default().to_string(),
+        })
+        .collect();
+    serde_json::json!({"result": result, "commands": commands, "reason": last.payload["reason"]})
+}
+
+/// The head a run's gate last checked: the `head_sha` of its last verify stage event.
+fn gate_head(events: &[orq_orchestrator::Event]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| event.stage.as_deref() == Some("verify"))
+        .find_map(|event| event.payload["head_sha"].as_str().map(str::to_string))
+}
+
+/// Each round of the quick fix `record`, oldest first: the run it went in, the note it was sent back with (none for
+/// the first) and its diff, from the head the round before ended at (`base` for the first) to the head this one did.
+fn quick_fix_rounds(
+    store: &orq_orchestrator::RunStore,
+    record: &orq_orchestrator::RunRecord,
+    events: &[orq_orchestrator::Event],
+    base: &str,
+    logs_root: &Path,
+) -> Vec<serde_json::Value> {
+    // The runs it went round in, newest first: each resumed the one before, in the same worktree.
+    let mut chain = vec![(record.run_id.clone(), events.to_vec())];
+    while let Some(from) = resumed_from(&chain[chain.len() - 1].1) {
+        // A broken or looping chain stops where it breaks.
+        if chain.len() > 50 || chain.iter().any(|(run, _)| *run == from) {
+            break;
+        }
+        let Ok(earlier) = store.events(&from) else {
+            break;
+        };
+        chain.push((from, earlier));
+    }
+    chain.reverse();
+    let mut from = base.to_string();
+    chain
+        .iter()
+        .map(|(run, events)| {
+            let head = gate_head(events).unwrap_or_else(|| "HEAD".to_string());
+            let shown = serde_json::json!({
+                "run": run,
+                "note": resume_answer(events, &logs_root.join(run)),
+                "diff": diff_shown(&record.worktree, &from, &head),
+            });
+            from = head;
+            shown
+        })
+        .collect()
+}
+
+/// The files `git diff from to` changes in `worktree`, in order, each with its hunks (header and lines, as text).
+/// Empty when git cannot say; at most [`MAX_SHOWN_DIFF`] of it is read.
+fn diff_shown(worktree: &Path, from: &str, to: &str) -> Vec<serde_json::Value> {
+    let named = |name: &str| {
+        (!name.is_empty() && name.chars().all(|c| c.is_ascii_hexdigit())) || name == "HEAD"
+    };
+    if !named(from) || !named(to) || from == to {
+        return Vec::new();
+    }
+    let Some(diff) = git_text(
+        worktree,
+        &["diff", "--no-color", "--no-ext-diff", from, to, "--"],
+    ) else {
+        return Vec::new();
+    };
+    let diff: String = diff.chars().take(MAX_SHOWN_DIFF as usize).collect();
+    let mut files: Vec<(String, Vec<String>)> = Vec::new();
+    for line in diff.lines() {
+        if line.starts_with("diff --git ") {
+            let path = line
+                .rsplit_once(" b/")
+                .map(|(_, path)| path.to_string())
+                .unwrap_or_default();
+            files.push((path, Vec::new()));
+        } else if let Some((path, hunks)) = files.last_mut() {
+            if let Some(named) = line.strip_prefix("+++ b/") {
+                *path = named.to_string();
+            } else if line.starts_with("@@") {
+                hunks.push(format!("{line}\n"));
+            } else if let Some(hunk) = hunks.last_mut() {
+                hunk.push_str(line);
+                hunk.push('\n');
+            }
+        }
+    }
+    files
+        .into_iter()
+        .map(|(path, hunks)| serde_json::json!({"path": path, "hunks": hunks}))
+        .collect()
+}
+
+/// What `git args` prints in `dir`, trimmed at its end; `None` when it fails.
+fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
 /// The most of a run's reviewed diff read to show hunks of it.
 const MAX_SHOWN_DIFF: u64 = 16 * 1024 * 1024;
 /// How many lines of a hunk are shown before and after the line asked for.
@@ -1358,6 +1541,13 @@ fn merge_after_accept_pending(store: &orq_orchestrator::RunStore, run: &str) -> 
         return false;
     };
     orq_orchestrator::merge_after_accept_pending(&record, &events)
+}
+
+/// Whether run `run` in `store` is a quick fix ready to merge: the page's Merge and Drop act on it.
+fn quick_fix_ready(store: &orq_orchestrator::RunStore, run: &str) -> bool {
+    store
+        .events(run)
+        .is_ok_and(|events| orq_orchestrator::quick_fix_ready(&events))
 }
 
 /// Whether `run` stopped for design files at the design_package stage, before the implementer ran: an
@@ -2791,6 +2981,12 @@ impl StoreProjects {
                 orq_orchestrator::merge_accepted_check,
                 orq_orchestrator::merge_accepted_run,
             )
+        } else if quick_fix_ready(&store, run) {
+            // The page's Merge into {target}: merged locally, its full suite left to CI.
+            (
+                orq_orchestrator::merge_quick_fix_check,
+                orq_orchestrator::merge_quick_fix_run,
+            )
         } else {
             (
                 orq_orchestrator::accept_check,
@@ -3749,6 +3945,25 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 }
                 Err(why) => Err(why),
             },
+            // A ready quick fix's Drop: ended unmerged, its entry back to pending, its branch kept.
+            RunControl::Stop if quick_fix_ready(&store, run) => {
+                let git = orq_git::resolve_project(&project.path)
+                    .map_err(|error| format!("{error:?}"))?;
+                let ledger = orq_features::ledger_path(&git);
+                let reopen = |_: &str, features: &[String]| {
+                    orq_features::reopen_discarded_features(&ledger, features, features)
+                };
+                match orq_orchestrator::drop_quick_fix(&store, run, "web", &reopen) {
+                    Ok(_) => Ok(RunControlOutcome::Done(run.to_string())),
+                    Err(why)
+                        if why.starts_with(&format!("{run} is "))
+                            || why.starts_with("an accept") =>
+                    {
+                        Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
+                    }
+                    Err(why) => Err(why),
+                }
+            }
             // The popup's Stop: the owner process is ended only when its recorded start time proves it is the run's.
             RunControl::Stop => match orq_orchestrator::stop_run(
                 &store,
@@ -5535,6 +5750,10 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if after.is_none() {
             if let Some(review) = delivery_review_shown(&self.roots, &store, run) {
                 shown["delivery_review"] = review;
+            }
+            let logs_root = self.roots.state.join("logs");
+            if let Some(quick_fix) = quick_fix_shown(&store, &record, &events, &logs_root) {
+                shown["quick_fix"] = quick_fix;
             }
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.
             let ledger = orq_git::resolve_project(&project.path)
