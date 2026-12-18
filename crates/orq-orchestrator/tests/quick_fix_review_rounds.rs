@@ -309,3 +309,48 @@ fn leaving_the_lane_never_writes_through_a_config_swapped_for_a_link() {
         elsewhere
     );
 }
+
+/// When the config limited in place cannot be put back as it was, leaving the lane says so and keeps all that
+/// restoring it needs: the limit stays recorded, and a later try gets the original back.
+#[test]
+fn a_config_that_cannot_be_restored_yet_keeps_its_original_for_a_later_try() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = GitFixture::new();
+    std::fs::write(repo.root().join(TDD_CONFIG), CARRIED).unwrap();
+    let worktree = repo.add_linked_worktree("stuck");
+    orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+    let carried = std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap();
+    limit_review_rounds(&worktree, 1).unwrap();
+
+    // The worktree's directory cannot be written for a while, so the config cannot be replaced.
+    let mode =
+        |mode| std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let notes = orq_orchestrator::release_review_round_limit(&worktree);
+    mode(0o755);
+
+    assert!(
+        notes.iter().any(|note| note.contains(TDD_CONFIG)),
+        "{notes:?}"
+    );
+    assert_eq!(
+        config(&worktree.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+        1
+    );
+    let start = round_one_left_open(&worktree);
+    assert!(
+        orq_orchestrator::escalated_review(&worktree, &start)
+            .unwrap()
+            .is_some(),
+        "the one-round limit is still recorded"
+    );
+
+    assert_eq!(
+        orq_orchestrator::release_review_round_limit(&worktree),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+        carried
+    );
+}

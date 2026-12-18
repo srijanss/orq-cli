@@ -209,9 +209,14 @@ pub fn release_review_round_limit(worktree: &Path) -> Vec<String> {
         match restored {
             Ok(_) if orqs => notes.extend(record_orq_written_file(worktree, TDD_CONFIG)),
             Ok(_) => {}
-            Err(e) => notes.push(format!(
-                "a quick fix's review round limit could not be lifted from {TDD_CONFIG}: {e}"
-            )),
+            // Still limited: the limit stays recorded, and the original and the limited copy stay for a later
+            // try to restore from.
+            Err(e) => {
+                notes.push(format!(
+                    "a quick fix's review round limit could not be lifted from {TDD_CONFIG}: {e}"
+                ));
+                return notes;
+            }
         }
     }
     let mut remove = |path: &Path| match std::fs::remove_file(path) {
