@@ -3,11 +3,12 @@
 // note and diff) and the three ways on: Merge into {target}, Send back with a note, Drop. Only a merge-local
 // project's quick fix is merged here: one of a project that delivers by review shows its PR/MR's link, or why it
 // is not merged here and Drop.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../icons.jsx";
 import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { RUN_ID, safeHttpsLink } from "../lib/paths.js";
 import { Confirm } from "./dialogs.jsx";
+import { DesignImage, useDesignImages } from "./design.jsx";
 import { RunAction } from "./run-action.jsx";
 
 const TEST_RESULTS = { passed: "passed", failed: "failed", skipped: "were skipped" };
@@ -103,6 +104,57 @@ function CutWarning({ fix }) {
   );
 }
 
+const isObject = (value) => value !== null && typeof value === "object";
+
+// The pages the quick fix's session named, as captured at each viewport beside the diff: a page wider than its
+// viewport is flagged, and a page or a whole run with nothing captured says why instead of showing nothing.
+function PageScreenshots({ record, source }) {
+  const images = useDesignImages(source);
+  const [enlarged, setEnlarged] = useState(null);
+  useEffect(() => {
+    if (enlarged === null) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setEnlarged(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [enlarged]);
+  const pages = listOf(record.pages).filter(isObject);
+  return (
+    <div data-quick-fix-screenshots={text(record.status)}>
+      <h4>Page screenshots</h4>
+      {text(record.reason) === "" ? null : <p className="muted" data-quick-fix-screenshots-reason>{record.reason}</p>}
+      {pages.map((page, index) => (
+        <div key={text(page.route) || index} className="design-viewport" data-quick-fix-page={text(page.route)}>
+          <h5><code>{text(page.route)}</code></h5>
+          {text(page.not_captured) === "" ? null : <p className="design-image-note muted" data-quick-fix-not-captured>{"Not captured: " + page.not_captured}</p>}
+          {listOf(page.screenshots).filter(isObject).map((shot) => {
+            const viewport = text(shot.viewport);
+            const label = "Screenshot of " + text(page.route) + ", " + viewport + " (" + text(String(shot.viewport_width)) + "px wide)";
+            return (
+              <div key={viewport} data-quick-fix-shot={viewport}>
+                {source === null ? <p className="design-image-note muted">{label + ": image not available"}</p> : <DesignImage images={images} source={source} path={text(shot.image)} label={label} kind="capture" onEnlarge={setEnlarged} />}
+                {shot.scrolls_sideways === true ? <p className="error-text" data-quick-fix-scrolls-sideways>{"Scrolls sideways: the page is " + String(shot.image_width) + "px wide in a " + String(shot.viewport_width) + "px viewport."}</p> : null}
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {enlarged === null ? null : (
+        <div className="design-zoom" role="dialog" aria-modal="true" aria-label={enlarged.label} data-design-zoom onClick={() => setEnlarged(null)}>
+          <button type="button" className="design-zoom-close" aria-label="Close" data-design-zoom-close onClick={() => setEnlarged(null)}><Icon name="close" size={20} /></button>
+          <img src={enlarged.url} alt={enlarged.label} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Nothing when the run kept no screenshots record (no page changed).
+function Screenshots({ record, source }) {
+  return isObject(record) ? <PageScreenshots record={record} source={source} /> : null;
+}
+
 // Send back with a note: the run resumes in its own session with the note; a blank note is not sent.
 function SendBack({ runId, control }) {
   const [phase, setPhase] = useState("idle");
@@ -156,7 +208,7 @@ function reviewLinkLabel(href) {
 }
 
 // A quick fix of a project that delivers by review, once it opened its PR/MR: the link to it, never a merge here.
-function QuickFixInReview({ fix }) {
+function QuickFixInReview({ fix, source }) {
   const href = safeHttpsLink(fix.review_url);
   return (
     <section className="delivery-review quick-fix" data-quick-fix aria-label="Quick fix">
@@ -166,15 +218,16 @@ function QuickFixInReview({ fix }) {
           <a href={href} target="_blank" rel="noreferrer" data-quick-fix-review>{reviewLinkLabel(href)}</a>
         </p>
       )}
+      <Screenshots record={fix.screenshots} source={source} />
       <p className="muted" data-quick-fix-full-suite>{text(fix.full_suite) || "full suite left to CI"}</p>
     </section>
   );
 }
 
-export function QuickFix({ run, control }) {
+export function QuickFix({ run, control, source = null }) {
   const fix = run.quick_fix;
   if (fix === null || typeof fix !== "object") return null;
-  if (fix.ready !== true) return text(fix.review_url) === "" ? null : <QuickFixInReview fix={fix} />;
+  if (fix.ready !== true) return text(fix.review_url) === "" ? null : <QuickFixInReview fix={fix} source={source} />;
   const target = text(fix.target) || "the target";
   const offered = listOf(fix.actions);
   const path = (tail) => controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/" + tail);
@@ -195,6 +248,7 @@ export function QuickFix({ run, control }) {
       <CutWarning fix={fix} />
       <h4>Changes</h4>
       <Diff files={fix.diff} state={fix.diff_state} />
+      <Screenshots record={fix.screenshots} source={source} />
       <h4>Tests</h4>
       <RelatedTests tests={fix.tests} />
       <p className="muted" data-quick-fix-full-suite>{text(fix.full_suite) || "full suite left to CI"}</p>

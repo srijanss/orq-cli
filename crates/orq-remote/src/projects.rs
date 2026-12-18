@@ -484,6 +484,7 @@ fn quick_fix_shown(
             "branch": record.branch,
             "review_url": review_url,
             "full_suite": "full suite left to CI",
+            "screenshots": quick_fix_screenshots_shown(&logs_root.join(&record.run_id)),
             "actions": [],
         });
         let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
@@ -526,6 +527,7 @@ fn quick_fix_shown(
         "full_suite": "full suite left to CI",
         "rounds": rounds,
         "delivery": record.delivery.as_str(),
+        "screenshots": quick_fix_screenshots_shown(&logs_root.join(&record.run_id)),
     });
     match refused {
         None => shown["actions"] = serde_json::json!(["merge", "send_back", "drop"]),
@@ -1490,6 +1492,54 @@ fn design_image_listed<'a>(
         .as_ref()
         .and_then(|capture| capture["pages"].as_array());
     pages.is_some_and(|pages| pages.iter().any(|page| page["image"] == image))
+}
+
+/// The file orq writes a quick fix's page screenshots record to, in its `QUICK_FIX_PAGES_DIR` folder.
+const QUICK_FIX_SCREENSHOTS_FILE: &str = "screenshots.json";
+
+/// The record of the page screenshots of a quick fix, in the run's logs folder, as JSON (see `design_record`).
+fn quick_fix_screenshots_record(dir: &Path) -> Option<serde_json::Value> {
+    design_record(&dir.join(QUICK_FIX_SCREENSHOTS_FILE))
+}
+
+/// Whether the quick fix's screenshots record lists the image at `image`, relative to its screenshots folder.
+fn quick_fix_image_listed(dir: &Path, image: &str) -> bool {
+    let record = quick_fix_screenshots_record(dir);
+    let pages = record
+        .as_ref()
+        .and_then(|record| record["pages"].as_array());
+    pages.is_some_and(|pages| {
+        pages.iter().any(|page| {
+            page["screenshots"].as_array().is_some_and(|shots| {
+                shots
+                    .iter()
+                    .any(|shot| shot["image"] == image && plain_design_path(image))
+            })
+        })
+    })
+}
+
+/// What a quick fix's page shows of its pages: its screenshots record with every image path made one the design
+/// image route serves (`quick-fix-pages/<image>`), and a screenshot whose path is not a plain one in the folder
+/// left out. `None` when the run has no record.
+fn quick_fix_screenshots_shown(logs_dir: &Path) -> Option<serde_json::Value> {
+    let dir = logs_dir.join(orq_orchestrator::QUICK_FIX_PAGES_DIR);
+    let mut record = quick_fix_screenshots_record(&dir)?;
+    for page in record["pages"].as_array_mut().into_iter().flatten() {
+        let shots = page["screenshots"].as_array().cloned().unwrap_or_default();
+        let kept: Vec<serde_json::Value> = shots
+            .into_iter()
+            .filter_map(|mut shot| {
+                let image = shot["image"]
+                    .as_str()
+                    .filter(|image| plain_design_path(image))?;
+                shot["image"] = format!("{}/{image}", orq_orchestrator::QUICK_FIX_PAGES_DIR).into();
+                Some(shot)
+            })
+            .collect();
+        page["screenshots"] = kept.into();
+    }
+    Some(record)
 }
 
 /// The content type of an image the page can show, by its extension.
@@ -5773,6 +5823,22 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 &self.roots.state.join("logs"),
                 run,
                 &[GROUP_MEMBERS_DIR, member, "design"],
+                image,
+            );
+        }
+        // A quick fix's page screenshots are in its own folder, listed by its screenshots record.
+        if let Some(image) = path
+            .strip_prefix(orq_orchestrator::QUICK_FIX_PAGES_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            if !quick_fix_image_listed(&logs_dir.join(orq_orchestrator::QUICK_FIX_PAGES_DIR), image)
+            {
+                return Ok(None);
+            }
+            return design_image(
+                &self.roots.state.join("logs"),
+                run,
+                &[orq_orchestrator::QUICK_FIX_PAGES_DIR],
                 image,
             );
         }

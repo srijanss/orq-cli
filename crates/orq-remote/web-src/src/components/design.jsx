@@ -152,7 +152,7 @@ function bySection(issues) {
 
 // The design images of one run page, each fetched once however often it shows (a reference sits beside every
 // capture of its viewport) and kept as a blob URL until the panel goes or shows another run.
-function useDesignImages(source) {
+export function useDesignImages(source) {
   const base = source === null ? null : source.base;
   const images = useMemo(() => ({ controller: new AbortController(), asked: new Map(), urls: [] }), [base]);
   useEffect(() => () => {
@@ -212,7 +212,7 @@ function useDesignImage(images, source, path) {
 }
 
 // A reference or capture: a button that opens it large; a capture that failed says why instead.
-function DesignImage({ images, source, path, label, kind, failure = null, onEnlarge }) {
+export function DesignImage({ images, source, path, label, kind, failure = null, onEnlarge }) {
   const { url, failed } = useDesignImage(images, failure === null ? source : null, failure === null ? path : "");
   const marker = { ["data-design-" + kind]: "" };
   let body;

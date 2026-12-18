@@ -1283,10 +1283,13 @@ fn chore_wording(features: &[&str]) -> Result<String, AdapterError> {
 /// the related tests (the full suite is left to CI) and one review round. The features are already checked.
 fn quick_fix_wording(features: &[&str]) -> String {
     format!(
-        "\n\nQuick fix: {names}. It runs light, whatever the skill says: no planning step, and no TDD feature for the change itself. Open none for it: make the smallest change that gives the expected result, with your own file tools. Then add or adjust one regression test when behaviour changes (none for pure styling or CI config). Testing: run only the tests related to what changed, through run_tests with no feature open (a check, with a regressionScope naming them); don't run the full suite, crate suites or workspace-wide test commands, as the full suite is left to CI. Commit the change. Review: one external review round, then fix its findings as the review loop says, each with init_feature(reviewFindingId=..., reviewFindingScope=...) under the finding's own name; run no second round. The finish rule applies.",
+        "\n\nQuick fix: {names}. It runs light, whatever the skill says: no planning step, and no TDD feature for the change itself. Open none for it: make the smallest change that gives the expected result, with your own file tools. Then add or adjust one regression test when behaviour changes (none for pure styling or CI config). Testing: run only the tests related to what changed, through run_tests with no feature open (a check, with a regressionScope naming them); don't run the full suite, crate suites or workspace-wide test commands, as the full suite is left to CI. Commit the change. Review: one external review round, then fix its findings as the review loop says, each with init_feature(reviewFindingId=..., reviewFindingScope=...) under the finding's own name; run no second round. The finish rule applies.{PAGES_WORDING}",
         names = features.join(", "),
     )
 }
+
+/// What a quick fix that changes a page says in its finish note, so orq can show the page beside the diff.
+const PAGES_WORDING: &str = " When the fix changes a template, stylesheet or script, name the pages that show the change in your finish note, on a line that starts `Pages:` and lists their paths on the project's own server, e.g. `Pages: /account/dashboard/ /account/sign-in-security/`. Put a page that needs a signed-in user on a `Signed-in pages:` line instead. orq captures each page at 375px and 1280px wide and shows the screenshots with the diff; a fix that changes no template, stylesheet or script names none.";
 
 fn implement_prompt(
     harness: &'static str,

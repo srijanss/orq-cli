@@ -95,8 +95,10 @@ pub use design_benchmark::{
     DesignBenchmarkRun, RepeatResult,
 };
 pub use design_capture::{
-    capture_design, capture_viewports, design_routes, find_chromium_in, CaptureOutcome,
-    CaptureRecord, CaptureRun, CaptureViewport, PageCapture,
+    capture_design, capture_quick_fix_pages, capture_viewports, design_routes, find_chromium_in,
+    named_pages, CaptureOutcome, CaptureRecord, CaptureRun, CaptureViewport, NamedPages,
+    PageCapture, QuickFixPage, QuickFixPagesRun, QuickFixScreenshots, QuickFixShot,
+    QUICK_FIX_PAGES_DIR,
 };
 pub use design_infer::{
     prepare_design, AgentPreparer, DesignPrepareOutcome, DesignPreparer, InferenceLabel,

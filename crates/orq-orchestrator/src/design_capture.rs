@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use crate::child_groups::TrackedChild;
 use crate::design_package::DesignManifest;
 use crate::design_tokens::token_rule_selectors;
-use crate::run_settings::DesignSettings;
+use crate::run_settings::{DesignSettings, Viewport};
 
 /// Under the run's logs: one folder per round.
 const RUN_DESIGN_DIR: &str = "design";
@@ -146,6 +146,242 @@ pub fn design_routes(design_doc: Option<&str>) -> Vec<String> {
         routes.push("/".to_string());
     }
     routes
+}
+
+/// The pages a quick fix's session named in its finish note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedPages {
+    /// From the `Pages:` line: pages that load without signing in.
+    pub pages: Vec<String>,
+    /// From the `Signed-in pages:` line: pages that need a signed-in user.
+    pub signed_in: Vec<String>,
+}
+
+/// The pages the session's finish `notes` name: the plain paths after `Pages:` and after `Signed-in pages:`,
+/// each once, up to the most a capture takes. A word with a `/` that is no plain path (a URL, a `..` path) is
+/// skipped; the first word without one ends the line.
+pub fn named_pages(notes: &[String]) -> NamedPages {
+    let after = |marker: &str| -> Vec<String> {
+        let mut routes: Vec<String> = Vec::new();
+        for note in notes {
+            let Some((_, rest)) = note.split_once(marker) else {
+                continue;
+            };
+            for word in rest.split_whitespace() {
+                if !word.contains('/') {
+                    break;
+                }
+                if plain_route(word)
+                    && !routes.iter().any(|r| r == word)
+                    && routes.len() < MAX_ROUTES
+                {
+                    routes.push(word.to_string());
+                }
+            }
+        }
+        routes
+    };
+    NamedPages {
+        pages: after("Pages:"),
+        signed_in: after("Signed-in pages:"),
+    }
+}
+
+/// Where a quick fix's screenshots are kept, under the run's logs: its capture rounds and `screenshots.json`.
+pub const QUICK_FIX_PAGES_DIR: &str = "quick-fix-pages";
+const QUICK_FIX_RECORD: &str = "screenshots.json";
+
+/// What the screenshots of a quick fix are taken from.
+#[derive(Debug, Clone, Copy)]
+pub struct QuickFixPagesRun<'a> {
+    /// The run's worktree, where the start command runs.
+    pub worktree: &'a Path,
+    /// The project's `[design]` table, when it has one.
+    pub design: Option<&'a DesignSettings>,
+    /// The files the quick fix changed.
+    pub changed: &'a [String],
+    /// The session's finish notes, where it names the pages.
+    pub notes: &'a [String],
+    /// The run's log folder.
+    pub run_logs: &'a Path,
+    /// Added to what the start command sees, next to `PORT`.
+    pub env: &'a [(String, String)],
+}
+
+/// `screenshots.json`: what a quick fix's pages looked like, or why there are no screenshots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickFixScreenshots {
+    /// `captured`, or `not_captured` when `reason` says why there are none.
+    pub status: &'static str,
+    pub reason: Option<String>,
+    pub pages: Vec<QuickFixPage>,
+}
+
+/// One page the session named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickFixPage {
+    pub route: String,
+    pub screenshots: Vec<QuickFixShot>,
+    /// Why the page has no screenshots.
+    pub not_captured: Option<String>,
+}
+
+/// One page at one viewport.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickFixShot {
+    pub viewport: String,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    /// The PNG, relative to the run's `quick-fix-pages` folder.
+    pub image: String,
+    pub image_width: u32,
+    /// The page is wider than the viewport.
+    pub scrolls_sideways: bool,
+}
+
+/// Whether a changed file is something a page is made of: a template, stylesheet or script, not a test of one.
+fn makes_a_page(path: &str) -> bool {
+    const KINDS: [&str; 22] = [
+        "html", "htm", "jinja", "jinja2", "j2", "njk", "hbs", "ejs", "erb", "twig", "liquid",
+        "astro", "vue", "svelte", "jsx", "tsx", "css", "scss", "sass", "less", "js", "mjs",
+    ];
+    let lower = path.to_ascii_lowercase();
+    let Some((_, kind)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    let in_tests = lower
+        .split('/')
+        .any(|part| matches!(part, "tests" | "test" | "__tests__" | "node_modules"))
+        || lower.contains(".test.")
+        || lower.contains(".spec.");
+    KINDS.contains(&kind) && !in_tests
+}
+
+/// Captures the pages a quick fix's session named, when the fix changed a template, stylesheet or script,
+/// and records them (or why there are none) in the run's `quick-fix-pages/screenshots.json`. `None` for a
+/// fix that changed none of those. A capture that cannot happen is a record with its reason, never a failure.
+pub fn capture_quick_fix_pages(
+    run: &QuickFixPagesRun,
+    capture: &dyn Fn(&CaptureRun) -> CaptureOutcome,
+) -> Option<QuickFixScreenshots> {
+    if !run.changed.iter().any(|path| makes_a_page(path)) {
+        return None;
+    }
+    let dir = run.run_logs.join(QUICK_FIX_PAGES_DIR);
+    let record = match run.design.filter(|design| design.start_command.is_some()) {
+        None => not_captured(
+            "the project has no [design].start_command, so its pages are not captured".to_string(),
+        ),
+        Some(design) => shoot_named_pages(run, design, &dir, capture),
+    };
+    let written = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::write(
+            dir.join(QUICK_FIX_RECORD),
+            serde_json::to_vec_pretty(&record).unwrap_or_default(),
+        )
+    });
+    // A record that could not be written does not fail the run: the page shows no screenshots.
+    drop(written);
+    Some(record)
+}
+
+/// The viewports a quick fix's pages are captured at, by name: a phone and a desktop.
+const QUICK_FIX_VIEWPORTS: [(&str, u32, u32); 2] = [("mobile", 375, 812), ("desktop", 1280, 800)];
+
+/// Why a page that needs a signed-in user has no screenshots: the settings have no design login to sign in with.
+const NEEDS_SIGN_IN: &str =
+    "the page needs a signed-in user and the project has no design login, so it is not captured";
+
+/// Captures the pages the session named, in `dir`, and what came of each.
+fn shoot_named_pages(
+    run: &QuickFixPagesRun,
+    design: &DesignSettings,
+    dir: &Path,
+    capture: &dyn Fn(&CaptureRun) -> CaptureOutcome,
+) -> QuickFixScreenshots {
+    let named = named_pages(run.notes);
+    let signed_in = named.signed_in.iter().map(|route| QuickFixPage {
+        route: route.clone(),
+        screenshots: Vec::new(),
+        not_captured: Some(NEEDS_SIGN_IN.to_string()),
+    });
+    if named.pages.is_empty() {
+        let mut record = not_captured(
+            "the session named no page on a `Pages:` line of its finish note, so none is captured"
+                .to_string(),
+        );
+        record.pages = signed_in.collect();
+        return record;
+    }
+    let mut settings = design.clone();
+    settings.viewports = QUICK_FIX_VIEWPORTS
+        .iter()
+        .map(|&(name, width, height)| (name.to_string(), Viewport { width, height }))
+        .collect();
+    let viewports = capture_viewports(None, &settings);
+    let outcome = capture(&CaptureRun {
+        worktree: run.worktree,
+        settings: &settings,
+        routes: &named.pages,
+        viewports: &viewports,
+        run_logs: dir,
+        round: 1,
+        browser: None,
+        env: run.env,
+    });
+    let record = match outcome {
+        CaptureOutcome::Blocked(why) => {
+            return not_captured(format!("the pages could not be captured: {why}"))
+        }
+        CaptureOutcome::Captured(record) => record,
+    };
+    let round = format!("{RUN_DESIGN_DIR}/round-{}", record.round);
+    let mut pages: Vec<QuickFixPage> = named
+        .pages
+        .iter()
+        .map(|route| {
+            let taken = record.pages.iter().filter(|page| &page.route == route);
+            let screenshots = taken
+                .clone()
+                .filter_map(|page| {
+                    Some(QuickFixShot {
+                        viewport: page.viewport.clone(),
+                        viewport_width: page.viewport_width,
+                        viewport_height: page.viewport_height,
+                        image: format!("{round}/{}", page.image.as_ref()?),
+                        image_width: page.image_width?,
+                        scrolls_sideways: page.image_width? > page.viewport_width,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let failure = taken.filter_map(|page| page.failure.clone()).next();
+            let not_captured = match (screenshots.is_empty(), failure) {
+                (true, Some(failure)) => Some(failure),
+                (true, None) => Some("the capture made no screenshot of the page".to_string()),
+                (false, _) => None,
+            };
+            QuickFixPage {
+                route: route.clone(),
+                screenshots,
+                not_captured,
+            }
+        })
+        .collect();
+    pages.extend(signed_in);
+    let any = pages.iter().any(|page| !page.screenshots.is_empty());
+    QuickFixScreenshots {
+        status: if any { "captured" } else { "not_captured" },
+        reason: (!any).then(|| "none of the named pages could be captured".to_string()),
+        pages,
+    }
+}
+
+fn not_captured(reason: String) -> QuickFixScreenshots {
+    QuickFixScreenshots {
+        status: "not_captured",
+        reason: Some(reason),
+        pages: Vec::new(),
+    }
 }
 
 /// The viewports a round captures: each one a frozen reference was assigned to, and each in

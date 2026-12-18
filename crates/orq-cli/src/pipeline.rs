@@ -2781,6 +2781,15 @@ fn changes_base(record: &RunRecord, events: &[orq_orchestrator::Event]) -> Strin
     onto.unwrap_or(&record.base_sha).to_string()
 }
 
+/// What the run's sessions said in their finish notes, in the order they finished.
+fn session_notes(events: &[orq_orchestrator::Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| event.kind == "session.notes")
+        .filter_map(|event| event.payload["notes"].as_str().map(str::to_string))
+        .collect()
+}
+
 /// The files the run's commits changed: since the commit its branch was last rebased (or stopped
 /// rebasing) onto, else since its base.
 fn changed_files(
@@ -5367,10 +5376,27 @@ fn stages(
     }
     if starts_a_quick_fix(options) && !options.publish {
         // A rebase, design or gate fix since the session may have grown it past the lane.
-        if let Some(detail) =
-            outgrown_quick_fix(options, record, &store.events(run_id)?, &settings)?
-        {
+        let events = store.events(run_id)?;
+        if let Some(detail) = outgrown_quick_fix(options, record, &events, &settings)? {
             return stopped(Ending::Blocked, detail);
+        }
+        // A fix to a template, stylesheet or script shows the pages its session named, or why it does not. A
+        // capture that cannot happen is in the record, never a failed run.
+        match changed_files(record, &events) {
+            Ok(changed) => {
+                orq_orchestrator::capture_quick_fix_pages(
+                    &orq_orchestrator::QuickFixPagesRun {
+                        worktree,
+                        design: settings.design.as_ref(),
+                        changed: &changed,
+                        notes: &session_notes(&events),
+                        run_logs: logs,
+                        env: &databases.env,
+                    },
+                    &orq_orchestrator::capture_design,
+                );
+            }
+            Err(err) => eprintln!("orq: no page screenshots: {err}"),
         }
         // In a merge-local project a quick fix that passed waits for the person to merge it: it is neither
         // merged nor pushed, and keeps its branch and worktree. In a review project it goes on to the review
