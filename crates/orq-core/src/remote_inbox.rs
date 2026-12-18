@@ -1287,6 +1287,7 @@ pub fn step_up_action(
     match run_control_target(path) {
         Some((_, _, RunControl::Accept)) => return Some("run.accept"),
         Some((_, _, RunControl::MergeAnyway)) => return Some("run.merge_anyway"),
+        Some((_, _, RunControl::PushAndWatchCi)) => return Some("run.push_ci"),
         _ => {}
     }
     if path == "/api/storage/worktrees/delete-merged" {

@@ -223,6 +223,18 @@ fn pushing_a_quick_fixs_ci_files_to_watch_their_pipeline_is_an_audited_action() 
 }
 
 #[test]
+fn pushing_a_quick_fixs_ci_files_is_an_action_a_passkey_session_steps_up_for() {
+    assert_eq!(
+        step_up_action("POST", "/api/projects/p-1/runs/r-ok/push-ci", b"", None),
+        Some("run.push_ci")
+    );
+    assert_eq!(
+        step_up_action("GET", "/api/projects/p-1/runs/r-ok/push-ci", b"", None),
+        None
+    );
+}
+
+#[test]
 fn only_a_post_accepts_a_run() {
     let roots = roots("methods");
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
