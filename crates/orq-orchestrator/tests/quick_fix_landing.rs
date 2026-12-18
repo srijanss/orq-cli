@@ -1,5 +1,5 @@
-//! A quick fix ready to merge waits for the person: merged locally into its target whatever the project
-//! delivers by, without the full suite (left to CI).
+//! A quick fix ready to merge in a merge-local project waits for the person: merged locally into its target,
+//! without the full suite (left to CI).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -77,8 +77,8 @@ fn quick_fix(tag: &str, reason: &str) -> Run {
     let head = git(&worktree, &["rev-parse", "HEAD"]);
     let store = RunStore::new(&root.join("state"));
     let record = RunRecord {
-        // A project that delivers by review: a quick fix is still merged locally.
-        delivery: Default::default(),
+        // Only a merge-local project's quick fix is merged here; one that delivers by review is refused.
+        delivery: orq_core::project_settings::Delivery::MergeLocal,
         run_id: "run-1".to_string(),
         project_id: "repo-1".to_string(),
         feature_id: "F".to_string(),
