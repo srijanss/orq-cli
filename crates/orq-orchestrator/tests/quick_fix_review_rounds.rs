@@ -251,3 +251,37 @@ fn a_carried_config_limited_for_a_quick_fix_is_restored_when_it_leaves_the_lane(
         2
     );
 }
+
+/// A config that is not JSON cannot be limited: the run is told why, and nothing of a limit is left behind, so
+/// orq's reading of the review loop agrees with the server's (the config's own limit, or the default).
+#[test]
+fn a_config_that_cannot_be_limited_leaves_no_limit_behind() {
+    let broken = "{ not json\n";
+
+    // Tracked by the branch.
+    let repo = GitFixture::new();
+    std::fs::write(repo.root().join(TDD_CONFIG), broken).unwrap();
+    git(repo.root(), &["add", "--force", TDD_CONFIG]);
+    git(repo.root(), &["commit", "-qm", "broken tdd config"]);
+    let tracked = repo.add_linked_worktree("broken-tracked");
+    // The worktree's own, untracked.
+    let other = GitFixture::new();
+    let untracked = other.add_linked_worktree("broken-untracked");
+    std::fs::write(untracked.join(TDD_CONFIG), broken).unwrap();
+
+    for worktree in [tracked, untracked] {
+        let err = limit_review_rounds(&worktree, 1).unwrap_err();
+        assert!(err.contains(TDD_CONFIG), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+            broken
+        );
+        let start = round_one_left_open(&worktree);
+        assert_eq!(
+            orq_orchestrator::escalated_review(&worktree, &start).unwrap(),
+            None,
+            "{}: no one-round limit without a limited config",
+            worktree.display()
+        );
+    }
+}

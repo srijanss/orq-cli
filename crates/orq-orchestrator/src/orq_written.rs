@@ -124,14 +124,31 @@ pub(crate) fn record_orq_written_file(worktree: &Path, name: &str) -> Vec<String
 pub fn limit_review_rounds(worktree: &Path, rounds: u64) -> Result<PathBuf, String> {
     let tracked = git_raw(worktree, &["ls-files", "--error-unmatch", "--", TDD_CONFIG])
         .map_err(|e| format!("whether {TDD_CONFIG} is tracked could not be checked: {e:?}"))?;
-    let path = worktree.join(TDD_CONFIG);
     let git_dir = git_dir(worktree).ok_or_else(|| {
         "the worktree's git directory could not be found to record the round limit in".to_string()
     })?;
-    // orq's own reading of the review loop holds to the limit whatever any config says.
-    std::fs::write(git_dir.join(ROUND_LIMIT), format!("{rounds}\n"))
-        .map_err(|e| format!("the round limit could not be recorded: {e}"))?;
-    if tracked.success {
+    // orq's own reading of the review loop holds to the limit whatever any config says. It is recorded only
+    // once the server has its limited config; a failure on the way leaves nothing of the limit behind.
+    let served = limit_config(worktree, &git_dir, tracked.success, rounds).and_then(|served| {
+        std::fs::write(git_dir.join(ROUND_LIMIT), format!("{rounds}\n"))
+            .map(|()| served)
+            .map_err(|e| format!("the round limit could not be recorded: {e}"))
+    });
+    if served.is_err() {
+        release_review_round_limit(worktree);
+    }
+    served
+}
+
+/// The config [`limit_review_rounds`] serves, written with `reviewers.maxRounds` set to `rounds`.
+fn limit_config(
+    worktree: &Path,
+    git_dir: &Path,
+    tracked: bool,
+    rounds: u64,
+) -> Result<PathBuf, String> {
+    let path = worktree.join(TDD_CONFIG);
+    if tracked {
         // The branch's own file is never changed, so nothing of the limit can reach a commit and nothing
         // needs restoring before delivery: the server reads a limited copy in the worktree's git directory.
         let copy = git_dir.join(LIMITED_TDD_CONFIG);
