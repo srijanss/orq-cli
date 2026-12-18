@@ -214,9 +214,9 @@ pub fn quick_fix_ready(events: &[crate::Event]) -> bool {
             .is_some_and(|reason| reason.starts_with(QUICK_FIX_READY))
 }
 
-/// Merge the quick fix `run_id` that is ready to merge into its target, locally whatever the project delivers by,
-/// as a merge-local accept lands a run. Its related tests passed at its gate and the full suite is left to CI, so
-/// `tests` is not run.
+/// Merge the quick fix `run_id` that is ready to merge into its target, locally, as a merge-local accept lands a
+/// run. A run whose project delivers by review is refused: its PR/MR is merged instead. Its related tests passed at
+/// its gate and the full suite is left to CI, so `tests` is not run.
 pub fn merge_quick_fix_run(
     store: &RunStore,
     run_id: &str,
@@ -232,10 +232,50 @@ pub fn merge_quick_fix_check(store: &RunStore, run_id: &str) -> Result<(), Strin
     check_quick_fix(store, run_id).map(drop)
 }
 
-/// [`merge_quick_fix_run`]'s check: an accept's, of a quick fix ready to merge.
+/// Why the quick fix `record`, with its `events`, is never merged here: its project delivers by review, so its PR/MR
+/// is merged instead. The reason names that review, or, for a run that stopped ready to merge before such quick
+/// fixes opened one, says to open it by hand. `None` for a merge-local run.
+pub fn quick_fix_merge_refusal(
+    record: &crate::store::RunRecord,
+    events: &[crate::Event],
+) -> Option<String> {
+    if record.delivery == orq_core::project_settings::Delivery::MergeLocal {
+        return None;
+    }
+    Some(match review_url(events) {
+        Some(url) => format!(
+            "{} is not merged here: {QUICK_FIX_DELIVERS_BY_REVIEW}: {url}",
+            record.run_id
+        ),
+        None => format!(
+            "{} is not merged here: {QUICK_FIX_DELIVERS_BY_REVIEW}; it has none yet: push its branch {} \
+             and open a review by hand, or drop it",
+            record.run_id, record.branch
+        ),
+    })
+}
+
+/// The URL of the PR/MR a run opened or adopted last, if any.
+pub fn review_url(events: &[crate::Event]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "review.created" || e.kind == "review.adopted")
+        .and_then(|e| e.payload.get("url")?.as_str().map(str::to_string))
+}
+
+/// What a quick fix of a project that delivers by review is refused a local merge with.
+pub const QUICK_FIX_DELIVERS_BY_REVIEW: &str =
+    "this project delivers by review: merge its PR/MR instead";
+
+/// [`merge_quick_fix_run`]'s check: an accept's, of a quick fix ready to merge in a merge-local project.
 fn check_quick_fix(store: &RunStore, run_id: &str) -> Result<crate::store::RunRecord, String> {
-    let record = check(store, run_id)?;
+    let loaded = store.load(run_id).map_err(|e| e.to_string())?;
     let events = store.events(run_id).map_err(|e| e.to_string())?;
+    if let Some(refusal) = quick_fix_merge_refusal(&loaded, &events) {
+        return Err(refusal);
+    }
+    let record = check(store, run_id)?;
     if !quick_fix_ready(&events) {
         return Err(format!("{run_id} is not a quick fix ready to merge"));
     }

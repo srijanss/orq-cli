@@ -465,16 +465,31 @@ fn delivery_review_shown(
 /// What the page of a quick fix ready to merge shows at its top, redacted: its diff against its target, the related
 /// tests its gate ran and their result, its review round's findings and how each was settled, that the full suite is
 /// left to CI, each round it went (with the note it was sent back with and that round's diff), and the actions it
-/// takes. `None` for any other run.
+/// takes. Only a merge-local project's quick fix is merged here: one of a project that delivers by review that
+/// stopped ready to merge is offered Drop and why it is not merged, and one that opened its review (`quick_fix`,
+/// the ledger marks its feature a quick fix) shows that review's link. `None` for any other run.
 fn quick_fix_shown(
     store: &orq_orchestrator::RunStore,
     record: &orq_orchestrator::RunRecord,
     events: &[orq_orchestrator::Event],
     logs_root: &Path,
+    quick_fix: bool,
 ) -> Option<serde_json::Value> {
     if !orq_orchestrator::quick_fix_ready(events) {
-        return None;
+        let review_url = orq_orchestrator::review_url(events).filter(|_| quick_fix)?;
+        let shown = serde_json::json!({
+            "ready": false,
+            "delivery": record.delivery.as_str(),
+            "target": record.target_branch,
+            "branch": record.branch,
+            "review_url": review_url,
+            "full_suite": "full suite left to CI",
+            "actions": [],
+        });
+        let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
+        return serde_json::from_slice(&redacted).ok();
     }
+    let refused = orq_orchestrator::quick_fix_merge_refusal(record, events);
     let worktree = &record.worktree;
     let target = format!("refs/heads/{}", record.target_branch);
     let base = git_text(worktree, &["merge-base", &target, "HEAD"])
@@ -510,8 +525,15 @@ fn quick_fix_shown(
         "review": review,
         "full_suite": "full suite left to CI",
         "rounds": rounds,
-        "actions": ["merge", "send_back", "drop"],
+        "delivery": record.delivery.as_str(),
     });
+    match refused {
+        None => shown["actions"] = serde_json::json!(["merge", "send_back", "drop"]),
+        Some(why) => {
+            shown["actions"] = serde_json::json!(["drop"]);
+            shown["merge_refused"] = why.into();
+        }
+    }
     diff.add_to(&mut shown);
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()
@@ -1711,6 +1733,23 @@ fn quick_fix_ready(store: &orq_orchestrator::RunStore, run: &str) -> bool {
     store
         .events(run)
         .is_ok_and(|events| orq_orchestrator::quick_fix_ready(&events))
+}
+
+/// Whether run `run` in `store` is a quick fix that opened its PR/MR: the ledger of the project at `repo` marks its
+/// feature a quick fix and the run has a review.
+fn quick_fix_in_review(repo: &Path, store: &orq_orchestrator::RunStore, run: &str) -> bool {
+    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else {
+        return false;
+    };
+    orq_orchestrator::review_url(&events).is_some()
+        && orq_git::resolve_project(repo)
+            .ok()
+            .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
+            .is_some_and(|ledger| {
+                ledger
+                    .iter()
+                    .any(|entry| entry.feature_name == record.feature_id && entry.quick_fix)
+            })
 }
 
 /// Whether `run` stopped for design files at the design_package stage, before the implementer ran: an
@@ -3144,8 +3183,9 @@ impl StoreProjects {
                 orq_orchestrator::merge_accepted_check,
                 orq_orchestrator::merge_accepted_run,
             )
-        } else if quick_fix_ready(&store, run) {
-            // The page's Merge into {target}: merged locally, its full suite left to CI.
+        } else if quick_fix_ready(&store, run) || quick_fix_in_review(repo, &store, run) {
+            // The page's Merge into {target}: merged locally, its full suite left to CI. A quick fix whose project
+            // delivers by review is refused, so its PR/MR is merged instead.
             (
                 orq_orchestrator::merge_quick_fix_check,
                 orq_orchestrator::merge_quick_fix_run,
@@ -5914,20 +5954,23 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             if let Some(review) = delivery_review_shown(&self.roots, &store, run) {
                 shown["delivery_review"] = review;
             }
-            let logs_root = self.roots.state.join("logs");
-            if let Some(quick_fix) = quick_fix_shown(&store, &record, &events, &logs_root) {
-                shown["quick_fix"] = quick_fix;
-            }
             // A design group run's rounds are its members': each member's are shown under it, never as the run's.
             let ledger = orq_git::resolve_project(&project.path)
                 .ok()
                 .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
                 .unwrap_or_default();
-            // How the run's feature is done (its ledger kind), so the page says a chore is one.
-            if let Some(entry) = ledger
+            let entry = ledger
                 .iter()
-                .find(|entry| entry.feature_name == record.feature_id)
+                .find(|entry| entry.feature_name == record.feature_id);
+            let logs_root = self.roots.state.join("logs");
+            let quick_fix = entry.is_some_and(|entry| entry.quick_fix);
+            if let Some(quick_fix) =
+                quick_fix_shown(&store, &record, &events, &logs_root, quick_fix)
             {
+                shown["quick_fix"] = quick_fix;
+            }
+            // How the run's feature is done (its ledger kind), so the page says a chore is one.
+            if let Some(entry) = entry {
                 shown["ledger_kind"] = serde_json::json!(entry.kind.as_str());
             }
             if let Some(group) =

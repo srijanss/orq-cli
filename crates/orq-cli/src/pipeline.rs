@@ -3987,6 +3987,25 @@ fn group_draft(
     draft
 }
 
+/// A quick fix's review request says, at the end of its description, that its gate ran only the related tests and
+/// left the full suite to CI.
+fn quick_fix_draft(
+    mut draft: orq_orchestrator::ReviewDraft,
+    quick_fix: bool,
+) -> orq_orchestrator::ReviewDraft {
+    if !quick_fix {
+        return draft;
+    }
+    let note = format!("This is a quick fix: {FULL_SUITE_LEFT_TO_CI}.");
+    let body = draft.body.trim_end();
+    draft.body = if body.is_empty() {
+        note
+    } else {
+        format!("{body}\n\n{note}")
+    };
+    draft
+}
+
 /// What a gate runs with: the run's variables, and `GATE_BASE`, the commit the branch was last
 /// rebased onto, or the one it started from when it was not rebased. A pause or a resume cannot lose
 /// it: it is read from the run's events, and a resumed run carries it over.
@@ -5330,8 +5349,6 @@ fn stages(
     if let Some(stop) = design()? {
         return Ok(stop);
     }
-    // A quick fix that passed waits for the person to merge it, whatever the project's delivery: it is
-    // neither merged nor pushed, and keeps its branch and worktree.
     if starts_a_quick_fix(options) && !options.publish {
         // A rebase, design or gate fix since the session may have grown it past the lane.
         if let Some(detail) =
@@ -5339,13 +5356,18 @@ fn stages(
         {
             return stopped(Ending::Blocked, detail);
         }
-        return stopped(
-            Ending::NeedsReview,
-            format!(
-                "{}; {FULL_SUITE_LEFT_TO_CI}",
-                orq_orchestrator::QUICK_FIX_READY
-            ),
-        );
+        // In a merge-local project a quick fix that passed waits for the person to merge it: it is neither
+        // merged nor pushed, and keeps its branch and worktree. In a review project it goes on to the review
+        // delivery below: its PR/MR is where the person looks.
+        if record.delivery == orq_core::project_settings::Delivery::MergeLocal {
+            return stopped(
+                Ending::NeedsReview,
+                format!(
+                    "{}; {FULL_SUITE_LEFT_TO_CI}",
+                    orq_orchestrator::QUICK_FIX_READY
+                ),
+            );
+        }
     }
 
     // The worktree of a run whose work is delivered goes, and its test databases with it; a kept
@@ -5526,6 +5548,7 @@ fn stages(
                     }
                 })?;
             let draft = group_draft(draft, options.features);
+            let draft = quick_fix_draft(draft, starts_a_quick_fix(options));
             let draft = match options.issue {
                 Some(number) => orq_orchestrator::link_issue(draft, number),
                 None => draft,
@@ -5727,8 +5750,14 @@ fn stages(
         if let Some(stop) = design()? {
             return Ok(stop);
         }
-        // The final review of what the review request holds is reported with it and never blocks it.
-        if let Some(outcome) = delivery_review(store, record, options, logs)? {
+        // The final review of what the review request holds is reported with it and never blocks it. The
+        // quick-fix lane skips it: the change is small and its PR/MR is where the person looks.
+        let reviewed = if starts_a_quick_fix(options) {
+            None
+        } else {
+            delivery_review(store, record, options, logs)?
+        };
+        if let Some(outcome) = reviewed {
             if let orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } = outcome {
                 detail = Some(format!("delivery review unavailable: {reason}"));
             }

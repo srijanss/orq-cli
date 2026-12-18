@@ -1,13 +1,15 @@
 //! The run page of a quick fix ready to merge: at the top, the diff, the related tests and the review round,
 //! "full suite left to CI", each round's note and diff, and the three ways on: Merge into {target}, Send back
-//! with a note, Drop.
+//! with a note, Drop. A quick fix of a project that delivers by review is never merged here: it shows its PR/MR's
+//! link, or, stopped ready to merge before such quick fixes opened one, why it is not merged and Drop.
 
 use crate::web_deps;
 
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 8] = [
+const MR: &str = "https://gitlab.example/o/r/-/merge_requests/7";
+const SELECTORS: [&str; 11] = [
     "[data-quick-fix-cut]",
     "[data-quick-fix]",
     "[data-quick-fix-file]",
@@ -16,6 +18,9 @@ const SELECTORS: [&str; 8] = [
     "[data-quick-fix-drop]",
     "[data-quick-fix-note]",
     "[data-quick-fix-round]",
+    "a[data-quick-fix-review]",
+    "a[data-quick-fix-review][href=\"https://gitlab.example/o/r/-/merge_requests/7\"]",
+    "[data-quick-fix-merge-refused]",
 ];
 
 fn quick_fix() -> Value {
@@ -262,6 +267,63 @@ fn send_back_needs_a_note_and_resumes_the_run_with_it() {
         shown
             .iter()
             .any(|text| text == "Sent back with your note as run q-3."),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_review_projects_quick_fix_offers_its_review_and_never_merge() {
+    // One that opened its MR: the link to it, and no way to merge it here.
+    let Some(open) = page_with(
+        |fix| {
+            *fix = json!({"ready": false, "delivery": "review", "target": "main", "branch": "orq/q-2",
+                "review_url": MR, "full_suite": "full suite left to CI", "actions": []});
+        },
+        Vec::new(),
+        Vec::new(),
+    ) else {
+        return;
+    };
+    assert_eq!(count(&open, "[data-quick-fix]"), 1);
+    assert_eq!(count(&open, "a[data-quick-fix-review]"), 1);
+    assert_eq!(
+        count(
+            &open,
+            "a[data-quick-fix-review][href=\"https://gitlab.example/o/r/-/merge_requests/7\"]"
+        ),
+        1
+    );
+    assert_eq!(count(&open, "[data-quick-fix-merge]"), 0);
+    assert_eq!(count(&open, "[data-quick-fix-send-back]"), 0);
+    assert_eq!(count(&open, "[data-quick-fix-drop]"), 0);
+    let shown = texts(&open);
+    assert!(shown.iter().any(|text| text == "Open MR"), "{shown:?}");
+    assert!(!shown.iter().any(|text| text == "No changes."), "{shown:?}");
+
+    // One that stopped ready to merge before such quick fixes opened theirs: why it is not merged, and Drop.
+    let refused =
+        "q-2 is not merged here: this project delivers by review: merge its PR/MR instead; it has \
+                   none yet: push its branch orq/q-2 and open a review by hand, or drop it";
+    let Some(old) = page_with(
+        |fix| {
+            fix["delivery"] = json!("review");
+            fix["actions"] = json!(["drop"]);
+            fix["merge_refused"] = json!(refused);
+        },
+        Vec::new(),
+        Vec::new(),
+    ) else {
+        return;
+    };
+    assert_eq!(count(&old, "[data-quick-fix-merge]"), 0);
+    assert_eq!(count(&old, "[data-quick-fix-send-back]"), 0);
+    assert_eq!(count(&old, "[data-quick-fix-drop]"), 1);
+    assert_eq!(count(&old, "a[data-quick-fix-review]"), 0);
+    assert_eq!(count(&old, "[data-quick-fix-merge-refused]"), 1);
+    let shown = texts(&old);
+    assert!(shown.iter().any(|text| text == refused), "{shown:?}");
+    assert!(
+        !shown.iter().any(|text| text.starts_with("Merge into")),
         "{shown:?}"
     );
 }

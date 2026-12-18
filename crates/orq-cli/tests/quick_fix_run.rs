@@ -1,7 +1,8 @@
 //! A quick fix (a ledger entry with `quickFix: true`) runs light: one session told to make the smallest change,
 //! with Sonnet when the entry names no model; a gate scoped to the changed files, the full suite left to CI; one
-//! review round; and it ends waiting for the person to merge it, whatever the project's delivery. A change that
-//! outgrows the lane stops as too big and goes back to the normal lane.
+//! review round; and in a merge-local project it ends waiting for the person to merge it, while in a review project
+//! it opens its review as a normal run does. A change that outgrows the lane stops as too big and goes back to the
+//! normal lane.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -82,6 +83,8 @@ struct Ran {
     home: PathBuf,
     remote: PathBuf,
     main_before: String,
+    /// Every call the run made to the fake forge.
+    forge_calls: Vec<orq_test_support::ProviderCall>,
 }
 
 impl Ran {
@@ -172,6 +175,8 @@ struct Setup<'a> {
     attributes: &'a str,
     /// A `.gitattributes` the session itself commits, when it writes one.
     session_attributes: &'a str,
+    /// The project's delivery; merge-local when not given.
+    delivery: Option<Delivery>,
 }
 
 fn run_in(setup: &Setup<'_>) -> Ran {
@@ -255,12 +260,20 @@ fn run_in(setup: &Setup<'_>) -> Ran {
         ),
     )
     .unwrap();
-    save_delivery(&home, repo.root(), Delivery::MergeLocal);
+    save_delivery(
+        &home,
+        repo.root(),
+        setup.delivery.unwrap_or(Delivery::MergeLocal),
+    );
     let main_before = git(repo.root(), &["rev-parse", "main"]);
 
     let github = orq_test_support::FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
+        .reply(
+            &["pr", "view"],
+            "{\"number\":7,\"url\":\"https://github.example/o/r/pull/7\"}\n",
+        )
         .build();
     let mut agent = orq_test_support::FakeAgent::builder();
     for file in files {
@@ -314,6 +327,7 @@ fn run_in(setup: &Setup<'_>) -> Ran {
         home,
         remote,
         main_before,
+        forge_calls: github.calls(),
     }
 }
 
@@ -402,6 +416,91 @@ fn test_acceptance_quick_fix_run_is_light() {
             ran.main_before
         );
     }
+}
+
+#[test]
+fn a_quick_fix_in_a_review_project_opens_its_review_instead_of_waiting_to_be_merged() {
+    let ran = run_in(&Setup {
+        files: &["src/fix.rs"],
+        member_gate: true,
+        delivery: Some(Delivery::Review),
+        ..Setup::default()
+    });
+    let said = ran.said();
+
+    // It ends as a normal run does: its review opened, with its URL.
+    assert!(said.contains("state: review_ready"), "{said}");
+    assert!(
+        said.contains("review: https://github.example/o/r/pull/7"),
+        "{said}"
+    );
+    assert!(!said.contains("ready to merge"), "{said}");
+
+    // Its branch is pushed; the local main is not touched.
+    let branch = ran.record().branch;
+    let pushed = git(&ran.remote, &["for-each-ref", "--format=%(refname)"]);
+    assert!(
+        pushed
+            .lines()
+            .any(|line| line == format!("refs/heads/{branch}")),
+        "{pushed}"
+    );
+    assert_eq!(
+        git(ran.repo.root(), &["rev-parse", "main"]),
+        ran.main_before
+    );
+
+    // Its review says it is a quick fix whose gate ran only the related tests, the full suite left to CI.
+    let create = ran
+        .forge_calls
+        .iter()
+        .find(|call| {
+            call.args
+                .starts_with(&["pr".to_string(), "create".to_string()])
+        })
+        .unwrap_or_else(|| panic!("no review was opened: {:?}\n{said}", ran.forge_calls));
+    let request = create.args.join(" ");
+    assert!(request.contains("quick fix"), "{request}");
+    assert!(request.contains("full suite left to CI"), "{request}");
+
+    // The quick-fix lane skips the delivery review: the review request is where the person looks.
+    let store = orq_orchestrator::RunStore::new(&ran.home.join("state/orq"));
+    let reviewed = orq_orchestrator::stored_delivery_review(&store, &ran.record().run_id).unwrap();
+    assert!(reviewed.is_none(), "{reviewed:?}");
+}
+
+#[test]
+fn a_quick_fix_ready_to_merge_in_a_review_project_is_never_merged_locally() {
+    // A quick fix that stopped ready to merge before review projects opened its review: its record delivers by review.
+    let ran = run(&["src/fix.rs"]);
+    let said = ran.said();
+    assert!(said.contains("ready to merge"), "{said}");
+    let run_id = ran.record().run_id;
+    let run_file = ran
+        .home
+        .join("state/orq/runs")
+        .join(&run_id)
+        .join("run.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&run_file).unwrap()).unwrap();
+    record["delivery"] = "review".into();
+    std::fs::write(&run_file, record.to_string()).unwrap();
+    let store = orq_orchestrator::RunStore::new(&ran.home.join("state/orq"));
+
+    let refusal = "this project delivers by review: merge its PR/MR instead";
+    let checked = orq_orchestrator::merge_quick_fix_check(&store, &run_id).unwrap_err();
+    assert!(checked.contains(refusal), "{checked}");
+    let merged =
+        orq_orchestrator::merge_quick_fix_run(&store, &run_id, "cli", &|_| Ok(()), &|_, _, _| {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+    assert!(merged.contains(refusal), "{merged}");
+    assert_eq!(
+        git(ran.repo.root(), &["rev-parse", "main"]),
+        ran.main_before,
+        "the local main is untouched"
+    );
 }
 
 #[test]

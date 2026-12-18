@@ -1,10 +1,12 @@
 // A quick fix ready to merge, at the top of its run page: what the person decides from (the diff, the related
 // tests that ran, the review round and how each finding was settled, the full suite left to CI, and each round's
-// note and diff) and the three ways on: Merge into {target}, Send back with a note, Drop.
+// note and diff) and the three ways on: Merge into {target}, Send back with a note, Drop. Only a merge-local
+// project's quick fix is merged here: one of a project that delivers by review shows its PR/MR's link, or why it
+// is not merged here and Drop.
 import { useState } from "react";
 import { Icon } from "../icons.jsx";
 import { actionRequest, controlPath, jsonOrNull } from "../api.js";
-import { RUN_ID } from "../lib/paths.js";
+import { RUN_ID, safeHttpsLink } from "../lib/paths.js";
 import { Confirm } from "./dialogs.jsx";
 import { RunAction } from "./run-action.jsx";
 
@@ -145,21 +147,50 @@ function SendBack({ runId, control }) {
   );
 }
 
-export function QuickFix({ run, control }) {
-  const fix = run.quick_fix;
-  if (fix === null || typeof fix !== "object" || fix.ready !== true) return null;
-  const target = text(fix.target) || "the target";
-  const path = (tail) => controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/" + tail);
-  const actions = control === null || !RUN_ID.test(run.run_id) ? null : (
-    <div className="run-actions">
-      <RunAction kind="quick-fix-merge" tone="primary" icon="check" label={"Merge into " + target} question={"Merge " + run.run_id + " into " + target + "? Its full suite is left to CI."} path={path("accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} />
-      <SendBack runId={run.run_id} control={control} />
-      <RunAction kind="quick-fix-drop" tone="danger" label="Drop" question={"Drop " + run.run_id + "? It ends without merging, its entry goes back to pending, and its branch is kept."} path={path("stop")} token={control.token} onDone={control.onDone} done={() => "Dropped " + run.run_id + "."} />
-    </div>
-  );
+// What a review link opens: the MR on GitLab (gitlab.com or any merge-request path), the PR on GitHub, else the review.
+function reviewLinkLabel(href) {
+  const url = new URL(href);
+  if (url.hostname === "gitlab.com" || url.pathname.includes("/-/merge_requests/")) return "Open MR";
+  if (url.hostname === "github.com" || url.pathname.includes("/pull/")) return "Open PR";
+  return "Open review";
+}
+
+// A quick fix of a project that delivers by review, once it opened its PR/MR: the link to it, never a merge here.
+function QuickFixInReview({ fix }) {
+  const href = safeHttpsLink(fix.review_url);
   return (
     <section className="delivery-review quick-fix" data-quick-fix aria-label="Quick fix">
-      <h3>Quick fix ready to merge</h3>
+      <h3>Quick fix in review</h3>
+      {href === null ? null : (
+        <p>
+          <a href={href} target="_blank" rel="noreferrer" data-quick-fix-review>{reviewLinkLabel(href)}</a>
+        </p>
+      )}
+      <p className="muted" data-quick-fix-full-suite>{text(fix.full_suite) || "full suite left to CI"}</p>
+    </section>
+  );
+}
+
+export function QuickFix({ run, control }) {
+  const fix = run.quick_fix;
+  if (fix === null || typeof fix !== "object") return null;
+  if (fix.ready !== true) return text(fix.review_url) === "" ? null : <QuickFixInReview fix={fix} />;
+  const target = text(fix.target) || "the target";
+  const offered = listOf(fix.actions);
+  const path = (tail) => controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/" + tail);
+  // Only a merge-local project's quick fix is merged here; the server says which ways on it offers.
+  const actions = control === null || !RUN_ID.test(run.run_id) ? null : (
+    <div className="run-actions">
+      {offered.includes("merge") ? <RunAction kind="quick-fix-merge" tone="primary" icon="check" label={"Merge into " + target} question={"Merge " + run.run_id + " into " + target + "? Its full suite is left to CI."} path={path("accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null}
+      {offered.includes("send_back") ? <SendBack runId={run.run_id} control={control} /> : null}
+      {offered.includes("drop") ? <RunAction kind="quick-fix-drop" tone="danger" label="Drop" question={"Drop " + run.run_id + "? It ends without merging, its entry goes back to pending, and its branch is kept."} path={path("stop")} token={control.token} onDone={control.onDone} done={() => "Dropped " + run.run_id + "."} /> : null}
+    </div>
+  );
+  const refused = text(fix.merge_refused);
+  return (
+    <section className="delivery-review quick-fix" data-quick-fix aria-label="Quick fix">
+      <h3>{refused === "" ? "Quick fix ready to merge" : "Quick fix not merged here"}</h3>
+      {refused === "" ? null : <p data-quick-fix-merge-refused>{refused}</p>}
       {actions}
       <CutWarning fix={fix} />
       <h4>Changes</h4>

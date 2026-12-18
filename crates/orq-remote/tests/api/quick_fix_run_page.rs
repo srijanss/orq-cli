@@ -1,5 +1,6 @@
 //! The run page of a quick fix that is ready to merge: what the person decides from (the diff, the related
-//! tests and the review round) and the three ways on (merge it, send it back with a note, drop it).
+//! tests and the review round) and the three ways on (merge it, send it back with a note, drop it). Only a
+//! merge-local project's quick fix is merged here; one of a project that delivers by review offers its review.
 
 use crate::web_deps;
 
@@ -8,6 +9,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use orq_core::project_settings::Delivery;
 use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
 use orq_orchestrator::{Event, RunRecord, RunStore};
@@ -147,9 +149,15 @@ fn event(
     }
 }
 
-/// A quick fix `run` of `repo` ready to merge: one commit widening the page's padding, its related tests
-/// passed at that head, and one review round whose medium finding was fixed and low one rejected.
+/// A quick fix `run` of `repo`, a merge-local project, ready to merge: one commit widening the page's padding, its
+/// related tests passed at that head, and one review round whose medium finding was fixed and low one rejected.
 fn ready_quick_fix(s: &Setup, repo: &Path, run: &str) {
+    quick_fix_ended(s, repo, run, Delivery::MergeLocal, None);
+}
+
+/// A quick fix `run` of `repo` whose project delivers by `delivery`, as [`ready_quick_fix`] leaves it, except that
+/// with `review` (its PR/MR's URL) it ended review ready with that review open rather than ready to merge.
+fn quick_fix_ended(s: &Setup, repo: &Path, run: &str, delivery: Delivery, review: Option<&str>) {
     let project = orq_git::project_id(&orq_git::resolve_project(repo).unwrap());
     let base = git(repo, &["rev-parse", "HEAD"]);
     let worktree = repo.join(".claude").join("worktrees").join(run);
@@ -200,10 +208,10 @@ fn ready_quick_fix(s: &Setup, repo: &Path, run: &str) {
             worktree,
             repository: String::new(),
             profiles: Default::default(),
-            delivery: Default::default(),
+            delivery,
         })
         .unwrap();
-    for (n, (kind, stage, payload)) in [
+    let mut events = vec![
         ("run.started", None, json!({})),
         (
             "stage.started",
@@ -215,11 +223,23 @@ fn ready_quick_fix(s: &Setup, repo: &Path, run: &str) {
             Some("verify"),
             json!({"exit_code": 0, "log": "", "commands": [["cargo", "test", "--test", "page"]], "head_sha": head}),
         ),
-        ("run.completed", None, json!({"ending": "needs_review", "reason": READY})),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    match review {
+        Some(url) => events.extend([
+            (
+                "review.created",
+                Some("review_request"),
+                json!({"id": "7", "url": url}),
+            ),
+            ("run.completed", None, json!({"ending": "review_ready"})),
+        ]),
+        None => events.push((
+            "run.completed",
+            None,
+            json!({"ending": "needs_review", "reason": READY}),
+        )),
+    }
+    for (n, (kind, stage, payload)) in events.into_iter().enumerate() {
         store
             .append_event(&event(&project, run, n, kind, stage, payload))
             .unwrap();
@@ -647,6 +667,8 @@ fn test_acceptance_quick_fix_merges_or_goes_back() {
         quick_fix["full_suite"], "full suite left to CI",
         "{quick_fix}"
     );
+    // A merge-local project's quick fix, so it is merged here.
+    assert_eq!(quick_fix["delivery"], "merge_local", "{quick_fix}");
     assert_eq!(
         quick_fix["actions"],
         json!(["merge", "send_back", "drop"]),
@@ -713,4 +735,89 @@ fn test_acceptance_quick_fix_merges_or_goes_back() {
         "body {\n  padding: 8px;\n}",
         "only the merged fix is on main"
     );
+}
+
+#[test]
+fn a_quick_fix_in_a_review_project_offers_its_review_and_never_a_local_merge() {
+    let s = setup("quick-fix-review-project");
+    let repo = git_repo(&s, &["qr", "qo"]);
+    let mr = "https://gitlab.example/o/r/-/merge_requests/7";
+    // One delivered by review: its MR is open. One that stopped ready to merge before such quick fixes opened theirs.
+    quick_fix_ended(&s, &repo, "qr", Delivery::Review, Some(mr));
+    quick_fix_ended(&s, &repo, "qo", Delivery::Review, None);
+    let provider = provider(&s);
+    let main_before = git(&repo, &["rev-parse", "main"]);
+    let refusal = "this project delivers by review: merge its PR/MR instead";
+
+    // The delivered one: its review link, and no merge.
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qr",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["delivery"], "review", "{quick_fix}");
+    assert_eq!(quick_fix["review_url"], mr, "{quick_fix}");
+    assert_eq!(quick_fix["actions"], json!([]), "{quick_fix}");
+    let (status, body) = send(
+        &s,
+        &provider,
+        "POST",
+        "/api/projects/alpha/runs/qr/accept",
+        Value::Null,
+    );
+    assert_eq!(status, 409, "{body}");
+    let said = body["error"].as_str().unwrap_or_default();
+    assert!(said.contains(refusal), "{body}");
+    assert!(said.contains(mr), "the refusal names its review: {body}");
+
+    // The older one: no merge, Drop offered, and the page says to open a review by hand.
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qo",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let quick_fix = &body["run"]["quick_fix"];
+    assert_eq!(quick_fix["delivery"], "review", "{quick_fix}");
+    assert_eq!(quick_fix["actions"], json!(["drop"]), "{quick_fix}");
+    let by_hand = quick_fix["merge_refused"].as_str().unwrap_or_default();
+    assert!(by_hand.contains(refusal), "{quick_fix}");
+    assert!(
+        by_hand.contains("push its branch orq/qo and open a review by hand"),
+        "{quick_fix}"
+    );
+    let (status, body) = send(
+        &s,
+        &provider,
+        "POST",
+        "/api/projects/alpha/runs/qo/accept",
+        Value::Null,
+    );
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        body["error"].as_str().unwrap_or_default().contains(refusal),
+        "{body}"
+    );
+    let (status, body) = send(
+        &s,
+        &provider,
+        "POST",
+        "/api/projects/alpha/runs/qo/stop",
+        Value::Null,
+    );
+    assert_eq!((status, body), (202, json!({"run": "qo"})));
+    assert_eq!(ending_once(&s, "qo", "dropped")["ending"], "dropped");
+
+    assert_eq!(
+        git(&repo, &["rev-parse", "main"]),
+        main_before,
+        "nothing merged into the local main"
+    );
+    assert!(s.tested.lock().unwrap().is_empty());
 }
