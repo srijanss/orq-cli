@@ -1005,6 +1005,17 @@ pub fn quick_fix_ci_check(store: &RunStore, run_id: &str) -> Result<Vec<String>,
     Ok(files)
 }
 
+/// Why the pipeline of a quick fix's push is not watched: the push published `pushed`, not the commit `checked`
+/// (its CI files parsed and its tests ran there), because the branch moved in between. `None` when they are one.
+pub fn quick_fix_ci_pushed_other_head(checked: &str, pushed: &str) -> Option<String> {
+    (checked != pushed).then(|| {
+        format!(
+            "the branch moved while it was pushed: {checked} was checked and {pushed} was pushed; \
+             push it again"
+        )
+    })
+}
+
 /// Push the branch of the quick fix `run_id` (never its target) and watch the pipeline of the pushed head with
 /// the provider CLI at `program`, recording the watch's start and its end on the run. Logs go under `logs`.
 /// What the watch found is recorded, never returned: an error here means the run's own record could not be written.
@@ -1062,6 +1073,9 @@ pub fn push_and_watch_quick_fix_ci(
             return finished("push_failed", serde_json::json!({ "reason": reason }))
         }
     };
+    if let Some(reason) = quick_fix_ci_pushed_other_head(&head, &pushed_head) {
+        return finished("errored", serde_json::json!({ "reason": reason }));
+    }
     let outcome = wait_for_ci_logged(
         store,
         run_id,

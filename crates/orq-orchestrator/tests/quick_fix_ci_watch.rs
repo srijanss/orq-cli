@@ -2,8 +2,8 @@
 //! do not take the run out of "ready to merge"; what the watch found is read back from its own two events.
 
 use orq_orchestrator::{
-    check_ci_syntax, ci_files_changed, quick_fix_ci_state, summarize_run, Event, RunPhase,
-    QUICK_FIX_CI_FINISHED, QUICK_FIX_CI_STARTED, QUICK_FIX_READY,
+    check_ci_syntax, ci_files_changed, quick_fix_ci_pushed_other_head, quick_fix_ci_state,
+    summarize_run, Event, RunPhase, QUICK_FIX_CI_FINISHED, QUICK_FIX_CI_STARTED, QUICK_FIX_READY,
 };
 use serde_json::{json, Value};
 
@@ -86,6 +86,14 @@ fn the_watch_is_read_back_at_the_head_it_ran_at() {
     assert_eq!(failed.log_tail, "boom");
     // A new commit makes what the watch found at the old head say nothing.
     assert_eq!(quick_fix_ci_state(&events, "h2").state, "not_pushed");
+}
+
+#[test]
+fn a_pipeline_is_watched_only_for_the_commit_that_was_checked() {
+    assert_eq!(quick_fix_ci_pushed_other_head("h1", "h1"), None);
+    let why = quick_fix_ci_pushed_other_head("h1", "h2").expect("another commit was pushed");
+    assert!(why.contains("h1") && why.contains("h2"), "{why}");
+    assert!(why.contains("push it again"), "{why}");
 }
 
 #[test]

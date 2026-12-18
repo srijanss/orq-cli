@@ -83,9 +83,9 @@ pub use ci_fix::{
 };
 pub use ci_wait::{
     check_ci_syntax, ci_files_changed, push_and_watch_quick_fix_ci, quick_fix_changed_files,
-    quick_fix_ci_check, quick_fix_ci_merge_refusal, quick_fix_ci_state, retry_ci, wait_for_ci,
-    wait_for_ci_logged, CiOutcome, CiWaitConfig, QuickFixCi, QUICK_FIX_CI_FINISHED,
-    QUICK_FIX_CI_STARTED,
+    quick_fix_ci_check, quick_fix_ci_merge_refusal, quick_fix_ci_pushed_other_head,
+    quick_fix_ci_state, retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitConfig,
+    QuickFixCi, QUICK_FIX_CI_FINISHED, QUICK_FIX_CI_STARTED,
 };
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
