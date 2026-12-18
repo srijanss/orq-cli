@@ -868,12 +868,12 @@ const QUICK_FIX_MAX_FILES: usize = 5;
 /// `linguist-generated` set or true, or `diff` unset (`-diff`), read in one `git check-attr` call. When
 /// the attributes cannot be read, none: every file then counts. Also none when the change edits a
 /// `.gitattributes` file, since the branch could then mark its own files generated.
-fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
+fn generated_files(worktree: &Path, changed: &[String]) -> std::collections::HashSet<String> {
     let edits_attributes = changed
         .iter()
         .any(|path| path.rsplit('/').next() == Some(".gitattributes"));
     if changed.is_empty() || edits_attributes {
-        return Vec::new();
+        return Default::default();
     }
     let Ok(output) = Command::new("git")
         .arg("-C")
@@ -882,14 +882,14 @@ fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
         .args(changed)
         .output()
     else {
-        return Vec::new();
+        return Default::default();
     };
     if !output.status.success() {
-        return Vec::new();
+        return Default::default();
     }
     // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path and attribute.
     let fields: Vec<&[u8]> = output.stdout.split(|b| *b == 0).collect();
-    let mut generated: Vec<String> = Vec::new();
+    let mut generated = std::collections::HashSet::new();
     for entry in fields.chunks_exact(3) {
         let (path, attribute, value) = (entry[0], entry[1], entry[2]);
         let marked = match attribute {
@@ -897,9 +897,8 @@ fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
             b"diff" => value == b"unset",
             _ => false,
         };
-        let path = String::from_utf8_lossy(path).into_owned();
-        if marked && !generated.contains(&path) {
-            generated.push(path);
+        if marked {
+            generated.insert(String::from_utf8_lossy(path).into_owned());
         }
     }
     generated
@@ -911,7 +910,7 @@ fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
 /// other rule counts them.
 fn too_big_for_quick_fix(
     changed: &[String],
-    generated: &[String],
+    generated: &std::collections::HashSet<String>,
     security_paths: &[String],
 ) -> Option<String> {
     let security_paths: Vec<String> = security_paths
@@ -933,7 +932,7 @@ fn too_big_for_quick_fix(
     }
     let counted = changed
         .iter()
-        .filter(|path| !generated.contains(path))
+        .filter(|path| !generated.contains(path.as_str()))
         .count();
     if counted > QUICK_FIX_MAX_FILES {
         let skipped = changed.len() - counted;
