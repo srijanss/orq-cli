@@ -11,7 +11,7 @@ use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-mod web_deps;
+use crate::web_deps;
 
 /// The web page's source, every file of it.
 fn web_source() -> String {

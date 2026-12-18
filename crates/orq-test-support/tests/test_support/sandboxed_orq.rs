@@ -54,10 +54,10 @@ fn orq_nextest_config_sets_the_sandbox_flag_for_its_tests() {
             "-p",
             "orq-test-support",
             "--test",
-            "sandboxed_orq",
+            "test_support",
             "--no-tests=fail",
             "-E",
-            "test(=nextest_gives_this_test_the_sandbox_flag)",
+            "test(=sandboxed_orq::nextest_gives_this_test_the_sandbox_flag)",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env_remove("ORQ_TEST_SANDBOX")
@@ -185,7 +185,7 @@ fn a_sandboxed_command_started_from_a_herdr_pane_gets_no_herdr_variable() {
         .map(|name| (*name, std::ffi::OsStr::new("from-the-real-herdr")))
         .collect();
     if orq_test_support::in_own_process_with_env(
-        "a_sandboxed_command_started_from_a_herdr_pane_gets_no_herdr_variable",
+        "sandboxed_orq::a_sandboxed_command_started_from_a_herdr_pane_gets_no_herdr_variable",
         &herdr,
     ) {
         return;

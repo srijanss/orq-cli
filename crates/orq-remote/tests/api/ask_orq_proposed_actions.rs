@@ -849,7 +849,7 @@ fn deleting_a_chat_deletes_its_proposals() {
     assert_eq!(left, 0, "the deleted chat's proposals go with it");
 }
 
-#[path = "../../orq-core/tests/passkey_support/mod.rs"]
+#[path = "../../../orq-core/tests/passkey_support/mod.rs"]
 mod passkey_support;
 
 /// One HTTP request to the server at `addr`; the status code, the head and the JSON body.

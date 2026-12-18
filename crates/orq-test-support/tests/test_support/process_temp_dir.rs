@@ -27,7 +27,7 @@ fn child_leaves_a_mess() {
 fn the_process_temp_dir_is_private_inside_the_temp_dir_and_gone_when_the_process_exits() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
-            "child_leaves_a_mess",
+            "process_temp_dir::child_leaves_a_mess",
             "--exact",
             "--nocapture",
             "--test-threads=1",
@@ -79,7 +79,7 @@ fn the_first_use_removes_roots_left_by_test_processes_that_no_longer_exist() {
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
-            "child_leaves_a_mess",
+            "process_temp_dir::child_leaves_a_mess",
             "--exact",
             "--nocapture",
             "--test-threads=1",
@@ -122,7 +122,7 @@ fn a_root_still_locked_by_its_process_is_kept_even_when_its_pid_is_not_seen_here
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
-            "child_leaves_a_mess",
+            "process_temp_dir::child_leaves_a_mess",
             "--exact",
             "--nocapture",
             "--test-threads=1",
@@ -176,7 +176,7 @@ fn a_sweep_never_follows_a_symlink_never_takes_a_malformed_name_and_keeps_a_root
 
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
-            "child_leaves_a_mess",
+            "process_temp_dir::child_leaves_a_mess",
             "--exact",
             "--nocapture",
             "--test-threads=1",

@@ -3,8 +3,8 @@
 //! links one (docs/test-speed.md, section 5). This fails when such a file is not on the crate's
 //! list of files that stay separate, each with its reason, so a run cannot add a new binary again.
 //!
-//! Every crate whose tests were merged is listed here; the member of the test-binary group that
-//! merges the next crate adds it.
+//! Every crate with integration tests is listed here, nine in all; a crate that gains tests adds
+//! itself.
 
 use std::path::{Path, PathBuf};
 
@@ -34,21 +34,6 @@ const MERGED: &[MergedCrate] = &[
             ("projects_machine_run_limit.rs", "sets and removes ORQ_TEST_FREE_DISK_BYTES in its own process"),
             ("projects_run_limit.rs", "sets and removes ORQ_TEST_FREE_DISK_BYTES in its own process"),
             ("queue_machine_run_limit.rs", "sets and removes ORQ_TEST_FREE_DISK_BYTES in its own process"),
-            // Added after the api merge and not yet modules of tests/api/main.rs: nothing about them
-            // needs a binary of their own. Merge them and delete these lines.
-            ("ask_orq_action_forms.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_explain_run.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_permissions.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_propose_ledger.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_propose_mcp_sync.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_propose_worktrees.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_proposed_actions.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_setup_server_tools.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_storage_findings_tools.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_todo_tools.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_tools.rs", "not merged yet: added after the api merge"),
-            ("ask_orq_tools_menu.rs", "not merged yet: added after the api merge"),
-            ("review_stale_change.rs", "not merged yet: added after the api merge"),
         ],
     },
     MergedCrate {
@@ -79,6 +64,37 @@ const MERGED: &[MergedCrate] = &[
             ("review_request.rs", "sets GH_TOKEN, GITHUB_TOKEN, GH_HOST and a secret in its own process"),
             ("start_limits.rs", "sets and removes ORQ_TEST_FREE_DISK_BYTES in its own process"),
             ("worktree_step_env.rs", "sets CARGO_HOME in its own process"),
+        ],
+    },
+    MergedCrate {
+        name: "orq-agents",
+        binary: "agents",
+        separate: &[],
+    },
+    MergedCrate {
+        name: "orq-git",
+        binary: "git",
+        separate: &[
+            ("fetch_times_out.rs", "sets and removes GIT_SSH_COMMAND, GIT_SSH, GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM and PATH in its own process"),
+            ("pull_target.rs", "puts a fake git first on PATH in its own process"),
+            ("resolve_git_unavailable.rs", "sets PATH in its own process to hide git"),
+            ("resolve_inherited_env.rs", "sets GIT_DIR, GIT_WORK_TREE and GIT_COMMON_DIR in its own process"),
+            ("resolve_not_a_repo.rs", "sets GIT_CEILING_DIRECTORIES in its own process"),
+            ("run_worktree.rs", "changes the working directory of its own process"),
+        ],
+    },
+    MergedCrate {
+        name: "orq-herdr",
+        binary: "herdr",
+        separate: &[],
+    },
+    MergedCrate {
+        name: "orq-test-support",
+        binary: "test_support",
+        separate: &[
+            ("fake_agent_paths.rs", "sets TMPDIR in its own process"),
+            ("fixture_isolation.rs", "sets GIT_CONFIG_GLOBAL in its own process"),
+            ("private_temp_dirs.rs", "sets TMPDIR in its own process"),
         ],
     },
 ];
@@ -112,7 +128,7 @@ fn problems(krate: &MergedCrate, tests_dir: &Path) -> Vec<String> {
                  tests/{}/main.rs (`mod {};`) and move the file into that folder; keep it here only \
                  if it must be alone in its process (it sets an environment variable or installs a \
                  global allocator), and then list it with its reason in \
-                 crates/orq-test-support/tests/one_test_binary_per_crate.rs",
+                 crates/orq-test-support/tests/test_support/one_test_binary_per_crate.rs",
                 krate.name,
                 krate.binary,
                 file.trim_end_matches(".rs"),
@@ -123,7 +139,7 @@ fn problems(krate: &MergedCrate, tests_dir: &Path) -> Vec<String> {
         if !files.iter().any(|file| file == name) {
             problems.push(format!(
                 "{}/tests/{name} is listed as staying separate but is not there: remove it from the \
-                 list in crates/orq-test-support/tests/one_test_binary_per_crate.rs",
+                 list in crates/orq-test-support/tests/test_support/one_test_binary_per_crate.rs",
                 krate.name
             ));
         }

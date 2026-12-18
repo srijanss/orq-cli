@@ -37,10 +37,10 @@ fn run_probe(mode: &str, log: Option<&Path>) -> (bool, String) {
             "-p",
             "orq-test-support",
             "--test",
-            "nextest_retries",
+            "test_support",
             "--no-tests=fail",
             "-E",
-            "test(=flaky_probe_fails_only_on_its_first_attempt)",
+            "test(=nextest_retries::flaky_probe_fails_only_on_its_first_attempt)",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .env("ORQ_FLAKY_PROBE", mode);

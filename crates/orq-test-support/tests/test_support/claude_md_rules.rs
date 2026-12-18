@@ -55,7 +55,7 @@ fn a_named_test_file_that_is_gone_is_reported_and_a_present_one_is_not_and_scrat
 fn every_source_guard_test_file_claude_md_names_exists_and_the_guards_are_all_named() {
     let named = named_test_files(&claude_md());
     for file in [
-        "crates/orq-test-support/tests/no_shared_temp_dirs.rs",
+        "crates/orq-test-support/tests/test_support/no_shared_temp_dirs.rs",
         "crates/orq-cli/tests/cli/remote_docs.rs",
         "crates/orq-cli/tests/cli/feature_kind.rs",
         "crates/orq-orchestrator/tests/orchestrator/format_only_own_files.rs",

@@ -270,7 +270,9 @@ fn both_wordings_close_cycles_narrowly_and_run_the_sweep_once_as_a_check_after_t
                 };
                 at("While features and review fixes are open, close each cycle's base-level REFACTOR with a narrow regressionScope");
                 at("the `--test <name>` selectors of the crate's tests the change touched or named, not whole crates");
-                at("regressionScope \"-p orq-agents --test changed_crates_prompt\"");
+                at("regressionScope \"-p orq-agents --test agents changed_crates_prompt::\"");
+                at("crates/orq-agents/tests/agents/changed_crates_prompt.rs");
+                at("name a module with a filter after it, `--test <name> <module>::`");
                 at("Run the full crate sweep once, after the review loop has ended done: call run_tests with no feature open");
                 at("which runs it as a check (mode \"check\", outside-in-tdd 0.8.0 or later)");
                 at(&format!(

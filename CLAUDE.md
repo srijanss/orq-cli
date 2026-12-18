@@ -4,7 +4,7 @@ The gate fails on these; a failed gate costs a gate-fix session and about 13 min
 
 - Test scratch directories: make them with `orq_test_support::process_temp_dir()`, e.g.
   `let dir = orq_test_support::process_temp_dir().join("my-test");`. Never use `std::env::temp_dir().join(`.
-  Enforced by crates/orq-test-support/tests/no_shared_temp_dirs.rs, which scans every crate's `src` and `tests`.
+  Enforced by crates/orq-test-support/tests/test_support/no_shared_temp_dirs.rs, which scans every crate's `src` and `tests`.
 - Docs match the CLI: README.md and docs/remote-inbox.md name `orq serve`, never `orq remote serve`, and never
   call the web "read-only". Every `--flag` on a documented `orq serve` line, and every documented
   `orq remote passkey` command, must be in the CLI's usage line. Change a flag, a command or the setting names
