@@ -441,9 +441,12 @@ CLAUDE.md names `crates/orq-cli/tests/cli/remote_docs.rs` and `crates/orq-cli/te
 `claude_md_rules.rs` and `web_source.rs` in orq-test-support read those paths). `crates/orq-test-support/tests/
 one_test_binary_per_crate.rs` covers orq-cli with an empty list of files that stay separate.
 
-Test counts, `run_tests` on `-p orq-cli` (unit and integration tests, as `cargo test` runs them): 2,138 passed, 0 failed
-before and 2,138 passed, 0 failed after. No test was changed, removed or skipped beyond the names and paths above.
-(`cargo nextest list` is blocked in the sessions that made this change, so the counts are `cargo test`'s.)
+Test counts, `run_tests` on `-p orq-cli` (unit and integration tests, as `cargo test` runs them): 1,069 passed, 0 failed
+before and 1,069 passed, 0 failed after. (Inside a refactor feature `run_tests` reported 2,138 both times, exactly
+twice 1,069: the check run over `-p orq-cli -p orq-test-support` after the change reports 1,157 passed, which is 1,069
+plus orq-test-support's 88, so the feature runs counted each test twice. The before and after counts agree either way.)
+No test was changed, removed or skipped beyond the names and paths above. (`cargo nextest list` is blocked in the
+sessions that made this change, so the counts are `cargo test`'s.)
 
 Measured as for orq-core: `cargo build -p orq-cli --tests --config build.incremental=false` into a new, empty
 `--target-dir`, twice before the change and twice after, on the 4-CPU VM, without sccache statistics (the dependencies
