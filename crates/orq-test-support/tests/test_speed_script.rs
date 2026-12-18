@@ -41,7 +41,7 @@ fn milliseconds(said: &str, label: &str) -> i64 {
         .unwrap_or_else(|| panic!("no `{label}` line in: {said}"))
 }
 
-/// A harness that is busy for 600 ms setting up its page, evaluates a bundle that is busy for
+/// A harness that is busy for 600 ms setting up its page, runs a bundle with vm.Script, as the real one does, busy for
 /// 100 ms, then spends 200 ms on its scenario.
 #[test]
 fn web_times_the_real_harness_and_splits_it_where_the_bundle_has_been_evaluated() {
@@ -64,11 +64,12 @@ fn web_times_the_real_harness_and_splits_it_where_the_bundle_has_been_evaluated(
                 "crates/orq-remote/tests/web_react_harness.mjs",
                 r#"import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import vm from "node:vm";
 const require = createRequire(new URL("../web-src/package.json", import.meta.url));
 const { JSDOM } = require("jsdom");
 const { window } = new JSDOM();
 for (const until = Date.now() + 600; Date.now() < until; ) {}
-window.eval(readFileSync(process.argv[2], "utf8"));
+new vm.Script(readFileSync(process.argv[2], "utf8")).runInContext(vm.createContext({ Date }));
 await new Promise((resolve) => setTimeout(resolve, 200));
 "#,
             ),
