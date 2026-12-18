@@ -4,7 +4,7 @@ import { isPagePath } from "../router.js";
 export const APP_TITLE = "Orq";
 
 const NOT_FOUND = "Page not found";
-const PAGES = { dashboard: "Dashboard", todos: "Todos", features: "Features", orchestrations: "Orchestrations", queue: "Queue", reviews: "Reviews", stats: "Stats", archived: "Archived", settings: "Settings" };
+const PAGES = { dashboard: "Dashboard", todos: "Todos", features: "Features", orchestrations: "Orchestrations", queue: "Queue", reviews: "Reviews", archived: "Archived", settings: "Settings" };
 // The sections with a page for one of their items, which the title then names.
 const ITEMS = { features: "Feature", orchestrations: "Run", reviews: "Review" };
 

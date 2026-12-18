@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { StatusPill } from "../badge.jsx";
 import { Icon } from "../icons.jsx";
-import { isPlainLeftClick, navigate } from "../router.js";
+import { navigate } from "../router.js";
 import { API_PROJECTS, RUN_ID, runHref } from "../lib/paths.js";
 import { parseProjects, projectLabel } from "../lib/projects.js";
 import { DELIVERED, endingReasonOf, parseOrchestrations } from "../lib/runs.js";
@@ -172,7 +172,7 @@ function AllOrchestrations({ token, projects, reloads, onRefresh, onRows }) {
     const control = parsed.actions ? { token, projectId: project.id, onDone: onRefresh } : null;
     return parsed.rows.map((run) => ({ ...run, projectId: project.id, projectName: projectLabel(project), control }));
   };
-  const state = useEveryProject({ token, projects, reloads, part: "runs" + runsFilter(), parse: parseOrchestrations, toRows });
+  const state = useEveryProject({ token, projects, reloads, part: "runs", parse: parseOrchestrations, toRows });
   const when = (run) => whenOf(run.updated_at ?? null);
   const rows = useMemo(() => [...state.rows].sort((a, b) => when(b) - when(a)), [state.rows]);
   // With no project read there is nothing to count or list: "0 running" and "No runs" would claim what nobody knows.
@@ -204,30 +204,9 @@ export function AllOrchestrationsPage({ token, reloads, onRefresh }) {
     <Loaded key={API_PROJECTS} reloads={reloads} header={(state) => <PageHeader title="Orchestrations" subtitle="Runs and pipeline executions across every project" badge={runningBadge(rows)} onRefresh={onRefresh} />} token={token} path={API_PROJECTS} loading="Loading the projects…" parse={parseProjects} draw={(projects) => (
       <>
         <ProjectSelect projects={projects} projectId={null} section="orchestrations" />
-        <RunsFilterNote />
         <AllOrchestrations token={token} projects={projects} reloads={reloads} onRefresh={onRefresh} onRows={setRows} />
       </>
     )} />
-  );
-}
-
-// The runs a Stats figure counts (?runs=a,b), as the runs API's filter, or "" for every run.
-export function runsFilter() {
-  const asked = new URLSearchParams(window.location.search).get("runs");
-  if (asked === null) return "";
-  const ids = asked.split(",").filter((id) => RUN_ID.test(id));
-  return ids.length === 0 ? "" : "?runs=" + ids.join(",");
-}
-
-// Over a Runs list a Stats figure opened: that it lists only those runs, and the way back to all of them.
-export function RunsFilterNote() {
-  if (runsFilter() === "") return null;
-  const all = window.location.pathname;
-  return (
-    <p className="banner runs-filter-note" data-runs-filter>
-      Only the runs a Stats figure counts.
-      <a href={all} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(all); } }}>Show every run</a>
-    </p>
   );
 }
 

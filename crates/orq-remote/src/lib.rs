@@ -11,7 +11,6 @@ pub mod discard;
 pub mod projects;
 pub mod review_refresh;
 pub mod review_stale_change;
-pub mod run_stats;
 pub mod web_push;
 
 use std::net::{SocketAddr, TcpListener};
@@ -1079,8 +1078,7 @@ fn is_application_path(path: &str) -> bool {
         | ["projects"]
         | ["features"]
         | ["orchestrations"]
-        | ["queue"]
-        | ["stats"] => true,
+        | ["queue"] => true,
         ["projects", project] => plain(project),
         ["projects", project, section] => {
             plain(project)
@@ -1091,7 +1089,6 @@ fn is_application_path(path: &str) -> bool {
                     "reviews",
                     "queue",
                     "settings",
-                    "stats",
                 ]
                 .contains(section)
         }

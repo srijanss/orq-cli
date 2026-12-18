@@ -13,7 +13,6 @@ const PAGE_PATHS = [
   "/features",
   "/orchestrations",
   "/queue",
-  "/stats",
   "/reviews",
   "/reviews/{run}",
   "/settings",
@@ -34,7 +33,6 @@ const PAGE_PATHS = [
   "/projects/{project}/reviews",
   "/projects/{project}/reviews/{run}",
   "/projects/{project}/settings",
-  "/projects/{project}/stats",
 ];
 
 // Whether `path` has the shape of one of the PAGE_PATHS.

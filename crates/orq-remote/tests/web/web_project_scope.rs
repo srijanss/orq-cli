@@ -68,7 +68,6 @@ fn inside_a_project_the_sidebar_lists_the_projects_with_the_current_one_chosen_a
             "/projects/alpha/orchestrations",
             "/projects/alpha/queue",
             "/projects/alpha/reviews",
-            "/projects/alpha/stats",
             "/settings"
         ]),
         "{out}"

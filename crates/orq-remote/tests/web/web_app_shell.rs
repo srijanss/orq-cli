@@ -58,7 +58,6 @@ fn without_a_project_the_sidebar_offers_every_section_with_all_project_addresses
             "Orchestrations",
             "Queue",
             "Reviews",
-            "Stats",
             "Settings"
         ],
         "{out}"
@@ -81,7 +80,6 @@ fn a_chosen_project_adds_its_features_orchestrations_and_reviews() {
             "Orchestrations",
             "Queue",
             "Reviews",
-            "Stats",
             "Settings"
         ],
         "{out}"
@@ -101,7 +99,6 @@ fn a_chosen_project_adds_its_features_orchestrations_and_reviews() {
             "/projects/my%20app/orchestrations",
             "/projects/my%20app/queue",
             "/projects/my%20app/reviews",
-            "/projects/my%20app/stats",
             "/settings"
         ]
     );

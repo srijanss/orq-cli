@@ -1,4 +1,4 @@
-//! "Ask orq": a navigation entry (sidebar after Reviews, the phone bar's second row after Todos, Reviews and Stats)
+//! "Ask orq": a navigation entry (sidebar after Reviews, the phone bar's second row after Todos and Reviews)
 //! that opens a chat panel beside the page (a full-screen sheet on a phone) without leaving it. The panel knows
 //! the page it was opened on, lists the project's chats, shows a conversation (replies as safe Markdown, tool
 //! calls as closed lines, refused calls with Allow buttons that ask the passkey), follows a running reply as
@@ -228,7 +228,6 @@ fn the_sidebar_has_ask_orq_with_the_sparkle_icon_after_reviews_and_before_settin
             "Queue",
             "Reviews",
             "Ask orq",
-            "Stats",
             "Settings"
         ]),
         "{result}"
@@ -395,7 +394,7 @@ fn pressing_ask_orq_again_closes_the_panel() {
 }
 
 #[test]
-fn on_a_phone_the_second_row_reads_todos_reviews_stats_ask_orq_and_it_opens_a_full_screen_sheet_that_closes(
+fn on_a_phone_the_second_row_reads_todos_reviews_ask_orq_and_it_opens_a_full_screen_sheet_that_closes(
 ) {
     let row = "return Array.from(document.querySelectorAll('nav.tabbar > [data-tab-row=\"2\"] > *')).map(function (e) { return e.textContent.trim(); });";
     let Some(result) = open(
@@ -416,7 +415,7 @@ fn on_a_phone_the_second_row_reads_todos_reviews_stats_ask_orq_and_it_opens_a_fu
     };
     assert_eq!(
         eval(&result, "row"),
-        &json!(["Todos", "Reviews", "Stats", "Ask orq"]),
+        &json!(["Todos", "Reviews", "Ask orq"]),
         "{result}"
     );
     assert_eq!(eval(&result, "expanded"), "true", "{result}");

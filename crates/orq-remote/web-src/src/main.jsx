@@ -31,9 +31,8 @@ import { AllFeaturesPage, FeaturesPage } from "./pages/features.jsx";
 import { ProjectSettingsView, parseProjectSettings } from "./pages/project-settings.jsx";
 import { API_REVIEWS, ReviewsPage } from "./pages/reviews.jsx";
 import { parseTimeline, RunTimeline } from "./pages/run.jsx";
-import { AllOrchestrationsPage, OrchestrationList, RunsFilterNote, runningBadge, runsFilter } from "./pages/runs.jsx";
+import { AllOrchestrationsPage, OrchestrationList, runningBadge } from "./pages/runs.jsx";
 import { PasskeysCard, RotateToken, SessionLimits, SessionsList, SettingsView, SignOutEverywhere, parseSettings } from "./pages/settings.jsx";
-import { AllStatsPage, StatsPage } from "./pages/stats.jsx";
 import { AllQueuesPage, QueueView, parseQueue } from "./pages/queue.jsx";
 import { AskPanel, useAskAddress } from "./pages/ask.jsx";
 import { TokenPrompt } from "./pages/sign-in.jsx";
@@ -78,18 +77,14 @@ function ProjectPage({ token, projectId, projects, path: address, reloads, onRef
       )} token={token} path={queuePath} loading="Loading the queue…" parse={parseQueue} draw={(data) => <QueueView key={JSON.stringify(data.queue)} data={data} projectId={projectId} control={data.actions ? { token, projectId, onDone: onRefresh } : null} push={{ token, projectId }} />} />
     );
   }
-  if (/^\/projects\/[^/]+\/stats$/.test(address)) {
-    return <StatsPage token={token} projectId={projectId} projects={projects} reloads={reloads} onRefresh={onRefresh} />;
-  }
   if (/^\/projects\/[^/]+\/orchestrations$/.test(address)) {
-    const runsPath = "/api/projects/" + encodeURIComponent(projectId) + "/runs" + runsFilter();
+    const runsPath = "/api/projects/" + encodeURIComponent(projectId) + "/runs";
     return (
       <>
         <Loaded key={runsPath} reloads={reloads} header={(state) => (
           <>
             <PageHeader title="Orchestrations" subtitle="Runs and pipeline executions for this project" badge={runningBadge(state.data?.rows)} onRefresh={onRefresh} />
             <ProjectSelect projects={projects} projectId={projectId} section="orchestrations" />
-            <RunsFilterNote />
           </>
         )} token={token} path={runsPath} loading="Loading the runs…" parse={parseOrchestrations} draw={(data) => <OrchestrationList runs={data.rows} projectId={projectId} control={data.actions ? { token, projectId, onDone: onRefresh } : null} />} />
       </>
@@ -222,9 +217,6 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   }
   if (hash === "/queue") {
     return <AllQueuesPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
-  }
-  if (hash === "/stats") {
-    return <AllStatsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
   if (hash === "/orchestrations") {
     return <AllOrchestrationsPage token={token} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;

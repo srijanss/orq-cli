@@ -160,7 +160,6 @@ fn the_sidebar_offers_todos_after_dashboard() {
             ("Orchestrations", "/orchestrations"),
             ("Queue", "/queue"),
             ("Reviews", "/reviews"),
-            ("Stats", "/stats"),
             ("Settings", "/settings")
         ],
         "{out}"
@@ -204,7 +203,7 @@ fn the_phone_bar_shows_todos_first_in_its_second_row() {
         .iter()
         .map(|item| item["text"].as_str().unwrap())
         .collect();
-    assert_eq!(texts, ["Todos", "Reviews", "Stats"], "{out}");
+    assert_eq!(texts, ["Todos", "Reviews"], "{out}");
     assert_eq!(frame["probes"][second][0]["current"], "page", "{out}");
 }
 

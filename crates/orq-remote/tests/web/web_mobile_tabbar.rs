@@ -2,7 +2,7 @@
 //! theme switch, the centred brand and the page's Refresh (signing out is on Settings), and a fixed bottom tab bar holding the destinations,
 //! coloured like the reference sidebar with the current tab as the same light pill. The bar has two rows of icon tabs on
 //! the same five columns: Home, Features, Orchestrations, Queue and Settings always show, under a short grip handle;
-//! Todos, Reviews, Stats and Ask orq (a toggle for the Ask orq sheet, not a link) are a second row the handle slides in and out
+//! Todos, Reviews and Ask orq (a toggle for the Ask orq sheet, not a link) are a second row the handle slides in and out
 //! by a tap or a drag. It starts open where its marked tab must be in sight, and is remembered per browser.
 
 use crate::web_deps;
@@ -130,7 +130,7 @@ fn closed_the_bar_shows_the_first_row_and_the_handle_and_hides_the_second_row() 
     assert_eq!(probed(frame, ROW2)[0]["height"], "0px", "{out}");
     assert_eq!(
         unfocusable(frame),
-        4,
+        3,
         "its tabs are out of the tab order: {out}"
     );
 }
@@ -148,7 +148,7 @@ fn tapping_the_handle_opens_the_second_row_and_tapping_again_closes_it() {
     assert_eq!(handle(open)["expanded"], "true", "{out}");
     assert_eq!(
         texts(open, SECOND),
-        ["Todos", "Reviews", "Stats", "Ask orq"],
+        ["Todos", "Reviews", "Ask orq"],
         "{out}"
     );
     assert_eq!(probed(open, ROW2)[0]["height"], "300px", "{out}");
@@ -251,7 +251,7 @@ fn going_back_to_a_page_in_the_second_row_opens_it() {
 }
 
 #[test]
-fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_second_is_todos_reviews_stats_and_ask_orq(
+fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_second_is_todos_reviews_and_ask_orq(
 ) {
     let Some(out) = on_phone("/projects/demo/features", json!([])) else {
         return;
@@ -270,7 +270,7 @@ fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_seco
     );
     assert_eq!(
         texts(frame, SECOND),
-        ["Todos", "Reviews", "Stats", "Ask orq"],
+        ["Todos", "Reviews", "Ask orq"],
         "{out}"
     );
     assert!(
@@ -348,7 +348,7 @@ fn without_a_project_the_rows_hold_the_same_sections() {
     );
     assert_eq!(
         texts(frame, SECOND),
-        ["Todos", "Reviews", "Stats", "Ask orq"],
+        ["Todos", "Reviews", "Ask orq"],
         "{out}"
     );
 }
@@ -407,7 +407,6 @@ fn the_bar_holds_each_section_once_as_icons_with_hidden_names() {
             "Settings",
             "Todos",
             "Reviews",
-            "Stats",
             "Ask orq"
         ],
         "each section once: {out}"
@@ -679,8 +678,8 @@ fn in_a_browser_the_second_row_sits_under_the_first_on_its_columns() {
         );
         same(
             result["boxes"][SECOND].as_array().unwrap().len() as i64,
-            4,
-            "Todos, Reviews, Stats and Ask orq in the second row",
+            3,
+            "Todos, Reviews and Ask orq in the second row",
         );
         for at in 0..5 {
             same(
@@ -694,7 +693,7 @@ fn in_a_browser_the_second_row_sits_under_the_first_on_its_columns() {
                 "the tabs keep 48px",
             );
         }
-        for at in 0..4 {
+        for at in 0..3 {
             same(
                 edge(&result, SECOND, at, "left"),
                 edge(&result, FIRST, at, "left"),

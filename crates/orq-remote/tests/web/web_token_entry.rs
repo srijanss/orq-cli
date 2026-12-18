@@ -273,45 +273,6 @@ fn kind_filter_masked(code: &str) -> String {
         .replace(WRITE, "replaceAddress(search);")
 }
 
-/// The code with the Stats page's own address reads masked: `statsDays` reads only `?days=` and
-/// `runsFilter` only `?runs=` (run ids), and neither sees the token or writes the address.
-fn stats_masked(code: &str) -> String {
-    const DAYS: &str =
-        "const asked = Number(new URLSearchParams(window.location.search).get(\"days\"));";
-    const RUNS: &str = "const asked = new URLSearchParams(window.location.search).get(\"runs\");";
-    for (name, line) in [
-        ("function statsDays(", DAYS),
-        ("function runsFilter(", RUNS),
-    ] {
-        assert_eq!(
-            code.matches(line).count(),
-            1,
-            "the Stats address read appears once: {line}"
-        );
-        let body = code
-            .split(name)
-            .nth(1)
-            .expect(name)
-            .split(FILE_END)
-            .next()
-            .unwrap()
-            .split("\nfunction ")
-            .next()
-            .unwrap();
-        assert!(body.contains(line), "{name} holds its own address read");
-        assert!(
-            !body.to_lowercase().contains("token"),
-            "{name} never sees the token"
-        );
-        assert!(
-            !body.contains("history."),
-            "{name} never writes the address"
-        );
-    }
-    code.replace(DAYS, "const asked = Number(daysInAddress);")
-        .replace(RUNS, "const asked = runsInAddress;")
-}
-
 /// The code with the review list's own address lines masked: `askedWaiting` reads only `?status=`,
 /// and opening a review or going back to the list keeps the address query (which never holds the
 /// token) by appending it to a fixed page path.
@@ -341,7 +302,7 @@ fn review_status_masked(code: &str) -> String {
 
 #[test]
 fn the_token_never_reaches_a_url_a_log_or_the_history() {
-    let code = review_status_masked(&stats_masked(&kind_filter_masked(&code_without_push())));
+    let code = review_status_masked(&kind_filter_masked(&code_without_push()));
     for banned in [
         "location.search",
         "location.href",

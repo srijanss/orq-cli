@@ -88,7 +88,6 @@ fn without_a_project_the_sidebar_still_offers_features_orchestrations_and_review
             ("Orchestrations", "/orchestrations"),
             ("Queue", "/queue"),
             ("Reviews", "/reviews"),
-            ("Stats", "/stats"),
             ("Settings", "/settings")
         ],
         "{out}"
@@ -241,7 +240,6 @@ fn queue_follows_orchestrations_and_points_at_the_chosen_projects_queue_inside_a
             "Orchestrations",
             "Queue",
             "Reviews",
-            "Stats",
             "Settings"
         ],
         "{out}"

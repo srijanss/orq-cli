@@ -1,0 +1,101 @@
+//! Routes that were removed answer like any unknown route: the Stats page's API is a 404, its
+//! addresses get the app's not-found page, and the runs list no longer takes the `runs=` filter only
+//! its figures used.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::Command;
+use std::sync::Arc;
+
+use orq_core::remote_inbox::RemoteConfig;
+use orq_core::storage::StorageRoots;
+use orq_remote::projects::StoreProjects;
+use orq_remote::{Server, ServerState};
+
+const TOKEN: &str = "removed-routes-token";
+
+fn get(addr: SocketAddr, path: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let raw = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .unwrap_or(0);
+    (status, body.to_string())
+}
+
+fn start(tag: &str) -> Server {
+    let base = orq_test_support::process_temp_dir().join(format!(
+        "orq-remote-removed-routes-{}-{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
+    roots.create_all().unwrap();
+    let scan = base.join("code");
+    let repo = scan.join("alpha");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let state = Arc::new(ServerState {
+        roots: roots.clone(),
+        config: RemoteConfig {
+            token: TOKEN.to_string(),
+        },
+        project_id: "p-0a1b2c3d".into(),
+        project_name: "orq-cli".into(),
+    });
+    Server::start_with_projects(
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+        state,
+        Arc::new(StoreProjects::new(roots, scan)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_stats_api_and_pages_and_the_runs_filter_answer_like_unknown_routes() {
+    let server = start("stats");
+    let addr = server.addr();
+
+    for path in [
+        "/api/stats",
+        "/api/stats?days=7",
+        "/api/stats?project=alpha&days=30",
+    ] {
+        assert_eq!(get(addr, path), get(addr, "/api/nowhere"), "{path}");
+        assert_eq!(get(addr, path).0, 404, "{path}");
+    }
+
+    let (status, page) = get(addr, "/dashboard");
+    assert_eq!(status, 200);
+    for path in ["/stats", "/projects/alpha/stats"] {
+        assert_eq!(get(addr, path), (404, page.clone()), "{path}");
+    }
+
+    assert_eq!(get(addr, "/api/projects/alpha/runs").0, 200);
+    let (status, body) = get(addr, "/api/projects/alpha/runs?runs=a,b");
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("unknown query parameter"), "{body}");
+}
