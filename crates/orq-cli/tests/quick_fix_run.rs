@@ -170,6 +170,8 @@ struct Setup<'a> {
     args: &'a [&'a str],
     /// The project's committed `.gitattributes`, when it has one.
     attributes: &'a str,
+    /// A `.gitattributes` the session itself commits, when it writes one.
+    session_attributes: &'a str,
 }
 
 fn run_in(setup: &Setup<'_>) -> Ran {
@@ -263,6 +265,9 @@ fn run_in(setup: &Setup<'_>) -> Ran {
     let mut agent = orq_test_support::FakeAgent::builder();
     for file in files {
         agent = agent.write_file(file, "changed\n");
+    }
+    if !setup.session_attributes.is_empty() {
+        agent = agent.write_file(".gitattributes", setup.session_attributes);
     }
     let agent = agent.commit("fix: pad the button").build();
     let bin = home.join("bin");
@@ -618,6 +623,24 @@ fn too_many_hand_written_files_still_send_a_quick_fix_back_and_the_reason_names_
         said.contains(
             "too big for a quick fix: it changes 6 files (3 generated not counted), more than 5"
         ),
+        "{said}"
+    );
+    assert!(said.contains("state: blocked"), "{said}");
+    assert_ne!(ran.entry()["quickFix"], true, "{said}");
+}
+
+#[test]
+fn a_quick_fix_that_marks_its_own_files_generated_still_counts_them() {
+    // Six hand-written files, and the session itself commits a rule calling them all generated.
+    let ran = run_in(&Setup {
+        files: &HAND_WRITTEN,
+        member_gate: true,
+        session_attributes: "src/* linguist-generated\n",
+        ..Setup::default()
+    });
+    let said = ran.said();
+    assert!(
+        said.contains("too big for a quick fix: it changes 7 files, more than 5"),
         "{said}"
     );
     assert!(said.contains("state: blocked"), "{said}");

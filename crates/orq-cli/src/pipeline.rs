@@ -866,9 +866,13 @@ const QUICK_FIX_MAX_FILES: usize = 5;
 
 /// The paths of `changed` the repository at `worktree` marks as generated: the git attribute
 /// `linguist-generated` set or true, or `diff` unset (`-diff`), read in one `git check-attr` call. When
-/// the attributes cannot be read, none: every file then counts.
+/// the attributes cannot be read, none: every file then counts. Also none when the change edits a
+/// `.gitattributes` file, since the branch could then mark its own files generated.
 fn generated_files(worktree: &Path, changed: &[String]) -> Vec<String> {
-    if changed.is_empty() {
+    let edits_attributes = changed
+        .iter()
+        .any(|path| path.rsplit('/').next() == Some(".gitattributes"));
+    if changed.is_empty() || edits_attributes {
         return Vec::new();
     }
     let Ok(output) = Command::new("git")
