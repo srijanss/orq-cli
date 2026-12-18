@@ -339,7 +339,7 @@ fn a_queued_run_whose_mr_was_closed_pauses_the_queue_or_counts_as_failed() {
     assert_eq!(queue(&s)["paused"], Value::Null);
     assert_eq!(
         states(&s),
-        pairs(&[("COM-01", "failed"), ("COM-02", "running")])
+        pairs(&[("COM-02", "running"), ("COM-01", "failed")])
     );
 }
 

@@ -652,13 +652,13 @@ fn an_entry_whose_run_was_resumed_by_hand_is_marked_no_longer_needed_and_skipped
     assert_eq!(
         states(&s),
         triples(&[
-            ("resume", "run-old", "skipped"),
-            ("start", "COM-02", "running")
+            ("start", "COM-02", "running"),
+            ("resume", "run-old", "skipped")
         ]),
         "the skipped entry is passed over"
     );
     assert_eq!(
-        queue(&s)["entries"][0]["reason"],
+        queue(&s)["entries"][1]["reason"],
         "No longer needed: run-old was resumed as run-hand"
     );
 }
@@ -1105,8 +1105,8 @@ fn a_failed_queued_accept(label: &str, stop: bool) {
         assert_eq!(
             states(&s),
             triples(&[
-                ("accept", "run-nr", "failed"),
-                ("start", "COM-01", "running")
+                ("start", "COM-01", "running"),
+                ("accept", "run-nr", "failed")
             ]),
             "the next one starts"
         );
@@ -1338,8 +1338,8 @@ fn an_accept_started_this_round_keeps_its_slot_for_the_rest_of_the_round_though_
             assert_eq!(
                 states(&s),
                 triples(&[
-                    ("accept", "run-nr", "failed"),
-                    ("start", "COM-01", "running")
+                    ("start", "COM-01", "running"),
+                    ("accept", "run-nr", "failed")
                 ]),
                 "the next round starts COM-01"
             );
@@ -1397,8 +1397,8 @@ fn an_accept_read_as_going_keeps_its_slot_for_the_whole_round_though_it_fails_pa
             assert_eq!(
                 states(&s),
                 triples(&[
-                    ("accept", "run-nr", "failed"),
-                    ("start", "COM-01", "running")
+                    ("start", "COM-01", "running"),
+                    ("accept", "run-nr", "failed")
                 ]),
                 "the next round starts COM-01"
             );

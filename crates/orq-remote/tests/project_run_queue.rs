@@ -584,18 +584,18 @@ fn a_failed_run_stays_marked_failed_its_dependents_never_start_and_the_rest_go_o
     let entries = queue(&s)["entries"].clone();
     assert_eq!(
         (
-            &entries[0]["feature"],
-            &entries[0]["state"],
-            &entries[0]["run"]
+            &entries[1]["feature"],
+            &entries[1]["state"],
+            &entries[1]["run"]
         ),
         (&json!("COM-01"), &json!("failed"), &json!("run-1-COM-01"))
     );
     assert_eq!(
-        (&entries[1]["feature"], &entries[1]["state"]),
+        (&entries[2]["feature"], &entries[2]["state"]),
         (&json!("COM-02"), &json!("waiting"))
     );
     assert_eq!(
-        entries[1]["reason"], "waiting for COM-01 (failed)",
+        entries[2]["reason"], "waiting for COM-01 (failed)",
         "the dependency's run says why it is not met"
     );
 }
@@ -677,7 +677,14 @@ fn a_queued_run_that_cannot_be_read_is_marked_failed_and_pauses_only_under_stop_
         std::fs::remove_file(s.roots.state.join("runs/run-1-COM-01/run.json")).unwrap();
 
         round(&s);
-        let entry = queue(&s)["entries"][0].clone();
+        let entries = queue(&s)["entries"].clone();
+        let entry = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["feature"] == "COM-01")
+            .unwrap()
+            .clone();
         assert_eq!(
             (&entry["feature"], &entry["state"], &entry["run"]),
             (&json!("COM-01"), &json!("failed"), &json!("run-1-COM-01")),
