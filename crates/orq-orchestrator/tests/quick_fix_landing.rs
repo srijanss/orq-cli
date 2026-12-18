@@ -210,6 +210,81 @@ fn a_dropped_quick_fix_ends_unmerged_its_entry_pending_and_its_branch_kept() {
     assert_eq!(reopened.borrow().len(), 1, "nothing else is reopened");
 }
 
+/// Append `kind` with `payload` to `run` at `at`.
+fn append(store: &RunStore, run: &str, n: usize, at: &str, kind: &str, payload: Value) {
+    let feature = store.load(run).unwrap().feature_id;
+    store
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: format!("{run}-extra-{n}"),
+            run_id: run.to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: feature,
+            kind: kind.to_string(),
+            stage: None,
+            attempt: 1,
+            occurred_at: at.to_string(),
+            payload,
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_dropped_quick_fix_reopens_only_the_features_no_later_run_took() {
+    let run = quick_fix("drop-taken", READY);
+    // run-1 went for F and G; run-2, started after it in its own worktree, took G.
+    append(
+        &run.store,
+        "run-1",
+        0,
+        "2026-12-18T10:00:00Z",
+        "run.grouped",
+        json!({"features": ["F", "G"]}),
+    );
+    let first = run.store.load("run-1").unwrap();
+    run.store
+        .create(&RunRecord {
+            run_id: "run-2".to_string(),
+            feature_id: "G".to_string(),
+            branch: "orq/run-2".to_string(),
+            worktree: run.repo.join(".claude/worktrees/run-2"),
+            ..first
+        })
+        .unwrap();
+    append(
+        &run.store,
+        "run-2",
+        0,
+        "2026-12-18T11:00:00Z",
+        "run.started",
+        json!({}),
+    );
+    let reopened = RefCell::new(Vec::new());
+    let reopen = |_: &str, features: &[String]| {
+        reopened.borrow_mut().push(features.to_vec());
+        Ok(features.to_vec())
+    };
+    drop_quick_fix(&run.store, "run-1", "web", &reopen).expect("it drops");
+    assert_eq!(*reopened.borrow(), [vec!["F".to_string()]], "G is run-2's");
+    assert_eq!(last_ending(&run.store)["reopened"], json!(["F"]));
+}
+
+#[test]
+fn a_drop_whose_entries_cannot_be_reopened_is_not_recorded_as_dropped() {
+    let run = quick_fix("drop-reopen-fails", READY);
+    let reopen = |_: &str, _: &[String]| Err("the ledger cannot be written".to_string());
+    let refused = drop_quick_fix(&run.store, "run-1", "web", &reopen).unwrap_err();
+    assert_eq!(refused, "the ledger cannot be written");
+    let events = run.store.events("run-1").unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == "run.completed" && event.payload["ending"] == "dropped"),
+        "a failed drop is not recorded as dropped"
+    );
+    assert!(quick_fix_ready(&events), "it stays ready to merge");
+}
+
 #[test]
 fn a_quick_fix_sent_back_with_a_note_starts_its_session_again_in_the_same_worktree() {
     let run = quick_fix("send-back", READY);
