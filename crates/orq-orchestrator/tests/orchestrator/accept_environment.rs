@@ -31,7 +31,7 @@ fn in_the_servers_environment(name: &str) -> bool {
         .iter()
         .map(|(name, value)| (*name, std::ffi::OsStr::new(*value)))
         .collect();
-    orq_test_support::in_own_process_with_env(name, &env)
+    orq_test_support::in_own_process_with_env(&format!("accept_environment::{name}"), &env)
 }
 
 /// The variables a step saw, from the `env` it wrote to `seen.txt` in `worktree`.

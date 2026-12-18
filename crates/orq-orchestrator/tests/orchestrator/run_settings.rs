@@ -722,7 +722,11 @@ fn restrictive_umask_child() {
 #[test]
 fn saving_mcp_servers_keeps_the_mode_under_a_restrictive_umask() {
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["restrictive_umask_child", "--exact", "--nocapture"])
+        .args([
+            "run_settings::restrictive_umask_child",
+            "--exact",
+            "--nocapture",
+        ])
         .env("ORQ_UMASK_CHILD", "1")
         .output()
         .unwrap();

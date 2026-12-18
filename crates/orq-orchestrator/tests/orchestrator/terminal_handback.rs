@@ -72,7 +72,7 @@ else:
     let output = Command::new("python3")
         .args(["-I", "-c", DRIVER])
         .arg(exe)
-        .arg(test)
+        .arg(format!("terminal_handback::{test}"))
         .env(CHILD, root)
         .output()
         .unwrap();

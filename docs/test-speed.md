@@ -381,6 +381,48 @@ In the workspace that is 534 integration-test binaries before (532 files under `
 `api`) and 401 after. The after builds ran under more than twice the load, so the time saved is, if anything, larger
 than shown: about 35 s and 2.35 GB, some 17 MB of `target/` and a quarter of a second of linking per binary.
 
+### One test binary for orq-orchestrator (2026-12-18)
+
+orq-orchestrator's files under `tests/` are now modules of one test binary,
+`crates/orq-orchestrator/tests/orchestrator/main.rs` (`--test orchestrator`): 110 of the 121 files. nextest names its
+tests `orq-orchestrator::orchestrator <file>::<test>`, so the rows of sections 2 and 3 that name
+`orq-orchestrator::<file>` are now `orq-orchestrator::orchestrator <file>::…`. Eleven files stay their own binaries,
+each named with its reason in main.rs, because each sets an environment variable in its own process, which under
+`cargo test`'s threads would race with the tests beside it: six put a fake `git` first on `PATH`
+(`discard_branch_inspected_before_removal`, `discard_merge_check_git_fails`, `discard_merge_check_rev_parse_fails`,
+`discard_status_scans`, `review_escalation_git_calls`, `worktree_cleanup_ls_tree_fails`), and `notify`, `push_stage`
+(`GIT_SSH_COMMAND`), `review_request` (`GH_TOKEN` and others), `start_limits` (`ORQ_TEST_FREE_DISK_BYTES`) and
+`worktree_step_env` (`CARGO_HOME`) set theirs. The tests that rerun one of their own tests in a child of the binary
+(`stopped_owner_ends_children`, `design_capture`, `terminal_handback`, `run_settings` and, through
+`in_own_process_with_env`, `accept_environment` and `design_capture`) name it by its module path now, and
+`design_issue_needs_file`'s `include_str!` paths gained one `../`. `crates/orq-test-support/tests/
+one_test_binary_per_crate.rs` fails when a new `.rs` file sits directly under the `tests/` of orq-core, orq-remote or
+orq-orchestrator without being on that crate's list of files that stay separate (orq-remote's list also holds twelve
+files added after its merge that are not yet modules of `api/main.rs`).
+
+Test counts, `run_tests` on `-p orq-orchestrator` (unit and integration tests, as `cargo test` runs them): 3,034 passed,
+0 failed before and 3,034 passed, 0 failed after. No test was changed, removed or skipped beyond the paths above.
+(`cargo nextest list` is blocked in the sessions that made this change, so the counts are `cargo test`'s.)
+
+Measured as for orq-core: `cargo build -p orq-orchestrator --tests --config build.incremental=false` into a new, empty
+`--target-dir`, twice before the change and twice after, on the 4-CPU VM, without sccache statistics (the dependencies
+came from sccache in all four, since the machine had built them before). The measurement target dirs were not removed
+by that session (it may not run `rm` or `cargo clean`); see the note at the end of this section.
+
+| build | orq-orchestrator test binaries | time | `target/` | load (1 min) |
+|---|---:|---:|---:|---|
+| before, first | 122 (121 files + unit tests) | 28.8 s | 2.8 GB | 3.9 when it ended |
+| before, second | 122 | 28.3 s | 2.8 GB | 5.7 when it ended |
+| after, first | 13 (`orchestrator`, 11 separate files, unit tests) | 21.1 s | 551 MB | 3.4 when it ended |
+| after, second | 13 | 22.0 s | 551 MB | 2.2 when it ended |
+
+That is about 7 s (a quarter) of build time and 2.2 GB of `target/` less for this crate, some 19 MB and 60 ms per
+binary removed. The after builds ran under no more load than the before builds. Both builds were mostly cached
+dependencies, so the share saved is smaller than for a cold build.
+
+The measurement target dirs `/tmp/orq-orch-measure-before-1`, `-before-2`, `-after-1` and `-after-2` are left for a
+person to remove (`rm -rf`).
+
 Doing the same for the other crates (397 more files under `tests/`, most in orq-orchestrator, orq-cli and
 orq-features, whose binaries link more of the workspace than orq-core's) would likely take most of the remaining
 ~7 GB out of `target/` and cut the 81 s fully cached workspace build to well under half.

@@ -58,7 +58,7 @@ fn every_source_guard_test_file_claude_md_names_exists_and_the_guards_are_all_na
         "crates/orq-test-support/tests/no_shared_temp_dirs.rs",
         "crates/orq-cli/tests/remote_docs.rs",
         "crates/orq-cli/tests/feature_kind.rs",
-        "crates/orq-orchestrator/tests/format_only_own_files.rs",
+        "crates/orq-orchestrator/tests/orchestrator/format_only_own_files.rs",
     ] {
         assert!(named.iter().any(|n| n == file), "CLAUDE.md names {file}");
     }

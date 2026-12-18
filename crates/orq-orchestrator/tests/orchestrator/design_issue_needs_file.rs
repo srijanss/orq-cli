@@ -556,8 +556,8 @@ fn the_fix_task_of_a_round_leaves_out_an_issue_that_needs_a_file() {
 }
 
 const SCHEMA: &str =
-    include_str!("../../orq-agents/design_skills/design-review/review.schema.json");
-const SKILL: &str = include_str!("../../orq-agents/design_skills/design-review/SKILL.md");
+    include_str!("../../../orq-agents/design_skills/design-review/review.schema.json");
+const SKILL: &str = include_str!("../../../orq-agents/design_skills/design-review/SKILL.md");
 
 fn answer(needs: Option<serde_json::Value>) -> String {
     let mut issue = serde_json::json!({

@@ -173,7 +173,12 @@ fn send(pid: u32, signal: i32) {
 fn command_for_owner(owner: &str, pidfile: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", owner, "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            &format!("stopped_owner_ends_children::{owner}"),
+            "--ignored",
+            "--nocapture",
+        ])
         .env(PID_FILE_VARIABLE, pidfile)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

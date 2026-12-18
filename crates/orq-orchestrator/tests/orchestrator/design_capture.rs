@@ -36,7 +36,7 @@ fn fixture_server_command() -> Vec<String> {
     let exe = std::env::current_exe().unwrap();
     vec![
         exe.to_string_lossy().into_owned(),
-        "fixture_site_server".to_string(),
+        "design_capture::fixture_site_server".to_string(),
         "--exact".to_string(),
         "--ignored".to_string(),
         "--nocapture".to_string(),
@@ -872,7 +872,8 @@ fn a_round_blocked_for_want_of_a_browser_keeps_nothing_of_an_earlier_attempt() {
     let empty = TempDir::new("design-capture-no-browser-env");
     let bin = empty.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let name = "a_round_blocked_for_want_of_a_browser_keeps_nothing_of_an_earlier_attempt";
+    let name =
+        "design_capture::a_round_blocked_for_want_of_a_browser_keeps_nothing_of_an_earlier_attempt";
     if orq_test_support::in_own_process_with_env(
         name,
         &[
@@ -960,7 +961,8 @@ fn browser_recording_args(dir: &Path) -> PathBuf {
 
 #[test]
 fn a_browser_that_never_answers_blocks_soon_and_it_and_the_server_are_stopped() {
-    let name = "a_browser_that_never_answers_blocks_soon_and_it_and_the_server_are_stopped";
+    let name =
+        "design_capture::a_browser_that_never_answers_blocks_soon_and_it_and_the_server_are_stopped";
     let patience = [("ORQ_TEST_CHROMIUM_FIRST_ANSWER_MS", "500".as_ref())];
     if orq_test_support::in_own_process_with_env(name, &patience) {
         return;
@@ -1105,7 +1107,7 @@ fn chromium_keeps_its_sandbox_unless_it_is_turned_off_on_purpose() {
 
 #[test]
 fn the_sandbox_is_turned_off_only_when_orq_chromium_no_sandbox_is_1() {
-    let name = "the_sandbox_is_turned_off_only_when_orq_chromium_no_sandbox_is_1";
+    let name = "design_capture::the_sandbox_is_turned_off_only_when_orq_chromium_no_sandbox_is_1";
     if orq_test_support::in_own_process_with_env(name, &[("ORQ_CHROMIUM_NO_SANDBOX", "1".as_ref())])
     {
         return;

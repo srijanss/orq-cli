@@ -17,5 +17,5 @@ The gate fails on these; a failed gate costs a gate-fix session and about 13 min
 - Formatting: format only the files you changed, with `cargo fmt -- <file>...`; never `cargo fmt` on the whole
   workspace or a package. A formatting-only change in a file outside the feature's files is reverted, and
   `cargo fmt -- <file>` can reformat other files too: `git restore` any you did not mean to change.
-  Enforced by crates/orq-orchestrator/tests/format_only_own_files.rs.
+  Enforced by crates/orq-orchestrator/tests/orchestrator/format_only_own_files.rs.
 - Before finishing, run the guard tests too (`-p orq-test-support`), not only the feature's own tests.
