@@ -470,6 +470,38 @@ fn a_quick_fix_page_says_when_the_diff_limit_cut_what_it_shows() {
 }
 
 #[test]
+fn the_files_not_shown_are_named_after_a_long_run_of_files_shown_whole() {
+    let s = setup("quick-fix-diff-cut-late");
+    let repo = git_repo(&s, &["qd"]);
+    ready_quick_fix(&s, &repo, "qd");
+    // 60 small files sort before big.txt, which cuts the read; page.css is never reached.
+    let worktree = RunStore::new(&s.roots.state).load("qd").unwrap().worktree;
+    for n in 0..60 {
+        std::fs::write(worktree.join(format!("a{n:02}.txt")), "small\n").unwrap();
+    }
+    let line = format!("{}\n", "x".repeat(99));
+    std::fs::write(worktree.join("big.txt"), line.repeat(15 * 1024 + 512)).unwrap();
+    git(&worktree, &["add", "."]);
+    git(&worktree, &["commit", "-q", "-m", "many files"]);
+    let provider = provider(&s);
+    let (status, body) = send(
+        &s,
+        &provider,
+        "GET",
+        "/api/projects/alpha/runs/qd",
+        Value::Null,
+    );
+    assert_eq!(status, 200, "{body}");
+    let omitted: Vec<&str> = body["run"]["quick_fix"]["omitted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(omitted, vec!["big.txt", "page.css"], "{body}");
+}
+
+#[test]
 fn a_small_quick_fix_is_complete_and_a_round_that_changed_nothing_says_so() {
     let s = setup("quick-fix-diff-complete");
     let repo = git_repo(&s, &["qd"]);

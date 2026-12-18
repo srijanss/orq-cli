@@ -648,7 +648,7 @@ impl DiffShown {
 /// The most files named as not shown.
 const MAX_OMITTED_FILES: usize = 50;
 
-/// The names of the files `git diff from to` changes in `worktree`, at most `MAX_OMITTED_FILES` of them.
+/// The names of the files `git diff from to` changes in `worktree` (as many as fit in 64 KiB of names).
 fn changed_names(worktree: &Path, from: &str, to: &str) -> Vec<String> {
     let Some(out) = git_bytes_at_most(
         worktree,
@@ -669,7 +669,6 @@ fn changed_names(worktree: &Path, from: &str, to: &str) -> Vec<String> {
     String::from_utf8_lossy(&out)
         .split('\0')
         .filter(|name| !name.is_empty())
-        .take(MAX_OMITTED_FILES)
         .map(str::to_string)
         .collect()
 }
@@ -689,7 +688,10 @@ fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Diff
     }
     if *budget == 0 {
         return DiffShown {
-            omitted: changed_names(worktree, from, to),
+            omitted: changed_names(worktree, from, to)
+                .into_iter()
+                .take(MAX_OMITTED_FILES)
+                .collect(),
             ..DiffShown::empty("not_shown")
         };
     }
@@ -745,6 +747,7 @@ fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> Diff
         omitted = changed_names(worktree, from, to)
             .into_iter()
             .filter(|name| !whole.contains(&name.as_str()))
+            .take(MAX_OMITTED_FILES)
             .collect();
     }
     let state = if truncated {
