@@ -184,6 +184,7 @@ fn run(files: &[&str], note: &str, design: &str) -> Ran {
         .args(["--feature", "fix", "--remote", "origin", "--target", "main"])
         .arg("--no-ci-check")
         .env("ORQ_FORGE", "gh")
+        .env("ORQ_CHROMIUM", home.join("no-chromium"))
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .output()
@@ -333,4 +334,46 @@ fn test_acceptance_quick_fix_shows_page_screenshots() {
         "{record}"
     );
     assert_eq!(record["pages"], serde_json::json!([]));
+}
+
+#[test]
+fn a_quick_fix_run_hands_the_pages_its_finish_note_names_to_the_capture() {
+    // The binary reads the `Pages:` line from the session's notes and starts the capture for the pages it names;
+    // the browser is missing here, so the capture is blocked and the record says so, and the run still waits.
+    let named = run(
+        &["templates/account.html"],
+        "Padded the card. Pages: /account/dashboard/ /account/sign-in-security/",
+        "[design]\nstart_command = [\"serve\"]\n",
+    );
+    assert!(
+        named.said().contains("state: needs_review"),
+        "{}",
+        named.said()
+    );
+    let record = named
+        .record()
+        .unwrap_or_else(|| panic!("no record\n{}", named.said()));
+    assert_eq!(record["status"], "not_captured", "{record}");
+    assert!(
+        record["reason"]
+            .as_str()
+            .unwrap()
+            .contains("could not be captured"),
+        "{record}"
+    );
+
+    // A note that names no page says so instead of capturing anything.
+    let unnamed = run(
+        &["templates/account.html"],
+        "Padded the card.",
+        "[design]\nstart_command = [\"serve\"]\n",
+    );
+    let record = unnamed
+        .record()
+        .unwrap_or_else(|| panic!("no record\n{}", unnamed.said()));
+    assert_eq!(record["status"], "not_captured", "{record}");
+    assert!(
+        record["reason"].as_str().unwrap().contains("named no page"),
+        "{record}"
+    );
 }
