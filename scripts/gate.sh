@@ -8,35 +8,42 @@ set -euo pipefail
 base="${ORQ_BASE_BRANCH:-main}"
 command=(cargo nextest run --workspace --no-fail-fast --no-tests=pass)
 
-# Prints the run's changed paths, one per line, or returns non-zero (with the reason on stdout) when they cannot be
-# worked out: what differs from the merge base with the base branch (committed and uncommitted), plus untracked files.
+paths_file=$(mktemp)
+trap 'rm -f "$paths_file"' EXIT
+
+# Writes the run's changed paths, NUL-delimited (so no name is quoted or split), to the file $1, or returns non-zero
+# (with the reason on stdout) when they cannot be worked out: what differs from the merge base with the base branch
+# (committed and uncommitted), plus untracked files.
 changed_paths() {
   local merge_base
   git rev-parse --git-dir >/dev/null 2>&1 || { echo "not in a git repository"; return 1; }
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "base branch '$base' not found"; return 1; }
   merge_base=$(git merge-base "$base" HEAD 2>/dev/null) || { echo "no merge base of '$base' and HEAD"; return 1; }
-  git diff --name-only --no-renames "$merge_base" -- 2>/dev/null || { echo "git diff failed"; return 1; }
-  git ls-files --others --exclude-standard --full-name 2>/dev/null || { echo "git ls-files failed"; return 1; }
+  git diff -z --name-only --no-renames "$merge_base" -- >"$1" 2>/dev/null || { echo "git diff failed"; return 1; }
+  git ls-files -z --others --exclude-standard --full-name >>"$1" 2>/dev/null || { echo "git ls-files failed"; return 1; }
 }
 
+# Succeeds when a path in the NUL-delimited file $1 can affect the web page tests. Reads from the file, not a pipe, so
+# stopping at the first match cannot make a writer fail (SIGPIPE) under pipefail.
 touches_web_tests() {
   local path
-  while IFS= read -r path; do
+  while IFS= read -r -d '' path; do
     case "$path" in
       crates/orq-remote/* | crates/orq-core/* | crates/orq-test-support/* \
         | Cargo.toml | Cargo.lock | .config/nextest.toml) return 0 ;;
     esac
-  done
+  done <"$1"
   return 1
 }
 
-if ! paths=$(changed_paths); then
-  echo "gate: running all tests, the changed files could not be worked out: $paths"
-elif printf '%s\n' "$paths" | touches_web_tests; then
+if ! reason=$(changed_paths "$paths_file"); then
+  echo "gate: running all tests, the changed files could not be worked out: $reason"
+elif touches_web_tests "$paths_file"; then
   :
 else
   echo "gate: skipping orq-remote web page tests (no change under crates/orq-remote or crates/orq-core)"
   command+=(-E 'not binary_id(orq-remote::web)')
 fi
 
+rm -f "$paths_file" # `exec` replaces the shell, so the EXIT trap would not run
 exec "${command[@]}" "$@"

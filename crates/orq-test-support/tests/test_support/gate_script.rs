@@ -196,6 +196,44 @@ fn an_untracked_file_under_orq_remote_runs_everything() {
 }
 
 #[test]
+fn a_relevant_path_followed_by_more_paths_than_a_pipe_holds_runs_everything() {
+    let root = repo("gate-script-many-paths", "main");
+    // `Cargo.lock` sorts first; the thousands of long paths after it fill the pipe the list is written to.
+    write(&root, "Cargo.lock", "# changed\n");
+    for i in 0..3000 {
+        write(
+            &root,
+            &format!(
+                "crates/orq-orchestrator/src/generated/{}-{i}.rs",
+                "x".repeat(60)
+            ),
+            "// generated\n",
+        );
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "many"]);
+
+    assert_runs_everything(&run_gate(&root, 0));
+}
+
+#[test]
+fn a_committed_path_git_would_quote_under_orq_remote_runs_everything() {
+    let root = repo("gate-script-quoted-committed", "main");
+    commit_change(&root, "crates/orq-remote/src/caf\u{e9}\ttab.rs");
+
+    assert_runs_everything(&run_gate(&root, 0));
+}
+
+#[test]
+fn an_untracked_path_git_would_quote_under_orq_remote_runs_everything() {
+    let root = repo("gate-script-quoted-untracked", "main");
+    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    write(&root, "crates/orq-remote/src/\u{fc}ber\ttab.rs", "// new\n");
+
+    assert_runs_everything(&run_gate(&root, 0));
+}
+
+#[test]
 fn a_missing_main_branch_runs_everything_and_says_why() {
     let root = repo("gate-script-no-main", "trunk");
     commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
