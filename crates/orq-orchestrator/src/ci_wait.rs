@@ -746,6 +746,8 @@ pub fn quick_fix_changed_files(record: &RunRecord) -> Result<Vec<String>, String
             "diff",
             "--name-only",
             "-z",
+            // A move is then a delete and an add: the CI file that moved away is named, not only where it went.
+            "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
             &base,

@@ -6012,6 +6012,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if record.project_id != key {
             return Ok(None);
         }
+        // Asked before the events are read: a watch of CI that ends in between has written its result by then, so a
+        // run still "watching" in its events and no longer in flight cannot be one that just finished.
+        let ci_watching = self.being_accepted(run).is_some();
         let events = match store.events(run) {
             Ok(events) => events,
             Err(StoreError::NotFound(_)) => return Ok(None),
@@ -6169,7 +6172,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 .find(|entry| entry.feature_name == record.feature_id);
             let logs_root = self.roots.state.join("logs");
             let quick_fix = entry.is_some_and(|entry| entry.quick_fix);
-            let ci_watching = self.being_accepted(run).is_some();
             if let Some(quick_fix) =
                 quick_fix_shown(&store, &record, &events, &logs_root, quick_fix, ci_watching)
             {

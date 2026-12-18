@@ -45,6 +45,13 @@ fn fake_ssh() {
 }
 
 fn ready_ci_fix(label: &str, contents: &str) -> Ready {
+    ready_fix(label, |worktree| {
+        std::fs::write(worktree.join(CI_FILE), contents).unwrap();
+    })
+}
+
+/// A quick fix ready to merge whose one commit is whatever `change` leaves in its worktree.
+fn ready_fix(label: &str, change: impl FnOnce(&Path)) -> Ready {
     let s = setup(label);
     let repo = s.scan.join("alpha");
     std::fs::create_dir_all(&repo).unwrap();
@@ -105,8 +112,9 @@ fn ready_ci_fix(label: &str, contents: &str) -> Ready {
             worktree.to_str().unwrap(),
         ],
     );
-    std::fs::write(worktree.join(CI_FILE), contents).unwrap();
-    git(&worktree, &["commit", "-q", "-am", "the CI fix"]);
+    change(&worktree);
+    git(&worktree, &["add", "-A"]);
+    git(&worktree, &["commit", "-q", "-m", "the CI fix"]);
     let head = git(&worktree, &["rev-parse", "HEAD"]);
     let store = RunStore::new(&s.roots.state);
     let project = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
@@ -298,6 +306,22 @@ fn gitlab_call(origin: &Path, endpoint: &str) -> Vec<String> {
         "gitlab.example".to_string(),
         endpoint.replace("{project}", &project),
     ]
+}
+
+#[test]
+fn moving_a_ci_file_out_of_its_place_is_still_a_ci_change() {
+    // Git reports a pure move as one rename, to the new name only: the old name is the CI file that went away.
+    let r = ready_fix("quick-fix-ci-moved", |worktree| {
+        std::fs::create_dir_all(worktree.join("ci")).unwrap();
+        git(worktree, &["mv", CI_FILE, "ci/pipeline.yml"]);
+    });
+    let glab = FakeProvider::builder().build();
+    let provider = provider(&r, &glab);
+
+    let fix = page(&r, &provider);
+
+    assert_eq!(fix["ci"]["files"], json!([CI_FILE]), "{fix}");
+    assert_eq!(actions(&fix), ["push_and_watch_ci", "send_back", "drop"]);
 }
 
 #[test]
