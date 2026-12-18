@@ -354,3 +354,84 @@ fn a_config_that_cannot_be_restored_yet_keeps_its_original_for_a_later_try() {
         carried
     );
 }
+
+/// Where a step of limiting the carried config in place can fail once the original was kept.
+enum LateFault {
+    /// Writing the limited copy into the worktree's git directory.
+    LimitedCopy,
+    /// Writing the limited config over the worktree's own.
+    InPlace,
+    /// Recording the round limit, after the config was limited in place.
+    RoundLimit,
+}
+
+/// A limit that fails after orq kept the carried config's original, while or after it limited the config in
+/// place, is undone: the run is told why, the config holds its original bytes and is still orq's copy for a later
+/// carry to refresh, and no backup, limited copy, round limit or half-written file is left behind.
+#[test]
+fn a_limit_that_fails_after_the_config_was_kept_puts_the_original_back() {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, fault) in [
+        ("late-copy", LateFault::LimitedCopy),
+        ("late-in-place", LateFault::InPlace),
+        ("late-round-limit", LateFault::RoundLimit),
+    ] {
+        let repo = GitFixture::new();
+        std::fs::write(repo.root().join(TDD_CONFIG), CARRIED).unwrap();
+        let worktree = repo.add_linked_worktree(name);
+        orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+        let carried = std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap();
+        let git_dir = PathBuf::from(git(&worktree, &["rev-parse", "--absolute-git-dir"]));
+        let mode = |mode| {
+            std::fs::set_permissions(&worktree, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        // A directory where orq writes a file makes that write fail; a worktree directory that cannot be written
+        // makes replacing the config in it fail.
+        match fault {
+            LateFault::LimitedCopy => {
+                std::fs::create_dir(git_dir.join("orq-tdd-config.json")).unwrap()
+            }
+            LateFault::InPlace => mode(0o555),
+            LateFault::RoundLimit => {
+                std::fs::create_dir(git_dir.join("orq-review-round-limit")).unwrap()
+            }
+        }
+
+        let result = limit_review_rounds(&worktree, 1);
+        mode(0o755);
+
+        assert!(result.is_err(), "{name}: {result:?}");
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(TDD_CONFIG)).unwrap(),
+            carried,
+            "{name}"
+        );
+        for kept in [
+            "orq-tdd-config.json",
+            "orq-tdd-config.before-limit.json",
+            "orq-review-round-limit",
+        ] {
+            assert!(!git_dir.join(kept).is_file(), "{name}: {kept} left behind");
+        }
+        let names: Vec<_> = std::fs::read_dir(&worktree)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|file| file.starts_with(TDD_CONFIG) && file != TDD_CONFIG)
+            .collect();
+        assert_eq!(names, Vec::<String>::new(), "{name}: half-written files");
+        let start = round_one_left_open(&worktree);
+        assert_eq!(
+            orq_orchestrator::escalated_review(&worktree, &start).unwrap(),
+            None,
+            "{name}: round 1 of 3 goes on"
+        );
+        // Still orq's copy: a later carry refreshes it from the main checkout.
+        std::fs::write(repo.root().join(TDD_CONFIG), CARRIED.replace('3', "4")).unwrap();
+        orq_orchestrator::carry_local_files(repo.root(), &worktree, None);
+        assert_eq!(
+            config(&worktree.join(TDD_CONFIG))["reviewers"]["maxRounds"],
+            4,
+            "{name}"
+        );
+    }
+}
