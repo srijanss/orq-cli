@@ -15,6 +15,7 @@ mod fake_agent;
 mod fake_agent_makes_commits;
 mod fake_provider;
 mod fixture_git_repo;
+mod gate_script;
 mod ledger_fixture;
 mod nextest_retries;
 mod no_shared_temp_dirs;

@@ -571,3 +571,21 @@ may not run `rm` or `cargo clean`.
 first time and 63 s the second (cached), with a `target/` of 1.5 GB (load about 5.5 at the end), against section 5's
 126 s, 81 s and 9.4 GB before the group. That is about 22% of the cached time and 84% of `target/` saved. (The workspace build was measured only after the group:
 the before numbers are section 5's.)
+
+## 6. The gate script (2026-12-19)
+
+`scripts/gate.sh` runs the nextest command of the gate, `cargo nextest run --workspace --no-fail-fast --no-tests=pass`,
+and leaves out the orq-remote web page tests (the `orq-remote::web` binary, 1,390 tests, about a quarter of the run's CPU
+time) when nothing the run changed can affect them. Only about 40% of changes touch `crates/orq-remote`.
+
+- It works out the changed files as everything that differs from the merge base with the base branch (`$ORQ_BASE_BRANCH`
+  if set, else `main`), plus uncommitted and untracked files.
+- A change under `crates/orq-remote/`, `crates/orq-core/` or `crates/orq-test-support/`, or to `Cargo.toml`, `Cargo.lock`
+  or `.config/nextest.toml`, runs everything, exactly as the gate does without the script.
+- Any other change adds `-E 'not binary_id(orq-remote::web)'` and first prints
+  `gate: skipping orq-remote web page tests (no change under crates/orq-remote or crates/orq-core)`.
+- If the changed files cannot be worked out (no merge base, no base branch, a git error) it runs everything and prints
+  why. Extra arguments go on to `cargo nextest`, and the exit code is cargo nextest's.
+
+The gate is switched to the script in the VM-local `.orq/run.toml` with `gate = ["bash", "scripts/gate.sh"]`. That file
+is not committed and must not be. The doc tests (`cargo test --workspace --doc`) are not part of the script.
