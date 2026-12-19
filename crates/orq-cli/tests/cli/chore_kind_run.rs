@@ -772,6 +772,33 @@ fn a_tdd_feature_open_under_another_name_is_left_open_when_the_run_resumes() {
     );
 }
 
+/// A feature whose kind still opens a TDD feature keeps its open state across a resume, whatever name matches: the
+/// session is told to carry it on.
+#[test]
+fn a_tdd_or_refactor_feature_open_under_its_own_name_is_kept_open_when_the_run_resumes() {
+    for kind in ["tdd", "refactor"] {
+        let stale = stale_run("sweep", "");
+        stale.change_kind(kind);
+        let finishing = orq_test_support::FakeAgent::builder()
+            .write_file("src/feature.rs", "done\n")
+            .commit("feat(sweep): the change")
+            .build();
+
+        stale.resume(&stale.first_run, &finishing);
+
+        assert_eq!(
+            stale.seen("state").as_deref(),
+            Some("present\n"),
+            "{kind}: the open feature's state is kept"
+        );
+        let prompt = stale.seen("prompt").unwrap();
+        assert!(
+            prompt.contains("The feature sweep is still open in the TDD state"),
+            "{kind}: {prompt}"
+        );
+    }
+}
+
 /// An investigate feature opens no TDD feature either: its resumed session starts with the stale one closed too.
 #[test]
 fn a_resumed_run_whose_kind_changed_to_investigate_has_its_stale_tdd_feature_closed_before_the_session(
