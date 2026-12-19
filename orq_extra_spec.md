@@ -90,14 +90,13 @@ The Orq popup can show a warning or recommendation but must **not block starting
 - Orq obtains a snapshot asynchronously with a short timeout; if unavailable, show `Usage unavailable` and continue.
 - Cache snapshots separately from pipeline state. A cached snapshot must be timestamped and may never be treated as live usage.
 - Suggested default freshness threshold: **5 minutes** (configurable); show **Stale** past the threshold. Avoid making scheduling promises from these numbers.
-- The data may annotate models in `orq models`, `orq run`, `orq model switch`, Herdr popup, and future Orq Web.
+- The data may annotate models in `orq run`, `orq model switch`, Herdr popup, and future Orq Web.
 - Do not make provider usage a required field in Orq's core `Run` entity.
 - Record **why** a human/optional policy selected an agent (`user_selected`, `suggested_alternative`, `fallback_unavailable`) in an append-only event; record only minimal telemetry provenance, not authentication details.
 
 ### Suggested Orq commands (design targets)
 
 ```bash
-orq models                # configured model profiles, with optional usage hints
 orq run F-001 --implementer opus --reviewer gpt-6-astra --target main
 orq pause run-123         # graceful checkpoint request
 orq model switch run-123 --role reviewer --model opus

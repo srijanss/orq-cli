@@ -126,6 +126,13 @@ fn orq_project_new_prints_the_usage_like_an_unknown_command() {
 }
 
 #[test]
+fn orq_models_prints_the_usage_like_an_unknown_command() {
+    let stderr = assert_answers_like(&["models", "--repo", "/nowhere"], &["no-such-command"]);
+
+    assert!(!stderr.contains("orq models"), "{stderr}");
+}
+
+#[test]
 fn design_issues_on_orq_run_resume_is_a_usage_error_like_an_unknown_flag() {
     let resume = ["run", "resume", "r-1", "--repo", "/nowhere"];
     let stderr = assert_answers_like(

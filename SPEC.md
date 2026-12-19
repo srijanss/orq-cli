@@ -248,7 +248,6 @@ CLI examples (proposed `orq` interface; command flags finalised during MVP 1):
 orq project inspect --cwd <path>
 orq features --repo <path>
 orq feature set-status --repo <path> --id <id> --status pending
-orq models [--repo <path>]
 orq run --repo <path> --feature <id> --remote origin --target main \
         [--implementer <profile>] [--reviewer <profile>]
 orq ps [--repo <path>]
