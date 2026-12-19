@@ -64,6 +64,8 @@ fn the_claude_implement_argv_runs_implement_and_review_with_the_runs_reviewer_as
         vec![
             "--model".to_string(),
             "opus".to_string(),
+            "--disallowedTools".to_string(),
+            "PushNotification".to_string(),
             "--permission-mode".to_string(),
             "dontAsk".to_string(),
             format!("/implement-and-review COM-02 --reviewer pi --model openai/gpt-6-astra --thinking medium{NO_FILES_NOTE}"),
@@ -77,7 +79,7 @@ fn the_claude_implement_argv_runs_implement_and_review_with_the_runs_reviewer_as
     };
     let argv = claude.implement_argv(&plain).unwrap();
     assert_eq!(
-        argv[4],
+        argv[6],
         format!("/implement-and-review COM-02 --reviewer pi --model kimi-k3{NO_FILES_NOTE}")
     );
 }
@@ -172,7 +174,7 @@ fn the_implementers_thinking_level_is_passed_to_claude_as_its_effort() {
     };
     let argv = claude.implement_argv(&request).unwrap();
     assert_eq!(&argv[..4], ["--model", "sonnet", "--effort", "high"]);
-    assert_eq!(argv.len(), 7);
+    assert_eq!(argv.len(), 9);
 
     // A level that is not a plain word is refused, not passed on.
     let bad = ImplementRequest {
@@ -248,18 +250,18 @@ fn extra_context_is_appended_to_the_request_as_one_argument_and_bad_text_is_refu
     let argv = claude.implement_argv(&request).unwrap();
     assert_eq!(
         argv.len(),
-        5,
+        7,
         "the context stays inside the one prompt argument"
     );
     assert_eq!(
-        argv[4],
+        argv[6],
         format!("/implement-and-review COM-02 --reviewer pi --model kimi-k3{NO_FILES_NOTE}\n\nExtra context:\nkeep the API stable\nand mention it in the MR")
     );
 
     // Blank context is no context.
     request.context = Some("  \n ");
     assert_eq!(
-        claude.implement_argv(&request).unwrap()[4],
+        claude.implement_argv(&request).unwrap()[6],
         format!("/implement-and-review COM-02 --reviewer pi --model kimi-k3{NO_FILES_NOTE}")
     );
 
@@ -421,7 +423,7 @@ fn a_remote_control_name_makes_claude_start_with_remote_control_before_the_promp
         &argv[..4],
         ["--model", "opus", "--remote-control", "orq/com-02"]
     );
-    assert_eq!(argv.len(), 7);
+    assert_eq!(argv.len(), 9);
     assert!(!ask(None).unwrap().iter().any(|a| a == "--remote-control"));
     for bad in ["", "-x", "a b", "a;b"] {
         assert!(ask(Some(bad)).is_err(), "{bad:?}");
@@ -559,7 +561,7 @@ fn a_group_implement_request_lists_the_features_in_order_and_asks_for_a_commit_p
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
-    let prompt = &argv[4];
+    let prompt = &argv[6];
     assert!(
         prompt.starts_with(
             "/implement-and-review COM-01 COM-02 COM-03 --reviewer pi --model kimi-k3"
@@ -579,7 +581,7 @@ fn a_group_implement_request_lists_the_features_in_order_and_asks_for_a_commit_p
     };
     let argv = claude.implement_argv(&single).unwrap();
     assert_eq!(
-        argv[4],
+        argv[6],
         format!("/implement-and-review COM-01 --reviewer pi --model kimi-k3{NO_FILES_NOTE}")
     );
 
@@ -634,4 +636,70 @@ fn a_group_implement_request_asks_for_every_feature_to_be_completed_the_usual_wa
         prompt.contains("Complete every one of these features"),
         "{prompt}"
     );
+}
+
+/// Every Claude session orq starts is refused the `PushNotification` tool on its command line, so
+/// a session's own push never repeats orq's notification.
+#[test]
+fn every_claude_session_kind_denies_the_push_notification_tool() {
+    use orq_agents::{FixRequest, InvestigateRequest};
+    let claude = adapter_for("claude").unwrap();
+    let denied = |argv: &[String]| {
+        let at = argv
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .unwrap_or_else(|| panic!("no --disallowedTools: {argv:?}"));
+        assert_eq!(argv[at + 1], "PushNotification", "{argv:?}");
+        assert!(
+            at + 2 < argv.len(),
+            "the prompt stays an argument: {argv:?}"
+        );
+    };
+    for unattended in [false, true] {
+        let request = ImplementRequest {
+            features: &["COM-02"],
+            implementer: spec("claude", "opus", None),
+            reviewer: spec("pi", "kimi-k3", None),
+            context: None,
+            exit_marker: None,
+            attended: !unattended,
+            unattended,
+            remote_control: None,
+            handoff: None,
+            continuing: None,
+            review_again: None,
+            leave_full_suite_to_gate: false,
+            allowed_commands: &[],
+            declared_files: &[],
+            answer: None,
+            undeclared_files: &[],
+            reopened_findings: &[],
+            changed_crates: None,
+            refactor_features: &[],
+            chore_features: &[],
+            quick_fix: false,
+            feature_specs: &[],
+        };
+        denied(&claude.implement_argv(&request).unwrap());
+        let fix = FixRequest {
+            implementer: spec("claude", "opus", None),
+            task: "The gate failed. Fix it.",
+            exit_marker: None,
+            attended: !unattended,
+            allowed_commands: &[],
+        };
+        denied(&claude.fix_argv(&fix).unwrap());
+        let investigate = InvestigateRequest {
+            feature: "why",
+            spec: None,
+            implementer: spec("claude", "opus", None),
+            report: "/tmp/report.md",
+            exit_marker: None,
+            attended: !unattended,
+            unattended,
+            allowed_commands: &[],
+            context: None,
+        };
+        denied(&claude.investigate_argv(&investigate).unwrap());
+    }
 }

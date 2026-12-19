@@ -621,6 +621,7 @@ impl HarnessAdapter for Claude {
         // Nobody can answer a permission prompt: what the run's settings do not allow is refused. With
         // someone watching, auto mode decides what it can and leaves them only what it cannot.
         let mode = if request.attended { "auto" } else { "dontAsk" };
+        argv.extend(deny_push_notification());
         argv.extend(["--permission-mode".to_string(), mode.to_string()]);
         argv.push(prompt);
         Ok(argv)
@@ -647,6 +648,7 @@ impl HarnessAdapter for Claude {
                 GATE_FIX_RERUN_RULE.to_string(),
             ]);
         }
+        argv.extend(deny_push_notification());
         argv.extend([
             "--model".to_string(),
             request.implementer.model.clone(),
@@ -670,9 +672,19 @@ impl HarnessAdapter for Claude {
             argv.extend(STREAM_JSON.map(String::from));
         }
         let mode = if request.attended { "auto" } else { "dontAsk" };
+        argv.extend(deny_push_notification());
         argv.extend(["--permission-mode".to_string(), mode.to_string(), prompt]);
         Ok(argv)
     }
+}
+
+/// A Claude session orq starts never sends a push of its own: orq reports a run's progress itself. Always
+/// followed by another flag, as `--disallowedTools` takes every argument up to the next one.
+fn deny_push_notification() -> [String; 2] {
+    [
+        "--disallowedTools".to_string(),
+        "PushNotification".to_string(),
+    ]
 }
 
 /// A headless Claude session prints each step as a JSON line, so orq can show its progress in its log;

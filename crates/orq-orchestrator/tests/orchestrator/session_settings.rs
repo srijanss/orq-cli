@@ -987,3 +987,33 @@ fn uv_tree_runs_only_frozen_and_offline() {
         assert!(!runs(&permissions, writes), "{writes} may run");
     }
 }
+
+/// A session orq starts never sends a Claude push: the tool is denied and the settings turn the
+/// session's own pushes off, beside the existing allow and deny rules.
+#[test]
+fn a_session_cannot_push_notifications() {
+    let (_repo, worktree) = checkout("no-session-push");
+    let base = git_out(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string();
+    let logs = Path::new("/logs/r");
+    assert_eq!(
+        orq_orchestrator::write_run_permissions(&worktree, &[], logs, &base),
+        Vec::<String>::new()
+    );
+    let settings = read_json(&worktree.join(".claude/settings.local.json"));
+    let deny = strings(&settings["permissions"]["deny"]);
+    assert!(
+        deny.iter().any(|rule| rule == "PushNotification"),
+        "{deny:?}"
+    );
+    assert!(
+        deny.iter().any(|rule| rule == "Bash(git push:*)"),
+        "{deny:?}"
+    );
+    assert_eq!(settings["agentPushNotifEnabled"], serde_json::json!(false));
+    assert!(
+        settings.get("inputNeededNotifEnabled").is_none(),
+        "{settings}"
+    );
+}

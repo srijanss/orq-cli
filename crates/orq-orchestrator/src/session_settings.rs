@@ -406,7 +406,9 @@ const ALLOWED_SCRIPTS: [(&str, &str); 1] = [("Bash(node build.mjs)", "build.mjs"
 /// Publishing to a remote is orq's own step, never the session's, whatever else is allowed. The
 /// read-only commands of `ALLOWED` stay read-only: their forms that delete, write a file or run
 /// another command are refused, a deny rule winning over the allow rule.
-const DENIED: [&str; 19] = [
+const DENIED: [&str; 20] = [
+    // orq reports a run's progress itself: a session's own push would repeat it.
+    "PushNotification",
     "Bash(git push:*)",
     "Bash(cargo publish:*)",
     "Bash(npm publish:*)",
@@ -1053,6 +1055,11 @@ fn apply_run_permissions(
     // The session rules the file did not hold before this write: orq's to take back later.
     let mut added_now: Vec<&str> = Vec::new();
     let edited = edit_settings(worktree, |root| {
+        // A session never pushes on its own; the person's input-needed pushes are left to their settings.
+        root.insert(
+            "agentPushNotifEnabled".to_string(),
+            serde_json::json!(false),
+        );
         let permissions = root
             .entry("permissions")
             .or_insert_with(|| serde_json::json!({}));
