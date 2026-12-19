@@ -100,6 +100,23 @@ fn output_is_not_kept_on_disk_unredacted_while_a_command_runs() {
 }
 
 #[test]
+fn a_private_key_cut_in_the_middle_by_the_size_limit_does_not_reach_the_log() {
+    let s = setup("safety-cut-key", None);
+    let key = sh(
+        "echo '-----BEGIN PRIVATE KEY-----'; yes KEYBODYLINEKEYBODYLINE | head -c 1048576; \
+         echo '-----END PRIVATE KEY-----'; yes filler | head -c 1572864",
+    );
+    write_run_toml(&s, &format!("[after_merge]\ncommands = [{key}]\n"));
+    let (run, _head) = merged_run(&s);
+    round(&s);
+    wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    let log = std::fs::read_to_string(log_path(&s, &run)).unwrap();
+    assert!(log.len() <= 2 * 1024 * 1024, "{}", log.len());
+    assert!(log.contains("filler"));
+    assert!(!log.contains("KEYBODYLINE"), "key body in the log");
+}
+
+#[test]
 fn without_timeout_secs_the_default_applies_and_a_bad_value_is_refused() {
     let parsed = AfterMergeCommands::parse("[after_merge]\n")
         .unwrap()
