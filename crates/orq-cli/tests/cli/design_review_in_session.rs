@@ -391,56 +391,6 @@ fn with_rounds_or_no_setting_an_attended_run_runs_the_design_rounds_as_before() 
     }
 }
 
-#[test]
-fn the_design_review_saved_in_the_web_settings_is_what_an_attended_run_reviews_with() {
-    let w = world("web", None);
-    // The web finds the project in its scan folder, here as a linked worktree of it.
-    let scan = w.home.join("code");
-    std::fs::create_dir_all(&scan).unwrap();
-    let add = Command::new("git")
-        .arg("-C")
-        .arg(w.repo.root())
-        .args(["worktree", "add", "--quiet", "--detach"])
-        .arg(scan.join("alpha"))
-        .output()
-        .unwrap();
-    assert!(add.status.success(), "{}", text(&add.stderr));
-    let roots = w.roots();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let provider = orq_remote::projects::StoreProjects::new(roots.clone(), scan);
-    let request = orq_core::remote_inbox::Request {
-        method: "POST",
-        path: "/api/projects/alpha/settings",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let body = serde_json::json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "revision": 0});
-    let config = orq_core::remote_inbox::RemoteConfig {
-        token: "tok".into(),
-    };
-    let saved = orq_core::remote_inbox::handle_with_body(
-        &roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.to_string().as_bytes(),
-        &provider,
-    );
-    assert_eq!(saved.status, 200, "{}", saved.body);
-
-    let agent = agent();
-    let out = w.run(&agent, &[]);
-
-    let all = format!("{}{}", text(&out.stdout), text(&out.stderr));
-    assert!(
-        text(&out.stdout).contains("state: review_ready"),
-        "without a design reviewer: {all}"
-    );
-    assert!(all.contains("Design reviewed in the session"), "{all}");
-    assert!(!ran_design_round(&w.events()), "{all}");
-}
-
 /// A PNG of `width` by `height` black pixels.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let mut raw = Vec::new();

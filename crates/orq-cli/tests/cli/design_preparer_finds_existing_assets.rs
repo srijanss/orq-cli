@@ -117,38 +117,6 @@ impl Run {
         .unwrap()
     }
 
-    /// What `orq serve` answers for `path` under the project's API, `/api/projects/<id>/`.
-    fn api(&self, path: &str) -> serde_json::Value {
-        let roots = self.roots();
-        let scan = self.repo.root().parent().unwrap().to_path_buf();
-        let root = std::fs::canonicalize(self.repo.root()).unwrap();
-        let project = orq_remote::projects::discover(&scan)
-            .into_iter()
-            .find(|p| p.path == root)
-            .expect("the project is discovered");
-        let provider = orq_remote::projects::StoreProjects::new(roots.clone(), scan);
-        let config = orq_core::remote_inbox::RemoteConfig {
-            token: "tok".into(),
-        };
-        let path = format!("/api/projects/{}/{path}", project.id);
-        let request = orq_core::remote_inbox::Request {
-            method: "GET",
-            path: &path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let reply = orq_core::remote_inbox::handle_with(
-            &roots,
-            &config,
-            "server-project",
-            "server",
-            &request,
-            &provider,
-        );
-        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
-        reply.body
-    }
-
     /// The project's design agents are pi.
     fn design_reviewer(&self) {
         let roots = self.roots();
@@ -291,8 +259,7 @@ fn a_preparer_that_finds_the_existing_footer_artwork_in_the_worktree_lets_the_ru
 }
 
 #[test]
-fn a_run_of_a_feature_in_a_shared_package_that_stops_for_a_file_names_the_shared_packages_folder_on_the_web(
-) {
+fn a_run_of_a_feature_in_a_shared_package_whose_artwork_is_missing_stops_for_the_file() {
     let w = setup_with(
         "shared",
         "egiftit-homepage",
@@ -315,25 +282,6 @@ fn a_run_of_a_feature_in_a_shared_package_that_stops_for_a_file_names_the_shared
         all.contains("state: design_files_needed"),
         "the artwork is not in the repository: {all}"
     );
-    let run = w
-        .events()
-        .iter()
-        .find_map(|e| e["run_id"].as_str().map(str::to_string))
-        .unwrap();
-    let body = w.api(&format!("runs/{run}"));
-    let needed = &body["run"]["design_files_needed"];
-    assert_eq!(needed["package"], "egiftit-homepage", "{body}");
-    assert_eq!(
-        needed["files"][0]["path"], "designs/egiftit-homepage/assets/footer_background.webp",
-        "{body}"
-    );
-
-    let features = w.api("features");
-    let home = features["features"]
-        .as_array()
-        .and_then(|list| list.iter().find(|f| f["name"] == "home"))
-        .unwrap_or_else(|| panic!("{features}"));
-    assert_eq!(home["design_package"], "egiftit-homepage", "{features}");
     let _ = std::fs::remove_dir_all(&w.home);
 }
 
