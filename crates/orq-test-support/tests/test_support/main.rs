@@ -18,6 +18,7 @@ mod fixture_git_repo;
 mod gate_script;
 mod ledger_fixture;
 mod nextest_retries;
+mod nextest_scratch_on_tmpfs;
 mod no_shared_temp_dirs;
 mod one_test_binary_per_crate;
 mod own_process_env;

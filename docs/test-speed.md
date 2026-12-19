@@ -590,3 +590,33 @@ time) when nothing the run changed can affect them. Only about 40% of changes to
 
 The gate is switched to the script in the VM-local `.orq/run.toml` with `gate = ["bash", "scripts/gate.sh"]`. That file
 is not committed and must not be. The doc tests (`cargo test --workspace --doc`) are not part of the script.
+
+## 7. Scratch space on tmpfs (2026-12-19)
+
+Disk syncs were the suite's largest cost: every scratch repo, run store, sqlite database and event log went to `/tmp`
+on ext4 and was fsynced. The investigation `test-suite-keep-merge-or-cheapen` measured the six main test binaries with
+only `TMPDIR=/dev/shm` changed (every test kept):
+
+| | before | after |
+|---|---:|---:|
+| test-seconds, six main binaries | 1,952 | 852 |
+| wall time | 540 s | 231 s |
+| orq-core | 32 s | 1.7 s |
+| orchestrator | 79 s | 34 s |
+| api | 77 s | 24.6 s |
+| cli | 211 s | 57.5 s |
+
+One `orq run` in a cli test drops from about 1.1 s to 0.3 s. These are the investigation's numbers; the full
+`scripts/test-speed.sh gate` before/after on the change itself was not run by the session that made it (it may not run the
+whole suite), so the gate's own first run after this change is the check.
+
+- The nextest `orq-sandbox` setup script (`.config/nextest.toml`) makes a private directory `/dev/shm/orq-test-XXXXXXXX`
+  and writes `TMPDIR=<it>` to `$NEXTEST_ENV`. It runs before `orq-web-harness`, which reads `${TMPDIR:-/tmp}`, so the web
+  harness directory moves to `/dev/shm` as well and still works without it.
+- **RAM cost.** `/dev/shm` is RAM: 3.9 GB on this VM (half of 8 GB), shared by every parallel gate. The script only uses
+  it when it is a writable tmpfs with at least 1 GiB free. Tests clean up their own `process_temp_dir` at exit; the
+  per-run directory is removed by a later run once its nextest process (`owner.pid`) has gone, or after a day.
+- **Fallback.** If `/dev/shm` is missing, not tmpfs, not writable or short of space, no TMPDIR line is written and tests
+  use `/tmp` as before. Plain `cargo test` sets nothing and is unchanged.
+- The guard test is `crates/orq-test-support/tests/test_support/nextest_scratch_on_tmpfs.rs`: it runs the script with a
+  fake `$NEXTEST_ENV` and a fake shm path (`ORQ_TEST_SHM`).
