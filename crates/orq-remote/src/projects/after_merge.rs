@@ -943,14 +943,57 @@ fn append_log(path: &Path, section: &[u8]) -> std::io::Result<()> {
 /// What a command printed, drained from its pipe as it runs and held in memory, only its last
 /// `LOG_LIMIT` bytes.
 struct Capture {
-    printed: std::sync::Arc<Mutex<(Vec<u8>, bool)>>,
+    printed: std::sync::Arc<Mutex<Printed>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reader: std::thread::JoinHandle<()>,
 }
 
-/// `printed`, a command's last bytes (`cut`: its start was dropped), without what redaction could not
-/// recognise for want of the start: a partial first line, and the rest of a PEM block whose BEGIN line
-/// was dropped.
-fn whole_blocks(mut printed: &[u8], cut: bool) -> &[u8] {
+/// What a command printed so far, only its last `LOG_LIMIT` bytes.
+#[derive(Default)]
+struct Printed {
+    bytes: std::collections::VecDeque<u8>,
+    /// The start of the output was dropped.
+    cut: bool,
+    /// The output so far ends inside a private key block (a BEGIN line seen, no END line after it).
+    open: bool,
+    /// The line being printed, its first bytes.
+    line: Vec<u8>,
+}
+
+impl Printed {
+    fn has(line: &[u8], needle: &[u8]) -> bool {
+        line.windows(needle.len()).any(|window| window == needle)
+    }
+
+    /// Notes whether the line being printed opens or closes a private key block.
+    fn note(&mut self) {
+        if Self::has(&self.line, b"-----BEGIN ") && Self::has(&self.line, b"PRIVATE KEY-----") {
+            self.open = true;
+        } else if Self::has(&self.line, b"-----END ") {
+            self.open = false;
+        }
+        self.line.clear();
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        for line in chunk.split_inclusive(|&byte| byte == b'\n') {
+            let room = 8192usize.saturating_sub(self.line.len());
+            self.line.extend_from_slice(&line[..line.len().min(room)]);
+            if line.ends_with(b"\n") {
+                self.note();
+            }
+        }
+        self.bytes.extend(chunk);
+        let over = self.bytes.len().saturating_sub(LOG_LIMIT as usize);
+        self.bytes.drain(..over);
+        self.cut |= over > 0;
+    }
+}
+
+/// `printed`, a command's last bytes (`cut`: its start was dropped; `open`: it ends inside a private key
+/// block), without what redaction could not recognise for want of the start: a partial first line, the
+/// rest of a PEM block whose BEGIN line was dropped, or all of it when it is only such a block's body.
+fn whole_blocks(mut printed: &[u8], cut: bool, open: bool) -> &[u8] {
     fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         haystack
             .windows(needle.len())
@@ -967,6 +1010,9 @@ fn whole_blocks(mut printed: &[u8], cut: bool) -> &[u8] {
         return printed;
     }
     printed = after_line(printed, 0);
+    if open && find(printed, b"-----BEGIN ").is_none() {
+        return &[];
+    }
     if let Some(end) = find(printed, b"-----END ") {
         if find(printed, b"-----BEGIN ").is_none_or(|begin| begin > end) {
             printed = after_line(printed, end);
@@ -978,29 +1024,53 @@ fn whole_blocks(mut printed: &[u8], cut: bool) -> &[u8] {
 impl Capture {
     fn start(mut pipe: std::io::PipeReader) -> Capture {
         use std::io::Read;
-        let printed = std::sync::Arc::new(Mutex::new((Vec::new(), false)));
-        let held = printed.clone();
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering;
+        // Reads that return when there is nothing to read, so the reader can be stopped though a
+        // process the command left running still holds the pipe open.
+        // SAFETY: sets a flag on a descriptor this function owns.
+        unsafe {
+            let fd = pipe.as_raw_fd();
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        let printed = std::sync::Arc::new(Mutex::new(Printed::default()));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (held, stopped) = (printed.clone(), stop.clone());
         let reader = std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
-            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
-                let (bytes, cut) = &mut *locked(&held);
-                bytes.extend_from_slice(&chunk[..n]);
-                let over = bytes.len().saturating_sub(LOG_LIMIT as usize);
-                bytes.drain(..over);
-                *cut |= over > 0;
+            while !stopped.load(Ordering::Relaxed) {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => locked(&held).push(&chunk[..n]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
             }
         });
-        Capture { printed, reader }
+        Capture {
+            printed,
+            stop,
+            reader,
+        }
     }
 
     /// What was printed, once the command ended: waits briefly for the pipe to close, which a process
-    /// the command left running may hold open.
-    fn finish(self) -> (Vec<u8>, bool) {
+    /// the command left running may hold open, then stops reading.
+    fn finish(self) -> (Vec<u8>, bool, bool) {
         let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
         while !self.reader.is_finished() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        locked(&self.printed).clone()
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.reader.join();
+        let mut printed = locked(&self.printed);
+        printed.note();
+        let bytes = printed.bytes.iter().copied().collect();
+        (bytes, printed.cut, printed.open)
     }
 }
 
@@ -1071,8 +1141,8 @@ fn run_limited(
             }
         };
         if let Some(capture) = capture {
-            let (printed, cut) = capture.finish();
-            let printed = whole_blocks(&printed, cut);
+            let (printed, cut, open) = capture.finish();
+            let printed = whole_blocks(&printed, cut, open);
             section.extend_from_slice(&orq_core::redact::redact_bytes(printed));
             if !printed.ends_with(b"\n") && !printed.is_empty() {
                 section.push(b'\n');

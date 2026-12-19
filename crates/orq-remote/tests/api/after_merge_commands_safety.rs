@@ -117,6 +117,37 @@ fn a_private_key_cut_in_the_middle_by_the_size_limit_does_not_reach_the_log() {
 }
 
 #[test]
+fn an_unterminated_private_key_cut_by_the_size_limit_does_not_reach_the_log() {
+    let s = setup("safety-unterminated-key", None);
+    let key =
+        sh("echo '-----BEGIN PRIVATE KEY-----'; yes KEYBODYLINEKEYBODYLINE | head -c 3145728");
+    write_run_toml(&s, &format!("[after_merge]\ncommands = [{key}]\n"));
+    let (run, _head) = merged_run(&s);
+    round(&s);
+    wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    let log = std::fs::read_to_string(log_path(&s, &run)).unwrap();
+    assert!(!log.contains("KEYBODYLINE"), "key body in the log");
+}
+
+#[test]
+fn a_private_key_still_printing_at_the_time_limit_does_not_reach_the_log() {
+    let s = setup("safety-timeout-key", None);
+    let key = sh(
+        "echo '-----BEGIN PRIVATE KEY-----'; yes KEYBODYLINEKEYBODYLINE | head -c 3145728; sleep 60",
+    );
+    write_run_toml(
+        &s,
+        &format!("[after_merge]\ntimeout_secs = 2\ncommands = [{key}]\n"),
+    );
+    let (run, _head) = merged_run(&s);
+    round(&s);
+    let done = wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    assert_eq!(done.payload["commands"][0]["error"], "timed out after 2 s");
+    let log = std::fs::read_to_string(log_path(&s, &run)).unwrap();
+    assert!(!log.contains("KEYBODYLINE"), "key body in the log");
+}
+
+#[test]
 fn a_huge_timeout_secs_does_not_panic_the_go() {
     let s = setup("safety-huge-limit", None);
     let ok = sh("echo fine");
