@@ -30,6 +30,7 @@ touches_web_tests() {
   while IFS= read -r -d '' path; do
     case "$path" in
       crates/orq-remote/* | crates/orq-core/* | crates/orq-test-support/* \
+        | crates/orq-orchestrator/* | crates/orq-git/* | crates/orq-agents/* | crates/orq-features/* \
         | Cargo.toml | Cargo.lock | .config/nextest.toml) return 0 ;;
     esac
   done <"$1"
@@ -41,7 +42,7 @@ if ! reason=$(changed_paths "$paths_file"); then
 elif touches_web_tests "$paths_file"; then
   :
 else
-  echo "gate: skipping orq-remote web page tests (no change under crates/orq-remote or crates/orq-core)"
+  echo "gate: skipping orq-remote web page tests (no change in orq-remote or the crates it uses)"
   command+=(-E 'not binary_id(orq-remote::web)')
 fi
 

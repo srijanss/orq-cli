@@ -8,7 +8,7 @@ use orq_test_support::write_executable;
 
 const FILTER: &str = "not binary_id(orq-remote::web)";
 const SKIP_LINE: &str =
-    "gate: skipping orq-remote web page tests (no change under crates/orq-remote or crates/orq-core)";
+    "gate: skipping orq-remote web page tests (no change in orq-remote or the crates it uses)";
 
 fn git(root: &Path, args: &[&str]) {
     let out = Command::new("git")
@@ -51,7 +51,15 @@ fn repo(name: &str, base_branch: &str) -> PathBuf {
         &fs::read_to_string(script).unwrap(),
     );
     write(&root, "Cargo.lock", "# base\n");
-    write(&root, "crates/orq-orchestrator/src/lib.rs", "// base\n");
+    for krate in [
+        "orq-cli",
+        "orq-orchestrator",
+        "orq-git",
+        "orq-agents",
+        "orq-features",
+    ] {
+        write(&root, &format!("crates/{krate}/src/lib.rs"), "// base\n");
+    }
     write(&root, "crates/orq-remote/src/lib.rs", "// base\n");
     write(&root, "crates/orq-core/src/lib.rs", "// base\n");
     git(&root, &["add", "-A"]);
@@ -133,7 +141,7 @@ fn assert_runs_everything(gate: &Gate) {
 #[test]
 fn a_change_only_outside_the_web_crates_excludes_the_web_binary_and_says_so() {
     let root = repo("gate-script-skip", "main");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
 
     let gate = run_gate(&root, 0);
 
@@ -151,6 +159,16 @@ fn a_change_only_outside_the_web_crates_excludes_the_web_binary_and_says_so() {
         ]
     );
     assert!(gate.said().contains(SKIP_LINE), "{}", gate.said());
+}
+
+#[test]
+fn a_change_under_a_crate_orq_remote_uses_runs_everything() {
+    for krate in ["orq-orchestrator", "orq-git", "orq-agents", "orq-features"] {
+        let root = repo(&format!("gate-script-dep-{krate}"), "main");
+        commit_change(&root, &format!("crates/{krate}/src/lib.rs"));
+
+        assert_runs_everything(&run_gate(&root, 0));
+    }
 }
 
 #[test]
@@ -180,7 +198,7 @@ fn a_cargo_lock_change_runs_everything() {
 #[test]
 fn an_uncommitted_change_under_orq_remote_runs_everything() {
     let root = repo("gate-script-uncommitted", "main");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
     write(&root, "crates/orq-remote/src/lib.rs", "// uncommitted\n");
 
     assert_runs_everything(&run_gate(&root, 0));
@@ -189,7 +207,7 @@ fn an_uncommitted_change_under_orq_remote_runs_everything() {
 #[test]
 fn an_untracked_file_under_orq_remote_runs_everything() {
     let root = repo("gate-script-untracked", "main");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
     write(&root, "crates/orq-remote/src/new.rs", "// new\n");
 
     assert_runs_everything(&run_gate(&root, 0));
@@ -203,10 +221,7 @@ fn a_relevant_path_followed_by_more_paths_than_a_pipe_holds_runs_everything() {
     for i in 0..3000 {
         write(
             &root,
-            &format!(
-                "crates/orq-orchestrator/src/generated/{}-{i}.rs",
-                "x".repeat(60)
-            ),
+            &format!("crates/orq-cli/src/generated/{}-{i}.rs", "x".repeat(60)),
             "// generated\n",
         );
     }
@@ -227,7 +242,7 @@ fn a_committed_path_git_would_quote_under_orq_remote_runs_everything() {
 #[test]
 fn an_untracked_path_git_would_quote_under_orq_remote_runs_everything() {
     let root = repo("gate-script-quoted-untracked", "main");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
     write(&root, "crates/orq-remote/src/\u{fc}ber\ttab.rs", "// new\n");
 
     assert_runs_everything(&run_gate(&root, 0));
@@ -236,7 +251,7 @@ fn an_untracked_path_git_would_quote_under_orq_remote_runs_everything() {
 #[test]
 fn a_missing_main_branch_runs_everything_and_says_why() {
     let root = repo("gate-script-no-main", "trunk");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
 
     let gate = run_gate(&root, 0);
 
@@ -251,7 +266,7 @@ fn a_missing_main_branch_runs_everything_and_says_why() {
 #[test]
 fn the_exit_code_is_cargos() {
     let root = repo("gate-script-exit", "main");
-    commit_change(&root, "crates/orq-orchestrator/src/lib.rs");
+    commit_change(&root, "crates/orq-cli/src/lib.rs");
 
     let gate = run_gate(&root, 3);
 

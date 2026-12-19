@@ -580,10 +580,11 @@ time) when nothing the run changed can affect them. Only about 40% of changes to
 
 - It works out the changed files as everything that differs from the merge base with the base branch (`$ORQ_BASE_BRANCH`
   if set, else `main`), plus uncommitted and untracked files.
-- A change under `crates/orq-remote/`, `crates/orq-core/` or `crates/orq-test-support/`, or to `Cargo.toml`, `Cargo.lock`
-  or `.config/nextest.toml`, runs everything, exactly as the gate does without the script.
+- A change under `crates/orq-remote/` or a crate it uses (`crates/orq-core/`, `crates/orq-orchestrator/`,
+  `crates/orq-git/`, `crates/orq-agents/`, `crates/orq-features/`, `crates/orq-test-support/`), or to `Cargo.toml`,
+  `Cargo.lock` or `.config/nextest.toml`, runs everything, exactly as the gate does without the script.
 - Any other change adds `-E 'not binary_id(orq-remote::web)'` and first prints
-  `gate: skipping orq-remote web page tests (no change under crates/orq-remote or crates/orq-core)`.
+  `gate: skipping orq-remote web page tests (no change in orq-remote or the crates it uses)`.
 - If the changed files cannot be worked out (no merge base, no base branch, a git error) it runs everything and prints
   why. Extra arguments go on to `cargo nextest`, and the exit code is cargo nextest's.
 
