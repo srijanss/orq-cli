@@ -130,6 +130,21 @@ fn an_unterminated_private_key_cut_by_the_size_limit_does_not_reach_the_log() {
 }
 
 #[test]
+fn a_private_key_begin_far_into_a_long_line_still_hides_the_body_cut_by_the_size_limit() {
+    let s = setup("safety-long-line-key", None);
+    let key = sh(
+        "head -c 9000 /dev/zero | tr '\\0' x; echo '-----BEGIN PRIVATE KEY-----'; \
+         yes KEYBODYLINEKEYBODYLINE | head -c 3145728",
+    );
+    write_run_toml(&s, &format!("[after_merge]\ncommands = [{key}]\n"));
+    let (run, _head) = merged_run(&s);
+    round(&s);
+    wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    let log = std::fs::read_to_string(log_path(&s, &run)).unwrap();
+    assert!(!log.contains("KEYBODYLINE"), "key body in the log");
+}
+
+#[test]
 fn a_private_key_still_printing_at_the_time_limit_does_not_reach_the_log() {
     let s = setup("safety-timeout-key", None);
     let key = sh(

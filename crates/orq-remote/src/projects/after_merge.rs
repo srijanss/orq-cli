@@ -956,29 +956,36 @@ struct Printed {
     cut: bool,
     /// The output so far ends inside a private key block (a BEGIN line seen, no END line after it).
     open: bool,
-    /// The line being printed, its first bytes.
-    line: Vec<u8>,
+    /// What the line being printed holds of the markers of a private key block, wherever in the line.
+    seen: [bool; 3],
+    /// The last bytes of that line, in case a marker spans two reads.
+    edge: Vec<u8>,
 }
 
 impl Printed {
-    fn has(line: &[u8], needle: &[u8]) -> bool {
-        line.windows(needle.len()).any(|window| window == needle)
-    }
+    const MARKERS: [&'static [u8]; 3] = [b"-----BEGIN ", b"PRIVATE KEY-----", b"-----END "];
 
     /// Notes whether the line being printed opens or closes a private key block.
     fn note(&mut self) {
-        if Self::has(&self.line, b"-----BEGIN ") && Self::has(&self.line, b"PRIVATE KEY-----") {
+        let [begin, private, end] = self.seen;
+        if begin && private {
             self.open = true;
-        } else if Self::has(&self.line, b"-----END ") {
+        } else if end {
             self.open = false;
         }
-        self.line.clear();
+        self.seen = [false; 3];
+        self.edge.clear();
     }
 
     fn push(&mut self, chunk: &[u8]) {
         for line in chunk.split_inclusive(|&byte| byte == b'\n') {
-            let room = 8192usize.saturating_sub(self.line.len());
-            self.line.extend_from_slice(&line[..line.len().min(room)]);
+            let mut joined = std::mem::take(&mut self.edge);
+            joined.extend_from_slice(line);
+            for (seen, marker) in self.seen.iter_mut().zip(Self::MARKERS) {
+                *seen |= joined.windows(marker.len()).any(|window| window == marker);
+            }
+            joined.drain(..joined.len().saturating_sub(15));
+            self.edge = joined;
             if line.ends_with(b"\n") {
                 self.note();
             }
