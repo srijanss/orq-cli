@@ -17,7 +17,6 @@ import { Confirm } from "../components/dialogs.jsx";
 import { DraftWithOrqDialog } from "../components/draft-with-orq.jsx";
 import { FeatureEditor } from "../components/feature-editor.jsx";
 import { AWAITING_DELIVERY, FEATURE_GROUPS, FeatureState } from "../components/feature-state.jsx";
-import { FrontendBadge, KindFilter, matchesKind, useKindFilter } from "../components/kind-filter.jsx";
 import { Loaded, NotFound } from "../components/loaded.jsx";
 import { Moment } from "../components/moment.jsx";
 import { PageHeader } from "../components/page-header.jsx";
@@ -455,7 +454,6 @@ const LONG_PRESS_SLOP = 10;
 function FeatureList({ features, showProject = false, control = null, scope = null }) {
   const [query, setQuery] = useState("");
   const [state, setState] = useState("all");
-  const [kind, setKind] = useKindFilter();
   const [page, setPage] = useState(0);
   const [marked, setMarked] = useState([]);
   const [results, setResults] = useState([]);
@@ -504,7 +502,7 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
   }
   const states = [...FEATURE_GROUPS, ...[...new Set(features.map((feature) => feature.status))].filter((status) => !FEATURE_GROUPS.includes(status))];
   const needle = query.trim().toLowerCase();
-  const shown = unfinishedFirst(features).filter((feature) => (state === "all" || feature.status === state) && matchesKind(kind, feature.kind) && feature.name.toLowerCase().includes(needle));
+  const shown = unfinishedFirst(features).filter((feature) => (state === "all" || feature.status === state) && feature.name.toLowerCase().includes(needle));
   const pages = Math.max(1, Math.ceil(shown.length / FEATURES_PER_PAGE));
   const at = Math.min(page, pages - 1);
   const visible = shown.slice(at * FEATURES_PER_PAGE, (at + 1) * FEATURES_PER_PAGE);
@@ -617,7 +615,6 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
             <option key={name} value={name}>{featureStateWord(name)}</option>
           ))}
         </select>
-        <KindFilter attribute="data-feature-kind" value={kind} onChange={(next) => refilter(() => { setKind(next); setPage(0); })} />
         {adder}
         {features.some(markable) ? (
           <button type="button" className="select-mode" data-select-mode aria-pressed={selecting ? "true" : "false"} onClick={selecting ? leaveSelecting : enterSelecting}>{selecting ? "Done" : "Select"}</button>
@@ -657,7 +654,6 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                   <td>
                     {markable(feature) ? <input type="checkbox" className="feature-mark" data-mark={feature.name} aria-label={"Mark " + feature.name} checked={marked.includes(keyOf(feature))} onChange={() => toggle(keyOf(feature))} /> : null}
                     <a className="feature-link" href={featureHref(feature.projectId, feature.name)} data-feature-open={feature.name} onClick={(event) => { if (selecting && markable(feature)) return; if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(feature.projectId, feature.name)); } }}>{feature.name}</a>
-                    <FrontendBadge kind={feature.kind} />
                     {feature.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
                     {showProject ? <span className="feature-project"data-feature-project={feature.projectId}>{feature.projectName}</span> : null}
                   </td>

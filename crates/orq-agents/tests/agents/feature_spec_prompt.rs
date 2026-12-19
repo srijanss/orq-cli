@@ -29,8 +29,6 @@ fn request<'a>(implementer: &str, feature_specs: &'a [(&'a str, &'a str)]) -> Im
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],

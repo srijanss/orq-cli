@@ -8,19 +8,18 @@ use std::time::Duration;
 
 use orq_orchestrator::{
     lock_private_settings, private_settings_waiters, restore_private_settings,
-    save_design_review_setting, save_mcp_servers_setting, save_session_allow_setting,
-    DesignReviewBy,
+    save_mcp_servers_setting, save_session_allow_setting,
 };
 use orq_test_support::GitFixture;
 
 #[test]
-fn an_mcp_save_made_while_a_review_save_is_open_waits_for_its_put_back_and_survives_it() {
+fn an_mcp_save_made_while_an_allow_save_is_open_waits_for_its_put_back_and_survives_it() {
     let repo = GitFixture::new();
     let root = repo.root().to_path_buf();
     let path = root.join(".git/orq/run.toml");
 
     let lock = lock_private_settings(&root).unwrap();
-    let previous = save_design_review_setting(&root, DesignReviewBy::Session).unwrap();
+    let previous = save_session_allow_setting(&root, &["make lint".to_string()]).unwrap();
     let (saved, mcp_saved) = mpsc::channel();
     let mcp = std::thread::spawn({
         let root = root.clone();
@@ -33,16 +32,16 @@ fn an_mcp_save_made_while_a_review_save_is_open_waits_for_its_put_back_and_survi
     wait_until_one_waits(&root);
     assert!(
         mcp_saved.try_recv().is_err(),
-        "the MCP save did not wait for the open review save"
+        "the MCP save did not wait for the open allow save"
     );
-    // orq.db refused the review save, so it is put back while the MCP save still waits.
+    // orq.db refused the allow save, so it is put back while the MCP save still waits.
     restore_private_settings(&root, previous.as_deref()).unwrap();
     drop(lock);
     mcp.join().unwrap();
 
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("playwright"), "{text}");
-    assert!(!text.contains("review"), "{text}");
+    assert!(!text.contains("make lint"), "{text}");
 }
 
 #[test]
@@ -96,13 +95,6 @@ struct RefusingProject {
 impl orq_core::remote_inbox::ProjectsProvider for RefusingProject {
     fn projects(&self) -> Result<serde_json::Value, String> {
         Ok(serde_json::json!([]))
-    }
-
-    fn design_agents(
-        &self,
-        _id: &str,
-    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(Some([None, None, None]))
     }
 
     fn lock_private_settings(&self, _id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {

@@ -1,7 +1,7 @@
 import { isTextList } from "./replies.js";
 
 // The ledger kinds a feature may have (orq_features::LEDGER_KINDS); an entry without one, or with one this page
-// does not know, is tdd. Not the frontend/standard kind, which orq keeps apart from the ledger.
+// does not know, is tdd.
 const LEDGER_KINDS = ["tdd", "refactor", "chore", "investigate"];
 
 export function ledgerKindOf(kind) {

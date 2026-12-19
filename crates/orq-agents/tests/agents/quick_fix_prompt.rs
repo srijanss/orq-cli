@@ -31,8 +31,6 @@ fn request<'a>(implementer: &str, quick_fix: bool) -> ImplementRequest<'a> {
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: Some(orq_agents::ChangedCrates::Unknown {
             base: "0123456789abcdef",
             time_limit_seconds: 1800,

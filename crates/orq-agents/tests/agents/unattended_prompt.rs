@@ -30,8 +30,6 @@ fn request(implementer: &str, unattended: bool) -> ImplementRequest<'static> {
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
@@ -156,7 +154,6 @@ fn an_unattended_claude_session_streams_json_and_an_attended_one_does_not() {
         exit_marker: None,
         attended,
         allowed_commands: &[],
-        frontend: false,
     };
     let claude = adapter_for("claude").unwrap();
     let headless = claude.fix_argv(&fix(false)).unwrap();

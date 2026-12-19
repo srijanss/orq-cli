@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 
 use crate::implement::{next_event_id, now_rfc3339};
 use crate::outcome::git_raw;
-use crate::session_usage::{usage_from_result, SessionUsage};
 use crate::store::{Event, RunRecord, RunStore, StoreError};
 
 /// The stage the delivery review's events carry.
@@ -150,10 +149,9 @@ fn run_agent_logged(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// What a reviewer answered, with what its session used when the harness said.
+/// What a reviewer answered.
 pub struct ReviewerAnswer {
     pub text: String,
-    pub usage: Option<SessionUsage>,
 }
 
 /// The agent that reviews a delivery: given the prompt, its answer, or why there is none.
@@ -163,7 +161,7 @@ pub trait DeliveryReviewer {
 
 /// The project's reviewer agent as a delivery reviewer: a one-shot, read-only session (read and
 /// search tools, never a write, edit or shell tool) in the run's worktree. A claude session answers
-/// in JSON so its usage is recorded; pi's usage is not known and so not recorded.
+/// in JSON, its answer the result's text.
 pub struct AgentDeliveryReviewer {
     pub agent: ReviewerAgent,
     pub cwd: PathBuf,
@@ -194,12 +192,8 @@ impl DeliveryReviewer for AgentDeliveryReviewer {
             self.timeout,
         )?;
         if !claude {
-            return Ok(ReviewerAnswer {
-                text: out,
-                usage: None,
-            });
+            return Ok(ReviewerAnswer { text: out });
         }
-        let usage = usage_from_result(&out);
         let text = out
             .lines()
             .rev()
@@ -210,7 +204,7 @@ impl DeliveryReviewer for AgentDeliveryReviewer {
                     .flatten()
             })
             .unwrap_or(out);
-        Ok(ReviewerAnswer { text, usage })
+        Ok(ReviewerAnswer { text })
     }
 }
 
@@ -619,34 +613,25 @@ pub fn run_delivery_review(
         }
     }
     record_event(store, &record, "stage.started", json!({}))?;
-    let mut usage: Option<SessionUsage> = None;
     let mut fixes = Value::Null;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
             fixes = stored_fixes(&input.fixes);
             let sections = bounded_sections(store, run_id, input_sections(request, &input))?;
             let asked = prompt(&record, &diff, &input, &sections);
-            let first = ask(reviewer, &asked, &mut usage);
+            let first = ask(reviewer, &asked);
             match first {
                 Err(Unanswered::Invalid(why)) => {
                     let again = format!(
                         "{asked}\n\nYour previous answer was not valid: {why}. Answer again with only the JSON object."
                     );
-                    ask(reviewer, &again, &mut usage)
+                    ask(reviewer, &again)
                 }
                 first => first,
             }
         }
         Err(reason) => Err(Unanswered::Failed(reason)),
     };
-    if let Some(usage) = &usage {
-        record_event(
-            store,
-            &record,
-            "session.usage",
-            usage.payload(started.elapsed().as_secs()),
-        )?;
-    }
     let stored = json!({
         "base_sha": diff.base_sha,
         "head_sha": diff.head_sha,
@@ -748,39 +733,11 @@ enum Unanswered {
     Invalid(String),
 }
 
-/// One question to the reviewer, its usage added to `usage`.
-fn ask(
-    reviewer: &mut dyn DeliveryReviewer,
-    prompt: &str,
-    usage: &mut Option<SessionUsage>,
-) -> Result<Value, Unanswered> {
+/// One question to the reviewer.
+fn ask(reviewer: &mut dyn DeliveryReviewer, prompt: &str) -> Result<Value, Unanswered> {
     let answer = reviewer.review(prompt).map_err(Unanswered::Failed)?;
-    if let Some(used) = answer.usage {
-        *usage = Some(match usage.take() {
-            None => used,
-            Some(sum) => add_usage(sum, used),
-        });
-    }
     orq_core::review_report::parse_delivery_review(&answer.text)
         .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()))
-}
-
-fn add_usage(sum: SessionUsage, more: SessionUsage) -> SessionUsage {
-    let mut models = sum.models;
-    models.extend(more.models);
-    SessionUsage {
-        input_tokens: sum.input_tokens + more.input_tokens,
-        output_tokens: sum.output_tokens + more.output_tokens,
-        cache_read_tokens: sum.cache_read_tokens + more.cache_read_tokens,
-        cache_write_tokens: sum.cache_write_tokens + more.cache_write_tokens,
-        turns: sum.turns + more.turns,
-        model: if sum.model.is_empty() {
-            more.model
-        } else {
-            sum.model
-        },
-        models,
-    }
 }
 
 fn outcome_of(stored: Value) -> DeliveryReviewOutcome {

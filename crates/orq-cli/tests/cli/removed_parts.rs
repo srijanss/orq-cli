@@ -116,10 +116,10 @@ fn design_issues_on_orq_run_resume_is_a_usage_error_like_an_unknown_flag() {
     assert!(!stderr.contains("--design-issues"), "{stderr}");
 }
 
-/// A feature an older orq kept frontend in orq.db is a standard one now: `orq features` lists it standard,
-/// and `orq run --check` starts it with no design settings and no design reviewer.
+/// A feature an older orq kept frontend in orq.db is like any other now: `orq features` lists it with no
+/// frontend/standard kind, and `orq run --check` starts it with no design settings and no design reviewer.
 #[test]
-fn a_feature_an_older_orq_kept_frontend_lists_and_runs_as_standard() {
+fn a_feature_an_older_orq_kept_frontend_lists_and_runs_like_any_other() {
     let repo = orq_test_support::GitFixture::new();
     orq_test_support::write_ledger(
         repo.root(),
@@ -173,7 +173,7 @@ fn a_feature_an_older_orq_kept_frontend_lists_and_runs_as_standard() {
     );
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed[0]["name"], "page");
-    assert_eq!(listed[0]["kind"], "standard");
+    assert!(listed[0].get("kind").is_none(), "{listed}");
 
     let checked = orq_here(&[
         "run",
@@ -187,7 +187,7 @@ fn a_feature_an_older_orq_kept_frontend_lists_and_runs_as_standard() {
     ]);
     assert!(
         checked.status.success(),
-        "a standard run needs no design settings: {}",
+        "a run needs no design settings: {}",
         String::from_utf8_lossy(&checked.stderr)
     );
 }

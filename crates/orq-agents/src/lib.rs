@@ -140,13 +140,6 @@ pub struct ImplementRequest<'a> {
     /// Review findings orq set back from `completed` to `pending` before this session, since the run's
     /// review ledger has them open again: the session is told to fix each under its own name. Empty says nothing.
     pub reopened_findings: &'a [&'a str],
-    /// The feature is a frontend one (marked `kind: frontend`, with a design package): the session is told
-    /// its tests cover logic and behaviour a screenshot cannot show, not how the page looks.
-    pub frontend: bool,
-    /// The frontend run's design is reviewed in this session with the person rather than in orq's
-    /// automated rounds: the session is told where the package is and how to review it with them.
-    /// Said only when `frontend` is set.
-    pub design_in_session: bool,
     /// The crates under `crates/` the run's branch changed since its base: the session is told to run
     /// their full test suites before it finishes, unless `leave_full_suite_to_gate`, when it is only told to
     /// close each cycle on the tests of what it changed. `None` says nothing about it.
@@ -237,9 +230,6 @@ pub struct FixRequest<'a> {
     pub attended: bool,
     /// The run's permission rules, told to a headless session as an implementer is told them.
     pub allowed_commands: &'a [String],
-    /// The session repairs a frontend feature (a frontend run, or a design group's frontend member): it is
-    /// told what that feature's tests cover, as its implement session is.
-    pub frontend: bool,
 }
 
 /// What a stage asks an adapter to start for an `investigate` feature: one session that answers the question
@@ -367,37 +357,6 @@ pub trait HarnessAdapter {
     ) -> Result<Vec<String>, AdapterError>;
 }
 
-/// The skills of the frontend design workflow orq ships, by name.
-pub const DESIGN_SKILLS: [&str; 3] = ["design-implement", "design-review", "design-prepare"];
-
-/// Each design skill's name and its `SKILL.md`.
-const DESIGN_SKILL_FILES: [(&str, &str); 3] = [
-    (
-        "design-implement",
-        include_str!("../design_skills/design-implement/SKILL.md"),
-    ),
-    (
-        "design-review",
-        include_str!("../design_skills/design-review/SKILL.md"),
-    ),
-    (
-        "design-prepare",
-        include_str!("../design_skills/design-prepare/SKILL.md"),
-    ),
-];
-
-/// The `SKILL.md` of the design skill called `name`, as orq ships it; `None` for no such skill.
-pub fn design_skill(name: &str) -> Option<&'static str> {
-    DESIGN_SKILL_FILES
-        .iter()
-        .find(|(skill, _)| *skill == name)
-        .map(|(_, body)| *body)
-}
-
-/// The JSON schema a design review answers with, shipped next to the design-review skill.
-pub const DESIGN_REVIEW_SCHEMA: &str =
-    include_str!("../design_skills/design-review/review.schema.json");
-
 /// How a session on `harness` is told to use `skill`: the leading word of its prompt, as the
 /// implement-and-review skill is named (`/<skill>` for Claude, `/skill:<skill>` for pi).
 pub fn skill_command(harness: &str, skill: &str) -> Result<String, AdapterError> {
@@ -407,152 +366,6 @@ pub fn skill_command(harness: &str, skill: &str) -> Result<String, AdapterError>
         "pi" => Ok(format!("/skill:{skill}")),
         other => Err(AdapterError::UnknownHarness(other.to_string())),
     }
-}
-
-/// The Claude command that points at a skill, as the agent tooling writes it for implement-and-review.
-fn claude_command_for(skill: &str, description: &str) -> String {
-    format!(
-        "---\ndescription: {description}\n---\n\nArguments given: \"$ARGUMENTS\".\n\nRead and follow `.agents/skills/{skill}/SKILL.md` for the full procedure, using\nthe arguments above as the input it refers to.\n"
-    )
-}
-
-/// The `description:` line of a skill's front matter.
-fn skill_description(body: &str) -> &str {
-    body.lines()
-        .find_map(|line| line.strip_prefix("description: "))
-        .unwrap_or_default()
-}
-
-/// Installs the design skills in `worktree` where the agent tooling installs the implement-and-review
-/// skill, so a session finds them the same way: `.agents/skills/<name>/` (read by pi's `/skill:<name>`)
-/// and `.claude/commands/<name>.md` (Claude's `/<name>`, pointing at the skill). The review schema goes
-/// next to the design-review skill. A symlink on the way is refused, so nothing is written outside the
-/// worktree.
-pub fn install_design_skills(worktree: &Path) -> std::io::Result<()> {
-    for (skill, body) in DESIGN_SKILL_FILES {
-        write_in(worktree, &[".agents", "skills", skill], "SKILL.md", body)?;
-        write_in(
-            worktree,
-            &[".claude", "commands"],
-            &format!("{skill}.md"),
-            &claude_command_for(skill, skill_description(body)),
-        )?;
-    }
-    write_in(
-        worktree,
-        &[".agents", "skills", "design-review"],
-        "review.schema.json",
-        DESIGN_REVIEW_SCHEMA,
-    )
-}
-
-/// Writes `body` to `root/<dirs...>/<file>`, creating the folders, refusing any symlink on the way.
-/// The file is written new beside the destination and renamed over it, so an existing destination
-/// hard-linked to a file elsewhere is replaced, never written through. orq has just made the worktree
-/// and nothing else runs in it during setup, so the folders are not raced.
-fn write_in(root: &Path, dirs: &[&str], file: &str, body: &str) -> std::io::Result<()> {
-    let refuse = |path: &Path| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is a symlink", path.display()),
-        )
-    };
-    let mut path = root.to_path_buf();
-    for dir in dirs {
-        path.push(dir);
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() => return Err(refuse(&path)),
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&path)?,
-            Err(err) => return Err(err),
-        }
-    }
-    let temporary = path.join(format!(".{file}.orq-{}", std::process::id()));
-    path.push(file);
-    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(refuse(&path));
-    }
-    // A leftover of an earlier install that stopped half way is a plain file of ours: remove_file
-    // takes a symlink away without following it.
-    match std::fs::remove_file(&temporary) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
-        _ => {}
-    }
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .and_then(|mut out| std::io::Write::write_all(&mut out, body.as_bytes()))
-        .and_then(|()| std::fs::rename(&temporary, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
-}
-
-/// Checks `value` against `schema`, for the part of JSON Schema the design review schema uses: `type`,
-/// `enum`, `required`, `properties`, `additionalProperties: false` and `items`. The error names the
-/// first place that does not match.
-pub fn check_against_schema(
-    schema: &serde_json::Value,
-    value: &serde_json::Value,
-) -> Result<(), String> {
-    check_at(schema, value, "$")
-}
-
-fn check_at(schema: &serde_json::Value, value: &serde_json::Value, at: &str) -> Result<(), String> {
-    use serde_json::Value;
-    if let Some(kind) = schema.get("type").and_then(Value::as_str) {
-        let matches = match kind {
-            "object" => value.is_object(),
-            "array" => value.is_array(),
-            "string" => value.is_string(),
-            "boolean" => value.is_boolean(),
-            "number" => value.is_number(),
-            "integer" => value.is_i64() || value.is_u64(),
-            "null" => value.is_null(),
-            other => return Err(format!("{at}: the schema has an unknown type {other:?}")),
-        };
-        if !matches {
-            return Err(format!("{at}: not of type {kind}"));
-        }
-    }
-    if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
-        if !allowed.contains(value) {
-            return Err(format!(
-                "{at}: {value} is not one of {}",
-                Value::Array(allowed.clone())
-            ));
-        }
-    }
-    if let Some(object) = value.as_object() {
-        let properties = schema.get("properties").and_then(Value::as_object);
-        for field in schema
-            .get("required")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if !object.contains_key(field) {
-                return Err(format!("{at}: the field {field:?} is missing"));
-            }
-        }
-        let closed = schema.get("additionalProperties") == Some(&Value::Bool(false));
-        for (field, item) in object {
-            match properties.and_then(|properties| properties.get(field)) {
-                Some(property) => check_at(property, item, &format!("{at}.{field}"))?,
-                None if closed => return Err(format!("{at}: the field {field:?} is not allowed")),
-                None => {}
-            }
-        }
-    }
-    if let (Some(items), Some(array)) = (schema.get("items"), value.as_array()) {
-        for (index, item) in array.iter().enumerate() {
-            check_at(items, item, &format!("{at}[{index}]"))?;
-        }
-    }
-    Ok(())
 }
 
 pub fn adapter_for(harness: &str) -> Result<Box<dyn HarnessAdapter>, AdapterError> {
@@ -933,10 +746,6 @@ fn fix_prompt(harness: &'static str, request: &FixRequest<'_>) -> Result<String,
     let mut prompt = task.to_string();
     prompt.push_str(FINISH_STARTED_FEATURES);
     prompt.push_str(GATE_RUNS_AGAIN);
-    if request.frontend {
-        prompt.push_str("\n\n");
-        prompt.push_str(FRONTEND_TESTS);
-    }
     if request.attended {
         prompt.push_str(&attended_wording(harness));
     } else {
@@ -971,22 +780,6 @@ const FINISH_RULE: &str = "\n\nFinish rule: finish with OK, listing what was ski
 
 /// What an implement session is told when orq's gate runs the full suite after it.
 const LEAVE_FULL_SUITE_TO_GATE: &str = "Testing: run only the tests for what you changed, through run_tests; don't run the full suite or workspace-wide test commands (including a full-suite regression sweep), because orq's gate runs the full suite after review and a gate-fix session repairs what it finds.";
-
-/// What a frontend feature's sessions are told its tests cover: logic and behaviour a screenshot cannot
-/// show, not how the page looks, which the design review checks from captures. The design-implement
-/// skill's "## Tests" section says the same.
-pub const FRONTEND_TESTS: &str = "Tests for this frontend feature cover logic and behaviour a screenshot cannot show, not how the page looks.\n\
-- Test: views, context and Python/JS logic. Also template behaviour a single screenshot cannot show: content that depends on auth state or a feature flag, link targets, accessibility names and ARIA, keyboard and focus, lazy loading, scripts starting on load.\n\
-- Don't test: layout, spacing, sizes, colours, fonts, breakpoints or markup structure (class names, nesting, element order). The design review checks these from captures.\n\
-- Browser tests only when nothing else can check it: keyboard and focus, JS behaviour. Prefer Django test-client or template-render tests.";
-
-/// What a frontend run whose design is reviewed in the session (`[design] review = "session"`) tells its
-/// implement session: orq runs no automated design rounds after it, so the person reviews the design here.
-pub const DESIGN_REVIEW_IN_SESSION: &str = "Design review: the person reviews this feature's design with you in this session; orq runs no automated design review after it.\n\
-- The design package is at .orq-design/. Its DESIGN.md, UX.md and RESPONSIVE.md bind.\n\
-- Build the first component, then show the person the first component at desktop, tablet and mobile, and wait for their word before building the rest.\n\
-- Ask the person the package's open copy questions rather than choosing the copy yourself.\n\
-- Finish with HTML semantics and accessibility checks, put their findings to the person and apply only what they choose.";
 
 /// The refusal rule; `{report}` is where the session names a file it changed outside the features.
 const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in {report}. Never edit around a refusal silently.";
@@ -1392,14 +1185,6 @@ fn implement_prompt(
                 chores_only,
                 request.leave_full_suite_to_gate,
             )?);
-        }
-    }
-    if request.frontend {
-        prompt.push_str("\n\n");
-        prompt.push_str(FRONTEND_TESTS);
-        if request.design_in_session {
-            prompt.push_str("\n\n");
-            prompt.push_str(DESIGN_REVIEW_IN_SESSION);
         }
     }
     prompt.push_str(&feature_specs_wording(request.feature_specs)?);

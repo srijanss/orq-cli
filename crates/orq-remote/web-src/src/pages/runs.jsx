@@ -9,7 +9,6 @@ import { DELIVERED, endingReasonOf, parseOrchestrations } from "../lib/runs.js";
 import { whenOf } from "../lib/time.js";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
-import { FrontendBadge, KindFilter, matchesKind, useKindFilter } from "../components/kind-filter.jsx";
 import { Loaded } from "../components/loaded.jsx";
 import { Moment } from "../components/moment.jsx";
 import { PageHeader } from "../components/page-header.jsx";
@@ -54,7 +53,6 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
   const [stage, setStage] = useState("all");
   const [sort, setSort] = useState("desc");
   const [page, setPage] = useState(0);
-  const [kind, setKind] = useKindFilter();
   if (runs.length === 0) {
     return <p>{showProject ? "No runs in any project yet." : "No runs in this project yet."}</p>;
   }
@@ -64,7 +62,7 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
   const states = STATE_ORDER;
   const stages = [...new Set(runs.map((run) => run.stage).filter((name) => name))];
   const needle = query.trim().toLowerCase();
-  const matches = runs.filter((run) => (state === "all" || (state === "unknown" ? !known(run) : shownState(run.state) === state)) && (stage === "all" || run.stage === stage) && matchesKind(kind, run.feature_kind) && (run.feature.toLowerCase().includes(needle) || run.run_id.toLowerCase().includes(needle)));
+  const matches = runs.filter((run) => (state === "all" || (state === "unknown" ? !known(run) : shownState(run.state) === state)) && (stage === "all" || run.stage === stage) && (run.feature.toLowerCase().includes(needle) || run.run_id.toLowerCase().includes(needle)));
   const shown = byUpdated(matches, sort);
   const pages = Math.max(1, Math.ceil(shown.length / RUNS_PER_PAGE));
   const at = Math.min(page, pages - 1);
@@ -90,7 +88,6 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
           <option value="all">Stage: All</option>
           {stages.map((name) => <option key={name} value={name}>{name}</option>)}
         </select>
-        <KindFilter attribute="data-run-kind" value={kind} onChange={(next) => { setKind(next); setPage(0); }} />
         <button type="button" className="sort-toggle" data-run-sort={sort} aria-label={sort === "desc" ? "Sort by updated: newest first" : "Sort by updated: oldest first"} title={sort === "desc" ? "Newest first" : "Oldest first"} onClick={() => {
           setSort(sort === "desc" ? "asc" : "desc");
           setPage(0);
@@ -116,7 +113,6 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
                 <tr key={projectOf(run) + "/" + run.run_id} className="run-row">
                   <td>
                     {RUN_ID.test(run.run_id) ? <button type="button" className="feature-link run-open" data-open={run.run_id} onClick={() => navigate(runHref(projectOf(run), run.run_id))}>{run.feature}</button> : <span className="run-open">{run.feature}</span>}
-                    <FrontendBadge kind={run.feature_kind} />
                     <span className="run-id">{run.run_id + (run.target_branch ? " into " + run.target_branch : "") + (showProject ? " · " + run.projectName : "")}</span>
                     {run.kind === "plan" || projectOf(run) === null ? null : <FeatureLink className="run-feature-link" projectId={projectOf(run)} name={run.feature}>Feature</FeatureLink>}
                   </td>

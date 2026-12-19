@@ -97,9 +97,9 @@ fn a_project_lists_its_own_ledger_features_in_order_with_status_and_dependencies
     assert_eq!(
         features,
         json!([
-            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "kind": "standard", "ledger_kind": "tdd", "quick_fix": false},
-            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "quick_fix": false},
-            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "kind": "standard", "ledger_kind": "tdd", "quick_fix": false}
+            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "ledger_kind": "tdd", "quick_fix": false},
+            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "ledger_kind": "tdd", "quick_fix": false},
+            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "ledger_kind": "tdd", "quick_fix": false}
         ]),
         "{body}"
     );
@@ -111,7 +111,7 @@ fn a_project_lists_its_own_ledger_features_in_order_with_status_and_dependencies
     );
 }
 
-/// The list says each feature's ledger kind beside the frontend/standard kind, tdd when the entry has none.
+/// The list says each feature's ledger kind, tdd when the entry has none.
 #[test]
 fn the_list_says_each_features_ledger_kind() {
     let s = setup("features-ledger-kind");
@@ -128,7 +128,7 @@ fn the_list_says_each_features_ledger_kind() {
 
     let (status, body) = get(&s, "/api/projects/alpha/features");
     assert_eq!(status, 200, "{body}");
-    let kinds: Vec<(&str, &str, &str)> = body["features"]
+    let kinds: Vec<(&str, &str)> = body["features"]
         .as_array()
         .unwrap()
         .iter()
@@ -136,17 +136,10 @@ fn the_list_says_each_features_ledger_kind() {
             (
                 f["name"].as_str().unwrap(),
                 f["ledger_kind"].as_str().unwrap_or("-"),
-                f["kind"].as_str().unwrap(),
             )
         })
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            ("tidy", "refactor", "standard"),
-            ("plain", "tdd", "standard")
-        ]
-    );
+    assert_eq!(kinds, [("tidy", "refactor"), ("plain", "tdd")]);
 }
 
 #[test]

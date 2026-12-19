@@ -36,7 +36,7 @@ pub enum GateOutcome {
 pub enum GateScope {
     /// The run's whole gate, before delivery: `scope: "full"`.
     Full,
-    /// The gate after a design group member: `scope: "member"` with the member and, for a gate scoped to
+    /// The gate after a group member:`scope: "member"` with the member and, for a gate scoped to
     /// Django apps, the apps whose tests it ran.
     Member {
         member: String,

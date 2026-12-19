@@ -39,8 +39,6 @@ fn implement_request<'a>(
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
@@ -161,7 +159,6 @@ fn gate_fix_and_review_fix_prompts_carry_the_finish_rule() {
                 exit_marker: Some("/logs/gate-fix.done"),
                 attended,
                 allowed_commands: &[],
-                frontend: false,
             };
             let prompt = adapter_for(harness)
                 .unwrap()

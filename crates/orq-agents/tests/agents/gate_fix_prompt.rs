@@ -25,7 +25,6 @@ fn each_fix_prompt(check: impl Fn(&str, bool, Option<&str>, &str)) {
                     exit_marker: marker,
                     attended,
                     allowed_commands: &[],
-                    frontend: false,
                 };
                 let prompt = adapter_for(harness)
                     .unwrap()
@@ -59,8 +58,6 @@ fn implement_prompt(harness: &str, model: &str) -> String {
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],

@@ -14,7 +14,6 @@ fn request<'a>(allowed: &'a [String], attended: bool) -> FixRequest<'a> {
         exit_marker: None,
         attended,
         allowed_commands: allowed,
-        frontend: false,
     }
 }
 

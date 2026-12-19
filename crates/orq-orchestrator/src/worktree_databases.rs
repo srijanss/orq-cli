@@ -58,49 +58,6 @@ pub fn run_databases(
     )
 }
 
-/// The branch the databases of a run's target-page worktree are named for: the run's branch with
-/// `-baseline`, so they are the run's own, never the main checkout's nor the run's worktree's.
-pub fn baseline_branch(run_branch: &str) -> String {
-    format!("{run_branch}-baseline")
-}
-
-/// The databases of the run's target-page worktree (see [`baseline_branch`]). Variables the run
-/// settings name but no main dotenv file can give are notes: what the target's setup steps would
-/// see then is orq's own environment, which names the main databases.
-pub fn baseline_databases(
-    main_checkout: &Path,
-    run_branch: &str,
-    settings: &crate::RunSettings,
-) -> WorktreeDatabases {
-    let mut databases = run_databases(main_checkout, &baseline_branch(run_branch), settings);
-    if !main_checkout.join(".env").exists() {
-        let configured = settings.test_db_vars.iter().flatten();
-        databases.notes.extend(configured.map(|var| {
-            format!(
-                "the main checkout has no dotenv file to name {var}; its database is not isolated"
-            )
-        }));
-    }
-    databases
-}
-
-/// Drops the test databases of the run's target-page worktree the way a run's are dropped
-/// ([`drop_test_databases`]); nothing here fails a run, every problem is a note.
-pub fn drop_baseline_databases(
-    main_checkout: &Path,
-    run_branch: &str,
-    settings: &crate::RunSettings,
-) -> Vec<String> {
-    // Names that cannot be derived were never given to a worktree: nothing of theirs to drop.
-    let databases = baseline_databases(main_checkout, run_branch, settings);
-    drop_test_databases(
-        main_checkout,
-        &databases.names,
-        settings.test_db_drop_cmd.as_deref(),
-        settings.keep_test_db.unwrap_or(false),
-    )
-}
-
 /// The template a database name is built from when the repository sets none.
 const DEFAULT_TEMPLATE: &str = "{name}_{branch}";
 

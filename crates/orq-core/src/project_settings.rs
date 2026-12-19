@@ -316,12 +316,6 @@ pub struct ProjectSettings {
     pub pull_target_before_runs: bool,
     /// What happens once a run's MR merged: Clean up offered (the default), or done unasked.
     pub after_merge: AfterMerge,
-    /// The agent that prepares a frontend feature's design package; unset is the design reviewer.
-    pub design_preparer: Option<ProjectAgent>,
-    /// The agent that compares a frontend run's captures with its references; a frontend run needs one.
-    pub design_reviewer: Option<ProjectAgent>,
-    /// The agent that verifies a frontend run's corrections; unset is the design reviewer at thinking high.
-    pub design_verifier: Option<ProjectAgent>,
     /// Whether a run's final diff gets one review by the project's reviewer before it is delivered.
     /// On by default.
     pub delivery_review: bool,
@@ -340,9 +334,6 @@ impl Default for ProjectSettings {
             queue_wait_for_review: true,
             pull_target_before_runs: true,
             after_merge: AfterMerge::default(),
-            design_preparer: None,
-            design_reviewer: None,
-            design_verifier: None,
             delivery_review: true,
         }
     }
@@ -409,9 +400,6 @@ pub(crate) fn check(settings: &ProjectSettings) -> Result<()> {
     let roles = [
         ("implementer", &settings.implementer),
         ("reviewer", &settings.reviewer),
-        ("design_preparer", &settings.design_preparer),
-        ("design_reviewer", &settings.design_reviewer),
-        ("design_verifier", &settings.design_verifier),
     ];
     for (role, agent) in roles {
         let Some(agent) = agent else { continue };
@@ -424,140 +412,8 @@ pub(crate) fn check(settings: &ProjectSettings) -> Result<()> {
     Ok(())
 }
 
-/// The harnesses Orq runs read-only for review, the only ones a design role may use.
-pub const DESIGN_HARNESSES: [&str; 2] = ["pi", "claude"];
-
-/// Whether `model` (`provider/model`) accepts images, as the `images` column of `pi --list-models` output
-/// `listing` says; `None` when the listing has no such column or no such model.
-fn pi_model_takes_images(listing: &str, model: &str) -> Option<bool> {
-    let mut lines = listing.lines();
-    let images = lines
-        .next()?
-        .split_whitespace()
-        .position(|column| column == "images")?;
-    lines.find_map(|line| {
-        let columns: Vec<&str> = line.split_whitespace().collect();
-        let listed = format!("{}/{}", columns.first()?, columns.get(1)?);
-        (listed == model).then(|| columns.get(images).is_some_and(|value| *value == "yes"))
-    })
-}
-
-/// Why `agent` cannot be the design role called `title`, or `None` when it can: its harness must be one Orq
-/// runs read-only for review, its model must accept images (for pi, as `pi_models`, the output of
-/// `pi --list-models`, says; every current claude model does), and its thinking level one of `levels`.
-pub fn design_agent_refusal(
-    title: &str,
-    agent: &ProjectAgent,
-    levels: &[&str],
-    pi_models: Option<&str>,
-) -> Option<String> {
-    if !DESIGN_HARNESSES.contains(&agent.harness.as_str()) {
-        return Some(format!(
-            "The {title} must use pi or claude, which Orq runs read-only for review"
-        ));
-    }
-    if agent.harness == "pi" {
-        let Some(listing) = pi_models else {
-            return Some("pi's models could not be listed".to_string());
-        };
-        match pi_model_takes_images(listing, &agent.model) {
-            None => return Some(format!("pi doesn't list {}", agent.model)),
-            Some(false) => {
-                return Some(format!(
-                    "{} doesn't accept images, which the {title} needs",
-                    agent.model
-                ))
-            }
-            Some(true) => {}
-        }
-    }
-    match agent.effort.as_deref() {
-        Some(level) if !levels.contains(&level) => Some(format!(
-            "{level} is not a thinking level {} takes",
-            agent.harness
-        )),
-        _ => None,
-    }
-}
-
-/// Why a frontend run refuses to start when the project has no design reviewer.
-pub const NO_DESIGN_REVIEWER: &str = "set a design reviewer in Settings";
-
-/// The design agents a frontend run uses, after the fallbacks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesignAgents {
-    pub preparer: ProjectAgent,
-    pub reviewer: ProjectAgent,
-    pub verifier: ProjectAgent,
-}
-
-/// The design agents a frontend run of a project with `settings` uses, each checked as a design role with
-/// the levels `levels_of` gives for its harness and `pi_models`, the output of `pi --list-models`: no
-/// design reviewer refuses the run, no verifier is the design reviewer at thinking high, and no preparer
-/// is the design reviewer. Standard runs never call this.
-pub fn design_agents(
-    settings: &ProjectSettings,
-    levels_of: fn(&str) -> &'static [&'static str],
-    pi_models: Option<&str>,
-) -> std::result::Result<DesignAgents, String> {
-    let reviewer = settings
-        .design_reviewer
-        .clone()
-        .ok_or_else(|| NO_DESIGN_REVIEWER.to_string())?;
-    let preparer = settings
-        .design_preparer
-        .clone()
-        .unwrap_or_else(|| reviewer.clone());
-    let verifier = settings
-        .design_verifier
-        .clone()
-        .unwrap_or_else(|| ProjectAgent {
-            effort: Some("high".to_string()),
-            ..reviewer.clone()
-        });
-    for (title, agent) in [
-        ("Design preparer", &preparer),
-        ("Design reviewer", &reviewer),
-        ("Design verifier", &verifier),
-    ] {
-        if let Some(refusal) =
-            design_agent_refusal(title, agent, levels_of(&agent.harness), pi_models)
-        {
-            return Err(refusal);
-        }
-    }
-    Ok(DesignAgents {
-        preparer,
-        reviewer,
-        verifier,
-    })
-}
-
-/// The design preparer of a frontend run whose design is reviewed in the session, which runs no design
-/// review and needs no design reviewer: the preparer set, else the design reviewer, else none (the
-/// package is frozen as supplied). The one it uses is checked as `design_agents` checks it.
-pub fn session_design_preparer(
-    settings: &ProjectSettings,
-    levels_of: fn(&str) -> &'static [&'static str],
-    pi_models: Option<&str>,
-) -> std::result::Result<Option<ProjectAgent>, String> {
-    let Some(preparer) = settings
-        .design_preparer
-        .clone()
-        .or_else(|| settings.design_reviewer.clone())
-    else {
-        return Ok(None);
-    };
-    match design_agent_refusal(
-        "Design preparer",
-        &preparer,
-        levels_of(&preparer.harness),
-        pi_models,
-    ) {
-        Some(refusal) => Err(refusal),
-        None => Ok(Some(preparer)),
-    }
-}
+/// The harnesses Orq runs read-only, the only ones a drafting session may use.
+pub const READ_ONLY_HARNESSES: [&str; 2] = ["pi", "claude"];
 
 fn check_value(role: &str, field: &str, value: &str) -> Result<()> {
     if value.trim().is_empty() || value.trim() != value || value.chars().any(char::is_control) {

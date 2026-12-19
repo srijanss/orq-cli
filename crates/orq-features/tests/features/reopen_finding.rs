@@ -63,8 +63,6 @@ fn prompt(reopened: &[&str]) -> String {
         feature_specs: &[],
         answer: None,
         reopened_findings: reopened,
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],

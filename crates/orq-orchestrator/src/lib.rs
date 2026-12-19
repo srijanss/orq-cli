@@ -48,7 +48,6 @@ mod run_status;
 mod session_files;
 mod session_references;
 mod session_settings;
-mod session_usage;
 mod setup;
 mod start_limits;
 mod stop;
@@ -195,9 +194,8 @@ pub use run_list::{
 };
 pub use run_settings::{
     load_run_settings, lock_private_settings, model as checked_model, private_settings_waiters,
-    restore_private_settings, save_design_review_setting, save_mcp_servers_setting,
-    save_session_allow_setting, session_allow_refusal, session_allow_rule, DesignMode,
-    DesignReviewBy, DesignSettings, PrivateSettingsLock, RunSettings, SettingsError, Viewport,
+    restore_private_settings, save_mcp_servers_setting, save_session_allow_setting,
+    session_allow_refusal, session_allow_rule, PrivateSettingsLock, RunSettings, SettingsError,
 };
 pub use run_status::{
     record_capability_skipped, record_mcp_setup, record_model_switched, record_run_completed,
@@ -217,7 +215,6 @@ pub use session_settings::{
     write_needs_input_hook, write_run_permissions, write_session_settings,
     write_tdd_edit_guard_hook, RunPermissions,
 };
-pub use session_usage::{remember_transcript, usage_from_result, ModelUsage, SessionUsage};
 pub use setup::{plan_setup, run_setup, run_setup_with_env, SetupError, SetupFailure, SetupPlan};
 pub use start_limits::{
     disk_refusal, free_disk, limit_refusal, machine_disk_refusal, machine_limit_refusal,
@@ -242,6 +239,6 @@ pub use tdd_edit_guard::{
 pub use terminal_session::run_in_terminal;
 pub use test_failures::{find_test_failures, FailedTest, TestFailures};
 pub use worktree_databases::{
-    derive_worktree_databases, derive_worktree_databases_with, drop_baseline_databases,
-    drop_test_databases, drop_test_databases_within, WorktreeDatabases,
+    derive_worktree_databases, derive_worktree_databases_with, drop_test_databases,
+    drop_test_databases_within, WorktreeDatabases,
 };

@@ -39,8 +39,6 @@ fn request<'a>(
         undeclared_files,
         feature_specs: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],

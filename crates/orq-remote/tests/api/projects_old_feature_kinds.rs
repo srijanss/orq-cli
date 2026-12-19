@@ -1,5 +1,5 @@
-//! The features and runs lists say each feature's kind, and every one is standard: `orq feature kind` is
-//! removed, and the frontend kinds an older orq kept in orq.db are ignored, never a parse error.
+//! The frontend kinds an older orq kept in orq.db's `feature_kinds` table are ignored: the features and runs
+//! lists load as before and say no frontend/standard kind, and listing leaves the table and the database alone.
 
 use crate::web_deps;
 
@@ -49,22 +49,16 @@ fn git_repo(root: &Path, name: &str) -> PathBuf {
     path
 }
 
-fn call(
-    s: &Setup,
-    method: &str,
-    path: &str,
-    authorization: Option<&str>,
-    body: &[u8],
-) -> (u16, Value) {
+fn get(s: &Setup, path: &str) -> (u16, Value) {
     let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
     let config = RemoteConfig {
         token: "tok".into(),
     };
     let request = Request {
-        method,
+        method: "GET",
         path,
         peer: "127.0.0.1".parse().unwrap(),
-        authorization,
+        authorization: Some("Bearer tok"),
     };
     let r = handle_with_body(
         &s.roots,
@@ -72,7 +66,7 @@ fn call(
         "server-project",
         "server",
         &request,
-        body,
+        b"",
         &provider,
     );
     (r.status, r.body)
@@ -90,50 +84,6 @@ fn old_frontend_row(s: &Setup, feature: &str) {
             [root.to_str().unwrap(), feature],
         )
         .unwrap();
-}
-
-fn kinds(s: &Setup) -> Vec<(String, String)> {
-    let (status, body) = call(
-        s,
-        "GET",
-        "/api/projects/alpha/features",
-        Some("Bearer tok"),
-        b"",
-    );
-    assert_eq!(status, 200, "{body}");
-    body["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            (
-                f["name"].as_str().unwrap().to_string(),
-                f["kind"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-fn pair(name: &str, kind: &str) -> (String, String) {
-    (name.to_string(), kind.to_string())
-}
-
-#[test]
-fn a_feature_an_older_orq_kept_frontend_lists_as_standard() {
-    let s = setup("kind-set");
-    git_repo(&s.scan, "alpha");
-
-    assert_eq!(
-        kinds(&s),
-        [pair("page", "standard"), pair("engine", "standard")],
-        "standard by default"
-    );
-    old_frontend_row(&s, "page");
-    assert_eq!(
-        kinds(&s),
-        [pair("page", "standard"), pair("engine", "standard")],
-        "the frontend kind kept in orq.db is ignored"
-    );
 }
 
 fn create_run(s: &Setup, repo: &Path, run: &str, feature: &str) {
@@ -170,53 +120,63 @@ fn create_run(s: &Setup, repo: &Path, run: &str, feature: &str) {
     .unwrap();
 }
 
+/// The features listed, each with its `kind` field if it has one.
+fn features(s: &Setup) -> Vec<(String, Option<Value>)> {
+    let (status, body) = get(s, "/api/projects/alpha/features");
+    assert_eq!(status, 200, "{body}");
+    body["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().to_string(),
+                f.get("kind").cloned(),
+            )
+        })
+        .collect()
+}
+
+/// The runs listed, each with its `feature_kind` field if it has one.
+fn runs(s: &Setup) -> Vec<(String, Option<Value>)> {
+    let (status, body) = get(s, "/api/projects/alpha/runs");
+    assert_eq!(status, 200, "{body}");
+    let mut listed: Vec<(String, Option<Value>)> = body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["feature"].as_str().unwrap().to_string(),
+                r.get("feature_kind").cloned(),
+            )
+        })
+        .collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    listed
+}
+
+fn named(names: &[&str]) -> Vec<(String, Option<Value>)> {
+    names.iter().map(|name| (name.to_string(), None)).collect()
+}
+
 #[test]
-fn each_run_says_the_kind_of_its_feature() {
-    let s = setup("kind-runs");
+fn features_and_runs_an_older_orq_kept_frontend_list_with_no_kind() {
+    let s = setup("old-kinds-listed");
     let alpha = git_repo(&s.scan, "alpha");
     create_run(&s, &alpha, "r-page", "page");
     create_run(&s, &alpha, "r-engine", "engine");
-    let run_kinds = |s: &Setup| {
-        let (status, body) = call(
-            s,
-            "GET",
-            "/api/projects/alpha/runs",
-            Some("Bearer tok"),
-            b"",
-        );
-        assert_eq!(status, 200, "{body}");
-        let mut listed: Vec<(String, String)> = body["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| {
-                (
-                    r["feature"].as_str().unwrap().to_string(),
-                    r["feature_kind"].as_str().unwrap().to_string(),
-                )
-            })
-            .collect();
-        listed.sort();
-        listed
-    };
-    assert_eq!(
-        run_kinds(&s),
-        [pair("engine", "standard"), pair("page", "standard")],
-        "standard by default"
-    );
     old_frontend_row(&s, "page");
-    assert_eq!(
-        run_kinds(&s),
-        [pair("engine", "standard"), pair("page", "standard")],
-        "the frontend kind kept in orq.db is ignored"
-    );
+
+    assert_eq!(features(&s), named(&["page", "engine"]));
+    assert_eq!(runs(&s), named(&["engine", "page"]));
 }
 
 /// Listing reads orq.db without writing to it: a database from before feature kinds is neither migrated nor
-/// upgraded by a list of features or runs, and its features read as standard.
+/// upgraded by a list of features or runs.
 #[test]
-fn listing_reads_an_older_database_as_all_standard_without_upgrading_it() {
-    let s = setup("kind-list-read-only");
+fn listing_leaves_an_older_database_as_it_was() {
+    let s = setup("old-kinds-read-only");
     let alpha = git_repo(&s.scan, "alpha");
     create_run(&s, &alpha, "r-page", "page");
     old_frontend_row(&s, "page");
@@ -246,22 +206,8 @@ fn listing_reads_an_older_database_as_all_standard_without_upgrading_it() {
         .unwrap();
     drop(conn);
 
-    assert_eq!(
-        kinds(&s),
-        [pair("page", "standard"), pair("engine", "standard")]
-    );
-    let (status, body) = call(
-        &s,
-        "GET",
-        "/api/projects/alpha/runs",
-        Some("Bearer tok"),
-        b"",
-    );
-    assert_eq!(
-        (status, &body["runs"][0]["feature_kind"]),
-        (200, &json!("standard")),
-        "{body}"
-    );
+    assert_eq!(features(&s), named(&["page", "engine"]));
+    assert_eq!(runs(&s), named(&["page"]));
     assert_eq!(version(), before_kinds, "left as it was");
     assert_eq!(tables(), 0, "not migrated by a listing");
 }

@@ -4230,8 +4230,6 @@ fn stages(
                     answer: options.answer,
                     undeclared_files: &undeclared_files,
                     reopened_findings: &reopened_findings,
-                    frontend: false,
-                    design_in_session: false,
                     changed_crates,
                     refactor_features: &refactor_refs,
                     chore_features: &chore_refs,
@@ -4514,7 +4512,6 @@ fn stages(
                             exit_marker: fix_marker.as_deref().and_then(Path::to_str),
                             attended: options.interactive,
                             allowed_commands: &allowed_commands,
-                            frontend: false,
                         })
                     })
                     .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
@@ -4630,7 +4627,6 @@ fn stages(
                     exit_marker: marker.as_deref().and_then(Path::to_str),
                     attended: options.interactive,
                     allowed_commands: &allowed_commands,
-                    frontend: false,
                 })
             })
             .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
@@ -5019,7 +5015,6 @@ fn stages(
                         exit_marker: fix_marker.as_deref().and_then(Path::to_str),
                         attended: options.interactive,
                         allowed_commands: &allowed_commands,
-                        frontend: false,
                     })
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))

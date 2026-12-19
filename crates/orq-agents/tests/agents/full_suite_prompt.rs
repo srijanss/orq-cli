@@ -32,8 +32,6 @@ fn request(implementer: &str, leave_full_suite_to_gate: bool) -> ImplementReques
         answer: None,
         undeclared_files: &[],
         reopened_findings: &[],
-        frontend: false,
-        design_in_session: false,
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
@@ -99,7 +97,6 @@ fn a_fix_session_is_never_told_to_leave_the_full_suite_to_the_gate() {
             exit_marker: Some("/logs/gate-fix.done"),
             attended: false,
             allowed_commands: &[],
-            frontend: false,
         };
         let argv = adapter_for(harness).unwrap().fix_argv(&fix).unwrap();
         assert!(

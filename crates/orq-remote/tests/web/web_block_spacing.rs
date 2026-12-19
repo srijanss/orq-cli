@@ -1,7 +1,7 @@
 //! Blocks on the web pages keep a gap from their neighbours: Todos' Add feature from the Todos heading, Archive
 //! completed (closed and asking) from the search box, the Archived card from the pager or the table, the push
-//! block from the queue head and the pull warning from the push block, and a Frontend tag from the links, text
-//! and tags beside it. Measured on the built page in a real headless Chromium, on a phone and on a desktop.
+//! block from the queue head and the pull warning from the push block. Measured on the built page in a real
+//! headless Chromium, on a phone and on a desktop.
 
 use crate::web_chromium;
 
@@ -12,9 +12,7 @@ const WIDTHS: [u32; 2] = [390, 1280];
 
 #[derive(Clone, Copy, Debug)]
 struct Rect {
-    left: i64,
     top: i64,
-    right: i64,
     bottom: i64,
 }
 
@@ -24,9 +22,7 @@ fn rects(result: &Value, selector: &str) -> Vec<Rect> {
         .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
         .iter()
         .map(|b| Rect {
-            left: b["left"].as_i64().unwrap(),
             top: b["top"].as_i64().unwrap(),
-            right: b["right"].as_i64().unwrap(),
             bottom: b["bottom"].as_i64().unwrap(),
         })
         .collect()
@@ -36,19 +32,6 @@ fn one(result: &Value, selector: &str) -> Rect {
     let all = rects(result, selector);
     assert_eq!(all.len(), 1, "one {selector}: {result}");
     all[0]
-}
-
-/// How far apart two boxes are, along whichever axis separates them; negative when they overlap.
-fn apart(a: Rect, b: Rect) -> i64 {
-    [
-        b.left - a.right,
-        a.left - b.right,
-        b.top - a.bottom,
-        a.top - b.bottom,
-    ]
-    .into_iter()
-    .max()
-    .unwrap()
 }
 
 /// Loads `url` at `width`, runs `steps`, then measures the boxes of `selectors`.
@@ -111,18 +94,14 @@ fn todos_add_feature_stays_clear_of_the_todos_heading() {
     }
 }
 
-fn feature(name: &str, status: &str, kind: Option<&str>) -> Value {
-    let mut f = json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
-    if let Some(kind) = kind {
-        f["kind"] = json!(kind);
-    }
-    f
+fn feature(name: &str, status: &str) -> Value {
+    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
 }
 
 /// Over two hundred completed features, so Archive completed shows and the list has a pager; one archived.
 fn many_features() -> Vec<Reply> {
     let features: Vec<Value> = (0..201)
-        .map(|n| feature(&format!("done-{n:03}"), "completed", None))
+        .map(|n| feature(&format!("done-{n:03}"), "completed"))
         .collect();
     vec![
         project(),
@@ -151,7 +130,7 @@ fn few_features() -> Vec<Reply> {
         project(),
         get(
             "/api/projects/demo/features",
-            json!({"features": [feature("page", "pending", Some("frontend")), feature("engine", "pending", Some("standard")), feature("done", "completed", Some("frontend"))], "remote_actions": true}),
+            json!({"features": [feature("page", "pending"), feature("engine", "pending"), feature("done", "completed")], "remote_actions": true}),
         ),
         get(
             "/api/projects/demo/features/archived",
@@ -277,72 +256,6 @@ fn the_push_block_stays_clear_of_the_queue_head_and_the_pull_warning_of_the_push
             push.top - warning.bottom >= 12,
             "{width} px: the pull warning ends {} px above the push block: {result}",
             push.top - warning.bottom
-        );
-    }
-}
-
-fn run_row(id: &str, feature: &str, kind: &str) -> Value {
-    json!({"run_id": id, "feature": feature, "target_branch": "main", "state": "running", "stage": null, "started_at": "2026-11-02T10:00:00Z", "updated_at": "2026-11-02T10:30:00Z", "feature_kind": kind})
-}
-
-/// Every pair of boxes in `boxes` is at least 5 px apart, so none touch or overlap.
-fn assert_apart(boxes: &[Rect], what: &str, result: &Value) {
-    for (at, a) in boxes.iter().enumerate() {
-        for b in &boxes[at + 1..] {
-            assert!(
-                apart(*a, *b) >= 5,
-                "{what}: {a:?} and {b:?} are {} px apart: {result}",
-                apart(*a, *b)
-            );
-        }
-    }
-}
-
-#[test]
-fn a_frontend_tag_keeps_its_distance_on_the_runs_and_features_lists() {
-    let runs = json!({"runs": [run_row("run-p", "a-frontend-feature", "frontend")], "next_cursor": null, "total": 1, "running": 1});
-    let replies = [
-        project(),
-        get(
-            "/api/projects/demo/features",
-            json!({"features": [], "remote_actions": false}),
-        ),
-        get("/api/projects/demo/runs*", runs),
-    ];
-    let cell = ".run-table tr.run-row td:first-child > *";
-    for width in WIDTHS {
-        let Some(result) = load(
-            width,
-            "/projects/demo/orchestrations",
-            &replies,
-            vec![json!({"wait": "[data-frontend-badge]"})],
-            &[cell],
-        ) else {
-            return;
-        };
-        let lines = rects(&result, cell);
-        assert!(
-            lines.len() >= 4,
-            "{width} px: the run name, the tag, the run id and the Feature link: {result}"
-        );
-        assert_apart(&lines, &format!("{width} px, the Run cell"), &result);
-
-        let row = "[data-feature-row=\"page\"] td:first-child";
-        let link = format!("{row} .feature-link");
-        let tag = format!("{row} [data-frontend-badge]");
-        let Some(result) = load(
-            width,
-            "/projects/demo/features",
-            &few_features(),
-            vec![json!({"wait": "[data-frontend-badge]"})],
-            &[&link, &tag],
-        ) else {
-            return;
-        };
-        assert_apart(
-            &[one(&result, &link), one(&result, &tag)],
-            &format!("{width} px, the features list"),
-            &result,
         );
     }
 }

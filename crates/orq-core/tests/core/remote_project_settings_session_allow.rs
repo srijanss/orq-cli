@@ -36,13 +36,6 @@ impl ProjectsProvider for Fake {
         Ok(json!([]))
     }
 
-    fn design_agents(
-        &self,
-        _id: &str,
-    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(Some([None, None, None]))
-    }
-
     fn project_settings(&self, _id: &str) -> Result<Option<Value>, String> {
         Ok(Some(
             json!({"session_allow": self.current, "after_merge": "ask"}),
@@ -233,13 +226,6 @@ impl Shared {
 impl ProjectsProvider for Shared {
     fn projects(&self) -> Result<Value, String> {
         Ok(json!([]))
-    }
-
-    fn design_agents(
-        &self,
-        _id: &str,
-    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(Some([None, None, None]))
     }
 
     fn project_settings(&self, _id: &str) -> Result<Option<Value>, String> {

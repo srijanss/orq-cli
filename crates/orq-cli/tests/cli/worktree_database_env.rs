@@ -413,7 +413,7 @@ fn a_run_drops_the_test_database_of_its_removed_worktree_from_the_main_checkout(
         String::from_utf8_lossy(&out.stdout)
     );
     let drops = std::fs::read_to_string(&log).unwrap_or_default();
-    // The run's own only: a run has no design review, so no target-page worktree with databases of its own.
+    // The run's own databases only.
     let dropped: Vec<&str> = drops
         .lines()
         .map(|line| line.rsplit(' ').next().unwrap_or_default())

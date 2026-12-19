@@ -165,7 +165,7 @@ fn a_project_lists_only_its_own_runs_newest_first_with_state_stage_feature_branc
     assert_eq!(runs.len(), 2, "{body}");
     assert_eq!(
         runs[0],
-        json!({"run_id": "new", "feature": "f-new", "target_branch": "develop", "state": "running", "stage": "implement", "started_at": "2026-11-02T10:00:00Z", "updated_at": "2026-11-02T10:30:00Z", "delivery": "review", "ending": null, "feature_kind": "standard"}),
+        json!({"run_id": "new", "feature": "f-new", "target_branch": "develop", "state": "running", "stage": "implement", "started_at": "2026-11-02T10:00:00Z", "updated_at": "2026-11-02T10:30:00Z", "delivery": "review", "ending": null}),
         "{body}"
     );
     assert_eq!(runs[1]["run_id"], "old", "{body}");

@@ -60,13 +60,6 @@ impl ProjectsProvider for Fake {
         Ok(json!([]))
     }
 
-    fn design_agents(
-        &self,
-        _id: &str,
-    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(Some([None, None, None]))
-    }
-
     fn save_test_time_limit(&self, _id: &str, seconds: u64) -> Result<Option<String>, String> {
         self.call("save_test_time_limit")?;
         self.saved.borrow_mut().push(seconds);

@@ -535,16 +535,6 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
-    /// Project `id`'s stored design preparer, design reviewer and design verifier, unredacted, which a
-    /// save from the web, which sets none of them, keeps; `None` when there is no such project or nothing
-    /// is stored.
-    fn design_agents(
-        &self,
-        _id: &str,
-    ) -> Result<Option<[Option<crate::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(None)
-    }
-
     /// Saves `settings` as project `id`'s own, if its record is still at `revision`, and gives the
     /// settings read back. A provider that cannot does not know the project.
     fn save_project_settings(
@@ -2703,7 +2693,7 @@ fn plan_agent_refusal(
             "not an offered harness or model",
         ))
     };
-    if !crate::project_settings::DESIGN_HARNESSES.contains(&harness) {
+    if !crate::project_settings::READ_ONLY_HARNESSES.contains(&harness) {
         return not_offered();
     }
     match provider.map(|provider| provider.setting_options()) {
@@ -4609,18 +4599,6 @@ fn save_project_settings(
             "Free disk needed to start must be empty or 1 to 500 GB",
         );
     };
-    // The design roles are not set from the web: a save keeps what is stored, as it was checked when it was saved.
-    let stored_design = match provider.map(|provider| provider.design_agents(id)) {
-        Some(Err(_)) => {
-            audit(
-                Outcome::Refused,
-                Some("the stored settings could not be read"),
-            );
-            return error(500, "the stored settings could not be read");
-        }
-        Some(Ok(Some(stored))) => stored,
-        _ => [None, None, None],
-    };
     let chosen: Vec<&ProjectAgent> = implementer.iter().chain(reviewer.iter()).collect();
     // Resetting every role names no agent, so it needs nothing offered.
     if !chosen.is_empty() {
@@ -4763,7 +4741,6 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("a session command was refused"));
         return error(422, &refusal);
     }
-    let [design_preparer, design_reviewer, design_verifier] = stored_design;
     let settings = ProjectSettings {
         implementer,
         reviewer,
@@ -4775,9 +4752,6 @@ fn save_project_settings(
         queue_wait_for_review,
         pull_target_before_runs,
         after_merge,
-        design_preparer,
-        design_reviewer,
-        design_verifier,
         delivery_review,
     };
     // The session's commands are written first, so ones that cannot be leave orq.db, and its revision, as they

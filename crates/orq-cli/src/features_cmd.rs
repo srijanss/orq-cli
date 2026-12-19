@@ -53,38 +53,9 @@ pub(crate) fn features(args: &[OsString]) -> ExitCode {
         Ok(entries) => entries,
         Err(err) => return fail(ledger_error_text(&err)),
     };
-    // Every feature is standard: the frontend kinds an older orq kept in orq.db are ignored.
-    let frontend = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
-    {
-        Ok(roots) => match orq_remote::projects::frontend_features_at(
-            &roots.database(),
-            &kind_root(&project),
-        ) {
-            Ok(frontend) => frontend,
-            Err(err) => return fail(err),
-        },
-        Err(_) => Default::default(),
-    };
-    let list: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|entry| {
-            let mut json = entry_json(entry);
-            json["kind"] = if frontend.contains(&entry.feature_name) {
-                "frontend"
-            } else {
-                "standard"
-            }
-            .into();
-            json
-        })
-        .collect();
+    let list: Vec<serde_json::Value> = entries.iter().map(entry_json).collect();
     println!("{}", serde_json::Value::Array(list));
     ExitCode::SUCCESS
-}
-
-/// The checkout a project's feature kinds are kept under: its main checkout, so a linked worktree shares them.
-pub(crate) fn kind_root(project: &orq_git::Project) -> PathBuf {
-    orq_git::main_checkout_root(project).unwrap_or_else(|| project.root.clone())
 }
 
 /// `orq features archive --repo <path> [--keep <N>] [--dry-run]`: moves completed features except the

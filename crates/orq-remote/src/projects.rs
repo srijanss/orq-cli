@@ -3585,23 +3585,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(self.settings_answer(&git, &stored)))
     }
 
-    /// The design roles stored in this machine's orq.db for the project, as saved, so a save from the web,
-    /// which sets none of them, keeps them.
-    fn design_agents(
-        &self,
-        id: &str,
-    ) -> Result<Option<[Option<orq_core::project_settings::ProjectAgent>; 3]>, String> {
-        let Some((_, stored)) = self.stored_settings_of(id)? else {
-            return Ok(None);
-        };
-        let settings = stored.settings;
-        Ok(Some([
-            settings.design_preparer,
-            settings.design_reviewer,
-            settings.design_verifier,
-        ]))
-    }
-
     /// Saves the project's own settings in this machine's orq.db, keyed by its main checkout like a
     /// read, if its record is still at `revision`; then gives the saved settings as a read gives them.
     fn save_project_settings(
@@ -4269,12 +4252,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let entries = read_ledger(&orq_features::ledger_path(&git))?;
-        let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
-        let frontend = if entries.is_empty() {
-            Default::default()
-        } else {
-            frontend_features_at(&self.roots.database(), &root)?
-        };
         // The implementer a feature that leaves its effort or model empty gets: the project's own, else the default.
         let default_implementer = if entries
             .iter()
@@ -4287,8 +4264,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let list = entries
             .into_iter()
             .map(|entry| {
-                let kind = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" };
-                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix});
+                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix});
                 for (key, value) in [("effort", &entry.effort), ("model", &entry.model)] {
                     if let Some(value) = value {
                         shown[key] = serde_json::Value::String(orq_core::redact::redact(value));
@@ -4432,20 +4408,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
         }
         drop(cache);
-        let frontend = if rows.is_empty() {
-            Default::default()
-        } else {
-            frontend_features_at(
-                &self.roots.database(),
-                &orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone()),
-            )?
-        };
-        for row in &mut rows {
-            let is_frontend = row.2["feature"]
-                .as_str()
-                .is_some_and(|feature| frontend.contains(feature));
-            row.2["feature_kind"] = if is_frontend { "frontend" } else { "standard" }.into();
-        }
         // A merge leaves a run's log as it was, so a failed or review-waiting run is checked against git,
         // which is asked again only for a run whose branch or target has moved since it last was.
         if rows
@@ -4933,7 +4895,7 @@ fn set_aside_shown(run: &str, payload: &serde_json::Value) -> serde_json::Value 
     shown
 }
 
-/// What the run page shows of a gate's start: whether it was a design group member's gate or the full one,
+/// What the run page shows of a gate's start: whether it was a group member's gate or the full one,
 /// and for a member's its name and the apps whose tests it ran, when it was scoped to some.
 fn gate_scope_shown(event: &orq_orchestrator::Event) -> Option<serde_json::Value> {
     if event.kind != "stage.started" || event.stage.as_deref() != Some("verify") {
@@ -5514,16 +5476,6 @@ const LEDGER_LIMIT: u64 = 1024 * 1024;
 /// only up to a limit, so a ledger planted in a repository cannot reach elsewhere or stall a request.
 fn ledger_entries(path: &Path) -> Result<usize, String> {
     read_ledger(path).map(|entries| entries.len())
-}
-
-/// The features marked frontend of the project whose main checkout is `root`: none. A feature can no longer be
-/// marked frontend (`orq feature kind` is removed), and the kinds an older orq kept in orq.db at `database` are
-/// ignored, never read, so every feature loads as a standard one. The table stays where it is.
-pub fn frontend_features_at(
-    _database: &Path,
-    _root: &Path,
-) -> Result<std::collections::HashSet<String>, String> {
-    Ok(Default::default())
 }
 
 /// The ledger's entries; a missing ledger has none. It is opened without following a link and

@@ -12,7 +12,7 @@ use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
     held_by_delivery_review, land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer,
     DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent,
-    ReviewerAnswer, RunRecord, RunStore, SessionUsage,
+    ReviewerAnswer, RunRecord, RunStore,
 };
 use serde_json::{json, Value};
 
@@ -122,16 +122,7 @@ impl DeliveryReviewer for FakeReviewer {
         } else {
             self.answers.remove(0)
         };
-        answer.map(|text| ReviewerAnswer {
-            text,
-            usage: Some(SessionUsage {
-                input_tokens: 100,
-                output_tokens: 7,
-                turns: 1,
-                model: "fake".to_string(),
-                ..SessionUsage::default()
-            }),
-        })
+        answer.map(|text| ReviewerAnswer { text })
     }
 }
 
@@ -278,7 +269,7 @@ fn merge_local_ready_lands_and_the_review_is_stored_with_the_run() {
     assert_eq!(review["head_sha"], head);
     assert_eq!(
         kinds(&w),
-        ["stage.started", "session.usage", "stage.completed"],
+        ["stage.started", "stage.completed"],
         "the stage is recorded like other sessions"
     );
 }
@@ -315,10 +306,7 @@ fn an_answer_invalid_twice_is_recorded_as_review_unavailable_and_the_run_still_l
         review["reason"].as_str().unwrap().contains("invalid"),
         "{review}"
     );
-    assert_eq!(
-        kinds(&w),
-        ["stage.started", "session.usage", "stage.completed"]
-    );
+    assert_eq!(kinds(&w), ["stage.started", "stage.completed"]);
 }
 
 /// Commit `file` in `dir` as made at `date` (RFC 3339), by author and committer.
@@ -719,7 +707,7 @@ fn a_final_diff_that_cannot_be_read_is_recorded_as_review_unavailable() {
 }
 
 #[test]
-fn the_projects_reviewer_agent_reviews_read_only_and_its_usage_is_recorded() {
+fn the_projects_reviewer_agent_reviews_read_only() {
     let w = world("agent");
     let bin = w.repo.parent().unwrap().join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -773,15 +761,14 @@ fn the_projects_reviewer_agent_reviews_read_only_and_its_usage_is_recorded() {
         fs::canonicalize(fs::read_to_string(bin.join("cwd")).unwrap().trim()).unwrap(),
         fs::canonicalize(&w.worktree).unwrap()
     );
-    let usage = w
-        .store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .find(|e| e.kind == "session.usage")
-        .expect("the reviewer's usage is recorded");
-    assert_eq!(usage.payload["input_tokens"], 5);
-    assert_eq!(usage.payload["turns"], 2);
+    assert!(
+        w.store
+            .events("run-1")
+            .unwrap()
+            .iter()
+            .all(|e| e.kind != "session.usage"),
+        "no usage is recorded"
+    );
 }
 
 #[test]
@@ -939,7 +926,6 @@ fn a_pi_reviewer_runs_read_only_without_the_checkouts_extensions_mcp_servers_or_
     let answer = reviewer.review("the prompt").unwrap();
 
     assert_eq!(answer.text.trim(), "the-answer");
-    assert!(answer.usage.is_none(), "pi's usage is not known");
     let args: Vec<String> = fs::read_to_string(dir.join("args"))
         .unwrap()
         .lines()
