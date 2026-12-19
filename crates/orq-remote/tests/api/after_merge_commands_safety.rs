@@ -145,6 +145,27 @@ fn a_private_key_begin_far_into_a_long_line_still_hides_the_body_cut_by_the_size
 }
 
 #[test]
+fn a_background_process_holding_the_output_pipe_does_not_hold_up_the_go() {
+    let s = setup("safety-held-pipe", None);
+    let marks = s.marks.display();
+    let held = sh(&format!(
+        "echo before; (sleep 20; echo late) & echo $! > {marks}/helper"
+    ));
+    write_run_toml(&s, &format!("[after_merge]\ncommands = [{held}]\n"));
+    let (run, _head) = merged_run(&s);
+    let started = Instant::now();
+    round(&s);
+    let done = wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    assert_eq!(done.payload["ok"], true, "{}", done.payload);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let log = std::fs::read_to_string(log_path(&s, &run)).unwrap();
+    assert!(log.contains("before"));
+    if let Ok(helper) = std::fs::read_to_string(s.marks.join("helper")) {
+        let _ = Command::new("kill").arg(helper.trim()).status();
+    }
+}
+
+#[test]
 fn a_private_key_still_printing_at_the_time_limit_does_not_reach_the_log() {
     let s = setup("safety-timeout-key", None);
     let key = sh(

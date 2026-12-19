@@ -1033,26 +1033,33 @@ impl Capture {
         use std::io::Read;
         use std::os::fd::AsRawFd;
         use std::sync::atomic::Ordering;
-        // Reads that return when there is nothing to read, so the reader can be stopped though a
-        // process the command left running still holds the pipe open.
-        // SAFETY: sets a flag on a descriptor this function owns.
-        unsafe {
-            let fd = pipe.as_raw_fd();
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
         let printed = std::sync::Arc::new(Mutex::new(Printed::default()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (held, stopped) = (printed.clone(), stop.clone());
         let reader = std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             while !stopped.load(Ordering::Relaxed) {
+                // Waits for output, but at most 50 ms, so a stop is noticed though a process the
+                // command left running still holds the pipe open; a read then never blocks.
+                let mut wait = libc::pollfd {
+                    fd: pipe.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: polls one valid descriptor this thread owns.
+                let ready = unsafe { libc::poll(&mut wait, 1, 50) };
+                if ready < 0 {
+                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    break;
+                }
+                if ready == 0 {
+                    continue;
+                }
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => locked(&held).push(&chunk[..n]),
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                    }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }
