@@ -413,16 +413,12 @@ fn a_run_drops_the_test_database_of_its_removed_worktree_from_the_main_checkout(
         String::from_utf8_lossy(&out.stdout)
     );
     let drops = std::fs::read_to_string(&log).unwrap_or_default();
-    // The run's own, then those of the worktree its design review would capture the target's page in.
+    // The run's own only: a run has no design review, so no target-page worktree with databases of its own.
     let dropped: Vec<&str> = drops
         .lines()
         .map(|line| line.rsplit(' ').next().unwrap_or_default())
         .collect();
-    assert_eq!(
-        dropped,
-        ["test_shop_fix_com_01", "test_shop_fix_com_01_baseline"],
-        "{drops}"
-    );
+    assert_eq!(dropped, ["test_shop_fix_com_01"], "{drops}");
     assert!(
         drops.starts_with(&w.repo.root().canonicalize().unwrap().display().to_string()),
         "run from the main checkout: {drops}"
