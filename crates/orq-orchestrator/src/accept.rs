@@ -290,12 +290,15 @@ fn check_quick_fix(store: &RunStore, run_id: &str) -> Result<crate::store::RunRe
     Ok(record)
 }
 
-/// The head a run's gate last passed at: the `head_sha` of its last completed verify stage.
+/// The head a run's gate last settled at: the `head_sha` of its last completed or skipped verify stage.
 pub(crate) fn gate_head(events: &[crate::Event]) -> Option<String> {
     events
         .iter()
         .rev()
-        .find(|event| event.kind == "stage.completed" && event.stage.as_deref() == Some("verify"))
+        .find(|event| {
+            matches!(event.kind.as_str(), "stage.completed" | "stage.skipped")
+                && event.stage.as_deref() == Some("verify")
+        })
         .and_then(|event| event.payload.get("head_sha")?.as_str().map(str::to_string))
 }
 

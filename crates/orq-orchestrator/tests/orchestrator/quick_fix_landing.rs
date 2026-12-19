@@ -48,6 +48,11 @@ struct Run {
 /// Run `run-1` of feature `F`, one commit ahead of `main` in its own worktree, that ended `reason` (the
 /// quick fix's ready ending, or another needs_review).
 fn quick_fix(tag: &str, reason: &str) -> Run {
+    quick_fix_gate(tag, reason, "stage.completed")
+}
+
+/// Like `quick_fix`, with the verify stage's closing event `gate_kind` (`stage.completed` or `stage.skipped`).
+fn quick_fix_gate(tag: &str, reason: &str, gate_kind: &str) -> Run {
     let root = orq_test_support::process_temp_dir().join(format!(
         "orq-quick-fix-landing-{}-{tag}",
         std::process::id()
@@ -102,7 +107,7 @@ fn quick_fix(tag: &str, reason: &str) -> Run {
             json!({"steps": [["cargo", "test"]]}),
         ),
         (
-            "stage.completed",
+            gate_kind,
             Some("verify"),
             json!({"exit_code": 0, "commands": [["cargo", "test"]], "head_sha": head}),
         ),
@@ -314,6 +319,25 @@ fn a_quick_fix_with_commits_after_its_gate_is_not_merged_untested() {
         merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete).unwrap_err();
     assert!(refused.contains("after its related tests ran"), "{refused}");
     assert_eq!(git(&run.repo, &["show", "main:page.css"]), "padding: 4px");
+}
+
+#[test]
+fn a_quick_fix_whose_gate_was_skipped_at_its_head_merges() {
+    let run = quick_fix_gate("skipped-gate", READY, "stage.skipped");
+    merge_quick_fix_check(&run.store, "run-1").expect("a skipped gate at the head is accepted");
+    let complete = |_: &str, features: &[String], _: &str| Ok(features.to_vec());
+    merge_quick_fix_run(&run.store, "run-1", "web", &|_| Ok(()), &complete).expect("it merges");
+    assert_eq!(git(&run.repo, &["show", "main:page.css"]), "padding: 8px");
+}
+
+#[test]
+fn a_quick_fix_with_commits_after_a_skipped_gate_is_not_merged() {
+    let run = quick_fix_gate("skipped-stale", READY, "stage.skipped");
+    let worktree = run.repo.join(".claude/worktrees/run-1");
+    fs::write(worktree.join("page.css"), "padding: 99px\n").unwrap();
+    git(&worktree, &["commit", "-q", "-am", "after the skip"]);
+    let refused = merge_quick_fix_check(&run.store, "run-1").unwrap_err();
+    assert!(refused.contains("after its related tests ran"), "{refused}");
 }
 
 #[test]
