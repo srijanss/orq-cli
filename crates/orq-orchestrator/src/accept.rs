@@ -685,9 +685,21 @@ pub fn fail_interrupted_accept(store: &RunStore, run_id: &str) -> Result<bool, S
     record_interrupted(store, run_id)
 }
 
+/// The accept lock of a run, held until dropped.
+struct AcceptLock(std::fs::File);
+
+impl Drop for AcceptLock {
+    /// Let go of the lock itself, not only of this file: a child process forked on another thread while the lock
+    /// was held keeps a copy of the file until it starts its program, and that copy would hold the lock on, so an
+    /// accept started right after this one ends would be refused as if this one were still running.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take the accept lock of `run_id` (`accept.lock` in its run folder) if no one holds it. The lock goes with the
-/// returned file, and the system lets go of it when the process holding it ends, however it ends.
-fn lock_accept(store: &RunStore, run_id: &str) -> Result<Option<std::fs::File>, String> {
+/// returned guard, and the system lets go of it when the process holding it ends, however it ends.
+fn lock_accept(store: &RunStore, run_id: &str) -> Result<Option<AcceptLock>, String> {
     let path = store
         .run_dir(run_id)
         .map_err(|e| format!("{e:?}"))?
@@ -699,7 +711,7 @@ fn lock_accept(store: &RunStore, run_id: &str) -> Result<Option<std::fs::File>, 
         .open(&path);
     let file = opened.map_err(|e| format!("could not open {}: {e}", path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
+        Ok(()) => Ok(Some(AcceptLock(file))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => {
             Err(format!("could not lock {}: {e}", path.display()))

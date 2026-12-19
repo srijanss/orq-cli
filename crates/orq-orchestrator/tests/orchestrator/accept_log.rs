@@ -171,6 +171,91 @@ fn a_second_accept_writes_accept_2_log_and_a_passing_one_names_its_log_too() {
     );
 }
 
+/// A child process forked on another thread, which waits between its fork and its exec until dropped: as any process
+/// started on another thread while an accept runs, it holds a copy of every file this process has open. It holds a
+/// copy of `release` too, so it is let go by a byte sent, not by `release` closing.
+struct ForkedChild {
+    release: std::io::PipeWriter,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ForkedChild {
+    /// Returns once the child is forked, holding its copies.
+    fn fork() -> ForkedChild {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
+        let (release_reader, release) = std::io::pipe().unwrap();
+        let thread = std::thread::spawn(move || {
+            let (ready, wait) = (ready_writer.as_raw_fd(), release_reader.as_raw_fd());
+            let mut command = Command::new("true");
+            // SAFETY: only the async-signal-safe `write` and `read` run between the fork and the exec.
+            unsafe {
+                command.pre_exec(move || {
+                    let byte = [1u8];
+                    libc::write(ready, byte.as_ptr().cast(), 1);
+                    let mut got = [0u8];
+                    libc::read(wait, got.as_mut_ptr().cast(), 1);
+                    Ok(())
+                });
+            }
+            command.status().unwrap();
+            drop((ready_writer, release_reader));
+        });
+        let mut byte = [0u8];
+        ready_reader.read_exact(&mut byte).unwrap();
+        ForkedChild {
+            release,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for ForkedChild {
+    fn drop(&mut self) {
+        use std::io::Write;
+        let _ = self.release.write_all(&[1]);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn a_second_accept_is_not_refused_while_a_child_forked_during_the_first_has_not_started_its_program(
+) {
+    let (_repo, root, store) = failed_run("forked-child");
+    let child = std::cell::RefCell::new(None);
+    accept_run_by(&store, "run-1", "web", &|dir: &Path| {
+        *child.borrow_mut() = Some(ForkedChild::fork());
+        failing_tests(dir)
+    })
+    .unwrap_err();
+
+    let second = accept_run_by(&store, "run-1", "web", &|dir: &Path| {
+        run_steps(
+            dir,
+            &[vec!["sh".into(), "-c".into(), "echo all good".into()]],
+        )
+    });
+    // The second accept ran while the child still held its copies of the first accept's files.
+    drop(child.into_inner().expect("the forked child"));
+
+    second.unwrap();
+    let completed = last_event(&store);
+    assert_eq!(completed.kind, "run.completed");
+    assert_eq!(
+        completed.payload["log"].as_str().map(Path::new),
+        Some(
+            root.join("logs")
+                .join("run-1")
+                .join("accept-2.log")
+                .as_path()
+        )
+    );
+}
+
 #[test]
 fn the_reason_is_never_a_pass_line_and_without_test_names_says_how_the_step_ended() {
     let (_repo, _root, store) = failed_run("no-names");
