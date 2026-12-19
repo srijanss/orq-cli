@@ -286,6 +286,8 @@ fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
         "--no-color",
         "--no-ext-diff",
         "--no-textconv",
+        // A deleted file shows as its header only: its removed text is not reviewed.
+        "--irreversible-delete",
         &format!("{base_sha}..{head_sha}"),
     ])?;
     Ok(FinalDiff {

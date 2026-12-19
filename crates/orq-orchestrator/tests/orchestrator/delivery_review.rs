@@ -854,6 +854,32 @@ fn the_final_diff_runs_no_textconv_filter_and_shows_the_stored_changes() {
     assert!(!marker.exists(), "no textconv filter ran");
 }
 
+#[test]
+fn the_final_diff_names_a_deleted_file_without_its_lines() {
+    let w = world("deleted");
+    git(&w.worktree, &["rm", "-q", "a.txt"]);
+    fs::write(w.worktree.join("mine.txt"), "mine\nedited-line\n").unwrap();
+    git(&w.worktree, &["commit", "-q", "-am", "delete and edit"]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("ready", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let file = w
+        .store
+        .read_run_file("run-1", "delivery-review.diff", 1 << 20)
+        .unwrap()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    for text in [reviewer.prompts[0].as_str(), file.as_str()] {
+        assert!(text.contains("a.txt"), "the deleted file is named: {text}");
+        assert!(text.contains("+edited-line"), "the edit stays: {text}");
+        assert!(
+            !text.lines().any(|l| l == "-a"),
+            "no line of the deleted file: {text}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- the reviewer agent's process
 
 /// A pi delivery reviewer whose program is a script of `body`, in a scratch folder of its own.
