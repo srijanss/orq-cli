@@ -2034,6 +2034,42 @@ fn open_tdd_state(worktree: &Path) -> Option<(String, String, usize)> {
     plain.then(|| (name.to_string(), phase.to_string(), stack.len().max(1)))
 }
 
+/// Before a resumed run's session: the feature the worktree's `.tdd-state.json` has open is closed when it
+/// carries the name of one of `features` whose ledger kind now opens no TDD feature (a kind changed to `chore`
+/// since the run that opened it), so the session is not left holding a feature it may not finish: with one open,
+/// `start_review` and `complete_feature` refuse. The state file is removed and the ledger entry is left as it
+/// is (the TDD tool's own reset would set it `abandoned`, which no later resume accepts), and the branch's
+/// commits stay. A feature of any other name, a review-finding's included, is never closed. `Ok` with the
+/// feature's name and kind when one was closed; `Err` with what to tell when it could not be.
+fn close_stale_tdd_feature(
+    worktree: &Path,
+    ledger: &Path,
+    features: &[String],
+) -> Result<Option<(String, orq_features::LedgerKind)>, String> {
+    let Some((open, _, _)) = open_tdd_state(worktree) else {
+        return Ok(None);
+    };
+    let Ok(entries) = orq_features::load_ledger(ledger) else {
+        return Ok(None);
+    };
+    let Some(entry) = entries.iter().find(|entry| {
+        entry.feature_name == open
+            && features.contains(&entry.feature_name)
+            && !entry.kind.opens_tdd_feature()
+    }) else {
+        return Ok(None);
+    };
+    let kind = entry.kind;
+    match std::fs::remove_file(worktree.join(".tdd-state.json")) {
+        Ok(()) => Ok(Some((open, kind))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Some((open, kind))),
+        Err(err) => Err(format!(
+            "cannot close the TDD feature {open} the run it continues left open: its kind is now {}, which opens no TDD feature, and the session could not finish it ({err})",
+            kind.as_str()
+        )),
+    }
+}
+
 /// Each of `features` in the ledger with the files it declares, none when the ledger cannot be read.
 fn ledger_target_files(ledger: &Path, features: &[String]) -> Option<Vec<(String, Vec<String>)>> {
     let entries = orq_features::load_ledger(ledger).ok()?;
@@ -2736,7 +2772,7 @@ struct SessionLedger {
     specs: Vec<(String, String)>,
     /// The features whose ledger kind is `refactor`, in the run's order.
     refactors: Vec<String>,
-    /// The features whose ledger kind is `chore`, in the run's order.
+    /// The features whose ledger kind opens no TDD feature (`chore`), in the run's order.
     chores: Vec<String>,
 }
 
@@ -2765,10 +2801,11 @@ fn session_ledger(ledger: &Path, features: &[String]) -> Result<SessionLedger, S
         if let Some(spec) = &entry.description {
             found.specs.push((name.clone(), spec.clone()));
         }
-        match entry.kind {
-            orq_features::LedgerKind::Refactor => found.refactors.push(name.clone()),
-            orq_features::LedgerKind::Chore => found.chores.push(name.clone()),
-            orq_features::LedgerKind::Tdd | orq_features::LedgerKind::Investigate => {}
+        // A kind that opens no TDD feature is worked as a chore; a refactor opens one, as the refactor kind.
+        if !entry.kind.opens_tdd_feature() {
+            found.chores.push(name.clone());
+        } else if entry.kind == orq_features::LedgerKind::Refactor {
+            found.refactors.push(name.clone());
         }
     }
     Ok(found)
@@ -4144,6 +4181,22 @@ fn stages(
             let continued_log = resumed_from
                 .filter(|_| review_again.is_none())
                 .map(|_| short_log(worktree, &record.base_sha));
+            if resumed_from.is_some() {
+                match close_stale_tdd_feature(
+                    worktree,
+                    &orq_features::ledger_path(options.project),
+                    members,
+                ) {
+                    Ok(Some((feature, kind))) => record_ledger_event(
+                        store,
+                        record,
+                        "tdd.stale_feature_closed",
+                        serde_json::json!({ "feature": feature, "kind": kind.as_str() }),
+                    ),
+                    Ok(None) => {}
+                    Err(why) => return stopped(Ending::Failed, why).map(Some),
+                }
+            }
             let open_tdd = continued_log
                 .as_ref()
                 .and_then(|_| open_tdd_state(worktree));

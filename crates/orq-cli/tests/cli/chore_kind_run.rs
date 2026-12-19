@@ -469,3 +469,324 @@ fn a_chore_run_is_reviewed_gated_and_delivered_as_a_tdd_run_and_its_run_page_sho
         );
     }
 }
+
+/// A run of the tdd feature `sweep` whose session left it open in the TDD state and failed, with its kind
+/// changed to `chore` afterwards: the world a resume of it starts in.
+struct Stale {
+    repo: GitFixture,
+    home: std::path::PathBuf,
+    path: std::ffi::OsString,
+    first_run: String,
+    /// The fake `gh` the `path` finds: kept so its folder lives as long as the world.
+    _github: orq_test_support::FakeProvider,
+}
+
+impl Stale {
+    fn state_dir(&self) -> std::path::PathBuf {
+        self.home.join("state/orq")
+    }
+
+    /// `orq run resume` of `run`, its session being `agent`.
+    fn resume(&self, run: &str, agent: &orq_test_support::FakeAgent) -> Output {
+        std::fs::write(
+            self.home.join("resume-agent"),
+            agent.path().display().to_string(),
+        )
+        .unwrap();
+        orq(&self.repo)
+            .args(["run", "resume", run, "--yes", "--no-ci-check", "--repo"])
+            .arg(self.repo.root())
+            .env("ORQ_FORGE", "gh")
+            .env("GIT_SSH_COMMAND", self.home.join("ssh"))
+            .env("PATH", &self.path)
+            .output()
+            .unwrap()
+    }
+
+    /// What the resumed session saw when it started: `state` is `present` or `absent` (the TDD state file),
+    /// `status` the ledger's statuses, `prompt` its prompt.
+    fn seen(&self, what: &str) -> Option<String> {
+        std::fs::read_to_string(self.home.join("seen").join(what)).ok()
+    }
+
+    fn runs(&self) -> Vec<String> {
+        orq_orchestrator::RunStore::new(&self.state_dir())
+            .run_ids()
+            .unwrap()
+    }
+}
+
+/// `open` is the name of the feature the first session leaves open in the TDD state, and `after_first` shell run in
+/// its worktree once its agent has ended.
+fn stale_run(open: &str, after_first: &str) -> Stale {
+    let repo = GitFixture::new();
+    let home = repo.root().with_extension("orq-home");
+    std::fs::create_dir_all(home.join("config/orq")).unwrap();
+    std::fs::create_dir_all(home.join("seen")).unwrap();
+    let remote = repo.add_bare_remote();
+    git(repo.root(), &["branch", "-M", "main"]);
+    git(repo.root(), &["push", "--quiet", "origin", "main"]);
+    git(
+        repo.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            &format!("forge.example:{}", remote.display()),
+        ],
+    );
+    let ssh = home.join("ssh");
+    std::fs::write(
+        &ssh,
+        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let ledger = repo.root().join(".tdd-features.json");
+    std::fs::write(
+        &ledger,
+        serde_json::Value::Array(vec![entry("sweep", None)]).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
+    std::fs::write(
+        repo.root().join(".orq/run.toml"),
+        "explain_failures = false\n",
+    )
+    .unwrap();
+
+    let url = "https://github.example/o/r/pull/7";
+    let github = orq_test_support::FakeProvider::builder()
+        .reply(&["pr", "list"], "[]\n")
+        .reply(&["pr", "create"], &format!("{url}\n"))
+        .reply(
+            &["pr", "view"],
+            &format!("{{\"number\":7,\"url\":\"{url}\"}}\n"),
+        )
+        .build();
+    // The first session opens the feature in the TDD state, marks it in progress, commits and fails.
+    let failing = orq_test_support::FakeAgent::builder()
+        .write_file("src/feature.rs", "half\n")
+        .commit("wip")
+        .exit_code(3)
+        .build();
+    let open_state = format!(
+        r#"{{"featureName":"{open}","stack":[{{"testFile":"tests/feature_test.rs","targetFiles":[],"phase":"implement"}}],"phase":"implement"}}"#
+    );
+    let seen = home.join("seen");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+[ -n "$FAKE_AGENT_PROBE" ] && exit 0
+case "$*" in
+*'This run continues'*)
+  printf '%s' "$*" > '{seen}/prompt'
+  if [ -e .tdd-state.json ]; then echo present > '{seen}/state'; else echo absent > '{seen}/state'; fi
+  grep -o '"status": *"[a-z_]*"' '{ledger}' > '{seen}/status'
+  exec "$(cat '{home}/resume-agent')" "$@"
+  ;;
+*)
+  # Only the first run's implement session fails; later sessions (the review's) are the resume's agent.
+  if [ -e '{home}/first-done' ]; then exec "$(cat '{home}/resume-agent')" "$@"; fi
+  touch '{home}/first-done'
+  printf '%s' '{open_state}' > .tdd-state.json
+  sed -i -E 's/"status": ?"[a-z_]+"/"status":"in_progress"/' '{ledger}'
+  '{failing}' "$@"
+  code=$?
+  {after_first}
+  exit $code
+  ;;
+esac
+"#,
+        seen = seen.display(),
+        ledger = ledger.display(),
+        home = home.display(),
+        failing = failing.path().display(),
+    );
+    std::fs::write(bin.join("claude"), script).unwrap();
+    std::fs::set_permissions(
+        bin.join("claude"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let mut dirs = vec![bin, github.bin_dir()];
+    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let path = std::env::join_paths(dirs).unwrap();
+
+    let first = orq(&repo)
+        .args(["run", "--repo"])
+        .arg(repo.root())
+        .args([
+            "--feature",
+            "sweep",
+            "--remote",
+            "origin",
+            "--target",
+            "main",
+            "--no-ci-check",
+        ])
+        .env("ORQ_FORGE", "gh")
+        .env("GIT_SSH_COMMAND", &ssh)
+        .env("PATH", &path)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&first.stdout).contains("failed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+    // The person changes the kind in the ledger by hand: `orq feature edit` changes only a pending feature's.
+    let mut entries: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&ledger).unwrap()).unwrap();
+    entries[0]["kind"] = "chore".into();
+    std::fs::write(&ledger, entries.to_string()).unwrap();
+    let stale = Stale {
+        repo,
+        home,
+        path,
+        first_run: String::new(),
+        _github: github,
+    };
+    let first_run = stale.runs().remove(0);
+    Stale { first_run, ..stale }
+}
+
+/// A run started as tdd whose feature the session left open, resumed after its kind changed to chore, has the
+/// stale TDD feature closed before the session starts, so the session carries on as a chore and reaches the review
+/// instead of failing on start_review.
+#[test]
+fn a_resumed_run_whose_kind_changed_to_chore_has_its_stale_tdd_feature_closed_before_the_session() {
+    let stale = stale_run("sweep", "");
+    let finishing = orq_test_support::FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .commit("chore(sweep): the change")
+        .build();
+
+    let resumed = stale.resume(&stale.first_run, &finishing);
+
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(said.contains("state: review_ready"), "{said}");
+    assert_eq!(
+        stale.seen("state").as_deref(),
+        Some("absent\n"),
+        "the stale feature is closed when the session starts: {said}"
+    );
+    let prompt = stale.seen("prompt").unwrap();
+    assert!(
+        !prompt.contains("still open in the TDD state"),
+        "a chore is not told to finish the feature: {prompt}"
+    );
+    assert!(
+        prompt.contains("Continue sweep from those commits, without the TDD cycle"),
+        "{prompt}"
+    );
+}
+
+/// Closing the stale feature leaves its ledger entry as it was (never `abandoned`), so when the resumed session
+/// fails, a later resume is accepted and reaches the review.
+#[test]
+fn closing_a_stale_tdd_feature_does_not_abandon_its_ledger_entry_and_a_later_resume_is_accepted() {
+    let stale = stale_run("sweep", "");
+    let failing = orq_test_support::FakeAgent::builder().exit_code(3).build();
+    let finishing = orq_test_support::FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .commit("chore(sweep): the change")
+        .build();
+
+    let second = stale.resume(&stale.first_run, &failing);
+
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert_eq!(
+        stale.seen("state").as_deref(),
+        Some("absent\n"),
+        "the stale feature was closed: {said}"
+    );
+    let ledger = std::fs::read_to_string(stale.repo.root().join(".tdd-features.json")).unwrap();
+    assert!(!ledger.contains("abandoned"), "{ledger}");
+    assert!(
+        !stale.seen("status").unwrap().contains("abandoned"),
+        "{said}"
+    );
+    let later = stale
+        .runs()
+        .into_iter()
+        .find(|run| *run != stale.first_run)
+        .expect("the first resume is a run of its own");
+
+    let third = stale.resume(&later, &finishing);
+
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&third.stdout),
+        String::from_utf8_lossy(&third.stderr)
+    );
+    assert!(said.contains("state: review_ready"), "{said}");
+}
+
+/// A TDD feature the ledger does not list as a chore of this run stays open: only the stale feature of a changed
+/// kind is closed.
+#[test]
+fn a_tdd_feature_open_under_another_name_is_left_open_when_the_run_resumes() {
+    let stale = stale_run("fix-the-finding", "");
+    let finishing = orq_test_support::FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .commit("chore(sweep): the change")
+        .build();
+
+    stale.resume(&stale.first_run, &finishing);
+
+    assert_eq!(
+        stale.seen("state").as_deref(),
+        Some("present\n"),
+        "another feature's state is not touched"
+    );
+    let prompt = stale.seen("prompt").unwrap();
+    assert!(
+        prompt.contains("still open in the TDD state"),
+        "the session is still told of the open feature: {prompt}"
+    );
+}
+
+/// A stale feature orq cannot close stops the resumed run before its session, naming the feature and the kind.
+#[test]
+fn a_stale_tdd_feature_that_cannot_be_closed_stops_the_resumed_run_before_its_session() {
+    // The first session leaves the worktree unwritable, so its state file cannot be removed.
+    let stale = stale_run("sweep", "chmod a-w .");
+    let worktree = stale.repo.root().join(".claude/worktrees/fix--sweep");
+    let finishing = orq_test_support::FakeAgent::builder()
+        .write_file("src/feature.rs", "done\n")
+        .commit("chore(sweep): the change")
+        .build();
+
+    let resumed = stale.resume(&stale.first_run, &finishing);
+
+    let _ = std::process::Command::new("chmod")
+        .arg("u+w")
+        .arg(&worktree)
+        .status();
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert!(said.contains("state: failed"), "{said}");
+    assert!(
+        said.contains("cannot close the TDD feature sweep the run it continues left open: its kind is now chore"),
+        "{said}"
+    );
+    assert_eq!(
+        stale.seen("prompt"),
+        None,
+        "the session is never started: {said}"
+    );
+}

@@ -99,6 +99,47 @@ fn a_resumed_chore_run_is_still_told_it_is_a_chore() {
     );
 }
 
+/// A chore the run it continues had opened as a TDD feature (its kind changed since) is not told to carry that
+/// feature on: it has no TDD cycle to finish. A chore with no open feature, and a tdd feature that is open, are
+/// worded as before.
+#[test]
+fn a_resumed_chore_is_not_told_to_carry_on_a_tdd_feature_it_left_open() {
+    let resumed = |features: &'static [&'static str], chores: &'static [&'static str], open| {
+        let mut resumed = request("claude", features, chores);
+        resumed.continuing = Some(orq_agents::Continuing {
+            run: "run-1",
+            base: "0123456789abcdef",
+            log: "abc wip\n",
+            open_feature: open,
+        });
+        prompt(&resumed).unwrap()
+    };
+    let open = |name| {
+        Some(orq_agents::OpenFeature {
+            name,
+            phase: "implement",
+            depth: 1,
+        })
+    };
+    let carry_on = "is still open in the TDD state";
+
+    let stale_chore = resumed(&["a"], &["a"], open("a"));
+    let plain_chore = resumed(&["a"], &["a"], None);
+    let tdd = resumed(&["a"], &[], open("a"));
+    let other_open_in_chore_run = resumed(&["a"], &["a"], open("a-fix-1"));
+
+    assert!(!stale_chore.contains(carry_on), "{stale_chore}");
+    assert_eq!(stale_chore, plain_chore);
+    assert!(
+        tdd.contains("The feature a is still open in the TDD state: phase implement, depth 1. Carry on from there"),
+        "{tdd}"
+    );
+    assert!(
+        other_open_in_chore_run.contains("The feature a-fix-1 is still open in the TDD state"),
+        "a feature of another name stays open and is still said: {other_open_in_chore_run}"
+    );
+}
+
 /// A resumed group of chores and tdd features opens only the tdd ones again in the TDD state; a chore carries on
 /// from the commits.
 #[test]

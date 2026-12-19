@@ -33,6 +33,18 @@ impl LedgerKind {
         .find(|kind| kind.as_str() == text)
     }
 
+    /// Whether a session works a feature of this kind inside a TDD feature of the same name (`init_feature`
+    /// under its own name): `tdd` and `refactor` do, `chore` and `investigate` open none. The one answer to that:
+    /// the session ledger split in the pipeline, the resume wording and the closing of a feature a changed kind
+    /// left open all ask it, so a kind added later, or one found to need the other treatment, is classified here
+    /// (the match names every kind) plus its prompt wording.
+    pub fn opens_tdd_feature(self) -> bool {
+        match self {
+            LedgerKind::Tdd | LedgerKind::Refactor => true,
+            LedgerKind::Chore | LedgerKind::Investigate => false,
+        }
+    }
+
     /// Why a feature of this kind may not start a run yet, or `None` when a session can do it: every kind
     /// has a session now (an `investigate` feature runs on its own, never in a group).
     pub fn not_runnable_yet(self) -> Option<String> {

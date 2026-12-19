@@ -51,6 +51,24 @@ fn every_kind_may_start_a_run() {
 }
 
 /// A draft writes `kind` only when one is given; an edit sets it, and only it, in place.
+/// Which kinds open a TDD feature is answered by `opens_tdd_feature` alone. The match names every kind, so a
+/// kind added later does not compile until it is classified here.
+#[test]
+fn only_a_tdd_or_refactor_feature_opens_a_tdd_feature() {
+    for kind in [
+        LedgerKind::Tdd,
+        LedgerKind::Refactor,
+        LedgerKind::Chore,
+        LedgerKind::Investigate,
+    ] {
+        let opens = match kind {
+            LedgerKind::Tdd | LedgerKind::Refactor => true,
+            LedgerKind::Chore | LedgerKind::Investigate => false,
+        };
+        assert_eq!(kind.opens_tdd_feature(), opens, "{}", kind.as_str());
+    }
+}
+
 #[test]
 fn a_draft_and_a_field_edit_write_the_kind_only_when_given() {
     let mut draft = FeatureDraft::new("tidy");

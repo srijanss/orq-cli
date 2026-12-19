@@ -933,7 +933,13 @@ fn continuing_wording(
         run = continuing.run,
         base = continuing.base,
     );
-    if let Some(open) = &continuing.open_feature {
+    // A chore has no TDD cycle to finish: a feature open under a chore's name is a stale one from before its kind
+    // changed, which orq closes, so it is not said to carry on. A feature of any other name is.
+    if let Some(open) = continuing
+        .open_feature
+        .iter()
+        .find(|open| !chores.contains(&open.name))
+    {
         plain("open feature name", open.name)?;
         plain("open feature phase", open.phase)?;
         wording.push_str(&format!(
