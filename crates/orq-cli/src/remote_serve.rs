@@ -2445,6 +2445,77 @@ mod restart_tests {
 }
 
 #[cfg(test)]
+mod version_probe_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Runs `version_probe` on a stub with `body` as its script, with a short
+    /// `timeout`; a probe still running after 20s fails the test instead of
+    /// hanging the suite. Returns (answer, elapsed).
+    fn probe(tag: &str, body: &str, timeout: Duration) -> (Option<String>, Duration) {
+        let dir = orq_test_support::process_temp_dir()
+            .join(format!("orq-version-probe-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("orq-stub");
+        orq_test_support::write_executable(&bin, &format!("#!/bin/sh\n{body}\n"));
+        probe_bin(bin.into_os_string(), timeout)
+    }
+
+    fn probe_bin(bin: OsString, timeout: Duration) -> (Option<String>, Duration) {
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(version_probe(&bin, timeout));
+        });
+        let answer = rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("version_probe did not return within 20s");
+        (answer, started.elapsed())
+    }
+
+    #[test]
+    fn a_binary_that_answers_gives_its_trimmed_version() {
+        let (answer, _) = probe("answers", "echo '  orq 1.2.3  '", Duration::from_secs(5));
+        assert_eq!(answer.as_deref(), Some("orq 1.2.3"));
+    }
+
+    #[test]
+    fn a_binary_that_fails_or_is_missing_gives_no_version() {
+        let (failed, _) = probe("fails", "echo 'orq 1.2.3'; exit 1", Duration::from_secs(5));
+        assert_eq!(failed, None);
+        let missing = orq_test_support::process_temp_dir().join("orq-version-probe-no-such-bin");
+        let (missing, _) = probe_bin(missing.into_os_string(), Duration::from_secs(5));
+        assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn a_binary_that_floods_stdout_is_cut_off_and_gives_no_version() {
+        let (answer, elapsed) = probe("floods", "exec yes flood", Duration::from_secs(5));
+        assert_eq!(answer, None);
+        assert!(elapsed < Duration::from_secs(4), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_stalled_binary_is_killed_at_the_timeout() {
+        let (answer, elapsed) = probe("stalls", "exec sleep 60", Duration::from_millis(500));
+        assert_eq!(answer, None);
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+
+    #[test]
+    fn a_binary_that_closes_stdout_and_keeps_running_is_killed_at_the_timeout() {
+        let (answer, elapsed) = probe(
+            "closes-stdout",
+            "echo 'orq 1.2.3'\nexec 1>&-\nexec sleep 60",
+            Duration::from_millis(500),
+        );
+        assert_eq!(answer, None);
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+}
+
+#[cfg(test)]
 mod restart_control_tests {
     use super::*;
     use orq_core::remote_inbox::ServerControl;
@@ -2463,12 +2534,13 @@ mod restart_control_tests {
         )
     }
 
+    /// Installs at `dir/orq` a script printing `version`. It is written with
+    /// `write_executable`, so a fork in another test thread cannot make running it
+    /// fail as busy (ETXTBSY).
     pub(super) fn script(dir: &std::path::Path, version: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("orq");
         let tmp = dir.join("orq.tmp");
-        std::fs::write(&tmp, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        orq_test_support::write_executable(&tmp, &format!("#!/bin/sh\necho '{version}'\n"));
         std::fs::rename(&tmp, &path).unwrap();
         path
     }
@@ -2572,9 +2644,8 @@ mod restart_control_tests {
     /// Installs `version` at `dir/orq` with a modification time later than any before it.
     pub(super) fn reinstall(dir: &std::path::Path, version: &str, seconds_later: u64) -> PathBuf {
         let path = script(dir, version);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
+        // Read-only: a writable handle a fork could inherit would make the script busy again.
+        std::fs::File::open(&path)
             .unwrap()
             .set_modified(
                 std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_later),
@@ -2625,15 +2696,11 @@ mod restart_control_tests {
 
     /// Installs at `dir/orq` a script running `body` (shell), with a modification time `seconds_later`.
     pub(super) fn install_shell(dir: &std::path::Path, body: &str, seconds_later: u64) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join("orq");
         let tmp = dir.join("orq.tmp");
-        std::fs::write(&tmp, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        orq_test_support::write_executable(&tmp, &format!("#!/bin/sh\n{body}\n"));
         std::fs::rename(&tmp, &path).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
+        std::fs::File::open(&path)
             .unwrap()
             .set_modified(
                 std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_later),
@@ -3011,11 +3078,9 @@ mod serve_files_tests {
     }
 
     fn installed(roots: &orq_core::storage::StorageRoots) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let path = roots.data.join("orq");
         std::fs::create_dir_all(&roots.data).unwrap();
-        std::fs::write(&path, format!("#!/bin/sh\necho '{INSTALLED}'\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        orq_test_support::write_executable(&path, &format!("#!/bin/sh\necho '{INSTALLED}'\n"));
         path
     }
 
