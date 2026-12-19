@@ -66,6 +66,7 @@ mod remote_passkey_step_up;
 mod remote_project_reviews;
 mod remote_project_settings;
 mod remote_project_settings_delivery_review;
+mod remote_project_settings_keeps_design_roles;
 mod remote_project_settings_save;
 mod remote_project_settings_session_allow;
 mod remote_project_settings_test_time_limit;
