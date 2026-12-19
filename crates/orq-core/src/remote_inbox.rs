@@ -362,18 +362,6 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
-    /// One design image of a run of project `id` as `{content_type, data}` (data in base64): `path` is
-    /// relative to the run's design folder and must be one its own design records list. `None` when the
-    /// project, the run (of that project) or such an image is unknown.
-    fn run_design_image(
-        &self,
-        _id: &str,
-        _run: &str,
-        _path: &str,
-    ) -> Result<Option<Value>, String> {
-        Ok(None)
-    }
-
     /// The redacted run settings as JSON, `None` when this provider has none.
     fn settings(&self) -> Result<Option<Value>, String> {
         Ok(None)
@@ -467,20 +455,6 @@ pub trait ProjectsProvider {
         ))
     }
 
-    /// Resumes run `run` of project `id`, a frontend run that ended needing review or failed in its
-    /// design review step, with a person's design `issues` (the JSON array `orq run resume
-    /// --design-issues` reads) for one extra correction round. A provider that cannot says so.
-    fn resume_with_design_issues(
-        &self,
-        _id: &str,
-        _run: &str,
-        _issues: &str,
-    ) -> Result<RunControlOutcome, String> {
-        Ok(RunControlOutcome::Refused(
-            "this server cannot take design issues".to_string(),
-        ))
-    }
-
     /// Where run `run` of project `id` would continue if resumed now (`Done(next)`), or why it
     /// cannot be; nothing is resumed. A provider that cannot tell does not know the run.
     fn resume_check(&self, _id: &str, _run: &str) -> Result<RunControlOutcome, String> {
@@ -514,17 +488,6 @@ pub trait ProjectsProvider {
         _id: &str,
         _feature: &str,
         _wanted: bool,
-    ) -> Result<Option<Result<(), String>>, String> {
-        Ok(None)
-    }
-
-    /// Sets the kind of `feature` of project `id`, kept in orq.db, never in the ledger. `Some(Err(why))` when it is
-    /// refused (only a feature in the ledger has a kind); `None` when there is no such project.
-    fn set_feature_kind(
-        &self,
-        _id: &str,
-        _feature: &str,
-        _kind: crate::store::FeatureKind,
     ) -> Result<Option<Result<(), String>>, String> {
         Ok(None)
     }
@@ -573,17 +536,12 @@ pub trait ProjectsProvider {
     }
 
     /// Project `id`'s stored design preparer, design reviewer and design verifier, unredacted, which a
-    /// save that leaves one out keeps; `None` when there is no such project or nothing is stored.
+    /// save from the web, which sets none of them, keeps; `None` when there is no such project or nothing
+    /// is stored.
     fn design_agents(
         &self,
         _id: &str,
     ) -> Result<Option<[Option<crate::project_settings::ProjectAgent>; 3]>, String> {
-        Ok(None)
-    }
-
-    /// What `pi --list-models` prints on this machine, for checking which models a design role may use;
-    /// `None` when pi cannot be asked.
-    fn pi_models(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
 
@@ -603,18 +561,6 @@ pub trait ProjectsProvider {
     /// `None` when the provider has no such lock.
     fn lock_private_settings(&self, _id: &str) -> Result<Option<Box<dyn std::any::Any>>, String> {
         Ok(None)
-    }
-
-    /// Saves who reviews project `id`'s frontend design, `session` or `rounds`, in its private run settings.
-    /// Answers the private settings' text before the save, `None` when there was none, for
-    /// [`ProjectsProvider::restore_design_review`]. A provider that cannot says why.
-    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
-        Err("this server cannot save the design review".to_string())
-    }
-
-    /// Puts project `id`'s private run settings back to `previous`, what a design review save answered.
-    fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
-        Err("this server cannot put the design review back".to_string())
     }
 
     /// Why `forms` cannot be a project's `[session] allow` list, naming the bad form; `None` when every one
@@ -690,19 +636,6 @@ pub trait ProjectsProvider {
     /// check passes again. A provider that cannot does not know the project.
     fn push_target(&self, _id: &str, _sha: &str) -> Result<TargetPushResult, String> {
         Ok(TargetPushResult::Unknown)
-    }
-
-    /// Checks the design package `zip` whole and installs it as `designs/<name>/` in project `id`'s main
-    /// checkout; with `replace`, an existing package is swapped for it. A provider that cannot does not know
-    /// the project.
-    fn upload_design_package(
-        &self,
-        _id: &str,
-        _name: &str,
-        _replace: bool,
-        _zip: &[u8],
-    ) -> Result<DesignUpload, String> {
-        Ok(DesignUpload::Unknown)
     }
 
     /// What a storage cleanup would remove now, as `{lines, files, bytes, size, runs, metadata, hash}`; the
@@ -932,23 +865,6 @@ pub enum RunCleanup {
     /// Why this run may not be cleaned up now; safe to show.
     Refused(String),
     /// There is no such project or run.
-    Unknown,
-}
-
-/// How a design package upload ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DesignUpload {
-    /// `designs/<package>/` now holds the upload's `files`, `bytes` in all.
-    Installed {
-        package: String,
-        files: u64,
-        bytes: u64,
-    },
-    /// The name or the archive failed a check, with the first reason; nothing was written.
-    Refused(String),
-    /// The package exists and replacing it was not asked for; nothing changed.
-    Exists(String),
-    /// There is no such project.
     Unknown,
 }
 
@@ -1237,35 +1153,22 @@ pub fn handle_with_confirm(
     )
 }
 
-/// The most a design package upload's zip may hold.
-pub const MAX_DESIGN_PACKAGE_BODY: usize = 64 * 1024 * 1024;
-
 /// How long an action's small body may take to arrive before the request is refused.
 pub const ACTION_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 // A small body that has not arrived by then holds a connection for nothing.
 const _: () = assert!(ACTION_BODY_DEADLINE.as_secs() < 10);
-/// How long a design package's zip may take to arrive.
-pub const DESIGN_PACKAGE_BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// How long the body of an action on `path` may take to arrive.
-pub fn action_body_deadline(path: &str) -> std::time::Duration {
-    if project_target(path, DESIGN_PACKAGES_LEAF).is_some() {
-        DESIGN_PACKAGE_BODY_DEADLINE
-    } else {
-        crate::test_timing::shortened("ORQ_TEST_ACTION_BODY_DEADLINE_MS", ACTION_BODY_DEADLINE)
-    }
+/// How long the body of an action may take to arrive.
+pub fn action_body_deadline() -> std::time::Duration {
+    crate::test_timing::shortened("ORQ_TEST_ACTION_BODY_DEADLINE_MS", ACTION_BODY_DEADLINE)
 }
 
 /// The most bytes an action on `path` takes in its body.
 pub fn action_body_cap(path: &str) -> usize {
-    if project_target(path, DESIGN_PACKAGES_LEAF).is_some() {
-        MAX_DESIGN_PACKAGE_BODY
-    } else if path == "/api/storage/worktrees/delete-merged" {
+    if path == "/api/storage/worktrees/delete-merged" {
         MAX_MERGED_BODY
     } else if path == "/api/todo" || path.starts_with("/api/todo/") {
         MAX_TODO_BODY
-    } else if run_target(path, "design-issues").is_some() {
-        MAX_DESIGN_ISSUES_BODY
     } else {
         MAX_ACTION_BODY
     }
@@ -2062,74 +1965,6 @@ fn promote_feature(
         }
         _ => {
             refused("no such project or feature");
-            error(404, "not found")
-        }
-    }
-}
-
-/// Sets a feature's kind (`{kind: "frontend"|"standard"}`) for the web's Frontend switch, if actions are on, and
-/// leaves an audit line for the attempt as feature.kind, naming the feature.
-fn set_feature_kind(
-    roots: &StorageRoots,
-    provider: Option<&dyn ProjectsProvider>,
-    id: &str,
-    feature: &str,
-    body: &[u8],
-) -> Response {
-    use crate::remote_audit::{record, Attempt, Outcome};
-    use crate::store::FeatureKind;
-    if !plain_feature_name(feature) {
-        return error(404, "not found");
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let failed = "the kind could not be set";
-    let audit = |outcome, reason: &str| {
-        let _ = record(
-            roots,
-            &Attempt {
-                identity: "web",
-                action: "feature.kind",
-                project: id,
-                run: None,
-                outcome,
-                reason: Some(&format!("{feature}: {reason}")),
-            },
-            now,
-        );
-    };
-    if !remote_actions_on(roots) {
-        audit(Outcome::Refused, "remote actions are off");
-        return error(404, "not found");
-    }
-    let kind = match body_object(body, MAX_ACTION_BODY) {
-        Ok(sent) if sent.keys().all(|key| key == "kind") => sent
-            .get("kind")
-            .and_then(Value::as_str)
-            .and_then(FeatureKind::parse),
-        _ => None,
-    };
-    let Some(kind) = kind else {
-        audit(Outcome::Refused, "bad request body");
-        return error(400, "the kind is frontend or standard");
-    };
-    match provider.map(|provider| provider.set_feature_kind(id, feature, kind)) {
-        Some(Ok(Some(Ok(())))) => {
-            audit(Outcome::Allowed, kind.as_str());
-            reply(200, json!({ "feature": feature, "kind": kind.as_str() }))
-        }
-        Some(Ok(Some(Err(why)))) => {
-            audit(Outcome::Refused, &why);
-            reply(409, json!({ "error": why }))
-        }
-        // The reason can name a path on this machine, so the caller is only told it failed.
-        Some(Err(_)) => {
-            audit(Outcome::Refused, failed);
-            error(500, failed)
-        }
-        _ => {
-            audit(Outcome::Refused, "no such project");
             error(404, "not found")
         }
     }
@@ -3901,87 +3736,6 @@ fn switch_model(
     }
 }
 
-/// The most a design issues post may hold: the issues file `orq run resume --design-issues` reads, and its wrapping.
-const MAX_DESIGN_ISSUES_BODY: usize = 256 * 1024 + 1024;
-
-/// Resumes a frontend run with a person's design issues for the web, if actions are on, and leaves an audit
-/// line for the attempt as run.design_issues. The body is `{"issues": [...]}`; the issues themselves are
-/// the provider's to check, and are never written to the audit.
-fn resume_with_design_issues(
-    roots: &StorageRoots,
-    provider: Option<&dyn ProjectsProvider>,
-    id: &str,
-    run: &str,
-    body: &[u8],
-) -> Response {
-    use crate::remote_audit::{record, Attempt, Outcome};
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let failed = "the run could not be resumed";
-    let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
-        let _ = record(
-            roots,
-            &Attempt {
-                identity: "web",
-                action: "run.design_issues",
-                project: id,
-                run,
-                outcome,
-                reason,
-            },
-            now,
-        );
-    };
-    if !remote_actions_on(roots) {
-        audit(Outcome::Refused, None, Some("remote actions are off"));
-        return error(404, "not found");
-    }
-    if !plain_run_id(run) {
-        audit(Outcome::Refused, None, Some("not a run id"));
-        return error(404, "not found");
-    }
-    let issues = match body_object(body, MAX_DESIGN_ISSUES_BODY) {
-        Ok(fields) if fields.len() == 1 && fields.get("issues").is_some_and(Value::is_array) => {
-            fields["issues"].to_string()
-        }
-        Ok(_) => {
-            audit(Outcome::Refused, Some(run), Some("bad request body"));
-            return error(400, "the request body is not one this action takes");
-        }
-        Err(refused) => {
-            audit(Outcome::Refused, Some(run), Some("bad request body"));
-            return refused;
-        }
-    };
-    match provider.map(|provider| provider.resume_with_design_issues(id, run, &issues)) {
-        Some(Ok(RunControlOutcome::Done(now_run))) => {
-            audit(Outcome::Allowed, Some(run), None);
-            reply(202, json!({ "run": now_run }))
-        }
-        // The reason can quote what the person typed (a viewport, a severity, a field's name), so the
-        // audit keeps only that it was refused; the person is told why.
-        Some(Ok(RunControlOutcome::Refused(why))) => {
-            audit(
-                Outcome::Refused,
-                Some(run),
-                Some("the run or its issues were refused"),
-            );
-            reply(409, json!({ "error": why }))
-        }
-        // The reason can name a path on this machine, so the caller is only told it failed.
-        Some(Err(why)) => {
-            log_line(&launch_failure_line("run.design_issues", id, run, &why));
-            audit(Outcome::Refused, Some(run), Some(failed));
-            error(500, failed)
-        }
-        _ => {
-            audit(Outcome::Refused, None, Some("no such project or run"));
-            error(404, "not found")
-        }
-    }
-}
-
 /// The project of `/api/projects/{id}/{leaf}`, when the path has that shape.
 fn project_target<'a>(path: &'a str, leaf: &str) -> Option<&'a str> {
     let id = path
@@ -4158,99 +3912,6 @@ fn push_project_target(
         Some(Err(_)) => {
             audit(Outcome::Refused, "the target could not be pushed");
             error(500, "the target could not be pushed")
-        }
-        _ => {
-            audit(Outcome::Refused, "no such project");
-            error(404, "not found")
-        }
-    }
-}
-
-/// The leaf of `/api/projects/{id}/design-packages`.
-const DESIGN_PACKAGES_LEAF: &str = "design-packages";
-
-/// Installs the zip in `body` as the project's `designs/<name>/` (`?name=<name>[&replace=1]`), as the web's
-/// design package upload asks: only with actions on and from a passkey session (`passkey`). The provider
-/// checks the name and the archive. Every attempt is audited as `design_package.upload`.
-fn upload_design_package(
-    roots: &StorageRoots,
-    provider: Option<&dyn ProjectsProvider>,
-    id: &str,
-    query: &str,
-    body: &[u8],
-    passkey: bool,
-) -> Response {
-    use crate::remote_audit::{record, Attempt, Outcome};
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs());
-    let audit = |outcome, reason: &str| {
-        let _ = record(
-            roots,
-            &Attempt {
-                identity: "web",
-                action: "design_package.upload",
-                project: id,
-                run: None,
-                outcome,
-                reason: Some(reason),
-            },
-            now,
-        );
-    };
-    if !remote_actions_on(roots) {
-        audit(Outcome::Refused, "remote actions are off");
-        return error(404, "not found");
-    }
-    if body.len() > MAX_DESIGN_PACKAGE_BODY {
-        audit(Outcome::Refused, "the zip is over 64 MiB");
-        return error(413, "the request body is too large");
-    }
-    if !passkey {
-        audit(Outcome::Refused, "no passkey session");
-        return error(403, "uploading a design package needs a passkey sign-in");
-    }
-    let (mut name, mut replace) = (String::new(), false);
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let value = query_decode(value).unwrap_or_default();
-        match key {
-            "name" => name = value,
-            "replace" => replace = matches!(value.as_str(), "1" | "true"),
-            _ => {}
-        }
-    }
-    match provider.map(|provider| provider.upload_design_package(id, &name, replace, body)) {
-        Some(Ok(DesignUpload::Installed {
-            package,
-            files,
-            bytes,
-        })) => {
-            let noun = if files == 1 { "file" } else { "files" };
-            audit(
-                Outcome::Allowed,
-                &format!(
-                    "installed designs/{package}/, {files} {noun}{}",
-                    if replace { ", replacing" } else { "" }
-                ),
-            );
-            reply(
-                200,
-                json!({ "package": package, "files": files, "bytes": bytes }),
-            )
-        }
-        Some(Ok(DesignUpload::Refused(why))) => {
-            audit(Outcome::Refused, &why);
-            error(400, &why)
-        }
-        Some(Ok(DesignUpload::Exists(why))) => {
-            audit(Outcome::Refused, &why);
-            error(409, &why)
-        }
-        // The reason can name a path on this machine, so the caller is only told it failed.
-        Some(Err(why)) => {
-            audit(Outcome::Refused, &why);
-            error(500, "the design package could not be installed")
         }
         _ => {
             audit(Outcome::Refused, "no such project");
@@ -4836,7 +4497,7 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("remote actions are off"));
         return error(404, "not found");
     }
-    const KEYS: [&str; 18] = [
+    const KEYS: [&str; 14] = [
         "implementer",
         "reviewer",
         "delivery",
@@ -4848,10 +4509,6 @@ fn save_project_settings(
         "pull_target_before_runs",
         "after_merge",
         "delivery_review",
-        "design_preparer",
-        "design_reviewer",
-        "design_verifier",
-        "design_review",
         "test_time_limit_minutes",
         "session_allow",
         "revision",
@@ -4952,48 +4609,21 @@ fn save_project_settings(
             "Free disk needed to start must be empty or 1 to 500 GB",
         );
     };
-    // A design role left out keeps what is stored, as an older page that knows none of them saves; null resets
-    // it. A kept role was checked when it was saved, so only the roles sent are checked here.
-    let left_out = ["design_preparer", "design_reviewer", "design_verifier"]
-        .map(|role| fields.get(role).is_none());
-    let design_role = |index: usize, role: &str| {
-        if left_out[index] {
-            Some(None)
-        } else {
-            agent(role)
+    // The design roles are not set from the web: a save keeps what is stored, as it was checked when it was saved.
+    let stored_design = match provider.map(|provider| provider.design_agents(id)) {
+        Some(Err(_)) => {
+            audit(
+                Outcome::Refused,
+                Some("the stored settings could not be read"),
+            );
+            return error(500, "the stored settings could not be read");
         }
+        Some(Ok(Some(stored))) => stored,
+        _ => [None, None, None],
     };
-    let (Some(design_preparer), Some(design_reviewer), Some(design_verifier)) = (
-        design_role(0, "design_preparer"),
-        design_role(1, "design_reviewer"),
-        design_role(2, "design_verifier"),
-    ) else {
-        audit(Outcome::Refused, Some("bad request body"));
-        return error(400, "the request body is not one this action takes");
-    };
-    let stored_design = if left_out.contains(&true) {
-        match provider.map(|provider| provider.design_agents(id)) {
-            Some(Err(_)) => {
-                audit(
-                    Outcome::Refused,
-                    Some("the stored settings could not be read"),
-                );
-                return error(500, "the stored settings could not be read");
-            }
-            Some(Ok(Some(stored))) => stored,
-            _ => [None, None, None],
-        }
-    } else {
-        [None, None, None]
-    };
-    let design = [
-        ("Design preparer", &design_preparer),
-        ("Design reviewer", &design_reviewer),
-        ("Design verifier", &design_verifier),
-    ];
     let chosen: Vec<&ProjectAgent> = implementer.iter().chain(reviewer.iter()).collect();
     // Resetting every role names no agent, so it needs nothing offered.
-    if !chosen.is_empty() || design.iter().any(|(_, agent)| agent.is_some()) {
+    if !chosen.is_empty() {
         let options = match provider.map(|provider| provider.setting_options()) {
             Some(Ok(Some(options))) => options,
             Some(Err(_)) => {
@@ -5020,40 +4650,6 @@ fn save_project_settings(
         if !chosen.iter().all(takes) {
             audit(Outcome::Refused, Some("not an offered effort"));
             return error(422, "That effort is not one this harness takes");
-        }
-        // pi is asked for its models once, and only when a design role uses it.
-        let pi_models = if design
-            .iter()
-            .any(|(_, agent)| agent.as_ref().is_some_and(|agent| agent.harness == "pi"))
-        {
-            match provider.map(|provider| provider.pi_models()) {
-                Some(Err(_)) => {
-                    audit(Outcome::Refused, Some("pi's models could not be listed"));
-                    return error(500, "pi's models could not be listed");
-                }
-                Some(Ok(listing)) => listing,
-                None => None,
-            }
-        } else {
-            None
-        };
-        for (title, agent) in design {
-            let Some(agent) = agent else { continue };
-            let levels = efforts(&options, &agent.harness).unwrap_or_default();
-            if let Some(refusal) = crate::project_settings::design_agent_refusal(
-                title,
-                agent,
-                &levels,
-                pi_models.as_deref(),
-            ) {
-                audit(Outcome::Refused, Some("not a design agent"));
-                return error(422, &refusal);
-            }
-            // pi's own listing says which of its models a design role may use; any other model is one offered here.
-            if agent.harness != "pi" && !offered(&options, &agent.harness, &agent.model) {
-                audit(Outcome::Refused, Some("not an offered harness or model"));
-                return error(422, "That harness or model is not one this machine offers");
-            }
         }
     }
     // The queue's window is absent or null (any time) or `HH:MM-HH:MM`; stopping on failure is off unless true.
@@ -5131,17 +4727,6 @@ fn save_project_settings(
             return error(400, "the request body is not one this action takes");
         }
     };
-    // Who reviews a frontend run's design is kept in the project's run settings, not orq.db; left out, it is kept.
-    let design_review = match fields.get("design_review") {
-        None => None,
-        Some(Value::String(review)) if review == "session" || review == "rounds" => {
-            Some(review.clone())
-        }
-        Some(_) => {
-            audit(Outcome::Refused, Some("design review not understood"));
-            return error(422, "Design review must be session or rounds");
-        }
-    };
     // The test time limit is kept in the project's .tdd-config.json, in seconds; left out, it is not touched.
     let test_time_limit_minutes = match fields.get("test_time_limit_minutes") {
         None => None,
@@ -5178,19 +4763,7 @@ fn save_project_settings(
         audit(Outcome::Refused, Some("a session command was refused"));
         return error(422, &refusal);
     }
-    let [stored_preparer, stored_reviewer, stored_verifier] = stored_design;
-    let keep = |index: usize, sent: Option<ProjectAgent>, stored: Option<ProjectAgent>| {
-        if left_out[index] {
-            stored
-        } else {
-            sent
-        }
-    };
-    let (design_preparer, design_reviewer, design_verifier) = (
-        keep(0, design_preparer, stored_preparer),
-        keep(1, design_reviewer, stored_reviewer),
-        keep(2, design_verifier, stored_verifier),
-    );
+    let [design_preparer, design_reviewer, design_verifier] = stored_design;
     let settings = ProjectSettings {
         implementer,
         reviewer,
@@ -5207,25 +4780,22 @@ fn save_project_settings(
         design_verifier,
         delivery_review,
     };
-    // The design review is written first, so one that cannot be leaves orq.db, and its revision, as they were;
-    // if orq.db then takes nothing, the private settings are put back to exactly the text the review replaced.
-    // A project's saves with a review are made one at a time, so a put back never overwrites another save's
-    // review; another project's saves never wait for them.
+    // The session's commands are written first, so ones that cannot be leave orq.db, and its revision, as they
+    // were; if orq.db then takes nothing, the private settings are put back to exactly the text they replaced.
+    // A project's saves with them are made one at a time, so a put back never overwrites another save's
+    // commands; another project's saves never wait for them.
     type ProjectSaves = std::collections::BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>;
     static REVIEW_SAVES: std::sync::Mutex<ProjectSaves> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
-    // The test time limit's .tdd-config.json is written the same way, after the review and put back first.
-    // The session's commands are written to the same private settings, after the review and put back before it.
-    let project_saves =
-        (design_review.is_some() || session_allow.is_some() || test_time_limit_minutes.is_some())
-            .then(|| {
-                REVIEW_SAVES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .entry(id.to_string())
-                    .or_default()
-                    .clone()
-            });
+    // The test time limit's .tdd-config.json is written the same way, after the commands and put back first.
+    let project_saves = (session_allow.is_some() || test_time_limit_minutes.is_some()).then(|| {
+        REVIEW_SAVES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(id.to_string())
+            .or_default()
+            .clone()
+    });
     let _one_at_a_time = project_saves.as_deref().map(|saves| {
         saves
             .lock()
@@ -5233,49 +4803,22 @@ fn save_project_settings(
     });
     // Every writer of the private settings, in this process or another, waits from the first private write
     // until the last put back, so a put back never erases what another writer saved meanwhile.
-    let _private_settings_held =
-        match (design_review.is_some() || session_allow.is_some(), provider) {
-            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
-            (true, Some(provider)) => match provider.lock_private_settings(id) {
-                Ok(held) => held,
-                Err(_) => {
-                    audit(
-                        Outcome::Refused,
-                        Some("the project's private settings could not be locked"),
-                    );
-                    return error(500, "the project's private settings could not be locked");
-                }
-            },
-            _ => None,
-        };
-    // Puts back the private settings a review save replaced; an Err is the answer already given for a failure.
-    let put_back_review = |previous: Option<Option<String>>| -> Result<(), Response> {
-        if let (Some(previous), Some(provider)) = (previous, provider) {
-            // The reason can name a path on this machine, so neither the caller nor the audit is told it.
-            if provider.restore_design_review(id, previous).is_err() {
-                audit(
-                    Outcome::Refused,
-                    Some("the design review could not be put back"),
-                );
-                return Err(error(500, "the design review could not be put back"));
-            }
-        }
-        Ok(())
-    };
-    let previous_settings = match (&design_review, provider) {
-        (Some(review), Some(provider)) => match provider.save_design_review(id, review) {
-            Ok(previous) => Some(previous),
+    let _private_settings_held = match (session_allow.is_some(), provider) {
+        // The reason can name a path on this machine, so neither the caller nor the audit is told it.
+        (true, Some(provider)) => match provider.lock_private_settings(id) {
+            Ok(held) => held,
             Err(_) => {
                 audit(
                     Outcome::Refused,
-                    Some("the design review could not be saved"),
+                    Some("the project's private settings could not be locked"),
                 );
-                return error(500, "the design review could not be saved");
+                return error(500, "the project's private settings could not be locked");
             }
         },
         _ => None,
     };
-    // Puts back the private settings a session commands save replaced, before the review's put back.
+    // Puts back the private settings a session commands save replaced; an Err is the answer already given for
+    // a failure.
     let put_back_session = |previous: Option<Option<String>>| -> Result<(), Response> {
         if let (Some(previous), Some(provider)) = (previous, provider) {
             if provider.restore_session_allow(id, previous).is_err() {
@@ -5292,9 +4835,6 @@ fn save_project_settings(
         (Some(forms), Some(provider)) => match provider.save_session_allow(id, forms) {
             Ok(previous) => Some(previous),
             Err(_) => {
-                if let Err(response) = put_back_review(previous_settings) {
-                    return response;
-                }
                 audit(
                     Outcome::Refused,
                     Some("the session's commands could not be saved"),
@@ -5304,18 +4844,11 @@ fn save_project_settings(
         },
         _ => None,
     };
-    // The review's put back runs even when the session's fails: it restores the whole private file.
-    let put_back_both =
-        |session: Option<Option<String>>, review: Option<Option<String>>| -> Result<(), Response> {
-            let session_kept = put_back_session(session);
-            let review_kept = put_back_review(review);
-            session_kept.and(review_kept)
-        };
     let previous_config = match (test_time_limit_minutes, provider) {
         (Some(minutes), Some(provider)) => match provider.save_test_time_limit(id, minutes * 60) {
             Ok(previous) => Some(previous),
             Err(_) => {
-                if let Err(response) = put_back_both(previous_session, previous_settings) {
+                if let Err(response) = put_back_session(previous_session) {
                     return response;
                 }
                 audit(
@@ -5336,7 +4869,7 @@ fn save_project_settings(
             }
             _ => true,
         };
-        if let Err(response) = put_back_both(previous_session, previous_settings) {
+        if let Err(response) = put_back_session(previous_session) {
             return response;
         }
         if !config_kept {
@@ -5349,9 +4882,6 @@ fn save_project_settings(
     }
     match saved {
         Some(Ok(ProjectSettingsSave::Saved(mut settings))) => {
-            if let Some(review) = design_review {
-                settings["design_review"] = json!(review);
-            }
             if let Some(forms) = session_allow {
                 settings["session_allow"] = json!(forms);
             }
@@ -5460,12 +4990,6 @@ fn route(
     {
         return switch_model(roots, provider, id, run, body);
     }
-    if let Some((id, run)) = (request.method == "POST")
-        .then(|| run_target(path, "design-issues"))
-        .flatten()
-    {
-        return resume_with_design_issues(roots, provider, id, run, body);
-    }
     if let Some((id, feature)) = feature_target(path, "queue-wish")
         .filter(|_| matches!(request.method, "GET" | "HEAD" | "POST"))
     {
@@ -5482,12 +5006,6 @@ fn route(
         .flatten()
     {
         return promote_feature(roots, provider, id, feature, body);
-    }
-    if let Some((id, feature)) = (request.method == "POST")
-        .then(|| feature_target(path, "kind"))
-        .flatten()
-    {
-        return set_feature_kind(roots, provider, id, feature, body);
     }
     if let Some(id) = (request.method == "POST")
         .then(|| project_target(path, "features"))
@@ -5551,12 +5069,6 @@ fn route(
         .flatten()
     {
         return push_project_target(roots, provider, id, body, confirm.is_some());
-    }
-    if let Some(id) = (request.method == "POST")
-        .then(|| project_target(path, DESIGN_PACKAGES_LEAF))
-        .flatten()
-    {
-        return upload_design_package(roots, provider, id, query, body, confirm.is_some());
     }
     if let Some(item) = (request.method == "POST")
         .then(|| todo_plan_target(path))
@@ -5757,24 +5269,6 @@ fn route(
             return match provider.map(|provider| provider.run_logs(id, run, file, after)) {
                 Some(Ok(Some(logs))) => reply(200, logs),
                 Some(Err(_)) => error(500, "the logs could not be read"),
-                _ => error(404, "not found"),
-            };
-        }
-        if let [id, "runs", run, "design", "image"] = parts.as_slice() {
-            let image = query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("path="))
-                .and_then(query_decode)
-                .filter(|path| !path.is_empty());
-            return match (provider, image) {
-                (Some(provider), Some(image)) if !id.is_empty() && !run.is_empty() => {
-                    match provider.run_design_image(id, run, &image) {
-                        Ok(Some(found)) => reply(200, found),
-                        // The reason can name a path on this machine, so the caller is only told it failed.
-                        Err(_) => error(500, "the image could not be read"),
-                        Ok(None) => error(404, "not found"),
-                    }
-                }
                 _ => error(404, "not found"),
             };
         }

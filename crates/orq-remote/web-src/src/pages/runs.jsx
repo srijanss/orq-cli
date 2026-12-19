@@ -8,7 +8,6 @@ import { parseProjects, projectLabel } from "../lib/projects.js";
 import { DELIVERED, endingReasonOf, parseOrchestrations } from "../lib/runs.js";
 import { whenOf } from "../lib/time.js";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
-import { GroupAt } from "../components/design.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { FrontendBadge, KindFilter, matchesKind, useKindFilter } from "../components/kind-filter.jsx";
 import { Loaded } from "../components/loaded.jsx";
@@ -119,7 +118,6 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
                     {RUN_ID.test(run.run_id) ? <button type="button" className="feature-link run-open" data-open={run.run_id} onClick={() => navigate(runHref(projectOf(run), run.run_id))}>{run.feature}</button> : <span className="run-open">{run.feature}</span>}
                     <FrontendBadge kind={run.feature_kind} />
                     <span className="run-id">{run.run_id + (run.target_branch ? " into " + run.target_branch : "") + (showProject ? " · " + run.projectName : "")}</span>
-                    <GroupAt run={run} />
                     {run.kind === "plan" || projectOf(run) === null ? null : <FeatureLink className="run-feature-link" projectId={projectOf(run)} name={run.feature}>Feature</FeatureLink>}
                   </td>
                   <td>

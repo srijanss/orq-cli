@@ -453,7 +453,6 @@ fn the_shadow_tokens_are_dark_with_a_border_outline_in_both_themes() {
             ".update-",
             ".feature-modal",
             ".shell::before",
-            ".design-zoom",
         ]
         .iter()
         .any(|s| line.contains(s));

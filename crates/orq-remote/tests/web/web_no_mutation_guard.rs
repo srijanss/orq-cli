@@ -880,7 +880,6 @@ const checks = {
   "a declared route under another method": await refused(() => api.sendJson("DELETE", "/api/projects/p/runs/r/pause", {}, {})),
   "a method with no routes": await refused(() => api.sendJson("PATCH", "/api/todo", {}, {})),
   "an undeclared push route": await refused(() => api.pushRequest("t", "PUT", "nope")),
-  "an undeclared upload": await refused(() => api.uploadRequest("/api/projects/p/explode", "t", null, () => {})),
   "a dot segment for a name": await refused(() => api.actionRequest("/api/todo/../delete", "t")),
   "a dot segment in a branch": await refused(() => api.actionRequest("/api/storage/worktrees/p/a/./delete", "t")),
   "another origin": await refused(() => api.actionRequest("//elsewhere.test/api/todo", "t")),
@@ -889,7 +888,6 @@ const checks = {
   "an encoded dot in a branch": await refused(() => api.actionRequest("/api/storage/worktrees/p/a/%2e/delete", "t")),
   "a backslash": await refused(() => api.actionRequest("/api/todo/a\\..\\b/delete", "t")),
   "a fragment": await refused(() => api.actionRequest("/api/todo/x#/../../delete", "t")),
-  "an upload's encoded dot segment": await refused(() => api.uploadRequest("/api/projects/%2e%2e/design-packages", "t", null, () => {})),
   "a push route's encoded dot segment": await refused(() => api.pushRequest("t", "DELETE", "mutes/%2e%2e")),
   "a passkey change elsewhere": await refused(() => api.sendJson("post", "/auth/passkeys/k/explode", {}, {})),
 };
@@ -926,7 +924,7 @@ fn api_js_refuses_a_route_it_does_not_declare() {
         .map(|(name, _)| name)
         .collect();
     assert!(
-        checks.len() == 19 && failed.is_empty(),
+        checks.len() == 17 && failed.is_empty(),
         "api.js did not hold: {failed:?}"
     );
 }

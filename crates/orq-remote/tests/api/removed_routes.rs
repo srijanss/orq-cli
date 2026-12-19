@@ -1,6 +1,8 @@
 //! Routes that were removed answer like any unknown route: the Stats page's API is a 404, its
 //! addresses get the app's not-found page, and the runs list no longer takes the `runs=` filter only
-//! its figures used. Ask orq's chats, their stream and their page are gone the same way.
+//! its figures used. Ask orq's chats, their stream and their page are gone the same way, and so are the
+//! design workflow's web routes: the design image, the design package upload, a person's design issues
+//! and the Frontend switch's kind action.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -136,5 +138,24 @@ fn ask_orqs_chat_api_its_stream_and_its_page_answer_like_unknown_routes() {
     assert_eq!(status, 200);
     for path in ["/ask", "/projects/alpha/ask"] {
         assert_eq!(get(addr, path), (404, page.clone()), "{path}");
+    }
+}
+
+#[test]
+fn the_design_workflows_web_routes_answer_like_unknown_routes() {
+    let server = start("design");
+    let addr = server.addr();
+
+    let path = "/api/projects/alpha/runs/r1/design/image?path=x.png";
+    assert_eq!(get(addr, path), get(addr, "/api/nowhere"), "{path}");
+    assert_eq!(get(addr, path).0, 404, "{path}");
+
+    let unknown = send(addr, "POST", "/api/projects/alpha/nowhere", "{}");
+    for path in [
+        "/api/projects/alpha/design-packages?name=x",
+        "/api/projects/alpha/runs/r1/design-issues",
+        "/api/projects/alpha/features/f/kind",
+    ] {
+        assert_eq!(send(addr, "POST", path, "{}"), unknown, "POST {path}");
     }
 }

@@ -34,8 +34,6 @@ export function parseProjectSettings(data) {
     && (settings.after_merge === undefined || settings.after_merge === "ask" || settings.after_merge === "auto")
     && (settings.delivery_review === undefined || typeof settings.delivery_review === "boolean")
     && (settings.target_branch === undefined || typeof settings.target_branch === "string")
-    && DESIGN_ROLES.every(([, role]) => settings[role] === undefined || settings[role] === null || isPicked(settings[role]))
-    && (settings.design_review === undefined || DESIGN_REVIEWS.some(([value]) => value === settings.design_review))
     && (settings.session_allow === undefined || (Array.isArray(settings.session_allow) && settings.session_allow.every((form) => typeof form === "string")));
   // Waiting for each run's review, and pulling the target, are on unless the server says they are off, as their defaults are.
   const target = typeof settings?.target_branch === "string" && settings.target_branch !== "" ? settings.target_branch : "the target";
@@ -99,11 +97,6 @@ function limitChange(typed, current) {
   return minutes === undefined || minutes === current ? {} : { test_time_limit_minutes: minutes };
 }
 
-// An agent as one line: "claude sonnet, effort medium".
-function agentLine(agent) {
-  return agent.harness + " " + agent.model + (typeof agent.effort === "string" ? ", effort " + agent.effort : "");
-}
-
 function deliveryLabel(delivery) {
   const offered = DELIVERIES.find(([value]) => value === delivery);
   return offered === undefined ? PUSH_REMOVED : offered[1];
@@ -127,31 +120,6 @@ function withCurrent(listed, current) {
 // What Save sends for a role: null leaves it to the machine default.
 function sentRole(choice) {
   return choice === null ? null : { harness: choice.harness, model: choice.model, effort: choice.effort || null };
-}
-
-// A role while editing: the harness, whose first entry is the machine default, then the model and effort
-// of the harness picked, and a reset back to the machine default.
-// A design role (`unset` and `reset` name what it is without one) reuses it with no machine default.
-function RoleFields({ title, role, entry, options, choice, disabled, onChoose, unset, reset = "Use machine default" }) {
-  const current = choice === null ? null : options.find((option) => option.harness === choice.harness);
-  const levels = effortsOf(current);
-  const harnesses = options.map((option) => option.harness);
-  const pickHarness = (harness) => {
-    const option = options.find((each) => each.harness === harness);
-    onChoose(option ? { harness, model: option.models[0], effort: keptEffort(option, choice && choice.effort) } : null);
-  };
-  const machine = unset !== undefined ? unset : entry.fallback === null ? "Machine default" : "Machine default (" + agentLine(entry.fallback) + ")";
-  return (
-    <div className="settings-block project-role-fields">
-      <select data-role-harness={role} aria-label={title + " harness"} value={choice === null ? "" : choice.harness} disabled={disabled} onChange={(event) => pickHarness(event.target.value)}>
-        <option value="">{machine}</option>
-        {(choice === null ? harnesses.map((harness) => [harness, harness]) : withCurrent(harnesses, choice.harness)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select>
-      {choice !== null ? <select data-role-model={role} aria-label={title + " model"} value={choice.model} disabled={disabled} onChange={(event) => onChoose({ ...choice, model: event.target.value })}>{withCurrent(current ? current.models : [], choice.model).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : null}
-      {current && levels.length > 0 ? <select data-role-effort={role} aria-label={title + " effort"} value={choice.effort} disabled={disabled} onChange={(event) => onChoose({ ...choice, effort: event.target.value })}><option value="">Not set</option>{(choice.effort === "" ? levels.map((level) => [level, level]) : withCurrent(levels, choice.effort)).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : null}
-      <button type="button" className="secondary-button" data-role-reset={role} disabled={disabled || choice === null} onClick={() => onChoose(null)}>{reset}</button>
-    </div>
-  );
 }
 
 // One setting of a project settings card ("Starting runs", "Queue") as a settings row: its label on the left and its value on the
@@ -255,62 +223,6 @@ function ProjectRoleRows({ role, entry, options, choice, editing, disabled, onCh
 
 const PROJECT_ROLES = [["Implementer", "implementer"], ["Reviewer", "reviewer"]];
 
-// The frontend design roles: each one's title, key, what it is while unset, and a model to suggest, which is
-// only ever shown as a hint and never chosen for the project.
-const DESIGN_ROLES = [
-  ["Design preparer", "design_preparer", "Uses the design reviewer", "pi openai/gpt-6.1-sol, effort medium"],
-  ["Design reviewer", "design_reviewer", "Not set: a frontend run needs one", "pi openai/gpt-6.1-terra, effort medium"],
-  ["Design verifier", "design_verifier", "Uses the design reviewer at effort high", "pi openai/gpt-6.1-sol, effort high"],
-];
-// The harnesses Orq runs read-only for review, the only ones a design role may use.
-const DESIGN_HARNESSES = ["pi", "claude"];
-const DESIGN_HELP = "Used only by frontend features. The implementer and reviewer above build and review the code.";
-// Who reviews a frontend run's design, as `[design] review` spells it, and how the page names it.
-const DESIGN_REVIEWS = [["session", "In the session (you)"], ["rounds", "Automated rounds"]];
-
-// Who reviews the design: its value, or while editing a choice of the two.
-function DesignReviewRow({ review, editing, choice, disabled, onReview }) {
-  if (!editing) {
-    const shown = DESIGN_REVIEWS.find(([value]) => value === review);
-    return <div data-design-review-row><SettingsRow label="Design review" editing={false} value={<span data-project-design-review>{shown ? shown[1] : review}</span>} /></div>;
-  }
-  return (
-    <div className="settings-row settings-field" data-setting-row data-design-review-row role="radiogroup" aria-label="Design review">
-      <span className="settings-label" data-setting-label>Design review</span>
-      <span className="settings-field-control">
-        {DESIGN_REVIEWS.map(([value, label]) => (
-          <label key={value} className="settings-check"><input type="radio" name="design-review" value={value} data-design-review={value} checked={choice === value} disabled={disabled} onChange={() => onReview(value)} /><span>{label}</span></label>
-        ))}
-      </span>
-    </div>
-  );
-}
-
-// The design roles as a settings card: a row per role, its agent or what it is while unset; while editing, the
-// role's harness (pi or claude), model and effort, with a suggestion under a role left unset. Who reviews the
-// design follows, for a server that says.
-function DesignAgentsCard({ settings, editing, draft, options, disabled, onChoose, onReview }) {
-  const offered = options.filter((option) => DESIGN_HARNESSES.includes(option.harness));
-  return (
-    <section className="card settings-card" data-design-agents>
-      <SettingsHead icon="cpu">Frontend design</SettingsHead>
-      <p className="settings-hint muted" data-design-help>{DESIGN_HELP}</p>
-      {settings.design_review !== undefined ? <DesignReviewRow review={settings.design_review} editing={editing} choice={editing ? draft.designReview : null} disabled={disabled} onReview={onReview} /> : null}
-      {DESIGN_ROLES.map(([title, role, unset, suggestion]) => editing ? (
-        <label key={role} className="settings-row settings-field" data-setting-row data-design-role={role}>
-          <span className="settings-label" data-setting-label>{title}</span>
-          <span className="settings-field-control">
-            <RoleFields title={title} role={role} entry={{ fallback: null }} options={offered} choice={draft[role]} disabled={disabled} onChoose={(choice) => onChoose(role, choice)} unset={unset} reset="Unset" />
-            {draft[role] === null ? <span className="settings-hint muted" data-design-suggestion>{"Suggested: " + suggestion}</span> : null}
-          </span>
-        </label>
-      ) : (
-        <SettingsRow key={role} label={title} editing={false} value={<span data-project-design-role={role}>{settings[role] === null ? unset : agentLine(settings[role])}</span>} />
-      ))}
-    </section>
-  );
-}
-
 // A project's settings: each role and the delivery, read only until Edit. Edit checks that remote actions
 // are on and reads the machine's options; Save asks, then sends the whole record with the revision Edit
 // read, and a refusal shows the server's reason, with Reload when the settings changed meanwhile.
@@ -320,9 +232,8 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
   const [draft, setDraft] = useState(null);
   const [note, setNote] = useState("");
   const [conflict, setConflict] = useState(false);
-  // A server older than the design roles sends none, and a save then leaves them out too.
-  const hasDesign = settings.design_reviewer !== undefined;
-  // Likewise the commands its runs' sessions may run: one form per line while editing.
+  // The commands its runs' sessions may run, one form per line while editing; a server that sends none is
+  // sent none back.
   const hasSessionAllow = Array.isArray(settings.session_allow);
   const edit = async () => {
     setPhase("loading");
@@ -346,8 +257,7 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
         return;
       }
       setOptions(listed);
-      const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, startingRole(settings[role])])) : {};
-      setDraft({ ...design, designReview: settings.design_review, sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, revision: settings.revision });
+      setDraft({ sessionAllow: hasSessionAllow ? settings.session_allow.join("\n") : "", implementer: startingRole(settings.implementer.project), reviewer: startingRole(settings.reviewer.project), delivery: isOfferedDelivery(settings.delivery) ? settings.delivery : "", maxActiveRuns: settings.max_active_runs === null ? "" : String(settings.max_active_runs), minFreeDisk: settings.min_free_disk_gb === null ? "" : String(settings.min_free_disk_gb), testTimeLimit: settings.test_time_limit_minutes === null ? null : String(settings.test_time_limit_minutes), queueHours: settings.queue_hours ?? "", stopOnFailure: settings.queue_stop_on_failure, waitForReview: settings.queue_wait_for_review, pullTarget: settings.pull_target_before_runs, afterMerge: settings.after_merge, deliveryReview: settings.delivery_review, revision: settings.revision });
       setPhase("editing");
     } catch (unreachable) {
       setNote("The server could not be reached.");
@@ -360,15 +270,13 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
     setConflict(false);
     let text = "The change could not be made.";
     try {
-      const design = hasDesign ? Object.fromEntries(DESIGN_ROLES.map(([, role]) => [role, sentRole(draft[role])])) : {};
-      // A server that does not say who reviews the design is not sent it, so it keeps what it has.
-      if (draft.designReview !== undefined) design.design_review = draft.designReview;
+      const optional = {};
       // The list goes only when it changed, so an unchanged one asks for no step-up.
       const forms = typedForms(draft.sessionAllow);
-      if (hasSessionAllow && forms.join("\n") !== settings.session_allow.join("\n")) design.session_allow = forms;
+      if (hasSessionAllow && forms.join("\n") !== settings.session_allow.join("\n")) optional.session_allow = forms;
       // A server that does not say whether it reviews deliveries is not sent it, so it keeps what it has.
-      if (typeof draft.deliveryReview === "boolean") design.delivery_review = draft.deliveryReview;
-      const response = await actionRequest(path, token, { ...design, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, ...limitChange(draft.testTimeLimit, settings.test_time_limit_minutes), revision: draft.revision });
+      if (typeof draft.deliveryReview === "boolean") optional.delivery_review = draft.deliveryReview;
+      const response = await actionRequest(path, token, { ...optional, implementer: sentRole(draft.implementer), reviewer: sentRole(draft.reviewer), delivery: draft.delivery, max_active_runs: draft.maxActiveRuns === "" ? null : Number(draft.maxActiveRuns), min_free_disk_gb: typedFloor(draft.minFreeDisk), queue_hours: typedHours(draft.queueHours), queue_stop_on_failure: draft.stopOnFailure, queue_wait_for_review: draft.waitForReview, pull_target_before_runs: draft.pullTarget, after_merge: draft.afterMerge, ...limitChange(draft.testTimeLimit, settings.test_time_limit_minutes), revision: draft.revision });
       if (response.status === 401) return;
       if (response.ok) {
         setPhase("idle");
@@ -400,7 +308,6 @@ export function ProjectSettingsView({ settings, path, token, projectId, onChange
           <ProjectRoleRows role={role} entry={settings[role]} options={options} choice={editing ? draft[role] : null} editing={editing} disabled={phase !== "editing"} onChoose={(choice) => setDraft({ ...draft, [role]: choice })} />
         </section>
       ))}
-      {hasDesign ? <DesignAgentsCard settings={settings} editing={editing} draft={draft} options={options} disabled={phase !== "editing"} onChoose={(role, choice) => setDraft({ ...draft, [role]: choice })} onReview={(review) => setDraft({ ...draft, designReview: review })} /> : null}
       <section className="card settings-card" data-delivery-settings>
         <SettingsHead icon="flag">When a run finishes</SettingsHead>
         <SettingsRow label="Delivery" editing={editing} value={<span data-project-delivery>{deliveryLabel(settings.delivery)}</span>}>

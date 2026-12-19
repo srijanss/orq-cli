@@ -6,7 +6,6 @@
 //! action (capped, and judged by the handler), never routes by itself and never
 //! answers anything the handler did not.
 
-pub mod design_upload;
 pub mod discard;
 pub mod projects;
 pub mod review_refresh;
@@ -326,13 +325,13 @@ async fn answer(
     // An action's body is read up to the cap. One over it is handed on as too long rather than refused
     // here, so the handler still checks the token and answers 404 while actions are off.
     // Only a POST is an action, so no other request waits on a body; a push setting is also changed by a PUT.
-    // The body goes on as raw bytes: most actions take JSON, a design package upload takes a zip.
+    // The body goes on as raw bytes, which most actions read as JSON.
     let takes_body = method == "POST" || (method == "PUT" && path.starts_with("/api/push/"));
     let body = if !takes_body || !path.starts_with("/api/") {
         Vec::new()
     } else {
         match tokio::time::timeout(
-            remote_inbox::action_body_deadline(&path),
+            remote_inbox::action_body_deadline(),
             read_action_body(body, remote_inbox::action_body_cap(&path)),
         )
         .await
@@ -606,9 +605,10 @@ fn reply_as_web(
         }
     }
     let confirm = |assertion: &serde_json::Value| {
-        shared.auth.as_ref().is_some_and(|auth| {
-            auth.confirm(&state.roots, cookie, "remote_actions.on", assertion)
-        })
+        shared
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.confirm(&state.roots, cookie, "remote_actions.on", assertion))
     };
     let step_up: Option<remote_inbox::StepUp> = shared
         .auth
@@ -997,9 +997,8 @@ const ASSETS: [Asset; 9] = [
 const WORKER_PATH: &str = "/sw.js";
 
 /// Only same-origin scripts, styles, requests, the app manifest, its icons and the service worker; no inline code,
-/// framing, form posts or base tag. Images may also be blobs the page made itself: a design review's references and
-/// captures, fetched with the page's auth.
-const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self' blob:; worker-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
+/// framing, form posts or base tag.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; manifest-src 'self'; img-src 'self'; worker-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'";
 
 fn asset_response(asset: &Asset, head_only: bool) -> Response {
     let body = if head_only { &[][..] } else { asset.body };

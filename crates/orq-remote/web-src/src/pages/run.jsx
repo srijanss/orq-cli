@@ -4,7 +4,6 @@ import { Icon } from "../icons.jsx";
 import { actionRequest, controlPath, get, jsonOrNull } from "../api.js";
 import { isPlainLeftClick, navigate } from "../router.js";
 import { RECONNECT_MS } from "../lib/connection.js";
-import { listOf } from "../lib/design.js";
 import { ledgerKindOf } from "../lib/features.js";
 import { LOG_FILE } from "../lib/logs.js";
 import { RUN_ID, featureHref } from "../lib/paths.js";
@@ -12,17 +11,18 @@ import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/r
 import { spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
 import { DeliveryReview } from "../components/delivery-review.jsx";
-import { DesignFilesNeeded, DesignGroup, DesignReview, useLiveDesign } from "../components/design.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
 import { QuickFix } from "../components/quick-fix.jsx";
 import { Moment } from "../components/moment.jsx";
 import { Unpushed } from "../components/push.jsx";
-import { DesignStoppedNote, RowActions } from "../components/row-actions.jsx";
+import { RowActions } from "../components/row-actions.jsx";
 import { RunAction } from "../components/run-action.jsx";
 import { RunState } from "../components/run-state.jsx";
 import { StepDetail } from "../components/step-detail.jsx";
+
+const listOf = (value) => (Array.isArray(value) ? value : []);
 
 // How a run delivers its work when it finishes, as its project's settings name it. Push is no longer
 // offered; a run recorded with it still says what it was.
@@ -492,11 +492,9 @@ function groupEvents(events, seed = 0) {
       items.push({
         stage: event.stage,
         attempt: event.attempt,
-        // A design review step is named by its round of the budget, as the server words it.
-        title: review ? "Review round " + round : typeof event.design_round === "string" ? event.design_round : event.stage + ", attempt " + event.attempt,
+        title: review ? "Review round " + round : event.stage + ", attempt " + event.attempt,
         failed: event.kind.endsWith(".failed"),
         round: review ? round : 0,
-        designRound: typeof event.design_round === "string" ? event.design_round : null,
         events: [event],
       });
     }
@@ -651,7 +649,7 @@ function StepFailedTests({ place, tests, more }) {
   );
 }
 
-// What a design group member's gate ran, from its start's gate_scope: the apps whose tests it ran (when it
+// What a group member's gate ran, from its start's gate_scope: the apps whose tests it ran (when it
 // was scoped to some) and the member it ran after. Null for the full gate over the whole branch.
 function memberGateNote(events) {
   const start = events.find((event) => event.kind === "stage.started" && event.gate_scope && event.gate_scope.scope === "member");
@@ -661,11 +659,6 @@ function memberGateNote(events) {
   if (!Array.isArray(apps)) return "Member gate" + after;
   const named = apps.filter((app) => typeof app === "string" && app !== "");
   return "Member gate: " + (named.length === 0 ? "no app" : named.join(", ")) + " tests" + after;
-}
-
-// The design review step's note for each correction round split into parts, as the server words it.
-function designSplits(events) {
-  return events.filter((event) => event.kind === "design_correction_split" && typeof event.design_round === "string").map((event) => event.design_round);
 }
 
 function RunSteps({ runId, events, rounds, running, ended = false, failedRun = false, onLogs }) {
@@ -686,7 +679,7 @@ function RunSteps({ runId, events, rounds, running, ended = false, failedRun = f
         const flakyList = flakyTests(step.events);
         const memberGate = memberGateNote(step.events);
         const place = runId + "\n" + step.events[0].event_id;
-        const name = step.round > 0 || step.designRound ? step.title : step.attempt > 1 ? step.stage + " · attempt " + step.attempt : step.stage;
+        const name = step.round > 0 ? step.title : step.attempt > 1 ? step.stage + " · attempt " + step.attempt : step.stage;
         const failure = kind === "failed" ? latestFailure(step.events) : null;
         const failedLog = failure === null ? null : failure.log;
         return (
@@ -697,9 +690,6 @@ function RunSteps({ runId, events, rounds, running, ended = false, failedRun = f
             <span className="run-step-time" aria-hidden={kind === "current" ? "true" : undefined}>{kind === "current" ? "In progress" + (took === null ? "" : " (" + took + ")") : took}</span>
             {note === null ? null : <p className="run-cleanup-note field-hint muted">{note}</p>}
             {memberGate === null ? null : <p className="run-step-note field-hint muted" data-step-gate-scope>{memberGate}</p>}
-            {designSplits(step.events).map((split, n) => (
-              <p key={"split" + n} className="run-step-note field-hint muted" data-step-design-split>{split}</p>
-            ))}
             {flaky === null ? null : (
               <StepDetail place={place} kind="rerun" label={"Re-run: " + flaky.label}>
                 <p className="run-flaky-note field-hint muted">{flaky.text}</p>
@@ -842,8 +832,6 @@ function PlanProposal({ plan, projectId, apiRun, control }) {
 export function RunTimeline({ timeline, listPath, runPath, follow, logs, control = null, startTab = "timeline", projectId = null }) {
   const { run, events, next_cursor: next } = timeline;
   const delivery = deliveryOf(run);
-  const { design, group, onFresh } = useLiveDesign(run, follow);
-  const designSource = follow === null ? null : { base: follow.base, token: follow.token };
   const [tab, setTab] = useState(startTab);
   const [logsOpened, setLogsOpened] = useState(startTab === "logs");
   const rounds = timeline.review_rounds;
@@ -889,7 +877,6 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <FollowupsDrafted run={run} projectId={projectId} />
           <AcceptNotes run={run} runPath={runPath} />
           <MissingReport run={run} control={control} />
-          <DesignStoppedNote run={run} control={control} />
           <RowActions run={run} control={control} />
           <CleanupCard run={run} control={control} />
           {run.delivery === "merge_local" && follow !== null && projectId !== null ?<Unpushed unpushed={run.unpushed ?? null} push={{ token: follow.token, projectId }} /> : null}
@@ -906,17 +893,15 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <RunImplementer run={run} />
         </div>
       </div>
-      <QuickFix run={run} control={control} source={designSource} />
+      <QuickFix run={run} control={control} />
       {typeof run.delivery_review === "object" && run.delivery_review !== null ? <DeliveryReview review={run.delivery_review} runId={run.run_id} control={control} /> : null}
       <InvestigateReport run={run} control={control} projectId={projectId} />
-      {run.design_files_needed !== null && typeof run.design_files_needed === "object" ? <DesignFilesNeeded run={run} control={control} /> : null}
-      {group !== null ? <DesignGroup group={group} source={designSource} /> : run.design_files_needed !== null && typeof run.design_files_needed === "object" ? null : design === null ? null : <DesignReview design={design} source={designSource} />}
       <div className="feature-tabs" role="tablist" aria-label="Run details">
         {RUN_TABS.map(([id, label]) => (
           <button key={id} type="button" role="tab" id={"run-tab-" + id} aria-selected={tab === id ? "true" : "false"} aria-controls={"run-panel-" + id} data-run-tab={id} onClick={() => choose(id)}>{label}</button>
         ))}
       </div>
-      {live ? <FollowLive key={follow.base} rounds={rounds} token={follow.token} base={follow.base} from={events.length > 0 ? events[events.length - 1].event_id : follow.cursor} shown={events} draw={panelsOf} quiet={tab === "logs"} onFresh={onFresh} /> : panelsOf(events)}
+      {live ? <FollowLive key={follow.base} rounds={rounds} token={follow.token} base={follow.base} from={events.length > 0 ? events[events.length - 1].event_id : follow.cursor} shown={events} draw={panelsOf} quiet={tab === "logs"} /> : panelsOf(events)}
       {next !== null && tab !== "logs" && <button type="button" data-more="events" onClick={() => navigate(runPath + "/after/" + encodeURIComponent(next))}>Load more events</button>}
       {logsOpened && (
         <div className="feature-panel" id="run-panel-logs" role="tabpanel" aria-labelledby="run-tab-logs" hidden={tab !== "logs"}>
@@ -942,7 +927,7 @@ function streamedEvent(block) {
 // The events that came after the page was drawn, read from the run's event stream with the token in
 // the header (the browser's own stream object cannot send one). A stream that ends or breaks is
 // opened again from the last event seen, and an event already shown is never shown twice.
-function FollowLive({ token, base, from, shown, rounds, draw, quiet = false, onFresh = null }) {
+function FollowLive({ token, base, from, shown, rounds, draw, quiet = false }) {
   const [more, setMore] = useState([]);
   const [status, setStatus] = useState("live");
   const [retry, setRetry] = useState(0);
@@ -952,9 +937,6 @@ function FollowLive({ token, base, from, shown, rounds, draw, quiet = false, onF
   const restarting = useRef(false);
   // Every event id accepted so far, so a repeat is told apart in constant time.
   const ids = useRef(new Set());
-  // Told of each batch of new events; a ref, so the open stream always calls the latest one.
-  const freshTo = useRef(onFresh);
-  freshTo.current = onFresh;
   useEffect(() => {
     let current = true;
     let timer = null;
@@ -1017,10 +999,7 @@ function FollowLive({ token, base, from, shown, rounds, draw, quiet = false, onF
             ids.current.add(event.event_id);
             fresh.push(event);
           }
-          if (fresh.length > 0) {
-            setMore((known) => [...known, ...fresh]);
-            if (freshTo.current !== null) freshTo.current(fresh);
-          }
+          if (fresh.length > 0) setMore((known) => [...known, ...fresh]);
         }
         again();
       } catch (failure) {

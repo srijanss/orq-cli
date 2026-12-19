@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use orq_orchestrator::{
     lock_private_settings, private_settings_waiters, restore_private_settings,
-    save_design_review_setting, save_mcp_servers_setting, DesignReviewBy,
+    save_design_review_setting, save_mcp_servers_setting, save_session_allow_setting,
+    DesignReviewBy,
 };
 use orq_test_support::GitFixture;
 
@@ -108,11 +109,11 @@ impl orq_core::remote_inbox::ProjectsProvider for RefusingProject {
         Ok(Some(Box::new(lock_private_settings(&self.root)?)))
     }
 
-    fn save_design_review(&self, _id: &str, review: &str) -> Result<Option<String>, String> {
-        save_design_review_setting(&self.root, DesignReviewBy::parse(review)?)
+    fn save_session_allow(&self, _id: &str, forms: &[String]) -> Result<Option<String>, String> {
+        save_session_allow_setting(&self.root, forms)
     }
 
-    fn restore_design_review(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
+    fn restore_session_allow(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
         restore_private_settings(&self.root, previous.as_deref())
     }
 
@@ -133,8 +134,8 @@ impl orq_core::remote_inbox::ProjectsProvider for RefusingProject {
 }
 
 #[test]
-fn a_settings_save_whose_review_is_put_back_after_orq_db_refuses_keeps_an_mcp_save_made_meanwhile()
-{
+fn a_settings_save_whose_session_commands_are_put_back_after_orq_db_refuses_keeps_an_mcp_save_made_meanwhile(
+) {
     use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
     let repo = GitFixture::new();
     let base = orq_test_support::process_temp_dir()
@@ -153,7 +154,7 @@ fn a_settings_save_whose_review_is_put_back_after_orq_db_refuses_keeps_an_mcp_sa
         mcp: Default::default(),
     };
 
-    let body = serde_json::json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "session", "revision": 0});
+    let body = serde_json::json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "session_allow": ["uv lock"], "revision": 0});
     let request = Request {
         method: "POST",
         path: "/api/projects/alpha/settings",
@@ -177,7 +178,7 @@ fn a_settings_save_whose_review_is_put_back_after_orq_db_refuses_keeps_an_mcp_sa
 
     let text = fs::read_to_string(repo.root().join(".git/orq/run.toml")).unwrap();
     assert!(text.contains("playwright"), "{text}");
-    assert!(!text.contains("review"), "{text}");
+    assert!(!text.contains("uv lock"), "{text}");
 }
 
 #[test]

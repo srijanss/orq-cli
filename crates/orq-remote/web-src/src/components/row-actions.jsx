@@ -2,11 +2,10 @@ import { cloneElement, useContext, useState } from "react";
 import { Icon } from "../icons.jsx";
 import { usePhone } from "../shell.jsx";
 import { actionRequest, controlPath, jsonOrNull, runPath } from "../api.js";
-import { designGroupOf, designOf, listOf } from "../lib/design.js";
 import { preselect, readLaunchProfiles } from "../lib/launch.js";
 import { RUN_ID } from "../lib/paths.js";
 import { SET_ASIDE_QUESTION, acceptable, dirtyFiles, endingReasonOf } from "../lib/runs.js";
-import { Confirm, toneClass } from "./dialogs.jsx";
+import { Confirm } from "./dialogs.jsx";
 import { FloatingQuestion, MenuContext, MoreMenu, itemProps } from "./popups.jsx";
 import { RunAction } from "./run-action.jsx";
 
@@ -92,135 +91,9 @@ function ModelAction({ run, control }) {
   );
 }
 
-// The steps a frontend run's design review is made of: a run that ended needing review or failed in one of
-// them takes a person's own design issues for one more correction round.
-const DESIGN_STEPS = ["design_review", "design_fix", "design_code_review"];
-const PERSON_SEVERITIES = [["major", "Major"], ["minor", "Minor"], ["critical", "Critical"]];
-let personIssueKey = 0;
-const blankPersonIssue = () => ({ key: ++personIssueKey, section: "", viewport: "all", expected: "", actual: "", fix: "", severity: "major" });
-
-// The design rounds a person's issues are for, and the design group member that has them (null for a run of one
-// feature): a design group's issues go to the member it stopped at, the one its resume continues with.
-function issuesDesignOf(run) {
-  const group = designGroupOf(run);
-  if (group === null) {
-    const design = designOf(run);
-    return design === null ? null : { design, member: null };
-  }
-  const stopped = group.members.find((member) => member.feature === group.stopped);
-  return stopped === undefined || stopped.design === null ? null : { design: stopped.design, member: stopped.feature };
-}
-
-function takesDesignIssues(run) {
-  return (run.state === "needs_review" || run.state === "failed") && DESIGN_STEPS.includes(run.stage) && issuesDesignOf(run) !== null;
-}
-
 // A run that needs review whose worktree has no escalated review: the server refuses to review it again.
 function cannotReviewAgain(run) {
   return run.state === "needs_review" && run.review_again_possible === false;
-}
-
-// Under the run page's header of a run its design review stopped: what carries it on.
-export function DesignStoppedNote({ run, control }) {
-  if (control === null || !cannotReviewAgain(run) || !takesDesignIssues(run)) return null;
-  return <p className="run-design-stopped muted" data-design-stopped-note="">The design review stopped this run. Add the issues it should fix and run another round, or accept or discard it.</p>;
-}
-
-// Add design issues on the run page: a form of one or more issues, each a section (the report's section names
-// suggested), a viewport (the run's or All), what was expected, what is wrong, how to fix it (optional) and a
-// severity. Run another round posts them; the server checks them as `orq run resume --design-issues` does and
-// resumes the run with them. A refusal shows its reason in the form, which stays open to be corrected.
-function DesignIssuesAction({ run, control, primary = false }) {
-  const [phase, setPhase] = useState("idle");
-  const [note, setNote] = useState("");
-  const [issues, setIssues] = useState(() => [blankPersonIssue()]);
-  const { design, member } = issuesDesignOf(run);
-  const named = (list, of) => [...new Set(list.filter((item) => item !== null && typeof item === "object" && typeof item[of] === "string" && item[of] !== "").map((item) => item[of]))];
-  const viewports = named(design.rounds.flatMap((round) => listOf(round.viewports)), "name").filter((name) => name !== "all");
-  const sections = named(design.rounds.flatMap((round) => listOf(round.issues)), "section");
-  const listId = "design-issue-sections-" + run.run_id;
-  const path = controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/design-issues");
-  const change = (key, field, value) => setIssues(issues.map((issue) => (issue.key === key ? { ...issue, [field]: value } : issue)));
-  const open = () => {
-    setNote("");
-    setIssues([blankPersonIssue()]);
-    setPhase("asking");
-  };
-  const send = async () => {
-    setPhase("sending");
-    setNote("");
-    let text = "The issues could not be sent.";
-    const sent = issues.map((issue) => ({ section: issue.section.trim(), viewport: issue.viewport, expected: issue.expected.trim(), actual: issue.actual.trim(), ...(issue.fix.trim() === "" ? {} : { fix_direction: issue.fix.trim() }), severity: issue.severity }));
-    try {
-      const response = await actionRequest(path, control.token, { issues: sent });
-      if (response.status === 401) return;
-      const body = await jsonOrNull(response);
-      if (response.ok) {
-        const next = body !== null && typeof body.run === "string" && body.run !== "" ? body.run : run.run_id;
-        setNote("Correcting your issues" + (member === null ? "" : " for " + member) + " as run " + next + ".");
-        setPhase("done");
-        control.onDone();
-        return;
-      } else if (response.status === 403) text = "Not allowed.";
-      else if (body !== null && typeof body.error === "string") text = body.error;
-    } catch (unreachable) {
-      text = "The server could not be reached.";
-    }
-    setNote(text);
-    setPhase("asking");
-  };
-  const sending = phase === "sending";
-  const area = (issue, field, data, label) => (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      <textarea {...{ [data]: "" }} rows={2} maxLength={2000} value={issue[field]} onChange={(event) => change(issue.key, field, event.target.value)} />
-    </label>
-  );
-  return (
-    <div className="run-action">
-      {phase === "idle" ? <button type="button" className={toneClass(primary ? "primary" : undefined)} data-design-issues="" onClick={open}><Icon name="plus" size={16} />Add design issues</button> : null}
-      {phase === "asking" || sending ? (
-        <div className="confirm design-issues-form" role="group" aria-label="Your design issues" data-design-issues-form="">
-          {member === null ? null : <p className="design-issues-member" data-design-issues-member="">{"For " + member}</p>}
-          <datalist id={listId} data-issue-sections="">{sections.map((section) => <option key={section} value={section} />)}</datalist>
-          {issues.map((issue, at) => (
-            <fieldset key={issue.key} className="confirm-fields person-issue" data-person-issue={at}>
-              <legend>{"Issue " + (at + 1)}</legend>
-              <label className="field">
-                <span className="field-label">Section</span>
-                <input type="text" data-issue-section="" list={listId} maxLength={200} value={issue.section} onChange={(event) => change(issue.key, "section", event.target.value)} />
-              </label>
-              <label className="field">
-                <span className="field-label">Viewport</span>
-                <select data-issue-viewport="" value={issue.viewport} onChange={(event) => change(issue.key, "viewport", event.target.value)}>
-                  <option value="all">All</option>
-                  {viewports.map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
-              </label>
-              {area(issue, "expected", "data-issue-expected", "Expected")}
-              {area(issue, "actual", "data-issue-actual", "What's wrong")}
-              {area(issue, "fix", "data-issue-fix", "How to fix (optional)")}
-              <label className="field">
-                <span className="field-label">Severity</span>
-                <select data-issue-severity="" value={issue.severity} onChange={(event) => change(issue.key, "severity", event.target.value)}>
-                  {PERSON_SEVERITIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-              </label>
-              {issues.length > 1 ? <button type="button" data-design-issue-remove="" disabled={sending} onClick={() => setIssues(issues.filter((other) => other.key !== issue.key))}>Remove</button> : null}
-            </fieldset>
-          ))}
-          <div className="confirm-actions">
-            <button type="button" data-design-issue-add="" disabled={sending} onClick={() => setIssues([...issues, blankPersonIssue()])}>Add another</button>
-            <button type="button" className="primary-button" data-design-issues-send="" disabled={sending} onClick={send}>Run another round</button>
-            <button type="button" data-cancel="" disabled={sending} onClick={() => setPhase("idle")}>Cancel</button>
-          </div>
-          {sending ? <span role="status">Sending…</span> : null}
-          {note !== "" ? <span role="status" className="run-action-note error-text" data-design-issues-refused="">{note}</span> : null}
-        </div>
-      ) : null}
-      {phase === "done" ? <span role="status" className="run-action-note">{note}</span> : null}
-    </div>
-  );
 }
 
 // A run waiting for design files resumes once they are added.
@@ -254,7 +127,7 @@ export function RowActions({ run, control, menu = false }) {
   // Its tests are running in the worktree: nothing may change the run under them, so nothing is offered.
   if (run.state === "accepting") return <span className="run-actions muted" data-accept-busy>{"Accept, Review again, Resume and Discard wait: an accept is running"}</span>;
   const pause = run.state === "running" ? <RunAction kind="pause" label="Pause" icon="pause" question={"Pause " + run.run_id + "?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/pause")} token={control.token} onDone={control.onDone} done={() => "Pause requested."} /> : null;
-  // A run that needs review with no escalated review cannot be reviewed again: it takes design issues, or an accept or discard.
+  // A run that needs review with no escalated review cannot be reviewed again: it takes an accept or discard.
   const noReviewAgain = cannotReviewAgain(run);
   const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
   const stop = run.state === "running" || run.state === "pause_requested" ? <RunAction kind="stop" label="Stop" tone="danger" icon="stop" question={"Stop " + run.run_id + "?" + (run.kind === "plan" ? " Claude stops drafting." : " Its process ends and it can be resumed later.")} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/stop")} token={control.token} onDone={control.onDone} done={() => "Stopped."} /> : null;
@@ -275,12 +148,9 @@ export function RowActions({ run, control, menu = false }) {
   const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : run.state === "needs_review" ? queued("queue-run-review-again", "review_again", "Queue review again", "Review again") : queued("queue-run-resume", "resume", "Queue resume", "Resume", true);
   const queueAccept = acceptable(run) ? queued("queue-run-accept", "accept", "Queue accept", "Accept") : null;
   const model = run.state === "paused" ? <ModelAction run={run} control={control} /> : null;
-  // Only the run page carries the design review, so only there does a design run take a person's issues.
-  const designIssues = takesDesignIssues(run) ? <DesignIssuesAction run={run} control={control} primary={noReviewAgain} /> : null;
   const setAside = dirtyFiles(run) === null ? null : <RunAction kind="merge-set-aside" label="Set aside my changes and merge" icon="check" question={SET_ASIDE_QUESTION} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/merge-set-aside")} token={control.token} onDone={control.onDone} done={(next) => (next === "" ? "Merging." : "Merging as run " + next + ".")} />;
-  if (pause === null && resume === null && stop === null && discard === null && accept === null && mergeAccepted === null && model === null && setAside === null && designIssues === null) return null;
-  // The design issues are the way on for a run its design review stopped, so they come first there.
-  const lead = noReviewAgain ? [designIssues, pause, resume, reviewAgain] : [pause, resume, reviewAgain, designIssues];
+  if (pause === null && resume === null && stop === null && discard === null && accept === null && mergeAccepted === null && model === null && setAside === null) return null;
+  const lead = [pause, resume, reviewAgain];
   const all = [...lead, setAside, mergeAccepted, model, stop, accept, queueResume, queueAccept, discard].filter((action) => action !== null);
   if (menu && all[0].type === RunAction) all[0] = cloneElement(all[0], { float: true });
   if (!menu || all.length === 1) return <span className="run-actions">{all}</span>;

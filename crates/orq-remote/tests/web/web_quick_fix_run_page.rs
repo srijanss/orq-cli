@@ -9,16 +9,10 @@ use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const MR: &str = "https://gitlab.example/o/r/-/merge_requests/7";
-const SELECTORS: [&str; 20] = [
+const SELECTORS: [&str; 14] = [
     "[data-quick-fix-push-ci]",
     "[data-quick-fix-ci]",
     "[data-quick-fix-ci-log]",
-    "[data-quick-fix-screenshots]",
-    "[data-quick-fix-page]",
-    "[data-quick-fix-shot]",
-    "[data-quick-fix-scrolls-sideways]",
-    "[data-quick-fix-not-captured]",
-    "img[src^='blob:']",
     "[data-quick-fix-cut]",
     "[data-quick-fix]",
     "[data-quick-fix-file]",
@@ -75,16 +69,6 @@ fn page_with(
         json!({"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}}),
         json!({"status": 200, "json": projects}),
     ];
-    // The page asks for each screenshot's image before it follows the run's events.
-    let shots: usize = run["quick_fix"]["screenshots"]["pages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|page| page["screenshots"].as_array().map_or(0, Vec::len))
-        .sum();
-    let png =
-        json!({"status": 200, "json": {"content_type": "image/png", "data": base64(SHOT_PNG)}});
-    responses.extend(std::iter::repeat(png).take(shots));
     responses.push(json!({"status": 200, "stream": [], "end": "hold"}));
     responses.extend(replies);
     let mut all = vec![json!({"submit": TOKEN})];
@@ -456,114 +440,5 @@ fn a_failed_pipeline_shows_the_job_log_tail_and_sends_back_with_the_note_filled_
             "/api/projects/alpha/runs/q-2/resume".to_string(),
             json!({"answer": note})
         )]
-    );
-}
-
-const SHOT_PNG: &[u8] = b"\x89PNG\r\n\x1a\nfake-image-bytes";
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for at in 0..4 {
-            out.push(if at <= chunk.len() {
-                ALPHABET[(n >> (18 - 6 * at) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
-fn screenshots() -> Value {
-    let shot = |viewport: &str, width: u64, image_width: u64| {
-        json!({"viewport": viewport, "viewport_width": width, "viewport_height": 800,
-            "image": format!("quick-fix-pages/design/round-1/{viewport}/dashboard.png"),
-            "image_width": image_width, "scrolls_sideways": image_width > width})
-    };
-    json!({"status": "captured", "reason": null, "pages": [
-        {"route": "/account/dashboard/", "not_captured": null,
-         "screenshots": [shot("desktop", 1280, 1280), shot("mobile", 375, 430)]},
-        {"route": "/account/sign-in-security/", "screenshots": [],
-         "not_captured": "the page needs a signed-in user and the project has no design login, so it is not captured"}]})
-}
-
-#[test]
-fn the_run_page_shows_the_pages_screenshots_beside_the_diff_flags_a_wide_one_and_says_why_one_is_missing(
-) {
-    let Some(out) = page_with(
-        |fix| fix["screenshots"] = screenshots(),
-        Vec::new(),
-        Vec::new(),
-    ) else {
-        return;
-    };
-
-    // Two pages: one with a desktop and a mobile screenshot, one that says why it has none.
-    assert_eq!(count(&out, "[data-quick-fix-screenshots]"), 1, "{out}");
-    assert_eq!(count(&out, "[data-quick-fix-page]"), 2, "{out}");
-    assert_eq!(count(&out, "[data-quick-fix-shot]"), 2, "{out}");
-    assert_eq!(count(&out, "img[src^='blob:']"), 2, "{out}");
-    // Only the mobile one is wider than its viewport.
-    assert_eq!(count(&out, "[data-quick-fix-scrolls-sideways]"), 1, "{out}");
-    assert_eq!(count(&out, "[data-quick-fix-not-captured]"), 1, "{out}");
-    let shown = texts(&out);
-    for wanted in [
-        "/account/dashboard/",
-        "/account/sign-in-security/",
-        "Scrolls sideways",
-        "Not captured: the page needs a signed-in user and the project has no design login, so it is not captured",
-    ] {
-        assert!(
-            shown.iter().any(|text| text.contains(wanted)),
-            "{wanted:?} not in {shown:?}"
-        );
-    }
-    // Fetched through the design image route.
-    let asked: Vec<&str> = out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["url"].as_str())
-        .filter(|url| url.contains("/design/image"))
-        .collect();
-    for path in [
-        "quick-fix-pages%2Fdesign%2Fround-1%2Fdesktop%2Fdashboard.png",
-        "quick-fix-pages%2Fdesign%2Fround-1%2Fmobile%2Fdashboard.png",
-    ] {
-        assert!(
-            asked.contains(
-                &format!("/api/projects/alpha/runs/q-2/design/image?path={path}").as_str()
-            ),
-            "{path} not asked: {asked:?}"
-        );
-    }
-
-    // A run with no record shows no section; one whose record says why nothing was captured says why.
-    let Some(none) = page(Vec::new(), Vec::new()) else {
-        return;
-    };
-    assert_eq!(count(&none, "[data-quick-fix-screenshots]"), 0, "{none}");
-    let Some(why) = page_with(
-        |fix| {
-            fix["screenshots"] = json!({"status": "not_captured", "pages": [],
-                "reason": "the project has no [design].start_command, so its pages are not captured"});
-        },
-        Vec::new(),
-        Vec::new(),
-    ) else {
-        return;
-    };
-    assert_eq!(count(&why, "[data-quick-fix-screenshots]"), 1, "{why}");
-    assert_eq!(count(&why, "[data-quick-fix-shot]"), 0, "{why}");
-    assert!(
-        texts(&why)
-            .iter()
-            .any(|text| text.contains("the project has no [design].start_command")),
-        "{why}"
     );
 }

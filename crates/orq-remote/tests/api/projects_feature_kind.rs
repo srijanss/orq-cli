@@ -1,6 +1,5 @@
-//! A feature is standard or frontend, kept in orq.db by project and feature name, never in the ledger. The web's
-//! feature detail sets it through an authenticated action like the page's others, and the features and runs lists
-//! say each one's kind.
+//! A feature is standard or frontend, kept in orq.db by project and feature name, never in the ledger, and set
+//! by `orq feature kind`. The features and runs lists say each one's kind.
 
 use crate::web_deps;
 
@@ -79,15 +78,15 @@ fn call(
     (r.status, r.body)
 }
 
-fn set_kind(s: &Setup, feature: &str, kind: &str) -> (u16, Value) {
-    let body = json!({ "kind": kind }).to_string();
-    call(
-        s,
-        "POST",
-        &format!("/api/projects/alpha/features/{feature}/kind"),
-        Some("Bearer tok"),
-        body.as_bytes(),
-    )
+/// Sets the kind of `feature` of project alpha as `orq feature kind` does.
+fn set_kind(s: &Setup, feature: &str, kind: &str) {
+    let git = orq_git::resolve_project(&s.scan.join("alpha")).unwrap();
+    let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
+    let set =
+        orq_remote::projects::set_feature_kind_at(&s.roots.database(), &git, &root, feature, kind)
+            .unwrap()
+            .unwrap();
+    assert_eq!(set.as_str(), kind);
 }
 
 fn kinds(s: &Setup) -> Vec<(String, String)> {
@@ -127,18 +126,12 @@ fn a_feature_set_to_frontend_reads_back_as_frontend_and_every_other_stays_standa
         [pair("page", "standard"), pair("engine", "standard")],
         "standard by default"
     );
-    assert_eq!(
-        set_kind(&s, "page", "frontend"),
-        (200, json!({"feature": "page", "kind": "frontend"}))
-    );
+    set_kind(&s, "page", "frontend");
     assert_eq!(
         kinds(&s),
         [pair("page", "frontend"), pair("engine", "standard")]
     );
-    assert_eq!(
-        set_kind(&s, "page", "standard"),
-        (200, json!({"feature": "page", "kind": "standard"}))
-    );
+    set_kind(&s, "page", "standard");
     assert_eq!(
         kinds(&s),
         [pair("page", "standard"), pair("engine", "standard")]
@@ -147,52 +140,6 @@ fn a_feature_set_to_frontend_reads_back_as_frontend_and_every_other_stays_standa
         std::fs::read(alpha.join(".tdd-features.json")).unwrap(),
         ledger,
         "the ledger gets no new field"
-    );
-}
-
-#[test]
-fn each_feature_says_the_design_package_folder_it_resolves_to_its_own_a_shared_one_or_none() {
-    let s = setup("kind-design-package");
-    let alpha = git_repo(&s.scan, "alpha");
-    let ledger = json!([
-        {"featureName": "page", "status": "pending"},
-        {"featureName": "home", "status": "pending", "description": "The footer.\n\nDesign package: egiftit-homepage\nDesign components: F01\n"},
-        {"featureName": "lost", "status": "pending", "description": "Design package: nowhere\n"},
-        {"featureName": "engine", "status": "draft"},
-    ]);
-    std::fs::write(alpha.join(".tdd-features.json"), ledger.to_string()).unwrap();
-    for package in ["page", "egiftit-homepage", "home"] {
-        std::fs::create_dir_all(alpha.join("designs").join(package)).unwrap();
-    }
-
-    let (status, body) = call(
-        &s,
-        "GET",
-        "/api/projects/alpha/features",
-        Some("Bearer tok"),
-        b"",
-    );
-    assert_eq!(status, 200, "{body}");
-    let packages: Vec<(String, Value)> = body["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| {
-            (
-                f["name"].as_str().unwrap().to_string(),
-                f["design_package"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        packages,
-        [
-            ("page".to_string(), json!("page")),
-            ("home".to_string(), json!("egiftit-homepage")),
-            ("lost".to_string(), Value::Null),
-            ("engine".to_string(), Value::Null),
-        ],
-        "a feature naming a shared package reads it, never its own folder; a package not on disk is none"
     );
 }
 
@@ -264,78 +211,10 @@ fn each_run_says_the_kind_of_its_feature() {
         [pair("engine", "standard"), pair("page", "standard")],
         "standard by default"
     );
-    assert_eq!(set_kind(&s, "page", "frontend").0, 200);
+    set_kind(&s, "page", "frontend");
     assert_eq!(
         run_kinds(&s),
         [pair("engine", "standard"), pair("page", "frontend")]
-    );
-}
-
-#[test]
-fn an_unknown_kind_a_feature_not_in_the_ledger_a_missing_token_and_actions_off_are_refused() {
-    let s = setup("kind-refused");
-    git_repo(&s.scan, "alpha");
-
-    assert_eq!(
-        set_kind(&s, "page", "backend").0,
-        400,
-        "only standard and frontend are kinds"
-    );
-    assert_eq!(
-        set_kind(&s, "nowhere", "frontend"),
-        (
-            409,
-            json!({"error": "nowhere is not in this project's ledger"})
-        )
-    );
-    assert_eq!(
-        call(
-            &s,
-            "POST",
-            "/api/projects/gamma/features/page/kind",
-            Some("Bearer tok"),
-            br#"{"kind":"frontend"}"#
-        )
-        .0,
-        404,
-        "no such project"
-    );
-    assert_eq!(
-        call(
-            &s,
-            "POST",
-            "/api/projects/alpha/features/page/kind",
-            Some("Bearer tok"),
-            br#"{"kind":"frontend","extra":1}"#
-        )
-        .0,
-        400
-    );
-
-    for authorization in [None, Some("Bearer wrong")] {
-        assert_eq!(
-            call(
-                &s,
-                "POST",
-                "/api/projects/alpha/features/page/kind",
-                authorization,
-                br#"{"kind":"frontend"}"#
-            )
-            .0,
-            401,
-            "{authorization:?}"
-        );
-    }
-    std::fs::write(s.roots.config_file(), "remote_actions = false\n").unwrap();
-    assert_eq!(
-        set_kind(&s, "page", "frontend").0,
-        404,
-        "the switch is an action like the page's others"
-    );
-    assert_eq!(
-        kinds(&s),
-        [pair("page", "standard"), pair("engine", "standard")],
-        "nothing refused was kept"
     );
 }
 
@@ -346,7 +225,7 @@ fn listing_reads_an_older_database_as_all_standard_without_upgrading_it() {
     let s = setup("kind-list-read-only");
     let alpha = git_repo(&s.scan, "alpha");
     create_run(&s, &alpha, "r-page", "page");
-    assert_eq!(set_kind(&s, "page", "frontend").0, 200);
+    set_kind(&s, "page", "frontend");
     let db = s.roots.database();
     let version = || -> u32 {
         rusqlite::Connection::open(&db)

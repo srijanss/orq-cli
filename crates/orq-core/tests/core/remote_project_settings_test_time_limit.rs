@@ -67,15 +67,6 @@ impl ProjectsProvider for Fake {
         Ok(Some([None, None, None]))
     }
 
-    fn save_design_review(&self, _id: &str, _review: &str) -> Result<Option<String>, String> {
-        self.call("save_design_review")
-            .map(|()| Some("[design]\nreview = \"session\"\n".to_string()))
-    }
-
-    fn restore_design_review(&self, _id: &str, _previous: Option<String>) -> Result<(), String> {
-        self.call("restore_design_review")
-    }
-
     fn save_test_time_limit(&self, _id: &str, seconds: u64) -> Result<Option<String>, String> {
         self.call("save_test_time_limit")?;
         self.saved.borrow_mut().push(seconds);
@@ -210,113 +201,26 @@ fn a_limit_save_orq_db_refuses_puts_the_config_back_as_it_was() {
     assert_eq!(failed.restored.borrow().len(), 1);
 }
 
-/// A save sending both the design review and the test time limit.
-fn save_both(roots: &StorageRoots, fake: &Fake) -> (u16, Value) {
-    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "rounds", "test_time_limit_minutes": 30, "revision": 0});
-    let request = Request {
-        method: "POST",
-        path: "/api/projects/alpha/settings",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let reply = handle_with_body(
-        roots,
-        &RemoteConfig {
-            token: "tok".into(),
-        },
-        "p",
-        "p",
-        &request,
-        body.to_string().as_bytes(),
-        fake,
-    );
-    assert!(
-        !reply.body.to_string().contains("someone"),
-        "no reason names a path: {}",
-        reply.body
-    );
-    (reply.status, reply.body)
-}
-
 #[test]
-fn a_limit_that_cannot_be_saved_puts_the_design_review_back_and_leaves_orq_db_alone() {
-    let roots = roots("both-config-fails");
+fn a_limit_that_cannot_be_put_back_is_answered_without_naming_a_path() {
+    let roots = roots("put-back-fails");
     let fails = failing(
-        || Ok(ProjectSettingsSave::Saved(json!({"revision": 1}))),
-        &["save_test_time_limit"],
+        || Ok(ProjectSettingsSave::Conflict),
+        &["restore_test_time_limit"],
     );
     assert_eq!(
-        save_both(&roots, &fails),
+        save(&roots, &fails, json!(30)),
         (
             500,
-            json!({"error": "the test time limit could not be saved"})
+            json!({"error": "the test time limit could not be put back"})
         )
     );
     assert_eq!(
         *fails.calls.borrow(),
         [
-            "save_design_review",
             "save_test_time_limit",
-            "restore_design_review"
+            "save_project_settings",
+            "restore_test_time_limit"
         ]
     );
-}
-
-#[test]
-fn a_save_orq_db_refuses_or_fails_puts_back_the_limit_then_the_design_review() {
-    let roots = roots("both-db-refuses");
-    let conflict = fake(|| Ok(ProjectSettingsSave::Conflict));
-    assert_eq!(save_both(&roots, &conflict).0, 409);
-    let order = [
-        "save_design_review",
-        "save_test_time_limit",
-        "save_project_settings",
-        "restore_test_time_limit",
-        "restore_design_review",
-    ];
-    assert_eq!(*conflict.calls.borrow(), order);
-
-    let failed = fake(|| Err(SECRET_REASON.into()));
-    assert_eq!(
-        save_both(&roots, &failed),
-        (
-            500,
-            json!({"error": "the project's settings could not be saved"})
-        )
-    );
-    assert_eq!(*failed.calls.borrow(), order);
-}
-
-#[test]
-fn every_put_back_is_tried_even_when_one_fails_and_the_failure_is_answered() {
-    let roots = roots("both-put-back-fails");
-    let order = [
-        "save_design_review",
-        "save_test_time_limit",
-        "save_project_settings",
-        "restore_test_time_limit",
-        "restore_design_review",
-    ];
-    for (fail, answer) in [
-        (
-            &["restore_test_time_limit"][..],
-            "the test time limit could not be put back",
-        ),
-        (
-            &["restore_design_review"][..],
-            "the design review could not be put back",
-        ),
-        (
-            &["restore_test_time_limit", "restore_design_review"][..],
-            "the design review could not be put back",
-        ),
-    ] {
-        let fails = failing(|| Ok(ProjectSettingsSave::Conflict), fail);
-        assert_eq!(
-            save_both(&roots, &fails),
-            (500, json!({"error": answer})),
-            "{fail:?}"
-        );
-        assert_eq!(*fails.calls.borrow(), order, "{fail:?}");
-    }
 }

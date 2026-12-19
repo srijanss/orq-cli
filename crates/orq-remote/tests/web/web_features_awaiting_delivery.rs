@@ -1,7 +1,6 @@
 //! A feature `awaiting_delivery` (built on a group run's branch, waiting for the run to deliver it): the features
 //! API passes it through with the branch (`held_on`) and run (`held_by`) it waits on, and the web shows it as
-//! "Built, awaiting delivery" on the Features page, the feature's page and a group run's member list, with no
-//! Start or Queue.
+//! "Built, awaiting delivery" on the Features page and the feature's page, with no Start or Queue.
 
 use crate::web_chromium;
 use crate::web_deps;
@@ -100,110 +99,6 @@ fn the_features_api_returns_a_feature_awaiting_delivery_with_the_branch_and_run_
     assert!(
         next.get("held_on").is_none() && next.get("held_by").is_none(),
         "a feature held by no run has neither: {body}"
-    );
-}
-
-/// A design group run `run` of shop-header (passed) and shop-cards (implementing), with shop-header
-/// `awaiting_delivery` held by run `held_by` and shop-cards in progress.
-fn stored_group_run(s: &Setup, run: &str, held_by: &str) {
-    use orq_orchestrator::{Event, RunRecord, RunStore};
-    let path = git_repo(&s.scan, "alpha");
-    let branch = format!("orq/{run}");
-    std::fs::write(
-        path.join(".tdd-features.json"),
-        json!([
-            {"featureName": "shop-header", "dependsOn": [], "status": "awaiting_delivery", "heldOn": format!("orq/{held_by}"), "heldBy": held_by},
-            {"featureName": "shop-cards", "dependsOn": ["shop-header"], "status": "in_progress"}
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    let project = orq_git::project_id(&orq_git::resolve_project(&path).unwrap());
-    let store = RunStore::new(&s.roots.state);
-    let record = RunRecord {
-        run_id: run.into(),
-        project_id: project.clone(),
-        feature_id: "shop-header".into(),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch,
-        worktree: s.scan.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-        delivery: Default::default(),
-    };
-    store.create(&record).unwrap();
-    let events = [
-        (
-            "run.grouped",
-            json!({"features": ["shop-header", "shop-cards"]}),
-        ),
-        (
-            "design_group.member_step",
-            json!({"member": "shop-header", "index": 1, "of": 2, "step": "design"}),
-        ),
-        (
-            "design_group.member_passed",
-            json!({"member": "shop-header", "index": 1, "of": 2, "step": "design_group.member_passed"}),
-        ),
-        (
-            "design_group.member_step",
-            json!({"member": "shop-cards", "index": 2, "of": 2, "step": "implement"}),
-        ),
-    ];
-    for (n, (kind, payload)) in events.into_iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.clone(),
-            feature_id: "shop-header".into(),
-            kind: kind.into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload,
-        };
-        store.append_event(&event).unwrap();
-    }
-}
-
-#[test]
-fn a_group_runs_member_awaiting_delivery_says_so_on_the_run_page() {
-    let s = setup("group-member-awaiting-delivery");
-    stored_group_run(&s, "r-1", "r-1");
-    let (status, body) = get(&s, "/api/projects/alpha/runs/r-1");
-    assert_eq!(status, 200, "{body}");
-    let members = body["run"]["design_group"]["members"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{body}"))
-        .clone();
-    assert_eq!(
-        (&members[0]["feature"], &members[0]["ledger_status"]),
-        (&json!("shop-header"), &json!("awaiting_delivery")),
-        "{body}"
-    );
-    assert!(
-        members[1].get("ledger_status").is_none(),
-        "a member not awaiting delivery has none: {body}"
-    );
-}
-
-#[test]
-fn a_member_awaiting_delivery_held_by_another_run_does_not_say_so_on_this_runs_page() {
-    let s = setup("group-member-held-by-another-run");
-    stored_group_run(&s, "r-1", "r-2");
-    let (status, body) = get(&s, "/api/projects/alpha/runs/r-1");
-    assert_eq!(status, 200, "{body}");
-    let members = body["run"]["design_group"]["members"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{body}"))
-        .clone();
-    assert!(
-        members[0].get("ledger_status").is_none(),
-        "r-2 holds shop-header, not r-1: {body}"
     );
 }
 
@@ -365,39 +260,6 @@ fn a_feature_awaiting_delivery_shows_the_run_and_branch_it_waits_on_and_offers_n
     assert_eq!(
         out["frames"][2]["settled"]["path"], "/projects/alpha/orchestrations/run-7-1",
         "the run link opens the run"
-    );
-}
-
-#[test]
-fn a_group_runs_member_list_shows_a_member_awaiting_delivery_with_its_chip() {
-    let run = json!({
-        "run_id": "run-7-1", "feature": "shop-header", "target_branch": "main", "state": "running", "stage": "implement",
-        "started_at": "2026-11-01T10:00:00Z", "updated_at": "2026-11-01T11:00:00Z", "delivery": "review",
-        "design_group": {"at": 2, "of": 2, "stopped": null, "members": [
-            {"feature": "shop-header", "state": "passed", "round": 1, "components": [], "design": null, "ledger_status": "awaiting_delivery"},
-            {"feature": "shop-cards", "state": "implementing", "round": null, "components": [], "design": null}
-        ]}
-    });
-    let body = json!({"run": run, "events": [], "next_cursor": null, "review_rounds": 0, "remote_actions": true});
-    let responses = json!([{"status": 200, "json": body}, projects(), {"status": 200, "stream": [], "end": "hold"}]);
-    let Some(out) = harness(
-        "/projects/alpha/orchestrations/run-7-1",
-        responses,
-        json!([{"submit": TOKEN}]),
-    ) else {
-        return;
-    };
-    let page = &out["frames"][1];
-    let t = texts(page);
-    assert_eq!(
-        count(page, CHIP),
-        1,
-        "only the member awaiting delivery has the chip: {t:?}"
-    );
-    assert!(t.iter().any(|t| t == LABEL), "{t:?}");
-    assert!(
-        t.iter().any(|t| t == "Passed") && t.iter().any(|t| t == "Implementing"),
-        "{t:?}"
     );
 }
 

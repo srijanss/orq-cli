@@ -15,9 +15,9 @@ import { validTime, whenOf } from "../lib/time.js";
 import { pillWord, sentenceWord } from "../lib/words.js";
 import { Confirm } from "../components/dialogs.jsx";
 import { DraftWithOrqDialog } from "../components/draft-with-orq.jsx";
-import { FeatureEditor, PackageUpload } from "../components/feature-editor.jsx";
+import { FeatureEditor } from "../components/feature-editor.jsx";
 import { AWAITING_DELIVERY, FEATURE_GROUPS, FeatureState } from "../components/feature-state.jsx";
-import { FrontendBadge, KindFilter, kindOf, matchesKind, useKindFilter } from "../components/kind-filter.jsx";
+import { FrontendBadge, KindFilter, matchesKind, useKindFilter } from "../components/kind-filter.jsx";
 import { Loaded, NotFound } from "../components/loaded.jsx";
 import { Moment } from "../components/moment.jsx";
 import { PageHeader } from "../components/page-header.jsx";
@@ -735,37 +735,6 @@ function QueueWish({ feature, control }) {
   );
 }
 
-// The Frontend switch: sets the feature's kind through the kind action; a refusal leaves it as it was and says why.
-function FrontendSwitch({ feature, control }) {
-  const [kind, setKind] = useState(kindOf(feature.kind));
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  const path = API_PROJECTS + "/" + encodeURIComponent(control.projectId) + "/features/" + encodeURIComponent(feature.name) + "/kind";
-  const flip = async () => {
-    const next = kind === "frontend" ? "standard" : "frontend";
-    setBusy(true);
-    setNote("");
-    const why = await todoSend(path, control.token,{ kind: next }, "The kind could not be set.");
-    if (why === undefined) return;
-    setBusy(false);
-    if (why !== null) {
-      setNote(why);
-      return;
-    }
-    setKind(next);
-    control.onDone();
-  };
-  return (
-    <span className="frontend-switch">
-      <button type="button" role="switch" className="follow-switch" data-frontend-switch aria-checked={kind === "frontend" ? "true" : "false"} disabled={busy} onClick={flip}>
-        <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
-        <span>Frontend</span>
-      </button>
-      {note !== "" ? <span role="status" className="run-action-note error-text">{note}</span> : null}
-    </span>
-  );
-}
-
 // What a feature awaiting delivery waits on: the run (a link to its page) and the branch it was built on.
 function HeldBy({ feature, projectId }) {
   const run = typeof feature.held_by === "string" && feature.held_by !== "" ? feature.held_by : null;
@@ -828,17 +797,10 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             {feature.status === "pending" ? <QueueAction feature={feature} control={control} /> : null}
             <FeatureEditor key={feature.name} name={feature.name} features={features} control={control} />
             <button type="button" className="primary-button" data-improve-draft onClick={() => setImproving(true)}><Icon name="doc" size={16} />Improve draft</button>
-            <FrontendSwitch key={feature.name + "/" + kindOf(feature.kind)} feature={feature} control={control} />
           </div>
         ) : null}
         {control !== null && feature.status === "pending" ? <BlockedNote reason={blockedOf(control)} /> : null}
         {feature.status === "awaiting_delivery" ? <HeldBy feature={feature} projectId={projectId} /> : null}
-        {typeof feature.design_package === "string" && feature.design_package !== "" ? (
-          <p className="muted" data-design-package>Design package: <code>{"designs/" + feature.design_package + "/"}</code></p>
-        ) : kindOf(feature.kind) === "frontend" ? (
-          <p className="muted" data-design-package>No design package found</p>
-        ) : null}
-        {control !== null && kindOf(feature.kind) === "frontend" ? <PackageUpload key={feature.name} feature={feature} control={control} /> : null}
         {control !== null && improving ? <DraftWithOrqDialog draft={{ project: projectId, name: feature.name }} token={control.token} onClose={() => setImproving(false)} /> : null}
         {control !== null && feature.status === "draft" ? <QueueWish key={feature.name} feature={feature} control={control} /> : null}
         <div className="feature-tabs" role="tablist" aria-label="Feature details">

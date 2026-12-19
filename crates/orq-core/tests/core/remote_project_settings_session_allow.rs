@@ -171,8 +171,8 @@ fn when_orq_db_takes_nothing_the_private_settings_are_put_back() {
     );
 }
 
-/// A provider whose design review and session commands share one private file, as the real one's do,
-/// and whose test time limit has its own config; it logs each call, and the steps in `fails` fail.
+/// A provider whose session commands are kept in a private file, as the real one's are, and whose test
+/// time limit has its own config; it logs each call, and the steps in `fails` fail.
 struct Shared {
     private: RefCell<Option<String>>,
     config: RefCell<Option<String>>,
@@ -246,14 +246,6 @@ impl ProjectsProvider for Shared {
         Ok(Some(json!({"session_allow": [], "after_merge": "ask"})))
     }
 
-    fn save_design_review(&self, _id: &str, review: &str) -> Result<Option<String>, String> {
-        self.append(&self.private, "save review", format!("review = {review}\n"))
-    }
-
-    fn restore_design_review(&self, _id: &str, previous: Option<String>) -> Result<(), String> {
-        self.put(&self.private, "restore review", previous)
-    }
-
     fn save_session_allow(&self, _id: &str, forms: &[String]) -> Result<Option<String>, String> {
         self.append(
             &self.private,
@@ -292,7 +284,7 @@ fn save_all(roots: &StorageRoots, provider: &Shared) -> (u16, Value) {
         peer: "127.0.0.1".parse().unwrap(),
         authorization: Some("Bearer tok"),
     };
-    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "design_review": "rounds", "session_allow": ["uv lock"], "test_time_limit_minutes": 30, "revision": 0}).to_string();
+    let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "session_allow": ["uv lock"], "test_time_limit_minutes": 30, "revision": 0}).to_string();
     let reply = handle_with_body(
         roots,
         &RemoteConfig {
@@ -307,7 +299,7 @@ fn save_all(roots: &StorageRoots, provider: &Shared) -> (u16, Value) {
     (reply.status, reply.body)
 }
 
-/// Saved together, the review, the session's commands and the test limit are each put back, in the
+/// Saved together, the session's commands and the test limit are each put back, in the
 /// reverse of their saving, when orq.db takes nothing: the private file is again byte for byte what
 /// it was, a file that was not there is not there again, and the config is as it was.
 #[test]
@@ -323,13 +315,11 @@ fn a_combined_save_orq_db_refuses_puts_every_file_back_byte_for_byte_in_reverse_
         assert_eq!(
             *provider.calls.borrow(),
             [
-                "save review",
                 "save session",
                 "save limit",
                 "save orq.db",
                 "restore limit",
-                "restore session",
-                "restore review"
+                "restore session"
             ]
         );
     }
@@ -340,8 +330,8 @@ fn a_combined_save_orq_db_refuses_puts_every_file_back_byte_for_byte_in_reverse_
 fn a_combined_save_failing_at_the_session_or_the_test_limit_puts_back_what_was_saved() {
     let roots = roots("combined-failed");
     let cases: [(&'static [&'static str], &[&str]); 2] = [
-        (&["save session"], &["restore review"]),
-        (&["save limit"], &["restore session", "restore review"]),
+        (&["save session"], &["save session"]),
+        (&["save limit"], &["save limit", "restore session"]),
     ];
     for (fails, puts_back) in cases {
         let provider = Shared::new(Some("# mine\n"), fails, || {
@@ -362,10 +352,10 @@ fn a_combined_save_failing_at_the_session_or_the_test_limit_puts_back_what_was_s
     }
 }
 
-/// The session's put back failing does not leave the review's undone: the review's put back still runs,
-/// and it restores the whole private file, before the failure is answered.
+/// The session's put back failing does not leave the limit's undone: the limit's put back still runs
+/// before the failure is answered.
 #[test]
-fn when_the_sessions_put_back_fails_the_reviews_put_back_still_restores_the_private_file() {
+fn when_the_sessions_put_back_fails_the_limits_put_back_still_runs_and_the_failure_is_answered() {
     let roots = roots("put-back-fails");
     for answer in [
         (|| Ok(ProjectSettingsSave::Conflict)) as fn() -> Result<ProjectSettingsSave, String>,
@@ -384,22 +374,16 @@ fn when_the_sessions_put_back_fails_the_reviews_put_back_still_restores_the_priv
             "{body}"
         );
         assert!(
-            provider.calls.borrow().contains(&"restore review"),
+            provider.calls.borrow().contains(&"restore limit"),
             "{:?}",
             provider.calls.borrow()
         );
-        assert_eq!(provider.private.borrow().as_deref(), Some("# mine\n"));
+        assert_eq!(provider.config.borrow().as_deref(), Some("{\"x\": 1}"));
     }
     let provider = Shared::new(Some("# mine\n"), &["save limit", "restore session"], || {
         Ok(ProjectSettingsSave::Conflict)
     });
     assert_eq!(save_all(&roots, &provider).0, 500);
-    assert_eq!(
-        provider.private.borrow().as_deref(),
-        Some("# mine\n"),
-        "{:?}",
-        provider.calls.borrow()
-    );
 }
 
 #[test]

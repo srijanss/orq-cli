@@ -66,8 +66,6 @@ struct LogSummary {
     unattended: bool,
     /// Whether the run is a planning run (Draft with Claude) rather than a feature run.
     plan: bool,
-    /// Which member of how many a design group run is at.
-    group_at: Option<(u64, u64)>,
     /// For a run that needs review: whether its worktree has an escalated review to review again.
     review_again_possible: Option<bool>,
     stage: Option<String>,
@@ -126,7 +124,6 @@ fn run_row(
             dirty_files: dirty_files(&events, summary.phase),
             unattended: orq_orchestrator::was_unattended(&events),
             plan: planning,
-            group_at: design_group_at(&events).map(|(_, index, of, _)| (index, of)),
             review_again_possible,
             stage: summary.stage,
             started: events.first().map(|event| event.occurred_at.clone()),
@@ -497,7 +494,6 @@ fn quick_fix_shown(
             "branch": record.branch,
             "review_url": review_url,
             "full_suite": "full suite left to CI",
-            "screenshots": quick_fix_screenshots_shown(&logs_root.join(&record.run_id)),
             "actions": [],
         });
         let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
@@ -540,7 +536,6 @@ fn quick_fix_shown(
         "full_suite": "full suite left to CI",
         "rounds": rounds,
         "delivery": record.delivery.as_str(),
-        "screenshots": quick_fix_screenshots_shown(&logs_root.join(&record.run_id)),
     });
     match refused {
         None => {
@@ -1158,647 +1153,6 @@ fn add_missing_report(
     }
 }
 
-/// The most a design record (a manifest, a capture or a review answer) may hold before it is left unread.
-const DESIGN_RECORD_CAP: u64 = 4 * 1024 * 1024;
-
-/// A design record of the run as JSON: a plain file (never a link) under the cap; `None` otherwise.
-fn design_record(path: &Path) -> Option<serde_json::Value> {
-    use std::io::Read;
-    let meta = path.symlink_metadata().ok().filter(|meta| meta.is_file())?;
-    if meta.len() > DESIGN_RECORD_CAP {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(DESIGN_RECORD_CAP).read_to_end(&mut bytes))
-        .ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-/// A design path as recorded, when it stays inside its folder: relative, with plain segments only.
-fn plain_design_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.starts_with('/')
-        && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
-}
-
-/// The reference images of the run's frozen package, as (viewport, width, height, path from the design folder).
-fn design_references(manifest: Option<&serde_json::Value>) -> Vec<(String, u64, u64, String)> {
-    let files = manifest
-        .and_then(|manifest| manifest["files"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    files
-        .iter()
-        .filter(|file| file["kind"] == "reference")
-        .filter_map(|file| {
-            let viewport = &file["viewport"];
-            let (name, path) = (
-                viewport["name"].as_str()?,
-                file["path"]
-                    .as_str()
-                    .filter(|path| plain_design_path(path))?,
-            );
-            Some((
-                name.to_string(),
-                viewport["width"].as_u64().unwrap_or(0),
-                viewport["height"].as_u64().unwrap_or(0),
-                format!("package/{path}"),
-            ))
-        })
-        .collect()
-}
-
-/// How many design reviews the run allows at most, as its latest design review event says.
-fn design_reviews_of<'a>(
-    events: impl IntoIterator<Item = &'a orq_orchestrator::Event>,
-) -> Option<u64> {
-    events
-        .into_iter()
-        .filter(|event| event.stage.as_deref() == Some("design_review"))
-        .filter_map(|event| {
-            event
-                .payload
-                .get("reviews_of")
-                .or_else(|| event.payload.get("of"))
-                .and_then(serde_json::Value::as_u64)
-        })
-        .last()
-}
-
-/// The highest design review round the run's events name.
-fn design_last_round<'a>(events: impl IntoIterator<Item = &'a orq_orchestrator::Event>) -> u64 {
-    events
-        .into_iter()
-        .filter(|event| event.stage.as_deref() == Some("design_review"))
-        .filter_map(|event| {
-            event
-                .payload
-                .get("round")
-                .and_then(serde_json::Value::as_u64)
-        })
-        .max()
-        .unwrap_or(0)
-}
-
-fn shown_text(value: &serde_json::Value) -> serde_json::Value {
-    value.as_str().map_or(serde_json::Value::Null, |text| {
-        orq_core::redact::redact(text).into()
-    })
-}
-
-fn shown_texts(value: &serde_json::Value) -> Vec<serde_json::Value> {
-    value
-        .as_array()
-        .map(|all| {
-            all.iter()
-                .map(shown_text)
-                .filter(|text| !text.is_null())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// One design review round as the run page shows it, `None` when it left neither captures nor a review.
-fn design_round_shown(
-    dir: &Path,
-    round: u64,
-    references: &[(String, u64, u64, String)],
-    prefix: &str,
-) -> Option<serde_json::Value> {
-    use serde_json::json;
-    let round_dir = dir.join(format!("round-{round}"));
-    let (capture, record) = (
-        design_record(&round_dir.join("capture.json")),
-        design_record(&round_dir.join("review.json")),
-    );
-    if capture.is_none() && record.is_none() {
-        return None;
-    }
-    let pages = capture
-        .as_ref()
-        .and_then(|capture| capture["pages"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut viewports: Vec<(String, u64, u64, Option<String>)> = references
-        .iter()
-        .map(|(name, width, height, path)| (name.clone(), *width, *height, Some(path.clone())))
-        .collect();
-    for page in &pages {
-        let Some(name) = page["viewport"].as_str() else {
-            continue;
-        };
-        if !viewports.iter().any(|known| known.0 == name) {
-            viewports.push((
-                name.to_string(),
-                page["viewport_width"].as_u64().unwrap_or(0),
-                page["viewport_height"].as_u64().unwrap_or(0),
-                None,
-            ));
-        }
-    }
-    let viewports: Vec<serde_json::Value> = viewports
-        .into_iter()
-        .map(|(name, width, height, reference)| {
-            let captures: Vec<serde_json::Value> = pages
-                .iter()
-                .filter(|page| page["viewport"] == name.as_str())
-                .map(|page| {
-                    let image = page["image"].as_str().filter(|image| plain_design_path(image)).map(|image| format!("{prefix}round-{round}/{image}"));
-                    json!({"route": shown_text(&page["route"]), "image": image, "failure": shown_text(&page["failure"])})
-                })
-                .collect();
-            json!({"name": name, "width": width, "height": height, "reference": reference, "captures": captures})
-        })
-        .collect();
-    let record = record.unwrap_or(serde_json::Value::Null);
-    let review = &record["review"];
-    let issues: Vec<serde_json::Value> = review["issues"]
-        .as_array()
-        .map(|issues| {
-            issues
-                .iter()
-                .map(|issue| {
-                    let field = |name: &str| shown_text(&issue[name]);
-                    let mut shown = json!({"id": field("id"), "section": field("section"), "viewport": field("viewport"), "severity": field("severity"), "status": field("status"), "expected": field("expected"), "actual": field("actual"), "fix_direction": field("fix_direction"), "from_person": issue["basis"] == "person"});
-                    // An issue that needs a file the package does not have names that file instead of a fix.
-                    if issue["needs"]["path"].is_string() {
-                        shown["needs_file"] = shown_text(&issue["needs"]["path"]);
-                    }
-                    shown
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let not_assessed: Vec<serde_json::Value> = review["checks"].as_array().map(|checks| checks.iter().filter(|check| check["status"] == "not_assessed").map(|check| json!({"id": shown_text(&check["id"]), "evidence": shown_texts(&check["evidence"])})).collect()).unwrap_or_default();
-    Some(json!({
-        "round": round,
-        "verdict": shown_text(&record["verdict"]),
-        "decided_by": shown_text(&record["decided_by"]),
-        "reason": shown_text(&record["reason"]),
-        "viewports": viewports,
-        "issues": issues,
-        "suggestions": shown_texts(&review["suggestions"]),
-        "not_assessed": not_assessed,
-        "blockers": shown_texts(&review["blockers"]),
-    }))
-}
-
-/// A frontend run's design review as the run page shows it: the most reviews it allows (`of`) and each
-/// round. Image paths are relative to the run's design folder, the only ones the design image route serves.
-/// `None` for a run without a design review round.
-fn design_shown(events: &[orq_orchestrator::Event], logs_dir: &Path) -> Option<serde_json::Value> {
-    design_rounds_shown(events, &logs_dir.join("design"), "")
-}
-
-/// The design rounds `events` name, read from design folder `dir`, as the run page shows them; every image path
-/// starts with `prefix`, the folder's place under the run's design image route. `None` without a round.
-fn design_rounds_shown<'a>(
-    events: impl IntoIterator<Item = &'a orq_orchestrator::Event> + Clone,
-    dir: &Path,
-    prefix: &str,
-) -> Option<serde_json::Value> {
-    let last = design_last_round(events.clone());
-    if last == 0 {
-        return None;
-    }
-    let mut references = design_references(design_record(&dir.join("manifest.json")).as_ref());
-    for reference in &mut references {
-        reference.3.insert_str(0, prefix);
-    }
-    let rounds: Vec<serde_json::Value> = (1..=last)
-        .filter_map(|round| design_round_shown(dir, round, &references, prefix))
-        .collect();
-    if rounds.is_empty() {
-        return None;
-    }
-    Some(serde_json::json!({"of": design_reviews_of(events), "rounds": rounds}))
-}
-
-/// The folder of a design group's members' own logs in the run's logs, and a member's design folder in it.
-const GROUP_MEMBERS_DIR: &str = "members";
-
-/// The events of design group member `member`: those whose payload names it.
-fn member_events<'a>(
-    events: &'a [orq_orchestrator::Event],
-    member: &'a str,
-) -> impl Iterator<Item = &'a orq_orchestrator::Event> + Clone + 'a {
-    events.iter().filter(move |event| {
-        event
-            .payload
-            .get("member")
-            .and_then(serde_json::Value::as_str)
-            == Some(member)
-    })
-}
-
-/// The members of a design group run, in order, as its `run.grouped` names them. `None` for any other run,
-/// a group run whose members have no design loop among them.
-fn design_group_members(events: &[orq_orchestrator::Event]) -> Option<Vec<String>> {
-    if !events
-        .iter()
-        .any(|event| event.kind.starts_with("design_group."))
-    {
-        return None;
-    }
-    let grouped = events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "run.grouped")?;
-    let members: Vec<String> = grouped.payload["features"]
-        .as_array()?
-        .iter()
-        .filter_map(|feature| {
-            feature
-                .as_str()
-                .filter(|name| plain_design_path(name) && !name.contains('/'))
-                .map(str::to_string)
-        })
-        .collect();
-    (!members.is_empty()).then_some(members)
-}
-
-/// The member a design group run is at, as its latest step says: (member, which one, of how many, step).
-fn design_group_at(events: &[orq_orchestrator::Event]) -> Option<(&str, u64, u64, &str)> {
-    let step = events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "design_group.member_step")?;
-    let payload = &step.payload;
-    Some((
-        payload["member"].as_str()?,
-        payload["index"].as_u64()?,
-        payload["of"].as_u64()?,
-        payload["step"].as_str().unwrap_or_default(),
-    ))
-}
-
-/// A design group run's members as the run page shows them: which one it is at of how many, the member it
-/// stopped with, and each member's state, components (its frozen scope's, else its ledger description's) and
-/// own design rounds. `None` for any other run.
-fn design_group_shown(
-    run_id: &str,
-    events: &[orq_orchestrator::Event],
-    phase: orq_orchestrator::RunPhase,
-    logs_dir: &Path,
-    ledger: impl FnOnce() -> Vec<orq_features::FeatureEntry>,
-) -> Option<serde_json::Value> {
-    use orq_orchestrator::RunPhase;
-    use serde_json::json;
-    let members = design_group_members(events)?;
-    let at = design_group_at(events);
-    let halted = matches!(
-        phase,
-        RunPhase::Failed
-            | RunPhase::Blocked
-            | RunPhase::NeedsReview
-            | RunPhase::Paused
-            | RunPhase::DesignFilesNeeded
-    );
-    let mut ledger = Some(ledger);
-    let mut entries: Option<Vec<orq_features::FeatureEntry>> = None;
-    // The features awaiting delivery that this run holds, read from the ledger once.
-    let mut held: Option<std::collections::HashSet<String>> = None;
-    let mut stopped = None;
-    let shown: Vec<serde_json::Value> = members
-        .iter()
-        .map(|member| {
-            let passed = events.iter().any(|event| event.kind == "design_group.member_passed" && event.payload["member"] == member.as_str());
-            let current = at.filter(|(name, ..)| name == member).map(|(.., step)| step);
-            let state = match current {
-                _ if passed => "passed",
-                Some(_) if halted => {
-                    stopped = Some(member.clone());
-                    "stopped"
-                }
-                Some("implement") => "implementing",
-                Some("gate") => "gate",
-                Some(_) => "design",
-                None => "waiting",
-            };
-            let round = design_last_round(member_events(events, member));
-            let member_logs = logs_dir.join(GROUP_MEMBERS_DIR).join(member);
-            let scope = orq_orchestrator::frozen_design_scope(&member_logs).or_else(|| {
-                let entries = entries.get_or_insert_with(|| ledger.take().map(|read| read()).unwrap_or_default());
-                let entry = entries.iter().find(|entry| &entry.feature_name == member)?;
-                orq_orchestrator::design_scope(member, entry.description.as_deref()).ok().flatten()
-            });
-            let components = scope.and_then(|scope| scope.components).unwrap_or_default();
-            let design = design_rounds_shown(member_events(events, member), &member_logs.join("design"), &format!("{GROUP_MEMBERS_DIR}/{member}/"));
-            // The step of the member it is at, so a stop at the gate is not read as one in its last design round.
-            let step = current.filter(|_| !passed);
-            let mut shown = json!({"feature": member, "state": state, "step": step, "round": (round > 0).then_some(round), "components": components, "design": design});
-            // A member built and waiting for this run to deliver it says so, from the ledger; one another run
-            // holds does not.
-            let held = held.get_or_insert_with(|| {
-                let entries = entries.get_or_insert_with(|| ledger.take().map(|read| read()).unwrap_or_default());
-                entries.iter().filter(|entry| entry.status.as_str() == "awaiting_delivery" && entry.held_by.as_deref() == Some(run_id)).map(|entry| entry.feature_name.clone()).collect()
-            });
-            if held.contains(member) {
-                shown["ledger_status"] = json!("awaiting_delivery");
-            }
-            shown
-        })
-        .collect();
-    Some(
-        json!({"at": at.map(|(_, index, ..)| index), "of": at.map_or(members.len() as u64, |(_, _, of, _)| of), "stopped": stopped, "members": shown}),
-    )
-}
-
-/// The most bytes a design image may have to be served.
-const DESIGN_IMAGE_CAP: u64 = 16 * 1024 * 1024;
-
-/// Whether the run's own design records list the image at `path`, relative to its design folder: a package
-/// reference or approved asset its manifest names, or a capture of a round its events name, as that round's
-/// capture record names it. Only the one record the path points into is read.
-fn design_image_listed<'a>(
-    events: impl IntoIterator<Item = &'a orq_orchestrator::Event>,
-    dir: &Path,
-    path: &str,
-) -> bool {
-    if let Some(file) = path.strip_prefix("package/") {
-        let manifest = design_record(&dir.join("manifest.json"));
-        let files = manifest
-            .as_ref()
-            .and_then(|manifest| manifest["files"].as_array());
-        return files.is_some_and(|files| {
-            files.iter().any(|listed| {
-                (listed["kind"] == "reference" || listed["kind"] == "asset")
-                    && listed["path"] == file
-            })
-        });
-    }
-    let Some((folder, image)) = path.split_once('/') else {
-        return false;
-    };
-    let Some(round) = folder
-        .strip_prefix("round-")
-        .filter(|n| !n.starts_with('0'))
-        .and_then(|n| n.parse::<u64>().ok())
-    else {
-        return false;
-    };
-    if round == 0 || round > design_last_round(events) {
-        return false;
-    }
-    let capture = design_record(&dir.join(folder).join("capture.json"));
-    let pages = capture
-        .as_ref()
-        .and_then(|capture| capture["pages"].as_array());
-    pages.is_some_and(|pages| pages.iter().any(|page| page["image"] == image))
-}
-
-/// The file orq writes a quick fix's page screenshots record to, in its `QUICK_FIX_PAGES_DIR` folder.
-const QUICK_FIX_SCREENSHOTS_FILE: &str = "screenshots.json";
-
-/// The record of the page screenshots of a quick fix, in the run's logs folder, as JSON (see `design_record`).
-fn quick_fix_screenshots_record(dir: &Path) -> Option<serde_json::Value> {
-    design_record(&dir.join(QUICK_FIX_SCREENSHOTS_FILE))
-}
-
-/// Whether the quick fix's screenshots record lists the image at `image`, relative to its screenshots folder.
-fn quick_fix_image_listed(dir: &Path, image: &str) -> bool {
-    let record = quick_fix_screenshots_record(dir);
-    let pages = record
-        .as_ref()
-        .and_then(|record| record["pages"].as_array());
-    pages.is_some_and(|pages| {
-        pages.iter().any(|page| {
-            page["screenshots"].as_array().is_some_and(|shots| {
-                shots
-                    .iter()
-                    .any(|shot| shot["image"] == image && plain_design_path(image))
-            })
-        })
-    })
-}
-
-/// What a quick fix's page shows of its pages: its screenshots record with every image path made one the design
-/// image route serves (`quick-fix-pages/<image>`), and a screenshot whose path is not a plain one in the folder
-/// left out. `None` when the run has no record.
-fn quick_fix_screenshots_shown(logs_dir: &Path) -> Option<serde_json::Value> {
-    let dir = logs_dir.join(orq_orchestrator::QUICK_FIX_PAGES_DIR);
-    let mut record = quick_fix_screenshots_record(&dir)?;
-    for page in record["pages"].as_array_mut().into_iter().flatten() {
-        let shots = page["screenshots"].as_array().cloned().unwrap_or_default();
-        let kept: Vec<serde_json::Value> = shots
-            .into_iter()
-            .filter_map(|mut shot| {
-                let image = shot["image"]
-                    .as_str()
-                    .filter(|image| plain_design_path(image))?;
-                shot["image"] = format!("{}/{image}", orq_orchestrator::QUICK_FIX_PAGES_DIR).into();
-                Some(shot)
-            })
-            .collect();
-        page["screenshots"] = kept.into();
-    }
-    Some(record)
-}
-
-/// The content type of an image the page can show, by its extension.
-fn design_image_type(path: &str) -> Option<&'static str> {
-    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "webp" => Some("image/webp"),
-        "gif" => Some("image/gif"),
-        _ => None,
-    }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for at in 0..4 {
-            out.push(if at <= chunk.len() {
-                ALPHABET[(n >> (18 - 6 * at) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
-/// The image at `path` in run `run`'s design folder as `{content_type, data}`: every folder on the way and
-/// the file itself must be real (no link), the file an image under the cap. `None` otherwise. Each step is
-/// opened from the folder already open, never following a link, and the file is checked once open, so a
-/// link swapped in between a check and the read is refused all the same.
-fn design_image(
-    logs_root: &Path,
-    run: &str,
-    design_dir: &[&str],
-    path: &str,
-) -> Result<Option<serde_json::Value>, String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::{AsRawFd, FromRawFd};
-    let Some(content_type) = design_image_type(path) else {
-        return Ok(None);
-    };
-    let at = |dir: &std::fs::File, entry: &str, flags: libc::c_int| -> Option<std::fs::File> {
-        let entry = std::ffi::CString::new(entry).ok()?;
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                entry.as_ptr(),
-                flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
-    };
-    let Ok(mut dir) = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(logs_root)
-    else {
-        return Ok(None);
-    };
-    let mut steps: Vec<&str> = vec![run];
-    steps.extend(design_dir);
-    steps.extend(path.split('/'));
-    let Some((name, folders)) = steps.split_last() else {
-        return Ok(None);
-    };
-    for folder in folders {
-        let Some(next) = at(&dir, folder, libc::O_DIRECTORY) else {
-            return Ok(None);
-        };
-        dir = next;
-    }
-    let Some(file) = at(&dir, name, libc::O_NONBLOCK) else {
-        return Ok(None);
-    };
-    if !file
-        .metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= DESIGN_IMAGE_CAP)
-    {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(DESIGN_IMAGE_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("design image {path} is unreadable: {error}"))?;
-    Ok(Some(
-        serde_json::json!({"content_type": content_type, "data": base64(&bytes)}),
-    ))
-}
-
-/// The viewport a needed reference is for, as its request names it: `the mobile reference, 390x844 (...)`
-/// at `designs/<feature>/references/mobile.png`.
-fn needed_viewport(what: &str, path: &str) -> Option<serde_json::Value> {
-    let file = path.rsplit_once("/references/")?.1;
-    let name = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-    let size = what.split_once(", ")?.1.split_whitespace().next()?;
-    let (width, height) = size.split_once('x')?;
-    Some(
-        serde_json::json!({"name": name, "width": width.parse::<u64>().ok()?, "height": height.parse::<u64>().ok()?}),
-    )
-}
-
-/// Why a needed design file is needed, by what it is.
-fn needed_why(what: &str, path: &str) -> &'static str {
-    if path.contains("/references/") {
-        "The design review compares the page at this size with it."
-    } else if what.starts_with("the asset ") {
-        "DESIGN.md names it: the page uses it as an approved asset, unchanged."
-    } else {
-        "The implementer builds the page from it."
-    }
-}
-
-/// What a run waiting for design files still needs, from its last request: the package folder they go in
-/// (`designs/<package>/`), and each file's description, path in it, why it is needed and, for a reference, its viewport.
-fn design_files_needed(
-    events: &[orq_orchestrator::Event],
-    logs_dir: &Path,
-) -> Option<serde_json::Value> {
-    let payload = &events
-        .iter()
-        .rev()
-        .find(|event| event.kind == "design.files_needed")?
-        .payload;
-    let package = needed_package(&payload["feature"], &payload["files"], logs_dir);
-    let files: Vec<serde_json::Value> = payload["files"]
-        .as_array()?
-        .iter()
-        .filter_map(|file| {
-            let (what, path) = (file["what"].as_str()?, file["path"].as_str()?);
-            Some(serde_json::json!({"what": orq_core::redact::redact(what), "path": orq_core::redact::redact(path), "why": needed_why(what, path), "viewport": needed_viewport(what, path)}))
-        })
-        .collect();
-    Some(
-        serde_json::json!({"feature": shown_text(&payload["feature"]), "package": package, "files": files}),
-    )
-}
-
-/// The design package folder in `root`'s `designs/` that `feature` resolves to: the shared one its description
-/// names, else its own; `None` when that folder is not there or the description's package lines are invalid.
-fn design_package_of(root: &Path, feature: &str, description: Option<&str>) -> Option<String> {
-    let package = match orq_orchestrator::design_scope(feature, description) {
-        Ok(scope) => scope.map_or_else(|| feature.to_string(), |scope| scope.package),
-        Err(_) => return None,
-    };
-    let plain = !package.is_empty()
-        && package
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-        && package != "."
-        && package != "..";
-    (plain && root.join("designs").join(&package).is_dir()).then_some(package)
-}
-
-/// The package a run waiting for files of `feature` reads: its frozen scope's (a group member's own, else the
-/// run's); for a run stopped before its package was frozen, the one `designs/<package>/` folder its `files` are
-/// all asked in; else the feature's name.
-fn needed_package(
-    feature: &serde_json::Value,
-    files: &serde_json::Value,
-    logs_dir: &Path,
-) -> serde_json::Value {
-    let member = feature.as_str().filter(|name| {
-        !name.is_empty() && !name.contains(['/', '\\']) && *name != "." && *name != ".."
-    });
-    let scope = member
-        .and_then(|name| {
-            orq_orchestrator::frozen_design_scope(&logs_dir.join(GROUP_MEMBERS_DIR).join(name))
-        })
-        .or_else(|| orq_orchestrator::frozen_design_scope(logs_dir));
-    if let Some(scope) = scope {
-        return shown_text(&serde_json::json!(scope.package));
-    }
-    match asked_in_package(files) {
-        Some(package) => shown_text(&serde_json::json!(package)),
-        None => shown_text(feature),
-    }
-}
-
-/// The package folder every one of `files` is asked in, `designs/<package>/...`; `None` when there are none or
-/// they name more than one.
-fn asked_in_package(files: &serde_json::Value) -> Option<String> {
-    let mut packages = files.as_array()?.iter().map(|file| {
-        let mut parts = file["path"].as_str()?.split('/');
-        (parts.next() == Some("designs")).then_some(())?;
-        parts
-            .next()
-            .filter(|package| !package.is_empty() && *package != "." && *package != "..")
-            .map(str::to_string)
-    });
-    let first = packages.next()??;
-    packages
-        .all(|package| package.as_deref() == Some(first.as_str()))
-        .then_some(first)
-}
-
 /// Records as failed every accept a server that stopped left without a result: nothing runs its tests anymore.
 fn fail_interrupted_accepts(store: &orq_orchestrator::RunStore) {
     let Ok(runs) = store.run_ids() else { return };
@@ -1928,10 +1282,6 @@ fn row_of(record: orq_orchestrator::RunRecord, log: &LogSummary) -> ListedRun {
     // Said only of a planning run (Draft with Claude); any other run is a feature run.
     if log.plan {
         row["kind"] = "plan".into();
-    }
-    // Said only of a design group run: which member of how many it is at ("3 of 7").
-    if let Some((at, of)) = log.group_at {
-        row["design_group"] = serde_json::json!({"at": at, "of": of});
     }
     if let Some(possible) = log.review_again_possible {
         row["review_again_possible"] = possible.into();
@@ -2413,7 +1763,7 @@ pub struct StoreProjects {
     glab: Option<PathBuf>,
     /// How a quick fix's CI watch waits; the pipeline's own waits (15 s polls, 30 min) when unset.
     ci_wait: Option<orq_orchestrator::CiWaitConfig>,
-    /// The program asked which models take images when a design role is saved; `pi` on PATH when unset.
+    /// The program a `pi` planning run or model check starts; `pi` on PATH when unset.
     pi: Option<PathBuf>,
 }
 
@@ -2565,7 +1915,7 @@ impl StoreProjects {
         self
     }
 
-    /// Has a design role's save ask `pi` for its models instead of the `pi` on PATH.
+    /// Has a `pi` planning run or model check start `pi` instead of the `pi` on PATH.
     pub fn with_pi(mut self, pi: PathBuf) -> Self {
         self.pi = Some(pi);
         self
@@ -3049,7 +2399,6 @@ impl StoreProjects {
         };
         let name = |text: &str| orq_core::redact::redact(text);
         let effort = |effort: Option<&String>| effort.map(|effort| name(effort));
-        // A design role has no machine default, so it is the project's choice alone.
         let chosen_agent = |chosen: &Option<orq_core::project_settings::ProjectAgent>| {
             chosen.as_ref().map(|agent| serde_json::json!({ "harness": name(&agent.harness), "model": name(&agent.model), "effort": effort(agent.effort.as_ref()) }))
         };
@@ -3061,9 +2410,6 @@ impl StoreProjects {
         let mut answer = serde_json::json!({
             "implementer": role(&stored.settings.implementer, AgentRole::Implementer),
             "reviewer": role(&stored.settings.reviewer, AgentRole::Reviewer),
-            "design_preparer": chosen_agent(&stored.settings.design_preparer),
-            "design_reviewer": chosen_agent(&stored.settings.design_reviewer),
-            "design_verifier": chosen_agent(&stored.settings.design_verifier),
             "delivery": stored.settings.delivery.as_str(),
             "max_active_runs": stored.settings.max_active_runs,
             "min_free_disk_gb": stored.settings.min_free_disk_gb,
@@ -3076,16 +2422,12 @@ impl StoreProjects {
             "target_branch": queue::project_target(&git.root),
             "revision": stored.revision,
         });
-        // Who reviews a frontend run's design, for a project whose run settings have a [design] table.
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
         answer["test_time_limit_minutes"] = test_time_limit_minutes(&root).into();
-        // And the commands its run sessions may run beside orq's own, for a project whose run settings read.
+        // The commands its run sessions may run beside orq's own, for a project whose run settings read.
         if let Ok(settings) =
             orq_orchestrator::load_run_settings(&root, &|name| std::env::var(name).ok())
         {
-            if let Some(design) = &settings.design {
-                answer["design_review"] = design.review.as_str().into();
-            }
             answer["session_allow"] = settings.session_allow.into();
         }
         answer
@@ -3605,20 +2947,6 @@ pub trait RunLauncher {
         ))
     }
 
-    /// Continues run `run` of the project at `repo` with a person's design issues, `issues` being the JSON
-    /// array `orq run resume --design-issues` reads, for one more correction round, and returns the id of the
-    /// run that carries on.
-    fn resume_with_design_issues(
-        &self,
-        _repo: &Path,
-        _run: &str,
-        _issues: &str,
-    ) -> Result<String, LaunchError> {
-        Err(LaunchError::Refused(
-            "this server cannot resume a run with design issues".to_string(),
-        ))
-    }
-
     /// Merges run `run` of the project at `repo`, blocked by uncommitted changes in the checkout to files it
     /// changes, with those changes set aside meanwhile, and returns the id of the run that carries on.
     fn merge_set_aside(&self, _repo: &Path, _run: &str) -> Result<String, LaunchError> {
@@ -3920,11 +3248,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(found))
     }
 
-    fn pi_models(&self) -> Result<Option<String>, String> {
-        let program = self.pi.clone().unwrap_or_else(|| "pi".into());
-        Ok(list_pi_models(&program, PI_LISTING_WAIT))
-    }
-
     fn start_run(
         &self,
         id: &str,
@@ -3961,30 +3284,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         self.push_target_of(id, sha)
     }
 
-    fn upload_design_package(
-        &self,
-        id: &str,
-        name: &str,
-        replace: bool,
-        zip: &[u8],
-    ) -> Result<orq_core::remote_inbox::DesignUpload, String> {
-        use crate::design_upload::{install, UploadError};
-        use orq_core::remote_inbox::DesignUpload;
-        let Some((_, root)) = self.settings_key(id)? else {
-            return Ok(DesignUpload::Unknown);
-        };
-        match install(zip, &root, name, replace) {
-            Ok(installed) => Ok(DesignUpload::Installed {
-                package: installed.package,
-                files: installed.files,
-                bytes: installed.bytes,
-            }),
-            Err(UploadError::Refused(why)) => Ok(DesignUpload::Refused(why)),
-            Err(UploadError::Exists(why)) => Ok(DesignUpload::Exists(why)),
-            Err(UploadError::Failed(why)) => Err(why),
-        }
-    }
-
     fn queue_wish(&self, id: &str, feature: &str) -> Result<Option<bool>, String> {
         self.queue_wish_of(id, feature)
     }
@@ -3996,21 +3295,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         wanted: bool,
     ) -> Result<Option<Result<(), String>>, String> {
         self.set_queue_wish_of(id, feature, wanted)
-    }
-
-    fn set_feature_kind(
-        &self,
-        id: &str,
-        feature: &str,
-        kind: orq_core::store::FeatureKind,
-    ) -> Result<Option<Result<(), String>>, String> {
-        let Some((git, root)) = self.settings_key(id)? else {
-            return Ok(None);
-        };
-        Ok(Some(
-            set_feature_kind_at(&self.roots.database(), &git, &root, feature, kind.as_str())?
-                .map(|_| ()),
-        ))
     }
 
     fn start_run_with(
@@ -4207,50 +3491,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         carried_on(resumed, &project.path)
     }
 
-    /// Checks a person's design issues as `orq run resume --design-issues` does, against the run's viewports,
-    /// and resumes the run with them; the launch checks and records them again before the run carries on.
-    fn resume_with_design_issues(
-        &self,
-        id: &str,
-        run: &str,
-        issues: &str,
-    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
-        use orq_core::remote_inbox::RunControlOutcome;
-        let Some((project, store)) = self.own_run(id, run)? else {
-            return Ok(RunControlOutcome::Unknown);
-        };
-        if let Some(busy) = self.being_accepted(run) {
-            return Ok(RunControlOutcome::Refused(busy));
-        }
-        let design =
-            orq_orchestrator::load_run_settings(&project.path, &|name| std::env::var(name).ok())
-                .ok()
-                .and_then(|settings| settings.design);
-        let viewports = orq_orchestrator::design_run_viewports(
-            &self.roots.state.join("logs").join(run),
-            design.as_ref(),
-        );
-        if let Err(why) =
-            orq_orchestrator::check_design_person_issues(&store, run, issues, &viewports)
-        {
-            return Ok(RunControlOutcome::Refused(orq_core::redact::redact(
-                &crate::discard::paths_within_project(&why, &project.path),
-            )));
-        }
-        let Some(launcher) = &self.launcher else {
-            return Ok(RunControlOutcome::Refused(
-                "this server cannot resume runs".to_string(),
-            ));
-        };
-        if let Some(why) = self.resume_over_limit(&project, &store, run)? {
-            return Ok(RunControlOutcome::Refused(why));
-        }
-        carried_on(
-            launcher.resume_with_design_issues(&project.path, run, issues),
-            &project.path,
-        )
-    }
-
     fn resume_check(
         &self,
         id: &str,
@@ -4345,8 +3585,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(self.settings_answer(&git, &stored)))
     }
 
-    /// The design roles stored in this machine's orq.db for the project, as saved, so a save that leaves one
-    /// out keeps it.
+    /// The design roles stored in this machine's orq.db for the project, as saved, so a save from the web,
+    /// which sets none of them, keeps them.
     fn design_agents(
         &self,
         id: &str,
@@ -4405,25 +3645,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         Ok(Some(Box::new(orq_orchestrator::lock_private_settings(
             &root,
         )?)))
-    }
-
-    /// Saves who reviews the project's frontend design as `[design] review` in its main checkout's private
-    /// run settings, which every run of the project reads.
-    fn save_design_review(&self, id: &str, review: &str) -> Result<Option<String>, String> {
-        let Some((_, root)) = self.settings_key(id)? else {
-            return Err("unknown project".to_string());
-        };
-        orq_orchestrator::save_design_review_setting(
-            &root,
-            orq_orchestrator::DesignReviewBy::parse(review)?,
-        )
-    }
-
-    fn restore_design_review(&self, id: &str, previous: Option<String>) -> Result<(), String> {
-        let Some((_, root)) = self.settings_key(id)? else {
-            return Err("unknown project".to_string());
-        };
-        orq_orchestrator::restore_private_settings(&root, previous.as_deref())
     }
 
     fn session_allow_refusal(&self, forms: &[String]) -> Option<String> {
@@ -5067,8 +4288,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .into_iter()
             .map(|entry| {
                 let kind = if frontend.contains(&entry.feature_name) { "frontend" } else { "standard" };
-                let package = design_package_of(&root, &entry.feature_name, entry.description.as_deref()).map(|package| orq_core::redact::redact(&package));
-                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix, "design_package": package});
+                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "kind": kind, "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix});
                 for (key, value) in [("effort", &entry.effort), ("model", &entry.model)] {
                     if let Some(value) = value {
                         shown[key] = serde_json::Value::String(orq_core::redact::redact(value));
@@ -5392,86 +4612,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         ))
     }
 
-    fn run_design_image(
-        &self,
-        id: &str,
-        run: &str,
-        path: &str,
-    ) -> Result<Option<serde_json::Value>, String> {
-        use orq_orchestrator::StoreError;
-        let Some(project) = discover(&self.scan_root)
-            .into_iter()
-            .find(|project| project.id == id)
-        else {
-            return Ok(None);
-        };
-        let key = orq_git::project_id(
-            &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
-        );
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let record = match store.load(run) {
-            Ok(record) => record,
-            Err(StoreError::NotFound(_)) | Err(StoreError::InvalidRunId(_)) => return Ok(None),
-            Err(error) => return Err(format!("run {run} is unreadable: {error:?}")),
-        };
-        if record.project_id != key {
-            return Ok(None);
-        }
-        let events = match store.events(run) {
-            Ok(events) => events,
-            Err(StoreError::NotFound(_)) => return Ok(None),
-            Err(error) => return Err(format!("run {run} is unreadable: {error:?}")),
-        };
-        let logs_dir = self.roots.state.join("logs").join(run);
-        if !plain_design_path(path) {
-            return Ok(None);
-        }
-        // A design group member's image is in its own design folder, listed by its own records.
-        if let Some(rest) = path
-            .strip_prefix(GROUP_MEMBERS_DIR)
-            .and_then(|rest| rest.strip_prefix('/'))
-        {
-            let Some((member, image)) = rest.split_once('/') else {
-                return Ok(None);
-            };
-            if !design_group_members(&events)
-                .is_some_and(|members| members.iter().any(|known| known == member))
-            {
-                return Ok(None);
-            }
-            let dir = logs_dir.join(GROUP_MEMBERS_DIR).join(member).join("design");
-            if !design_image_listed(member_events(&events, member), &dir, image) {
-                return Ok(None);
-            }
-            return design_image(
-                &self.roots.state.join("logs"),
-                run,
-                &[GROUP_MEMBERS_DIR, member, "design"],
-                image,
-            );
-        }
-        // A quick fix's page screenshots are in its own folder, listed by its screenshots record.
-        if let Some(image) = path
-            .strip_prefix(orq_orchestrator::QUICK_FIX_PAGES_DIR)
-            .and_then(|rest| rest.strip_prefix('/'))
-        {
-            if !quick_fix_image_listed(&logs_dir.join(orq_orchestrator::QUICK_FIX_PAGES_DIR), image)
-            {
-                return Ok(None);
-            }
-            return design_image(
-                &self.roots.state.join("logs"),
-                run,
-                &[orq_orchestrator::QUICK_FIX_PAGES_DIR],
-                image,
-            );
-        }
-        if !design_image_listed(&events, &logs_dir.join("design"), path) {
-            return Ok(None);
-        }
-        design_image(&self.roots.state.join("logs"), run, &["design"], path)
-    }
-
     fn run_timeline(
         &self,
         id: &str,
@@ -5544,9 +4684,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 if is_review(event) {
                     round = advance(round, event);
                     listed["review_round"] = serde_json::json!(round);
-                }
-                if let Some(round) = orq_orchestrator::design_round_label(event) {
-                    listed["design_round"] = serde_json::json!(round);
                 }
                 if event.kind == "mcp.setup" {
                     listed["mcp"] = mcp_setup_shown(&event.payload);
@@ -5647,7 +4784,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             if let Some(review) = delivery_review_shown(&self.roots, &store, run) {
                 shown["delivery_review"] = review;
             }
-            // A design group run's rounds are its members': each member's are shown under it, never as the run's.
             let ledger = orq_git::resolve_project(&project.path)
                 .ok()
                 .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
@@ -5665,18 +4801,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             // How the run's feature is done (its ledger kind), so the page says a chore is one.
             if let Some(entry) = entry {
                 shown["ledger_kind"] = serde_json::json!(entry.kind.as_str());
-            }
-            if let Some(group) =
-                design_group_shown(run, &events, summary.phase, &logs_dir, || ledger)
-            {
-                shown["design_group"] = group;
-            } else if let Some(design) = design_shown(&events, &logs_dir) {
-                shown["design"] = design;
-            }
-        }
-        if summary.phase == orq_orchestrator::RunPhase::DesignFilesNeeded {
-            if let Some(needed) = design_files_needed(&events, &logs_dir) {
-                shown["design_files_needed"] = needed;
             }
         }
         let planning = plan::is_plan(&events);

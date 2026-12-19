@@ -29,11 +29,7 @@ fn setup(label: &str) -> Setup {
         cache: base.join("cache"),
     };
     roots.create_all().unwrap();
-    std::fs::write(
-        roots.config_file(),
-        "remote_actions = true\n",
-    )
-    .unwrap();
+    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     Setup {
         scan: base.join("code"),
         agent: base.join("fake-claude"),
@@ -307,12 +303,14 @@ fn a_plan_prompt_has_the_rule_and_the_field_whatever_the_guidance_and_the_marker
         text: "tighten it",
         notes: "",
         current: None,
-        design_package: None,
     };
 
     let prompt = orq_orchestrator::plan_prompt("My own guidance.", &idea);
 
-    assert!(prompt.contains(orq_orchestrator::QUICK_FIX_RULE), "{prompt}");
+    assert!(
+        prompt.contains(orq_orchestrator::QUICK_FIX_RULE),
+        "{prompt}"
+    );
     assert!(prompt.contains("\"quick_fix\": true or false"), "{prompt}");
     let marker: orq_orchestrator::PlanMarker =
         serde_json::from_value(json!({"name": "a", "description": "d", "quick_fix": true}))

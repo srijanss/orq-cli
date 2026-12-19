@@ -1,10 +1,8 @@
 //! The web page's texts say what they mean: the not-pushed line names the forge it has, the review report's
 //! link says where it goes and sits in the header, a report says "Reviewed 5 minutes ago", the server card's
 //! restart row stays with its reason and says "Cancel restart", harness warnings look like warnings, counts are
-//! real plurals, a design issue's Needs is only the path, a queue wish's button says "Don't queue", a run waiting
-//! for design files without actions says to resume from the terminal, the design roles say "effort", the launch
-//! picker says Project default applies to both roles, and with remote actions off Settings and a plan proposal
-//! say to turn them on.
+//! real plurals, a queue wish's button says "Don't queue", the launch picker says Project default applies to both
+//! roles, and with remote actions off Settings and a plan proposal say to turn them on.
 
 use crate::web_deps;
 
@@ -435,7 +433,7 @@ fn the_cleanup_question_uses_real_plurals() {
     }
 }
 
-// 6. Design issues, the queue wish, and resuming a run waiting for files.
+// 6. The queue wish.
 
 fn run_page(run: Value, actions: bool) -> Option<Value> {
     let body = json!({"run": run, "events": [], "next_cursor": null, "remote_actions": actions});
@@ -451,71 +449,6 @@ fn run_page(run: Value, actions: bool) -> Option<Value> {
         vec![],
     )
 }
-
-fn run(extra: Value) -> Value {
-    let mut run = json!({"run_id": "r-1", "feature": "login", "state": "completed", "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
-    for (key, value) in extra.as_object().unwrap() {
-        run[key] = value.clone();
-    }
-    run
-}
-
-#[test]
-fn a_design_issues_needs_shows_only_the_path() {
-    let issue = json!({"id": "signatures", "section": "Testimonials", "severity": "major", "status": "open", "expected": "e", "actual": "a", "needs_file": "assets/signatures.svg"});
-    let design = json!({"of": null, "rounds": [{"round": 1, "verdict": "changes_required", "issues": [issue]}]});
-    let Some(out) = run_page(run(json!({"design": design})), false) else {
-        return;
-    };
-    let frame = last(&out);
-    assert!(
-        texts(frame).iter().any(|t| t == "assets/signatures.svg"),
-        "{:?}",
-        texts(frame)
-    );
-    assert!(!shows(frame, "needs a file"), "{:?}", texts(frame));
-}
-
-#[test]
-fn a_run_waiting_for_design_files_without_actions_says_to_resume_from_the_terminal() {
-    let needed = json!({"feature": "login", "files": [{"what": "DESIGN.md", "path": "designs/login/DESIGN.md"}]});
-    let Some(out) = run_page(run(json!({"design_files_needed": needed})), false) else {
-        return;
-    };
-    let frame = last(&out);
-    assert!(
-        shows(
-            frame,
-            "Add these to designs/login/, then resume from the terminal:"
-        ),
-        "{:?}",
-        texts(frame)
-    );
-    assert!(
-        texts(frame).iter().any(|t| t == "orq run resume r-1"),
-        "{:?}",
-        texts(frame)
-    );
-    assert!(
-        !buttons(frame).iter().any(|b| b == "Resume"),
-        "{:?}",
-        buttons(frame)
-    );
-
-    let Some(out) = run_page(run(json!({"design_files_needed": needed})), true) else {
-        return;
-    };
-    let frame = last(&out);
-    assert!(
-        texts(frame)
-            .iter()
-            .any(|t| t == "Add these to designs/login/, then resume."),
-        "{:?}",
-        texts(frame)
-    );
-    assert!(!shows(frame, "orq run resume"), "{:?}", texts(frame));
-}
-
 #[test]
 fn the_queue_wish_button_says_dont_queue_and_then_wont_be_queued() {
     let feature = json!({"name": "sketch", "description": null, "status": "draft", "depends_on": [], "recorded_at": null});
@@ -543,57 +476,6 @@ fn the_queue_wish_button_says_dont_queue_and_then_wont_be_queued() {
     let done = last(&out);
     assert!(shows(done, "Won't be queued."), "{:?}", texts(done));
     assert_eq!(count(done, "[data-queue-wish-cancel]"), 0, "{out}");
-}
-
-// 7. The design roles say "effort".
-
-fn project_settings() -> Value {
-    ok(json!({"settings": {
-        "implementer": {"project": null, "fallback": {"harness": "claude", "model": "opus", "effort": "high", "source": "machine_default"}},
-        "reviewer": {"project": null, "fallback": {"harness": "pi", "model": "kimi", "effort": null, "source": "tdd_config"}},
-        "design_preparer": null, "design_reviewer": null, "design_verifier": null,
-        "delivery": "review", "revision": 2
-    }}))
-}
-
-#[test]
-fn the_design_roles_say_effort_and_the_help_names_the_reviewer_above() {
-    let machine = ok(
-        json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}),
-    );
-    let options = ok(
-        json!({"options": [{"harness": "pi", "models": ["openai/gpt-6.1-sol"], "efforts": ["low", "medium", "high"]}]}),
-    );
-    let steps = vec![json!({"click": "[data-project-settings-edit]"})];
-    let Some(out) = as_token(
-        "/projects/alpha/settings",
-        vec![project_settings(), projects(Value::Null), machine, options],
-        vec![],
-        steps,
-    ) else {
-        return;
-    };
-    let frames = out["frames"].as_array().unwrap();
-    let viewing = &frames[1];
-    assert!(
-        texts(viewing)
-            .iter()
-            .any(|t| t == "Uses the design reviewer at effort high"),
-        "{:?}",
-        texts(viewing)
-    );
-    assert!(texts(viewing).iter().any(|t| t == "Used only by frontend features. The implementer and reviewer above build and review the code."), "{:?}", texts(viewing));
-    let editing = last(&out);
-    assert!(
-        texts(editing)
-            .iter()
-            .any(|t| t == "Suggested: pi openai/gpt-6.1-sol, effort medium"),
-        "{:?}",
-        texts(editing)
-    );
-    for frame in [viewing, editing] {
-        assert!(!shows(frame, "thinking"), "{:?}", texts(frame));
-    }
 }
 
 // 8. The launch picker.

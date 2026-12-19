@@ -72,7 +72,6 @@ mod machine_run_limit_store;
 mod mcp_setup_paths;
 mod merge_local;
 mod orq_written_ownership;
-mod plan_prompt_design;
 mod private_settings_lock;
 mod project_run_limit_store;
 mod quick_fix_ci_watch;

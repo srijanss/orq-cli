@@ -8,10 +8,9 @@ import { authStatus, confirmWithPasskey, stepUpWithPasskey } from "./passkey.js"
 // more; a query is not part of the route.
 export const ROUTES = {
   post: [
-    // A feature: start a run, promote, set its kind, drop its queue wish, draft it with orq, add or save it, archive.
+    // A feature: start a run, promote, drop its queue wish, draft it with orq, add or save it, archive.
     "/api/projects/{project}/features/{feature}/runs",
     "/api/projects/{project}/features/{feature}/promote",
-    "/api/projects/{project}/features/{feature}/kind",
     "/api/projects/{project}/features/{feature}/queue-wish",
     "/api/projects/{project}/features/{feature}/draft-with-claude",
     "/api/projects/{project}/features",
@@ -31,7 +30,6 @@ export const ROUTES = {
     "/api/projects/{project}/runs/{run}/discard",
     "/api/projects/{project}/runs/{run}/cleanup",
     "/api/projects/{project}/runs/{run}/model",
-    "/api/projects/{project}/runs/{run}/design-issues",
     "/api/projects/{project}/runs/{run}/plan-replace",
     "/api/projects/{project}/runs/{run}/plan-discard",
     // A review.
@@ -41,7 +39,7 @@ export const ROUTES = {
     "/api/projects/{project}/reviews/{run}/resolve",
     "/api/projects/{project}/reviews/{run}/dismiss",
     "/api/projects/{project}/reviews/{run}/reopen",
-    // A project: its settings, its queue, its target's pull and push, a design package.
+    // A project: its settings, its queue, its target's pull and push.
     "/api/projects/{project}/settings",
     "/api/projects/{project}/queue",
     "/api/projects/{project}/queue/remove",
@@ -50,7 +48,6 @@ export const ROUTES = {
     "/api/projects/{project}/queue/resume",
     "/api/projects/{project}/pull",
     "/api/projects/{project}/push-target",
-    "/api/projects/{project}/design-packages",
     // The Todo list.
     "/api/todo",
     "/api/todo/{item}",
@@ -254,49 +251,6 @@ export async function todoSend(path, token, body, fallback) {
   }
 }
 
-// Posts a Blob (a design package zip) as the body, signed in as an action is, and tells onProgress the part sent
-// (0 to 1) as it goes; XMLHttpRequest, because fetch cannot report an upload's progress. The answer is
-// {status, ok, body} with the reply's JSON (null when it has none); no answer at all rejects. A passkey session's
-// step-up is asked for and the upload sent once more, as sendAction does.
-export async function uploadRequest(path, token, blob, onProgress) {
-  checkRoute("post", path);
-  const once = async () => {
-    const headers = { "Content-Type": "application/zip" };
-    if (token === SESSION) {
-      const status = await authStatus();
-      if (status !== null && typeof status.csrf === "string") headers["X-CSRF-Token"] = status.csrf;
-    } else {
-      headers.Authorization = "Bearer " + token;
-    }
-    return new Promise((resolve, reject) => {
-      const request = new XMLHttpRequest();
-      request.open("POST", path);
-      for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
-      request.upload.addEventListener("progress", (event) => {
-        if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
-      });
-      request.addEventListener("load", () => {
-        let body = null;
-        try {
-          body = JSON.parse(request.responseText);
-        } catch (unreadable) {
-          body = null;
-        }
-        resolve({ status: request.status, ok: request.status >= 200 && request.status < 300, body });
-      });
-      request.addEventListener("error", () => reject(new Error("offline")));
-      request.addEventListener("abort", () => reject(new Error("aborted")));
-      request.send(blob);
-    });
-  };
-  const first = await once();
-  if (token !== SESSION || first.status !== 401) return checked(first, token);
-  if (first.body === null || typeof first.body !== "object" || first.body.error !== "step_up_required") return checked(first, token);
-  const refused = await stepUpWithPasskey();
-  if (refused !== null) return { status: 403, ok: false, body: { error: refused } };
-  return checked(await once(), token);
-}
-
 // Web push. Every /api/push route needs a passkey session (or the token where it stands in for one); a
 // change carries the session's CSRF token and goes only to a declared route. Resolves { status, ok, data } with
 // the reply's JSON (or null). Its 401 does not sign out: it says this sign-in cannot use notifications here.
@@ -314,16 +268,4 @@ export async function pushRequest(token, method, tail, body) {
   }
   const response = await fetch("/api/push/" + tail, options);
   return { status: response.status, ok: response.ok, data: await jsonOrNull(response) };
-}
-
-// A part of a Blob, read as a Response through an object URL: a load the page waits on like any other (a headless
-// browser's virtual time runs ahead of a bare Blob read). It never leaves the browser.
-export async function blobPart(blob, from, to) {
-  const url = URL.createObjectURL(blob.slice(from, to));
-  try {
-    const response = await fetch(url);
-    return new Response(await response.arrayBuffer());
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }

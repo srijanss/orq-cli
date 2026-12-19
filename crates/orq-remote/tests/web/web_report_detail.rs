@@ -337,30 +337,6 @@ fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
         "the audit filters' one form"
     );
     let code = code.replace(audit_form, "<AuditFilters>");
-    // The design package upload alone posts a zip, from uploadRequest's one XMLHttpRequest (fetch cannot report
-    // an upload's progress).
-    const UPLOAD: &str = "request.open(\"POST\", path);";
-    assert_eq!(
-        code.matches(UPLOAD).count(),
-        1,
-        "the design package upload's one POST site"
-    );
-    let upload = code
-        .split("async function uploadRequest(")
-        .nth(1)
-        .expect("uploadRequest")
-        .split("\nfunction ")
-        .next()
-        .unwrap();
-    assert!(
-        upload
-            .split("\nasync function ")
-            .next()
-            .unwrap()
-            .contains(UPLOAD),
-        "the upload's POST belongs to uploadRequest"
-    );
-    let code = code.replace(UPLOAD, "request.open(uploadPost, path);");
     for banned in ["\"PUT\"", "\"DELETE\"", "\"PATCH\"", "FormData", "<form"] {
         assert!(!code.contains(banned), "{banned}");
     }

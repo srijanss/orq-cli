@@ -141,49 +141,6 @@ fn draft_guidance(root: &Path) -> String {
     own.unwrap_or_else(|| orq_orchestrator::DEFAULT_DRAFT_PROMPT.to_string())
 }
 
-/// The design package draft `entry` of the project whose main checkout is `root` is planned from: its
-/// resolved package when it is a frontend feature, else none.
-fn draft_design_package(
-    roots: &orq_core::storage::StorageRoots,
-    root: &Path,
-    entry: &orq_features::FeatureEntry,
-) -> Result<Option<String>, String> {
-    if !super::frontend_features_at(&roots.database(), root)?.contains(&entry.feature_name) {
-        return Ok(None);
-    }
-    Ok(super::design_package_of(
-        root,
-        &entry.feature_name,
-        entry.description.as_deref(),
-    ))
-}
-
-/// `marker` of a planning run whose request is `requested`, whose description names exactly the package the run
-/// drafted from in one `Design package: <name>` line: kept when it does, else every package line the answer
-/// has (another package, an empty or a repeated one) is dropped and the run's line added at the end.
-fn keeping_package_line(mut marker: PlanMarker, requested: &Value) -> PlanMarker {
-    const LINE: &str = "Design package:";
-    let Some(package) = requested["design_package"].as_str() else {
-        return marker;
-    };
-    let named: Vec<&str> = marker
-        .description
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(LINE))
-        .map(str::trim)
-        .collect();
-    if named != [package] {
-        let kept: Vec<&str> = marker
-            .description
-            .lines()
-            .filter(|line| !line.trim().starts_with(LINE))
-            .collect();
-        let description = kept.join("\n");
-        marker.description = format!("{}\n\n{LINE} {package}\n", description.trim_end());
-    }
-    marker
-}
-
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -213,7 +170,7 @@ impl StoreProjects {
         };
         let ledger = orq_features::ledger_path(&git);
         let entries = ledger_entries(&ledger)?;
-        let (feature_id, title, text, current, source, package) = match &request.idea {
+        let (feature_id, title, text, current, source) = match &request.idea {
             PlanIdea::Todo {
                 id: item,
                 name,
@@ -225,21 +182,18 @@ impl StoreProjects {
                 text.clone(),
                 None,
                 "todo",
-                None,
             ),
             PlanIdea::Draft { feature } => {
                 let Some(entry) = entries.iter().find(|entry| &entry.feature_name == feature)
                 else {
                     return Ok(PlanStart::Unknown);
                 };
-                let package = draft_design_package(&self.roots, &root, entry)?;
                 (
                     feature.clone(),
                     feature.clone(),
                     entry.description.clone().unwrap_or_default(),
                     Some(draft_fields(entry)),
                     "draft",
-                    package,
                 )
             }
         };
@@ -251,7 +205,6 @@ impl StoreProjects {
             text: &text,
             notes: &request.notes,
             current: current_text.as_deref(),
-            design_package: package.as_deref(),
         };
         let prompt = orq_orchestrator::plan_prompt(&draft_guidance(&root), &idea);
         let args = orq_orchestrator::plan_agent_args(&request.harness, &request.model, &prompt)?;
@@ -308,7 +261,7 @@ impl StoreProjects {
         let requested = json!({
             "source": source, "todo": todo, "todo_version": todo_version, "title": title,
             "feature": current.as_ref().map(|_| feature_id.clone()), "current": current, "notes": request.notes,
-            "harness": request.harness, "model": request.model, "design_package": package,
+            "harness": request.harness, "model": request.model,
         });
         if let Err(error) =
             orq_orchestrator::record_plan_event(&store, &run_id, PLAN_REQUESTED, requested)
@@ -365,7 +318,6 @@ impl StoreProjects {
         } else {
             None
         };
-        let proposal = proposal.map(|marker| keeping_package_line(marker, &requested));
         let decision = events
             .iter()
             .rev()
@@ -432,7 +384,6 @@ impl StoreProjects {
             else {
                 return refused("the proposal could not be read");
             };
-            let marker = keeping_package_line(marker, &requested);
             let git =
                 orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
             let ledger = orq_features::ledger_path(&git);
