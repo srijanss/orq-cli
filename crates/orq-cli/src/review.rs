@@ -1,4 +1,4 @@
-//! `orq review build|show|backfill`: the deterministic review report, built from Git
+//! `orq review build|show`: the deterministic review report, built from Git
 //! and the run's recorded evidence and kept in Orq's own storage. Resolving, dismissing,
 //! reopening and refreshing a review are done from the web's Reviews page; the server's
 //! refresher is what contacts a provider, and it only reads.
@@ -26,46 +26,12 @@ pub(crate) fn review(args: &[OsString]) -> ExitCode {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("build") => build(&args[1..]),
         Some("show") => show(&args[1..]),
-        Some("backfill") if args.len() == 1 => backfill(),
         Some(name)
             if name == "refresh" || orq_core::review_inbox::ReviewAction::parse(name).is_some() =>
         {
             crate::group_error(REVIEW_ACTIONS_MOVED.to_string())
         }
         _ => usage_error(),
-    }
-}
-
-/// `orq review backfill`: resolves the reviews of runs merged locally before a local merge resolved
-/// its review, and keeps the PR/MR each run created or adopted before creation recorded it, unverified
-/// until it is looked at. Running it again changes nothing.
-fn backfill() -> ExitCode {
-    let Some(state) = pipeline::state_root() else {
-        return fail("no state location: set XDG_STATE_HOME or HOME");
-    };
-    let runs = orq_orchestrator::RunStore::new(&state);
-    let (merges, created) = match (
-        orq_orchestrator::local_merges(&runs),
-        orq_orchestrator::created_reviews(&runs),
-    ) {
-        (Ok(merges), Ok(created)) => (merges, created),
-        (Err(err), _) | (_, Err(err)) => return fail(format!("cannot read the runs: {err:?}")),
-    };
-    let store = match review_index() {
-        Ok(store) => store,
-        Err(err) => return fail(err),
-    };
-    // Local merges first: a run merged here is resolved as such, and its PR/MR is then left alone.
-    match orq_core::review_inbox::backfill_local_merges(&store, &merges) {
-        Ok(changed) => println!("{changed} locally merged run(s) resolved"),
-        Err(err) => return fail(format!("cannot resolve the merged runs' reviews: {err}")),
-    }
-    match orq_core::review_inbox::backfill_created_reviews(&store, &created) {
-        Ok(changed) => {
-            println!("{changed} review request(s) recorded");
-            ExitCode::SUCCESS
-        }
-        Err(err) => fail(format!("cannot record the runs' review requests: {err}")),
     }
 }
 

@@ -104,7 +104,7 @@ fn assert_a_leaking_start_fails(temp_dir: &Path, tag: &str) {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_CACHE_HOME");
 
-    let output = command.args(["review", "backfill"]).output().unwrap();
+    let output = command.args(["storage", "status"]).output().unwrap();
     let real = FakeRealHome(real);
 
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -212,11 +212,11 @@ fn the_helper_keeps_orq_data_inside_the_temp_home() {
     command.env("HOME", &real.0);
     home.apply(&mut command);
 
-    let output = command.args(["review", "backfill"]).output().unwrap();
+    let output = command.args(["storage", "status"]).output().unwrap();
 
     assert!(
         output.status.success(),
-        "orq review backfill failed: {}",
+        "orq storage status failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(

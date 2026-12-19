@@ -417,47 +417,6 @@ fn a_review_orq_created_keeps_its_link_when_the_provider_cannot_be_asked() {
     }
 }
 
-#[test]
-fn backfill_records_the_review_a_run_created_as_unverified_once() {
-    let sandbox = Sandbox::new("backfill");
-    let fixture = GitFixture::new();
-    let head = run_with_report(&sandbox, &fixture);
-
-    let first = sandbox.orq(&["review", "backfill"], None);
-    assert!(first.status.success(), "{}", text(&first));
-    assert!(
-        text(&first).contains("1 review request(s) recorded"),
-        "{}",
-        text(&first)
-    );
-    let detail = sandbox.api("/api/reviews/run-1");
-    assert_eq!(
-        (
-            &detail["freshness"],
-            &detail["link_allowed"],
-            &detail["link"]
-        ),
-        (
-            &serde_json::json!("unverified"),
-            &serde_json::json!(true),
-            &serde_json::json!("https://github.example/o/r/pull/7")
-        ),
-        "{detail}"
-    );
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
-    assert!(
-        shown.contains("Provider review 7 (github)") && shown.contains(&head),
-        "{shown}"
-    );
-
-    let again = sandbox.orq(&["review", "backfill"], None);
-    assert!(
-        text(&again).contains("0 review request(s) recorded"),
-        "{}",
-        text(&again)
-    );
-}
-
 /// `orq run` of COM-01 delivered end to end in `sandbox`: a fake agent commits, the branch is
 /// pushed to a bare remote and `provider` opens the pull request. Returns the pushed head.
 fn deliver(sandbox: &Sandbox, fixture: &GitFixture, provider: &FakeProvider) -> String {

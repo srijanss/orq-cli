@@ -72,6 +72,7 @@ mod rebase_conflict_resume;
 mod rebase_conflict_session;
 mod remote_docs;
 mod remote_serve;
+mod removed_parts;
 mod resume_command;
 mod resumed_tdd_state;
 mod review_build_permalinks;

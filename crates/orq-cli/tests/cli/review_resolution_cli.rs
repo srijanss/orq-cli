@@ -1,5 +1,4 @@
-//! A run delivered by a local merge resolves its review as merged, and `orq review backfill` resolves
-//! the reviews of runs merged locally before merges resolved them. Resolving, dismissing, reopening and
+//! A run delivered by a local merge resolves its review as merged. Resolving, dismissing, reopening and
 //! refreshing a review moved to the web: `orq review resolve|dismiss|reopen|refresh` only say so.
 
 use std::path::{Path, PathBuf};
@@ -7,12 +6,11 @@ use std::process::{Command, Output};
 
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::{RunRecord, RunStore};
 use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OLD: &str = "1111111111111111111111111111111111111111";
-const MERGED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 struct World {
     repo: GitFixture,
@@ -234,19 +232,6 @@ fn reported(tag: &str) -> World {
     w
 }
 
-fn state(w: &World, run: &str) -> (String, String) {
-    let store = Store::open(&roots(w).database()).unwrap();
-    let all = store.lifecycles_for_run(run).unwrap();
-    let latest = all
-        .iter()
-        .find(|l| l.reported_head_sha == HEAD)
-        .expect("a lifecycle for the latest report");
-    (
-        latest.state.as_str().to_string(),
-        latest.gate.as_str().to_string(),
-    )
-}
-
 #[test]
 fn the_removed_review_commands_point_to_the_web_and_change_nothing() {
     let w = reported("removed");
@@ -290,57 +275,17 @@ fn the_removed_review_commands_point_to_the_web_and_change_nothing() {
 }
 
 #[test]
-fn the_usage_keeps_build_show_and_backfill_and_drops_the_removed_commands() {
+fn the_usage_keeps_build_and_show_and_drops_the_removed_commands() {
     let w = world("usage");
     let usage = text(&orq(&w, &["review"]).stderr);
-    for kept in ["orq review build", "orq review show", "orq review backfill"] {
+    for kept in ["orq review build", "orq review show"] {
         assert!(usage.contains(kept), "{kept}: {usage}");
     }
-    for gone in ["orq review refresh", "orq review resolve"] {
+    for gone in [
+        "orq review refresh",
+        "orq review resolve",
+        "orq review backfill",
+    ] {
         assert!(!usage.contains(gone), "{gone}: {usage}");
     }
-}
-
-#[test]
-fn backfill_resolves_the_reviews_of_runs_merged_locally_before() {
-    let w = reported("backfill");
-    let project = runs(&w).load("run-1").unwrap().project_id;
-    runs(&w)
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "merged-1".into(),
-            run_id: "run-1".into(),
-            project_id: project,
-            feature_id: "feat-run-1".into(),
-            kind: "merge.completed".into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: serde_json::json!({"head_sha": MERGED, "target_branch": "main"}),
-        })
-        .unwrap();
-
-    let out = orq(&w, &["review", "backfill"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    assert!(
-        text(&out.stdout).contains("1 "),
-        "says how many runs it resolved: {}",
-        text(&out.stdout)
-    );
-    assert_eq!(state(&w, "run-1").0, "merged");
-    assert!(
-        Store::open(&roots(&w).database())
-            .unwrap()
-            .lifecycles_for_run("run-2")
-            .unwrap()
-            .is_empty(),
-        "an unmerged run is left alone"
-    );
-
-    let again = orq(&w, &["review", "backfill"]);
-    assert!(
-        text(&again.stdout).contains("0 "),
-        "{}",
-        text(&again.stdout)
-    );
 }

@@ -1,5 +1,5 @@
-//! A review ends without a PR/MR: a local merge resolves it, old merged runs are backfilled once, and a
-//! person can mark one reviewed, dismiss it or reopen it. The inbox status and the waiting count follow.
+//! A review ends without a PR/MR: a local merge resolves it, and a person can mark one reviewed,
+//! dismiss it or reopen it. The inbox status and the waiting count follow.
 
 use orq_core::review_inbox::{self, waiting_count};
 use orq_core::storage::StorageRoots;
@@ -223,31 +223,16 @@ fn an_action_on_an_older_head_an_unknown_run_or_a_merged_review_changes_nothing(
 }
 
 #[test]
-fn old_local_merges_are_backfilled_once_and_a_run_without_a_report_is_left_alone() {
-    let (roots, store) = reported("backfill");
-    let merges = vec![
-        ("run-1".to_string(), HEAD.to_string()),
-        ("run-7".to_string(), OLD.to_string()),
-    ];
+fn a_local_merge_of_a_run_without_a_report_saves_nothing() {
+    let (roots, store) = reported("no-report");
 
     assert_eq!(
-        review_inbox::backfill_local_merges(&store, &merges).unwrap(),
-        1,
-        "only run-1 has a review"
-    );
-    assert_eq!(
-        review_inbox::backfill_local_merges(&store, &merges).unwrap(),
+        review_inbox::record_local_merge(&store, "run-7", OLD).unwrap(),
         0,
-        "a second backfill changes nothing"
-    );
-    assert_eq!(
-        (
-            status(&roots).as_str(),
-            waiting_count(&store, OURS).unwrap()
-        ),
-        ("merged", 0)
+        "run-7 has no review"
     );
     assert!(store.lifecycles_for_run("run-7").unwrap().is_empty());
+    assert_eq!(status(&roots), "ready", "run-1 is left alone");
 }
 
 #[test]

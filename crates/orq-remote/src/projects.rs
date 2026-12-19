@@ -2702,10 +2702,10 @@ impl StoreProjects {
         Ok(RunControlOutcome::Done(run.to_string()))
     }
 
-    /// Repairs what runs could not record, as `orq review backfill` would and with the report each run would have
-    /// built: a missing report is built from the evidence in the run's events, then each run merged here is resolved
-    /// as merged and each created or adopted PR/MR without a review state is recorded. Each repair is noted in the run's review-report log; a repair that fails
-    /// is only logged here, and the next round tries again.
+    /// Repairs what runs could not record, with the report each run would have built: a missing report is built
+    /// from the evidence in the run's events, then each run merged here is resolved as merged and each created or
+    /// adopted PR/MR without a review state is recorded. Each repair is noted in the run's review-report log; a
+    /// repair that fails is only logged here, and the next round tries again.
     pub fn repair_missing_reviews(&self) {
         let database = self.roots.database();
         if !database.exists() {
@@ -2752,9 +2752,9 @@ impl StoreProjects {
         }
     }
 
-    /// Records the review state of each run (only `only` when given) whose report is now there, as `orq review
-    /// backfill` does: a run merged here first, so it reads as merged and its PR/MR is left alone; then each other
-    /// run's created or adopted PR/MR, noted in the run's log. A run whose record fails is said and the others go on.
+    /// Records the review state of each run (only `only` when given) whose report is now there: a run merged here
+    /// first, so it reads as merged and its PR/MR is left alone; then each other run's created or adopted PR/MR,
+    /// noted in the run's log. A run whose record fails is said and the others go on.
     fn record_reviews_of(
         &self,
         runs: &orq_orchestrator::RunStore,
@@ -2766,7 +2766,7 @@ impl StoreProjects {
             .map_err(|error| format!("cannot read the runs' local merges: {error:?}"))?;
         for merge in merges.iter().filter(|(run_id, _)| wanted(run_id)) {
             if let Err(error) =
-                orq_core::review_inbox::backfill_local_merges(store, std::slice::from_ref(merge))
+                orq_core::review_inbox::record_local_merge(store, &merge.0, &merge.1)
             {
                 eprintln!(
                     "orq: cannot resolve the review of {}, merged here: {error}",
@@ -2815,7 +2815,10 @@ impl StoreProjects {
                     .and_then(|merges| {
                         let store = orq_core::store::Store::open(&self.roots.database())
                             .map_err(|error| error.to_string())?;
-                        orq_core::review_inbox::backfill_local_merges(&store, &merges)
+                        merges.iter().try_for_each(|(run_id, merged_sha)| {
+                            orq_core::review_inbox::record_local_merge(&store, run_id, merged_sha)
+                                .map(drop)
+                        })
                     });
             if let Err(error) = result {
                 eprintln!("orq: cannot backfill the reviews of locally merged runs: {error}");

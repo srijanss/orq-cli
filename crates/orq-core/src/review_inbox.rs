@@ -309,19 +309,6 @@ pub fn record_local_merge(store: &Store, run_id: &str, merged_sha: &str) -> Resu
     Ok(saved)
 }
 
-/// Records each `(run, merged commit)` of runs merged locally before merges resolved their reviews.
-/// Runs without a report, and reviews already settled, are left alone, so a repeat changes nothing.
-/// Returns how many runs changed.
-pub fn backfill_local_merges(store: &Store, merges: &[(String, String)]) -> Result<usize, String> {
-    let mut changed = 0;
-    for (run_id, merged_sha) in merges {
-        if record_local_merge(store, run_id, merged_sha)? > 0 {
-            changed += 1;
-        }
-    }
-    Ok(changed)
-}
-
 /// A PR/MR a run created or adopted, as its run's events record it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedReview {
