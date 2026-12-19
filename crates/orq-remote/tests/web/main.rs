@@ -104,6 +104,7 @@ mod web_push_target;
 mod web_push_worker;
 mod web_pwa_build;
 mod web_queue_actions_design;
+mod web_queue_adopts_manual_run;
 mod web_queue_design;
 mod web_queue_run_actions;
 mod web_quick_fix_run_page;

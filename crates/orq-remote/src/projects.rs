@@ -2717,6 +2717,14 @@ impl StoreProjects {
         };
         match started {
             Ok(run) => {
+                // A start by hand of a queued feature counts as its queue entry.
+                match target {
+                    Launch::One(feature) => {
+                        self.adopt_started(id, &git, &[feature.to_string()], &run)
+                    }
+                    Launch::Group(_) => self.adopt_started(id, &git, &ordered, &run),
+                    Launch::Queued(_) => {}
+                }
                 let warnings: Vec<String> = waiting
                     .into_iter()
                     .chain(launcher.start_warning(&project.path))
@@ -4261,10 +4269,15 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         } else {
             None
         };
+        // A Start of a queued feature counts as its queue entry; the page says so before it starts.
+        let queued = self.waiting_for_start(&git);
         let list = entries
             .into_iter()
             .map(|entry| {
                 let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix});
+                if queued.contains(&entry.feature_name) {
+                    shown["queued"] = serde_json::Value::Bool(true);
+                }
                 for (key, value) in [("effort", &entry.effort), ("model", &entry.model)] {
                     if let Some(value) = value {
                         shown[key] = serde_json::Value::String(orq_core::redact::redact(value));

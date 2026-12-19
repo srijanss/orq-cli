@@ -41,10 +41,10 @@ export function blockedOf(control) {
 // FloatingQuestion) so the row keeps its size; on a phone it opens in the row as everywhere else.
 // With `answers`, its question carries a field for an answer the resumed session is given; a blank one is not sent.
 // With a `decision` the run stopped at, the question shows it above the field, and a blank answer asks once more
-// before the action is sent.
+// before the action is sent. detail: a sentence the question carries under it, or null.
 const REASK_DECISION = "Resume without answering? The session will stop at the same decision.";
 
-export function RunAction({ kind, label, question, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
+export function RunAction({ kind, label, question, detail = null, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
   const inMenu = useContext(MenuContext);
   // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
@@ -143,7 +143,7 @@ export function RunAction({ kind, label, question, path, check, token, onDone, d
         {phase === "sending" ? <span role="status" className="sr-only">Sending…</span> : null}
         {open && !hidden ? (
           <FloatingQuestion anchor={anchor} busy={phase === "sending"} onClose={phase === "sending" ? () => setHidden(true) : cancel}>
-            <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm>
+            <Confirm question={posed} detail={detail} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm>
           </FloatingQuestion>
         ) : null}
         {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
@@ -156,7 +156,7 @@ export function RunAction({ kind, label, question, path, check, token, onDone, d
       {phase === "idle" ? <button type="button" className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
       {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
-      {phase === "asking" || phase === "sending" ? <Confirm question={posed} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
+      {phase === "asking" || phase === "sending" ? <Confirm question={posed} detail={detail} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}
       {note !== "" ? <span role="status" className={phase === "done" ? "run-action-note" : "run-action-note error-text"}>{note}</span> : null}
       {phase === "done" && opensIn !== null ? <OpenRun projectId={opensIn} run={run} /> : null}

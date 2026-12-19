@@ -74,6 +74,7 @@ mod projects_settings;
 mod projects_storage_cleanup;
 mod projects_test_time_limit;
 mod projects_todo;
+mod queue_adopts_manual_run;
 mod queue_dependency_lands;
 mod queue_paused_run_state;
 mod queue_pulls_merged_target;

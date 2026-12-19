@@ -207,6 +207,8 @@ impl StoreProjects {
         // The queued Accepts this round read as going, as (run, entry): each holds its slot for the whole
         // round, though its tests end partway through, and what they ended with is acted on next round.
         let mut accepts_going = Vec::new();
+        self.adopt_late(store, &runs, id, git, root)
+            .map_err(failed)?;
         for entry in store.queue(root).map_err(failed)?.entries {
             let Some(run) = &entry.run else { continue };
             let mut run = run.clone();
@@ -719,6 +721,138 @@ impl StoreProjects {
         Ok(())
     }
 
+    /// The features of the project at `git` whose queue entry waits for a start: a start by hand of
+    /// one counts as its queue entry. Empty when the queue cannot be read.
+    pub(super) fn waiting_for_start(&self, git: &orq_git::Project) -> Vec<String> {
+        let database = self.roots.database();
+        if !database.exists() {
+            return Vec::new();
+        }
+        let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
+        Store::open(&database)
+            .and_then(|store| store.queue(&root))
+            .map(|queue| {
+                queue
+                    .entries
+                    .into_iter()
+                    .filter(adoptable)
+                    .map(|entry| entry.feature)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A run of `members` (one feature, or a group's) started from the web in project `id` (`git`): each
+    /// member's queued start that has no run and isn't skipped takes `run`, as the queue's own start does.
+    pub(super) fn adopt_started(
+        &self,
+        id: &str,
+        git: &orq_git::Project,
+        members: &[String],
+        run: &str,
+    ) {
+        let database = self.roots.database();
+        if !database.exists() {
+            return;
+        }
+        let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
+        let runs = RunStore::new(&self.roots.state);
+        let adopted = Store::open(&database).and_then(|store| {
+            for entry in store.queue(&root)?.entries {
+                if adoptable(&entry) && members.contains(&entry.feature) {
+                    self.adopt(
+                        &store,
+                        &runs,
+                        id,
+                        &root,
+                        &entry.feature,
+                        run,
+                        StartedBy::Web,
+                    )?;
+                }
+            }
+            Ok(())
+        });
+        if let Err(error) = adopted {
+            eprintln!("orq: the queue could not take the run {run}: {error}");
+        }
+    }
+
+    /// Queued `feature` of project `id`, whose main checkout is `root`, takes `run`, started by hand
+    /// (`by`): the run records it in a `queue.adopted` event and the audit log in a line.
+    #[allow(clippy::too_many_arguments)]
+    fn adopt(
+        &self,
+        store: &Store,
+        runs: &RunStore,
+        id: &str,
+        root: &Path,
+        feature: &str,
+        run: &str,
+        by: StartedBy,
+    ) -> std::io::Result<()> {
+        store.queue_started(root, feature, run)?;
+        match runs.load(run) {
+            Ok(record) => {
+                let event = orq_orchestrator::Event {
+                    schema_version: 1,
+                    event_id: format!(
+                        "{run}-queue-adopted-{}",
+                        orq_orchestrator::feature_id(feature)
+                    ),
+                    run_id: run.to_string(),
+                    project_id: record.project_id.clone(),
+                    feature_id: record.feature_id.clone(),
+                    kind: ADOPTED_EVENT.to_string(),
+                    stage: None,
+                    attempt: 1,
+                    occurred_at: utc_now(),
+                    payload: json!({"feature": feature, "by": by.as_str()}),
+                };
+                if let Err(error) = runs.append_event(&event) {
+                    eprintln!("orq: cannot record that the queue took {run}: {error:?}");
+                }
+            }
+            Err(error) => eprintln!("orq: cannot record that the queue took {run}: {error:?}"),
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let reason = format!(
+            "{feature} started by hand from {} counts as its queue entry",
+            by.phrase()
+        );
+        let attempt = orq_core::remote_audit::Attempt {
+            identity: by.identity(),
+            action: ADOPTED_EVENT,
+            project: id,
+            run: Some(run),
+            outcome: orq_core::remote_audit::Outcome::Allowed,
+            reason: Some(&reason),
+        };
+        if let Err(error) = orq_core::remote_audit::record(&self.roots, &attempt, now) {
+            eprintln!("orq: the queue taking {run} could not be recorded: {error}");
+        }
+        Ok(())
+    }
+
+    /// Each queued start in project `id` (`git`) that has no run takes the newest run of its feature
+    /// started since the entry was added, still going or ended: a run started from the CLI, or while
+    /// serve was down. A run another entry holds, or whose start a run limit refused, is never taken.
+    fn adopt_late(
+        &self,
+        store: &Store,
+        runs: &RunStore,
+        id: &str,
+        git: &orq_git::Project,
+        root: &Path,
+    ) -> std::io::Result<()> {
+        for (feature, run) in late_runs(store, runs, git, root)? {
+            self.adopt(store, runs, id, root, &feature, &run, StartedBy::Cli)?;
+        }
+        Ok(())
+    }
+
     /// Whether project `git` or the machine is now at its run limit: a start refused once another
     /// took the last slot after the queue looked is waited out, not a pause.
     fn limit_reached(
@@ -1168,6 +1302,7 @@ impl StoreProjects {
             &unlanded,
             &LimitWaits::of(&self.roots, &git).entries(),
         );
+        mark_started_by_hand(&mut answer, &RunStore::new(&self.roots.state), &queue);
         if let Some(warning) = PullWarning::of(&self.roots, &git).read() {
             answer["target_pull_warning"] = json!(warning);
         }
@@ -1520,7 +1655,7 @@ pub fn project_queue_json(
     let unlanded = unlanded_dependencies(Some(store), runs, git, &queue, &ledger)?;
     let quick = QuickFixes::of(&ledger);
     let running = quick.running(runs, git);
-    Ok(queue_json_with(
+    let mut listed = queue_json_with(
         &queue,
         &ledger,
         &quick,
@@ -1529,7 +1664,9 @@ pub fn project_queue_json(
         &paused_runs(runs, &queue),
         &unlanded,
         &[],
-    ))
+    );
+    mark_started_by_hand(&mut listed, runs, &queue);
+    Ok(listed)
 }
 
 /// For the features queued to start, why each dependency that has a run in `runs` has not landed yet
@@ -1960,6 +2097,138 @@ fn queue_json_with(
     listed.sort_by_key(|(place, _)| *place);
     let entries: Vec<Value> = listed.into_iter().map(|(_, json)| json).collect();
     json!({"entries": entries, "count": entries.len(), "paused": queue.paused, "waiting_for_review": waiting_for_review})
+}
+
+/// Whether `entry` may take a run started by hand: a start of a feature, not yet started nor skipped. A
+/// queued Accept or Resume is never one.
+fn adoptable(entry: &QueuedFeature) -> bool {
+    entry.action.is_none() && entry.run.is_none() && entry.skipped.is_none()
+}
+
+/// How the queue's `queue.adopted` event and audit line are named.
+const ADOPTED_EVENT: &str = "queue.adopted";
+
+/// Where a run a queue entry took was started by hand.
+#[derive(Debug, Clone, Copy)]
+enum StartedBy {
+    Web,
+    Cli,
+}
+
+impl StartedBy {
+    fn as_str(self) -> &'static str {
+        match self {
+            StartedBy::Web => "web",
+            StartedBy::Cli => "cli",
+        }
+    }
+
+    /// Who the audit log names: the web's device when the line is written answering it.
+    fn identity(self) -> &'static str {
+        match self {
+            StartedBy::Web => "web",
+            StartedBy::Cli => "queue",
+        }
+    }
+
+    fn phrase(self) -> &'static str {
+        match self {
+            StartedBy::Web => "the web",
+            StartedBy::Cli => "the CLI",
+        }
+    }
+}
+
+/// Marks each entry of `answer` (the queue JSON of `queue`) whose run it took was started by hand:
+/// `started_by_hand` is where (`web` or `cli`), as the run's `queue.adopted` event says; null otherwise.
+fn mark_started_by_hand(answer: &mut Value, runs: &RunStore, queue: &RunQueue) {
+    let Some(entries) = answer["entries"].as_array_mut() else {
+        return;
+    };
+    for shown in entries {
+        let by = queue
+            .entries
+            .iter()
+            .find(|entry| shown["feature"] == entry.feature.as_str() && entry.action.is_none())
+            .and_then(|entry| started_by_hand(runs, entry));
+        shown["started_by_hand"] = json!(by);
+    }
+}
+
+/// Where the run `entry` holds was started by hand, if the entry took it so.
+fn started_by_hand(runs: &RunStore, entry: &QueuedFeature) -> Option<String> {
+    let events = runs.events(entry.run.as_deref()?).ok()?;
+    events
+        .iter()
+        .find(|event| {
+            event.kind == ADOPTED_EVENT && event.payload["feature"] == entry.feature.as_str()
+        })
+        .and_then(|event| event.payload["by"].as_str().map(String::from))
+}
+
+/// For each queued start in project `git` that has no run, the newest run of its feature started since
+/// the entry was added, still going or ended, as (feature, run): a run started from the CLI, or while
+/// serve was down. A run another entry holds, or whose start a run limit refused, is never one.
+fn late_runs(
+    store: &Store,
+    runs: &RunStore,
+    git: &orq_git::Project,
+    root: &Path,
+) -> std::io::Result<Vec<(String, String)>> {
+    let queue = store.queue(root)?;
+    let Some(oldest) = queue
+        .entries
+        .iter()
+        .filter(|entry| adoptable(entry))
+        .map(|entry| entry.added_at)
+        .min()
+    else {
+        return Ok(Vec::new());
+    };
+    let held: Vec<&str> = queue
+        .entries
+        .iter()
+        .flat_map(|entry| {
+            let action = entry.action.as_ref().map(|action| action.run.as_str());
+            entry.run.as_deref().into_iter().chain(action)
+        })
+        .collect();
+    let ids = match runs.run_ids() {
+        Ok(ids) => ids,
+        Err(error) => {
+            eprintln!("orq: the runs started by hand cannot be read: {error:?}");
+            return Ok(Vec::new());
+        }
+    };
+    let project_id = orq_git::project_id(git);
+    // Newest first: (started, run, the features it is for).
+    let mut found: Vec<((i64, i64), String, Vec<String>)> = ids
+        .into_iter()
+        .filter(|run| run_started_at(run).0 >= oldest && !held.contains(&run.as_str()))
+        .filter_map(|run| {
+            let record = runs.load(&run).ok()?;
+            if record.project_id != project_id
+                || orq_orchestrator::recorded_limit_refusal(runs, &run).is_some()
+            {
+                return None;
+            }
+            let members = orq_orchestrator::run_members(runs, &run).ok()?;
+            Some((run_started_at(&run), run, members))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(queue
+        .entries
+        .iter()
+        .filter(|entry| adoptable(entry))
+        .filter_map(|entry| {
+            let feature = orq_orchestrator::feature_id(&entry.feature);
+            found
+                .iter()
+                .find(|(at, _, members)| at.0 >= entry.added_at && members.contains(&feature))
+                .map(|(_, run, _)| (entry.feature.clone(), run.clone()))
+        })
+        .collect())
 }
 
 /// When run `run` started, as its id (`run-<seconds>-<pid>-<sequence>`) tells: the second, then the
