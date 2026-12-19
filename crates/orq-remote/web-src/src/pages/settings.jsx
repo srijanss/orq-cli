@@ -21,7 +21,7 @@ function isAgent(agent) {
 
 export function parseSettings(data) {
   const settings = data && data.settings;
-  const ok = settings && typeof settings === "object" && isAgent(settings.implementer) && isAgent(settings.reviewer) && isAgent(settings.ask_orq_agent ?? null) && Array.isArray(settings.models) && settings.models.every((model) => model !== null && typeof model === "object" && typeof model.name === "string" && isAgent(model));
+  const ok = settings && typeof settings === "object" && isAgent(settings.implementer) && isAgent(settings.reviewer) && Array.isArray(settings.models) && settings.models.every((model) => model !== null && typeof model === "object" && typeof model.name === "string" && isAgent(model));
   if (!(ok && settings.implementer !== undefined && settings.reviewer !== undefined)) return null;
   return { ...settings, server: parseServer(data.server) };
 }
@@ -854,7 +854,7 @@ function sentChoice(options, choice) {
 
 // Edit under an Implementer or Reviewer card: reads the options, offers a harness and a model from
 // them, and Save asks before it sends the choice with the version the settings were read at.
-function AgentEditor({ title, role, agent, version, token, onChanged, harnesses = null, name = role, icon = roleIcon(role) }) {
+function AgentEditor({ title, role, agent, version, token, onChanged, icon = roleIcon(role) }) {
   const [phase, setPhase] = useState("idle");
   const [options, setOptions] = useState([]);
   const [choice, setChoice] = useState(null);
@@ -875,8 +875,7 @@ function AgentEditor({ title, role, agent, version, token, onChanged, harnesses 
     try {
       const response = await get(API_SETTINGS + "/options", token);
       if (response.status === 401) return;
-      const parsed = response.ok ? parseOptions(await response.json()) : null;
-      const listed = parsed === null || harnesses === null ? parsed : parsed.filter((option) => harnesses.includes(option.harness));
+      const listed = response.ok ? parseOptions(await response.json()) : null;
       if (listed === null || listed.length === 0) {
         setNote("There are no harnesses to choose from.");
         setPhase("idle");
@@ -920,7 +919,7 @@ function AgentEditor({ title, role, agent, version, token, onChanged, harnesses 
   };
   const current = options.find((option) => choice !== null && option.harness === choice.harness);
   const levels = effortsOf(current);
-  const question = choice === null ? "" : "Save " + name + ": " + choice.harness + " " + choice.model + (levels.length > 0 ? ", effort " + (choice.effort || "not set") : "") + "?";
+  const question = choice === null ? "" : "Save " + role + ": " + choice.harness + " " + choice.model + (levels.length > 0 ? ", effort " + (choice.effort || "not set") : "") + "?";
   const editing = phase === "editing" || phase === "asking";
   const fields = editing ? {
     harness: <select data-agent-harness aria-label={title + " harness"} value={choice.harness} disabled={phase !== "editing"} onChange={(event) => pickHarness(event.target.value)}>{options.map((option) => <option key={option.harness} value={option.harness}>{option.harness}</option>)}</select>,
@@ -1314,18 +1313,6 @@ export function SettingsView({ settings, reloads, token, onChanged }) {
       </section>
       <PushCard key={"push " + reloads} token={token} />
       {settings.server !== null ? <ServerCard server={settings.server} on={on} token={token} onChanged={onChanged} /> : null}
-      {/* The agent Ask orq's chats run on, for every project: a Claude model only. */}
-      <section className="card settings-card" data-ask-orq-agent>
-        {on ? (
-          <AgentEditor key={settings.version} title="Ask orq agent" role="ask_orq_agent" name="the Ask orq agent" harnesses={["claude"]} agent={settings.ask_orq_agent ?? null} version={settings.version} token={token} onChanged={onChanged} />
-        ) : (
-          <>
-            <SettingsHead icon="cpu">Ask orq agent</SettingsHead>
-            <AgentFields agent={settings.ask_orq_agent ?? null} />
-            {ACTIONS_OFF_AGENT_HINT}
-          </>
-        )}
-      </section>
       <div className="settings-group-head" data-machine-defaults>
         <h2>Machine defaults</h2>
         <p>Each project can override these on its own Settings page.</p>

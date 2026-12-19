@@ -126,9 +126,8 @@ fn the_list_floats_over_the_page_and_is_compact() {
 #[test]
 fn in_the_collapsed_rail_the_icons_are_centred() {
     let css = css();
-    // The links' rule may be grouped with the Ask orq toggle's, so its selector can be followed by a comma.
     for needle in [
-        ".shell.collapsed .sidebar nav a",
+        ".shell.collapsed .sidebar nav a {",
         ".shell.collapsed .sign-out {",
         ".shell.collapsed .sidebar-foot {",
         ".shell.collapsed .sidebar-head {",

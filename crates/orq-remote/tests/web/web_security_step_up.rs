@@ -736,7 +736,7 @@ fn a_step_up_answer_to_another_sessions_challenge_is_refused() {
 fn a_step_up_answer_to_a_challenge_for_another_purpose_is_refused() {
     let mut rig = rig("other-purpose");
     let session = rig.sign_in();
-    let answer = rig.answer_for(&session, "chat.allow");
+    let answer = rig.answer_for(&session, "remote_actions.on");
     let (status, body) = rig.post(
         &session,
         "/auth/step-up",
@@ -1000,10 +1000,6 @@ fn an_answer_line_shows_its_redacted_summary() {
 
 /// Every risky action, as the page sends it: the path and the body.
 const RISKY: &[(&str, &str)] = &[
-    (
-        "/api/projects/p-0a1b2c3d/chats/c1/allow",
-        r#"{"rule":"Bash(cargo test:*)"}"#,
-    ),
     ("/api/projects/p-0a1b2c3d/runs/r1/accept", "{}"),
     (
         "/api/projects/p-0a1b2c3d/runs/r1/cleanup",
@@ -1054,11 +1050,6 @@ fn every_risky_action_needs_a_recent_step_up_and_gets_past_it_after_one() {
             reply["error"].as_str(),
             Some("step_up_required"),
             "{path} {body}: {reply}"
-        );
-        assert_ne!(
-            reply["error"].as_str(),
-            Some("allowing a rule needs the passkey confirmation"),
-            "{path}: {reply}"
         );
     }
 }

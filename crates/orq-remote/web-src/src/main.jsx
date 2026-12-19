@@ -15,7 +15,6 @@ import { LINE_CURSOR, LOG_FILE, MARKED_LINE } from "./lib/logs.js";
 import { API_PROJECTS, API_SETTINGS, RUN_ID } from "./lib/paths.js";
 import { parseProjects, projectLabel } from "./lib/projects.js";
 import { parseOrchestrations } from "./lib/runs.js";
-import { SETTINGS_CHANGED } from "./lib/settings.js";
 import { APP_TITLE, tabTitle } from "./lib/titles.js";
 import { Loaded, NotFound } from "./components/loaded.jsx";
 import { PageHeader } from "./components/page-header.jsx";
@@ -34,7 +33,6 @@ import { parseTimeline, RunTimeline } from "./pages/run.jsx";
 import { AllOrchestrationsPage, OrchestrationList, runningBadge } from "./pages/runs.jsx";
 import { PasskeysCard, RotateToken, SessionLimits, SessionsList, SettingsView, SignOutEverywhere, parseSettings } from "./pages/settings.jsx";
 import { AllQueuesPage, QueueView, parseQueue } from "./pages/queue.jsx";
-import { AskPanel, useAskAddress } from "./pages/ask.jsx";
 import { TokenPrompt } from "./pages/sign-in.jsx";
 
 // One message for every failed sign-in, so it never says which part failed.
@@ -164,7 +162,7 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
         <div className="settings-page">
           {/* The passkeys are read before the settings; their card is placed lower by the stylesheet. */}
           <PasskeysCard token={token} onSignOut={onSignOut} />
-          <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onChanged={() => { setReloads(reloads + 1); window.dispatchEvent(new Event(SETTINGS_CHANGED)); }} />} />
+          <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onChanged={() => setReloads(reloads + 1)} />} />
           <section className="card settings-card settings-audit">
             <SettingsHead icon="doc">Activity</SettingsHead>
             <a className="settings-link" href="/settings/audit" onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate("/settings/audit"); } }}>
@@ -309,11 +307,8 @@ function Scoped({ token, onSignOut, banner }) {
   const todo = useTodo(token, todoReads);
   const todoChanged = () => setTodoReads((n) => n + 1);
   const todoCount = todo !== null && typeof todo === "object" ? todo.items.length : null;
-  const [ask, setAsk] = useAskAddress(path);
-  const toggle = { open: ask !== null, onToggle: () => setAsk(ask === null ? "" : null) };
-  const panel = <AskPanel token={token} path={path} projectId={named} chat={ask} onChat={setAsk} onClose={() => setAsk(null)} />;
   return (
-    <Shell projectId={projects === null || known ? named : null} projects={inProject ? projects : menuProjects} onOpenSwitcher={openSwitcher} onSignOut={onSignOut} ask={toggle} panel={panel} todoCount={todoCount}>
+    <Shell projectId={projects === null || known ? named : null} projects={inProject ? projects : menuProjects} onOpenSwitcher={openSwitcher} onSignOut={onSignOut} todoCount={todoCount}>
       <SignedIn token={token} onSignOut={onSignOut} projectId={named} projects={projects} todo={todo} onTodoChanged={todoChanged} banner={banner} />
     </Shell>
   );

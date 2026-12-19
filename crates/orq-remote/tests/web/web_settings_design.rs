@@ -87,8 +87,8 @@ fn an_agent_is_edited_in_place_in_its_own_rows_and_save_asks_in_a_primary_confir
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(
         count(&frames[1], SELECTORS[0]),
-        3,
-        "every Edit button, the Ask orq agent's too, carries the pencil: {out}"
+        2,
+        "every Edit button carries the pencil: {out}"
     );
     assert_eq!(
         count(&frames[2], SELECTORS[1]),

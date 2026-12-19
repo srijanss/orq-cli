@@ -1,6 +1,5 @@
-//! The drafters decide whether a draft is a quick fix: Draft with orq asks the model for `quick_fix` and stores
-//! it (missing means false), its prompt carries the one rule text, and Ask orq's `propose_draft` takes
-//! `quick_fix` and `kind`, which an accepted proposal stores.
+//! The drafter decides whether a draft is a quick fix: Draft with orq asks the model for `quick_fix` and stores
+//! it (missing means false), and its prompt carries the one rule text.
 
 use crate::web_deps;
 
@@ -32,7 +31,7 @@ fn setup(label: &str) -> Setup {
     roots.create_all().unwrap();
     std::fs::write(
         roots.config_file(),
-        "remote_actions = true\n\n[ask_orq_agent]\nharness = \"claude\"\nmodel = \"opus\"\n",
+        "remote_actions = true\n",
     )
     .unwrap();
     Setup {
@@ -169,23 +168,6 @@ fn listed(s: &Setup, name: &str) -> Value {
         .clone()
 }
 
-/// One `orq` MCP server session of chat `chat`: the answer to each of `requests`, in order.
-fn mcp(s: &Setup, chat: &str, requests: &[Value]) -> Vec<Value> {
-    let provider = provider(s);
-    let input: String = requests
-        .iter()
-        .map(|request| format!("{request}\n"))
-        .collect();
-    let mut output = Vec::new();
-    orq_core::ask_orq_tools::serve(&s.roots, &provider, chat, input.as_bytes(), &mut output)
-        .unwrap();
-    String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
-
 #[test]
 fn test_acceptance_drafters_mark_quick_fixes() {
     let s = setup("quick-fix-drafting");
@@ -210,62 +192,10 @@ fn test_acceptance_drafters_mark_quick_fixes() {
     // The prompt carries the rule text and asks for the field.
     let prompt = agent_prompt(&s);
     assert!(
-        prompt.contains(orq_core::ask_orq_tools::QUICK_FIX_RULE),
+        prompt.contains(orq_orchestrator::QUICK_FIX_RULE),
         "the draft prompt has the rule: {prompt}"
     );
     assert!(prompt.contains("\"quick_fix\""), "{prompt}");
-
-    // Ask orq's propose_draft lists `quick_fix` and `kind`.
-    let (status, created) = send(&s, "POST", "/api/projects/alpha/chats", json!({}));
-    assert_eq!(status, 200, "{created}");
-    let chat = created["chat"]["id"].as_str().unwrap().to_string();
-    let answers = mcp(
-        &s,
-        &chat,
-        &[
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
-            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "propose_draft", "arguments": {
-                "name": "ci-cache-key", "description": "## Problem\n\nThe cache key is wrong.",
-                "quick_fix": true, "kind": "chore"
-            }}}),
-        ],
-    );
-    let tools = answers[0]["result"]["tools"].as_array().unwrap();
-    let propose = tools
-        .iter()
-        .find(|tool| tool["name"] == "propose_draft")
-        .unwrap();
-    let properties = &propose["inputSchema"]["properties"];
-    assert_eq!(properties["quick_fix"]["type"], "boolean", "{properties}");
-    assert!(
-        properties["quick_fix"]["description"]
-            .as_str()
-            .unwrap()
-            .contains(orq_core::ask_orq_tools::QUICK_FIX_RULE),
-        "{properties}"
-    );
-    assert_eq!(
-        properties["kind"]["enum"],
-        json!(["tdd", "refactor", "chore", "investigate"]),
-        "{properties}"
-    );
-
-    // An accepted proposal stores both.
-    let text = answers[1]["result"]["content"][0]["text"].as_str().unwrap();
-    let proposal = serde_json::from_str::<Value>(text).unwrap()["proposal"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let (status, body) = send(
-        &s,
-        "POST",
-        &format!("/api/projects/alpha/chats/{chat}/proposals/{proposal}/confirm"),
-        json!({}),
-    );
-    assert_eq!(status, 200, "{body}");
-    let stored = listed(&s, "ci-cache-key");
-    assert_eq!(stored["quick_fix"], true, "{stored}");
-    assert_eq!(stored["ledger_kind"], "chore", "{stored}");
 }
 
 #[test]
@@ -382,10 +312,7 @@ fn a_plan_prompt_has_the_rule_and_the_field_whatever_the_guidance_and_the_marker
 
     let prompt = orq_orchestrator::plan_prompt("My own guidance.", &idea);
 
-    assert!(
-        prompt.contains(orq_core::ask_orq_tools::QUICK_FIX_RULE),
-        "{prompt}"
-    );
+    assert!(prompt.contains(orq_orchestrator::QUICK_FIX_RULE), "{prompt}");
     assert!(prompt.contains("\"quick_fix\": true or false"), "{prompt}");
     let marker: orq_orchestrator::PlanMarker =
         serde_json::from_value(json!({"name": "a", "description": "d", "quick_fix": true}))
@@ -394,114 +321,4 @@ fn a_plan_prompt_has_the_rule_and_the_field_whatever_the_guidance_and_the_marker
     let without: orq_orchestrator::PlanMarker =
         serde_json::from_value(json!({"name": "a", "description": "d"})).unwrap();
     assert!(!without.quick_fix, "missing means false");
-}
-
-#[test]
-fn a_draft_proposal_card_carries_quick_fix_and_the_ledger_kind_beside_its_own_kind() {
-    let s = setup("quick-fix-proposal-item");
-    git_repo(&s.scan, "alpha");
-    let (status, created) = send(&s, "POST", "/api/projects/alpha/chats", json!({}));
-    assert_eq!(status, 200, "{created}");
-    let chat = created["chat"]["id"].as_str().unwrap().to_string();
-    mcp(
-        &s,
-        &chat,
-        &[
-            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "propose_draft", "arguments": {
-                "name": "ci-cache-key", "description": "## Problem\n\nWrong key.", "quick_fix": true, "kind": "chore"
-            }}}),
-        ],
-    );
-
-    let (status, shown) = send(
-        &s,
-        "GET",
-        &format!("/api/projects/alpha/chats/{chat}"),
-        Value::Null,
-    );
-    assert_eq!(status, 200, "{shown}");
-    let card = shown["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["type"] == "proposal")
-        .unwrap_or_else(|| panic!("no proposal card: {shown}"));
-    assert_eq!(card["kind"], "draft", "{card}");
-    assert_eq!(card["quick_fix"], true, "{card}");
-    assert_eq!(card["ledger_kind"], "chore", "{card}");
-}
-
-#[test]
-fn propose_draft_schema_lists_quick_fix_with_the_rule_and_the_kinds() {
-    let s = setup("quick-fix-propose-schema");
-    let answers = mcp(
-        &s,
-        "no-chat",
-        &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})],
-    );
-    let tools = answers[0]["result"]["tools"].as_array().unwrap();
-    let propose = tools
-        .iter()
-        .find(|tool| tool["name"] == "propose_draft")
-        .unwrap();
-    let properties = &propose["inputSchema"]["properties"];
-    assert_eq!(properties["quick_fix"]["type"], "boolean", "{properties}");
-    assert!(
-        properties["quick_fix"]["description"]
-            .as_str()
-            .unwrap()
-            .contains(orq_core::ask_orq_tools::QUICK_FIX_RULE),
-        "{properties}"
-    );
-    assert_eq!(
-        properties["kind"]["enum"],
-        json!(["tdd", "refactor", "chore", "investigate"]),
-        "{properties}"
-    );
-}
-
-#[test]
-fn propose_draft_refuses_a_quick_fix_that_is_not_a_flag_and_a_kind_that_is_not_one() {
-    let s = setup("quick-fix-propose-refused");
-    git_repo(&s.scan, "alpha");
-    let (status, created) = send(&s, "POST", "/api/projects/alpha/chats", json!({}));
-    assert_eq!(status, 200, "{created}");
-    let chat = created["chat"]["id"].as_str().unwrap().to_string();
-    let call = |id: u64, extra: Value| {
-        let mut arguments =
-            json!({"name": "ci-cache-key", "description": "## Problem\n\nWrong key."});
-        arguments
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "propose_draft", "arguments": arguments}})
-    };
-
-    let answers = mcp(
-        &s,
-        &chat,
-        &[
-            call(1, json!({"quick_fix": "yes"})),
-            call(2, json!({"kind": "huge"})),
-        ],
-    );
-
-    assert_eq!(answers[0]["result"]["isError"], true, "{}", answers[0]);
-    assert!(
-        answers[0]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("quick_fix must be true or false"),
-        "{}",
-        answers[0]
-    );
-    assert_eq!(answers[1]["result"]["isError"], true, "{}", answers[1]);
-    assert!(
-        answers[1]["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("tdd, refactor, chore or investigate"),
-        "{}",
-        answers[1]
-    );
 }

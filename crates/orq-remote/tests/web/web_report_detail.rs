@@ -329,18 +329,6 @@ fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
         !code.contains("pushRequest(token, \""),
         "every push request names its method in one of the known forms"
     );
-    // Ask orq's delete helper alone names DELETE, for a chat and a rule allowed in it (api.js declares the two
-    // routes, which web_no_mutation_guard holds to the server's).
-    assert_eq!(
-        code.matches("return sendAction(\"DELETE\", path, token, body);")
-            .count(),
-        1,
-        "Ask orq's one delete site"
-    );
-    let code = code.replace(
-        "return sendAction(\"DELETE\", path, token, body);",
-        "return sendAction(askDelete, path, token, body);",
-    );
     // The audit filters alone are a form, and its submit only applies the typed filter: it never leaves the page.
     let audit_form = "<form className=\"card audit-filters\" onSubmit={(event) => { event.preventDefault(); apply(draft); }}>";
     assert_eq!(

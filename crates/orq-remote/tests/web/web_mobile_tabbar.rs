@@ -2,7 +2,7 @@
 //! theme switch, the centred brand and the page's Refresh (signing out is on Settings), and a fixed bottom tab bar holding the destinations,
 //! coloured like the reference sidebar with the current tab as the same light pill. The bar has two rows of icon tabs on
 //! the same five columns: Home, Features, Orchestrations, Queue and Settings always show, under a short grip handle;
-//! Todos, Reviews and Ask orq (a toggle for the Ask orq sheet, not a link) are a second row the handle slides in and out
+//! Todos and Reviews are a second row the handle slides in and out
 //! by a tap or a drag. It starts open where its marked tab must be in sight, and is remembered per browser.
 
 use crate::web_deps;
@@ -44,10 +44,10 @@ fn shell(scenario: Value) -> Option<Value> {
     })
 }
 
-const TABS: &str = "nav.tabbar a, nav.tabbar [data-ask-orq]";
+const TABS: &str = "nav.tabbar a";
 const FIRST: &str = "nav.tabbar > [data-tab-row=\"1\"] > a";
 const SECOND: &str = "nav.tabbar > [data-tab-row=\"2\"] > :is(a, button)";
-const LABELS: &str = "nav.tabbar :is(a, [data-ask-orq]) .tab-label";
+const LABELS: &str = "nav.tabbar a .tab-label";
 /// The `dots` icon's path, which the old More tab showed.
 const DOTS: &str = "M5 12h.010M12 12h.010M19 12h.010";
 
@@ -130,7 +130,7 @@ fn closed_the_bar_shows_the_first_row_and_the_handle_and_hides_the_second_row() 
     assert_eq!(probed(frame, ROW2)[0]["height"], "0px", "{out}");
     assert_eq!(
         unfocusable(frame),
-        3,
+        2,
         "its tabs are out of the tab order: {out}"
     );
 }
@@ -146,11 +146,7 @@ fn tapping_the_handle_opens_the_second_row_and_tapping_again_closes_it() {
     let open = &out["frames"][1];
     assert!(row2_open(open), "{out}");
     assert_eq!(handle(open)["expanded"], "true", "{out}");
-    assert_eq!(
-        texts(open, SECOND),
-        ["Todos", "Reviews", "Ask orq"],
-        "{out}"
-    );
+    assert_eq!(texts(open, SECOND), ["Todos", "Reviews"], "{out}");
     assert_eq!(probed(open, ROW2)[0]["height"], "300px", "{out}");
     assert_eq!(unfocusable(open), 0, "its tabs are in the tab order: {out}");
     let closed = &out["frames"][2];
@@ -251,7 +247,7 @@ fn going_back_to_a_page_in_the_second_row_opens_it() {
 }
 
 #[test]
-fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_second_is_todos_reviews_and_ask_orq(
+fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_second_is_todos_and_reviews(
 ) {
     let Some(out) = on_phone("/projects/demo/features", json!([])) else {
         return;
@@ -268,11 +264,7 @@ fn the_first_row_is_home_features_orchestrations_queue_and_settings_and_the_seco
         ],
         "{out}"
     );
-    assert_eq!(
-        texts(frame, SECOND),
-        ["Todos", "Reviews", "Ask orq"],
-        "{out}"
-    );
+    assert_eq!(texts(frame, SECOND), ["Todos", "Reviews"], "{out}");
     assert!(
         probed(frame, TABS)
             .iter()
@@ -346,11 +338,7 @@ fn without_a_project_the_rows_hold_the_same_sections() {
         ],
         "{out}"
     );
-    assert_eq!(
-        texts(frame, SECOND),
-        ["Todos", "Reviews", "Ask orq"],
-        "{out}"
-    );
+    assert_eq!(texts(frame, SECOND), ["Todos", "Reviews"], "{out}");
 }
 
 #[test]
@@ -359,7 +347,7 @@ fn the_tab_bar_has_no_backdrop_or_more_tab() {
         "[data-tab-backdrop]",
         ".tabbar-all",
         ".tabbar-backdrop",
-        "nav.tabbar button:not([data-ask-orq]):not([data-tab-handle])",
+        "nav.tabbar button:not([data-tab-handle])",
         "[data-tab-more]",
         ".more-sheet",
     ];
@@ -406,8 +394,7 @@ fn the_bar_holds_each_section_once_as_icons_with_hidden_names() {
             "Queue",
             "Settings",
             "Todos",
-            "Reviews",
-            "Ask orq"
+            "Reviews"
         ],
         "each section once: {out}"
     );
@@ -678,8 +665,8 @@ fn in_a_browser_the_second_row_sits_under_the_first_on_its_columns() {
         );
         same(
             result["boxes"][SECOND].as_array().unwrap().len() as i64,
-            3,
-            "Todos, Reviews and Ask orq in the second row",
+            2,
+            "Todos and Reviews in the second row",
         );
         for at in 0..5 {
             same(
@@ -693,7 +680,7 @@ fn in_a_browser_the_second_row_sits_under_the_first_on_its_columns() {
                 "the tabs keep 48px",
             );
         }
-        for at in 0..3 {
+        for at in 0..2 {
             same(
                 edge(&result, SECOND, at, "left"),
                 edge(&result, FIRST, at, "left"),
@@ -759,23 +746,6 @@ fn projects() -> Vec<web_chromium::Reply> {
 
 const EXPANDED: &str =
     "return document.querySelector('[data-tab-handle]').getAttribute('aria-expanded');";
-
-#[test]
-fn in_a_browser_opening_ask_orq_from_the_second_row_keeps_it_open() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    let ask = "nav.tabbar [data-ask-orq]";
-    let steps = json!([{"wait": "nav.tabbar a"}, {"click": HANDLE}, {"click": ask}, {"wait": "[data-ask-panel]"}, {"eval": "expanded", "js": EXPANDED}]);
-    let result =
-        web_chromium::measure_with(&chromium, 390, "/dashboard", &projects(), steps, SETTLED)
-            .result;
-    assert!(result.get("error").is_none(), "{result}");
-    assert_eq!(
-        result["evals"]["expanded"], "true",
-        "the open panel keeps the second row open: {result}"
-    );
-}
 
 const STORED: &str = "return localStorage.getItem('orq.tabbar.more');";
 /// How far the content's last pixel of padding reaches up from the bottom, against the bar's top.

@@ -506,6 +506,10 @@ pub const PLAN_TOOLS: &str = "Read,Grep,Glob";
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How a planning run that left a valid marker ends.
 pub const PLAN_ENDING: &str = "planned";
+/// What counts as a quick fix, as a planning session's prompt tells the drafter.
+pub const QUICK_FIX_RULE: &str = "A quick fix is a small change with a clear expected result: it changes a few files at most (up to 5); \
+it needs no migration, no new model, URL, setting or dependency; and it touches nothing about sign-in, permissions, \
+payments, secrets or other security paths, however small the change is.";
 /// The most of a planning session's answer that is kept.
 const MAX_PLAN_BYTES: usize = 256 * 1024;
 
@@ -598,7 +602,7 @@ pub fn plan_prompt(guidance: &str, idea: &PlanIdea) -> String {
         prompt.push_str("\n</current-draft>\n");
     }
     prompt.push_str("\nJudge whether the draft is a quick fix. ");
-    prompt.push_str(orq_core::ask_orq_tools::QUICK_FIX_RULE);
+    prompt.push_str(QUICK_FIX_RULE);
     prompt.push_str(" When in doubt, it is not one.\n");
     prompt.push_str(
         "\nAnswer with one JSON object and nothing else: \

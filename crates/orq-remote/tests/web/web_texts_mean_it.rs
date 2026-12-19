@@ -645,8 +645,8 @@ fn with_actions_off_settings_says_to_turn_them_on_to_change_the_agents() {
     };
     let frame = last(&out);
     assert!(
-        count(frame, "[data-actions-off-hint]") >= 3,
-        "the Ask orq agent, the implementer and the reviewer: {out}"
+        count(frame, "[data-actions-off-hint]") >= 2,
+        "the implementer and the reviewer: {out}"
     );
     assert!(
         shows(

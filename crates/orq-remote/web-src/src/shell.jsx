@@ -164,28 +164,12 @@ export function Shell(props) {
   return phone ? <PhoneShell {...props} /> : <DesktopShell {...props} />;
 }
 
-// "Ask orq": a toggle among the sections, not a link. It opens and closes the chat panel over or beside the
-// page, which stays where it is; while the panel is open it has the section pill too. `ask` is
-// { open, onToggle } from the page, or null where nothing listens (the entry then does nothing).
-function AskToggle({ ask, className = undefined, size = 20, label = "label", tabIndex = undefined, onToggled = undefined }) {
-  const open = ask !== null && ask.open === true;
-  return (
-    <button type="button" className={className} data-ask-orq tabIndex={tabIndex} aria-expanded={open ? "true" : "false"} title="Ask orq" onClick={() => {
-        ask?.onToggle?.();
-        onToggled?.(!open);
-      }}>
-      <Icon name="sparkle" size={size} />
-      <span className={label}>Ask orq</span>
-    </button>
-  );
-}
-
 // Signing out on a phone is on the Settings page; the bar's corner holds the page's Refresh.
-function PhoneShell({ projectId = null, ask = null, panel = null, todoCount = null, children }) {
+function PhoneShell({ projectId = null, todoCount = null, children }) {
   const { path, entries, announcement } = usePlace(projectId);
   const refresh = useSyncExternalStore(subscribeToRefresh, () => pageRefresh);
   return (
-    <div className={ask !== null && ask.open ? "shell phone asking" : "shell phone"} data-shell>
+    <div className="shell phone" data-shell>
       <header className="topbar">
         <ThemeToggle />
         <span className="brand"><Icon name="logo" size={24} />Orq</span>
@@ -196,8 +180,7 @@ function PhoneShell({ projectId = null, ask = null, panel = null, todoCount = nu
         ) : <span />}
       </header>
       <main className="content">{children}</main>
-      <TabBar entries={entries} path={path} ask={ask} todoCount={todoCount} />
-      {ask !== null && ask.open ? panel : null}
+      <TabBar entries={entries} path={path} todoCount={todoCount} />
       <Announcer text={announcement} />
     </div>
   );
@@ -239,28 +222,25 @@ function inSecondRow(entry) {
 }
 
 // The bar's icon tabs, on five columns: Home, Features, Orchestrations, Queue and Settings always show,
-// under a short grip handle; Todos, Reviews and Ask orq are a second row the handle slides in and out.
+// under a short grip handle; Todos and Reviews are a second row the handle slides in and out.
 // Each name stays as a visually hidden label.
-export function TabBar({ entries, path, ask = null, todoCount = null }) {
+export function TabBar({ entries, path, todoCount = null }) {
   const first = entries.filter((entry) => !inSecondRow(entry));
   const second = entries.filter(inSecondRow);
-  // On a page whose section is in the second row, or with the Ask orq panel open, the row opens so the
-  // marked tab is in sight: when the bar mounts, and when such a page or the panel comes up later, except
-  // for a page chosen from the row itself, which closes it.
-  const askOpen = ask !== null && ask.open === true;
+  // On a page whose section is in the second row, the row opens so the marked tab is in sight: when the bar
+  // mounts, and when such a page comes up later, except for a page chosen from the row itself, which closes it.
   const onSecondRow = second.some((entry) => within(path, entry.href));
-  const [open, setShown] = useState(() => onSecondRow || askOpen || storedMoreOpen());
+  const [open, setShown] = useState(() => onSecondRow || storedMoreOpen());
   // What the person opens or closes is remembered; what opens by itself is not.
   const setOpen = (value) => {
     setShown(value);
     storeMoreOpen(value);
   };
-  const [seen, setSeen] = useState({ path, askOpen });
+  const [seenPath, setSeenPath] = useState(path);
   const chosen = useRef(false);
-  if (seen.path !== path || seen.askOpen !== askOpen) {
-    setSeen({ path, askOpen });
-    const cameTo = seen.path !== path && onSecondRow && !chosen.current;
-    if (cameTo || (askOpen && !seen.askOpen)) setShown(true);
+  if (seenPath !== path) {
+    setSeenPath(path);
+    if (onSecondRow && !chosen.current) setShown(true);
   }
   useEffect(() => {
     chosen.current = false;
@@ -351,9 +331,6 @@ export function TabBar({ entries, path, ask = null, todoCount = null }) {
         {second.map((entry) => (
           <Tab key={entry.href} entry={entry} path={path} tabIndex={away} onChoose={choose} badge={todoBadge(entry, todoCount, TAB_COUNT_MAX)} />
         ))}
-        <AskToggle ask={ask} size={28} label="tab-label" tabIndex={away} onToggled={(opened) => {
-            if (!opened) setOpen(false);
-          }} />
       </div>
     </nav>
   );
@@ -382,7 +359,7 @@ function SidebarLink({ entry, path, badge }) {
   );
 }
 
-function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null, onSignOut = null, ask = null, panel = null, todoCount = null, children }) {
+function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null, onSignOut = null, todoCount = null, children }) {
   const { path, entries, announcement } = usePlace(projectId);
   const [collapsed, setCollapsed] = useState(false);
 
@@ -470,7 +447,7 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
   }, [listOpen]);
 
   return (
-    <div className={"shell" + (collapsed ? " collapsed" : "") + (ask !== null && ask.open ? " asking" : "")} data-shell>
+    <div className={"shell" + (collapsed ? " collapsed" : "")} data-shell>
       <aside id="sidebar" className="sidebar" aria-label="Navigation">
         <div className="sidebar-head">
           <span className="brand" data-brand>
@@ -508,7 +485,6 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
                   </ul>
                 </div>
               ) : null}
-              {entry.href.endsWith("/reviews") ? <AskToggle ask={ask} className="nav-toggle" /> : null}
             </Fragment>
           ))}
         </nav>
@@ -525,7 +501,6 @@ function DesktopShell({ projectId = null, projects = null, onOpenSwitcher = null
       </aside>
       <Announcer text={announcement} />
       <main className="content">{children}</main>
-      {ask !== null && ask.open ? panel : null}
     </div>
   );
 }

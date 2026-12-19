@@ -95,8 +95,8 @@ fn a_setting_with_no_value_shows_a_dash_and_says_it_is_not_set() {
             .iter()
             .filter(|x| x.contains("not set"))
             .count(),
-        9,
-        "every field of the Ask orq agent, the implementer and the reviewer says so: {out}"
+        6,
+        "every field of the implementer and the reviewer says so: {out}"
     );
 }
 

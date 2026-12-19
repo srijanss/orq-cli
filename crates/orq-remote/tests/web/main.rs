@@ -1,8 +1,8 @@
 //! The web tests, as modules of one test binary: linking one binary instead of one per file is
 //! what keeps an orq-remote sweep short.
 
-// Shared helpers, declared once. `web_deps` and `web_push_session` stay in the tests folder
-// because the other orq-remote test binaries use them too.
+// Shared helpers, declared once. `web_deps` stays in the tests folder because the other orq-remote
+// test binaries use it too; `web_push_session` sits beside it.
 mod web_cascade;
 mod web_chromium;
 #[path = "../web_deps/mod.rs"]
@@ -22,10 +22,6 @@ mod web_app_routes;
 mod web_app_shell;
 mod web_archive_design;
 mod web_archive_page;
-mod web_ask_orq_layout;
-mod web_ask_orq_quick_fix;
-mod web_ask_orq_tab;
-mod web_ask_orq_tool_results;
 mod web_assets;
 mod web_audit_design;
 mod web_audit_reason_colour;

@@ -116,7 +116,7 @@ fn at_1280_the_design_help_line_ends_at_least_12px_above_the_first_design_row() 
     );
 }
 
-/// The Ask orq agent card's hint on the machine Settings page with remote actions off, relative to its card:
+/// The Implementer card's hint on the machine Settings page with remote actions off, relative to its card:
 /// left inset, right inset, top, bottom, and the card's bottom below it, as measured before this change.
 const OTHER_HINT_BASELINE: [f64; 5] = [17.0, 17.0, 176.0, 192.0, 13.0];
 
@@ -126,7 +126,7 @@ fn a_settings_hint_in_another_card_keeps_its_box() {
         return;
     };
     let machine = json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}});
-    let steps = json!([{"wait": "[data-actions-off-hint]"}, {"eval": "hint", "js": content_box("[data-ask-orq-agent] > [data-actions-off-hint]", FIRST_ROW)}]);
+    let steps = json!([{"wait": "[data-actions-off-hint]"}, {"eval": "hint", "js": content_box("[data-machine-defaults] + .settings-card > [data-actions-off-hint]", FIRST_ROW)}]);
     let out = web_chromium::measure(
         &chromium,
         1280,
@@ -151,7 +151,7 @@ fn a_settings_hint_in_another_card_keeps_its_box() {
     ];
     assert_eq!(
         measured, OTHER_HINT_BASELINE,
-        "the Ask orq agent card's hint moved: {hint}"
+        "the Implementer card's hint moved: {hint}"
     );
 }
 

@@ -305,8 +305,6 @@ fn inbox_routes_in(code: &str, review: &str) -> BTreeSet<String> {
         let helper = |name: &str| function(&code, name);
         if condition.starts_with("!peer_allowed(") {
             continue; // The token check every request passes first.
-        } else if has(condition, "crate::ask_orq::target(path)") {
-            continue; // Ask orq's chats, read from its own router below.
         } else if has(condition, "run_start_target(path)") {
             assert!(has(condition, "(id, feature)"), "{condition}");
             add(format!(
@@ -404,42 +402,6 @@ fn inbox_routes_in(code: &str, review: &str) -> BTreeSet<String> {
     routes
 }
 
-/// Ask orq's mutating routes, under a project's chats.
-fn chat_routes() -> BTreeSet<String> {
-    chat_routes_in(&core_source("ask_orq.rs"))
-}
-
-/// `chat_routes` of Ask orq's source `code`: each arm `([segments], false, "METHOD")` of its `answer`.
-fn chat_routes_in(code: &str) -> BTreeSet<String> {
-    let code = layout_free(code);
-    let mut routes = BTreeSet::new();
-    for arm in function(&code, "answer").split("([").skip(1) {
-        let Some((tail, rest)) = arm.split_once(']') else {
-            continue;
-        };
-        let Some(rest) = rest
-            .strip_prefix(",false,")
-            .filter(|rest| rest.starts_with('"'))
-        else {
-            continue;
-        };
-        let method = strings(rest)[0];
-        let segments: String = tail
-            .split(',')
-            .filter(|part| !part.is_empty())
-            .map(|part| match part.strip_prefix('"') {
-                Some(literal) => format!("/{}", literal.trim_end_matches('"')),
-                None => format!("/{{{part}}}"),
-            })
-            .collect();
-        routes.insert(format!(
-            "{method} /api/projects/{{project}}/chats{segments}"
-        ));
-    }
-    assert!(!routes.is_empty(), "Ask orq's routes were read");
-    routes
-}
-
 /// The passkey routes under `/auth/` that change something.
 fn auth_routes() -> BTreeSet<String> {
     auth_routes_in(&core_source("passkey_routes.rs"))
@@ -512,7 +474,6 @@ fn push_routes_in(code: &str) -> BTreeSet<String> {
 
 fn server_routes() -> BTreeSet<String> {
     let mut routes = inbox_routes();
-    routes.extend(chat_routes());
     routes.extend(auth_routes());
     routes.extend(push_routes());
     routes
@@ -560,7 +521,7 @@ fn the_declared_routes_are_the_servers_mutating_routes() {
     assert!(missing.is_empty() && extra.is_empty(), "api.js ROUTES differs from the server's mutating routes; not declared: {missing:?}; not a server route: {extra:?}");
     assert!(
         declared.contains("POST /api/projects/{project}/runs/{run}/pause")
-            && declared.contains("DELETE /api/projects/{project}/chats/{chat}"),
+            && declared.contains("DELETE /api/push/subscriptions/{id}"),
         "{declared:#?}"
     );
 }
@@ -591,23 +552,6 @@ fn route(request: &Request, path: &str) -> Response {
     }
     if path == "/api/projects" {
         return projects();
-    }
-}
-"#;
-
-const CHAT_OVER_LINES: &str = r#"
-fn answer(tail: &[&str], read: bool, method: &str) -> Response {
-    match (tail, read, method) {
-        ([], true, _) => list(),
-        (
-            [chat, "allow"],
-            false,
-            "DELETE",
-        ) => remove_rule(chat),
-        ([chat], false, "DELETE") => {
-            delete(chat)
-        }
-        _ => error(405, "not a chat action"),
     }
 }
 "#;
@@ -678,13 +622,6 @@ fn a_route_written_over_several_lines_is_read() {
         ])
     );
     assert_eq!(
-        chat_routes_in(CHAT_OVER_LINES),
-        route_set(&[
-            "DELETE /api/projects/{project}/chats/{chat}",
-            "DELETE /api/projects/{project}/chats/{chat}/allow",
-        ])
-    );
-    assert_eq!(
         auth_routes_in(AUTH_OVER_LINES),
         route_set(&[
             "POST /auth/passkeys/{id}/label",
@@ -702,13 +639,13 @@ fn a_route_written_over_several_lines_is_read() {
 }
 
 /// A router whose block comments nest, with a quote and brackets left inside the outer comment after the inner one.
-const CHAT_WITH_NESTED_COMMENTS: &str = r#"
-fn answer(tail: &[&str], read: bool, method: &str) -> Response {
+const PUSH_WITH_NESTED_COMMENTS: &str = r#"
+pub fn route(method: &str, path: &str) -> (u16, Value) {
     /* outer /* inner */ a " and a { left open */
-    match (tail, read, method) {
-        /* a /* b */ ([chat], false, "PUT") => */
-        ([chat], false, "DELETE") => delete(chat),
-        _ => error(405, "not a chat action"),
+    match (method, rest) {
+        /* a /* b */ ("PUT", "subscriptions") => */
+        ("DELETE", "mutes") => unmute(),
+        _ => refuse(404, "not found"),
     }
 }
 "#;
@@ -723,8 +660,8 @@ fn a_block_comment_ends_where_its_nesting_does() {
 #[test]
 fn a_nested_block_comment_hides_all_it_holds() {
     assert_eq!(
-        chat_routes_in(CHAT_WITH_NESTED_COMMENTS),
-        route_set(&["DELETE /api/projects/{project}/chats/{chat}"])
+        push_routes_in(PUSH_WITH_NESTED_COMMENTS),
+        route_set(&["DELETE /api/push/mutes"])
     );
 }
 
@@ -940,7 +877,7 @@ const refused = async (send) => {
 };
 const checks = {
   "an undeclared route": await refused(() => api.actionRequest("/api/projects/p/runs/r/explode", "t")),
-  "a declared route under another method": await refused(() => api.deleteRequest("/api/projects/p/runs/r/pause", "t")),
+  "a declared route under another method": await refused(() => api.sendJson("DELETE", "/api/projects/p/runs/r/pause", {}, {})),
   "a method with no routes": await refused(() => api.sendJson("PATCH", "/api/todo", {}, {})),
   "an undeclared push route": await refused(() => api.pushRequest("t", "PUT", "nope")),
   "an undeclared upload": await refused(() => api.uploadRequest("/api/projects/p/explode", "t", null, () => {})),

@@ -281,15 +281,6 @@ pub fn token_matches(expected: &str, header: Option<&str>) -> bool {
         == 0
 }
 
-/// A project orq can see whose main checkout has a `.mcpctl.toml`, as its MCP servers are read and synced: its id,
-/// its main checkout and its run worktrees (kept, or in an active run) as (branch, folder).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpProject {
-    pub id: String,
-    pub checkout: std::path::PathBuf,
-    pub worktrees: Vec<(String, std::path::PathBuf)>,
-}
-
 /// What the server supplies to answer `/api/projects`. Peer, token and method are checked here
 /// before it is asked, so a provider never sees a request that was refused.
 pub trait ProjectsProvider {
@@ -675,24 +666,6 @@ pub trait ProjectsProvider {
         Ok(FeatureSave::Unknown)
     }
 
-    /// Why entry `feature` of project `id`'s ledger may not be removed now, safe to show: there is no such
-    /// entry, it is completed, another entry depends on it, or an active run is on it. `None` when it may be.
-    fn feature_removal_refusal(&self, _id: &str, _feature: &str) -> Result<Option<String>, String> {
-        Ok(Some("this server cannot remove a ledger entry".to_string()))
-    }
-
-    /// Removes entry `feature` from project `id`'s ledger, after writing the ledger as it was to the new file
-    /// `backup`; `Some(why)`, safe to show, when it is refused as [`Self::feature_removal_refusal`] says, or the
-    /// ledger changed or is locked, and nothing is removed then.
-    fn remove_feature(
-        &self,
-        _id: &str,
-        _feature: &str,
-        _backup: &std::path::Path,
-    ) -> Result<Option<String>, String> {
-        Ok(Some("this server cannot remove a ledger entry".to_string()))
-    }
-
     /// Discards run `run` of project `id` the way the popup's Discard and Clear do. A provider that
     /// cannot does not know the run.
     fn discard_run(&self, _id: &str, _run: &str) -> Result<RunDiscard, String> {
@@ -749,28 +722,6 @@ pub trait ProjectsProvider {
         Ok(None)
     }
 
-    /// Project `id`'s kept worktrees, each as `kept_worktrees` lists it. A provider can look at that project
-    /// alone; by default it is picked out of every project's. `None` when this provider has none to show.
-    fn kept_worktrees_of(&self, id: &str) -> Result<Option<Vec<Value>>, String> {
-        Ok(self.kept_worktrees()?.map(|all| {
-            all["projects"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|group| group["id"] == id)
-                .flat_map(|group| group["worktrees"].as_array().cloned().unwrap_or_default())
-                .collect()
-        }))
-    }
-
-    /// The disk picture for project `id`'s runs: `{free_disk_gb, machine_min_free_disk_gb, projects: [{id,
-    /// name, min_free_disk_gb}]}`, the free space where `id`'s worktrees go (one decimal, rounded down; null
-    /// when it cannot be measured) and each project's minimum to start a run. `None` when this provider does
-    /// not know `id`.
-    fn storage_status(&self, _id: &str) -> Result<Option<Value>, String> {
-        Ok(None)
-    }
-
     /// Deletes project `project`'s kept worktree on `branch` and its branch, if it still has `version`; one
     /// with commits or files that would be lost needs `force`. A provider that cannot does not know it.
     fn delete_kept_worktree(
@@ -799,61 +750,6 @@ pub trait ProjectsProvider {
             .collect()
     }
 
-    /// The active run of project `id` recorded on `branch`, if there is one: its worktree is the run's and is
-    /// not changed while it is on. A provider that cannot tell refuses.
-    fn worktree_active_run(&self, _id: &str, _branch: &str) -> Result<Option<String>, String> {
-        Err("this server cannot tell which runs are active".to_string())
-    }
-
-    /// The build output a clean of project `id`'s kept worktree on `branch` would delete, as `{folders, bytes,
-    /// size, worktree}`: `target/` beside a `Cargo.toml` and `node_modules/` beside a `package.json`, real folders
-    /// only; `worktree` says which worktree it is, so another made on the branch later is told apart.
-    /// `None` when no kept worktree is on that branch. A provider that cannot clean refuses.
-    fn worktree_build_output(&self, _id: &str, _branch: &str) -> Result<Option<Value>, String> {
-        Err("this server cannot clean a worktree".to_string())
-    }
-
-    /// Deletes `folders`, the build output [`Self::worktree_build_output`] named when the clean was proposed,
-    /// from project `id`'s kept worktree on `branch`, keeping the worktree and anything not in `folders`, each
-    /// checked again now; refused when the worktree on `branch` is no longer the one `worktree` named then: the
-    /// bytes freed, or why it was refused, safe to show.
-    fn clean_worktree(
-        &self,
-        _id: &str,
-        _branch: &str,
-        _worktree: &str,
-        _folders: &[&str],
-    ) -> Result<Result<u64, String>, String> {
-        Err("this server cannot clean a worktree".to_string())
-    }
-
-    /// Each project orq can see, with its main checkout and its run worktrees, for its MCP servers. A provider
-    /// that cannot list them refuses.
-    fn mcp_projects(&self) -> Result<Vec<McpProject>, String> {
-        Err("this server cannot list the projects' MCP servers".to_string())
-    }
-
-    /// An active run of project `id` still setting up (no stage started and no MCP setup recorded yet), which a
-    /// confirmed MCP sync waits on; `None` when there is none.
-    fn mcp_setup_run(&self, _id: &str) -> Result<Option<String>, String> {
-        Err("this server cannot read the project's runs".to_string())
-    }
-
-    /// The program a confirmed MCP sync runs.
-    fn mcpctl_program(&self) -> std::path::PathBuf {
-        std::path::PathBuf::from("mcpctl")
-    }
-
-    /// How long a confirmed MCP sync waits on a run in setup before leaving that project as it is.
-    fn mcp_setup_wait(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(120)
-    }
-
-    /// How long `mcpctl sync` may run in one project before it is stopped.
-    fn mcp_sync_limit(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(120)
-    }
-
     /// The server answering, when it can show its build and restart itself; `None` otherwise.
     fn server(&self) -> Option<&dyn ServerControl> {
         None
@@ -874,12 +770,6 @@ pub trait ProjectsProvider {
     /// The person's choice on planning run `run`'s improved draft: Replace (`replace`) or Discard.
     fn decide_plan(&self, _id: &str, _run: &str, _replace: bool) -> Result<PlanDecision, String> {
         Ok(PlanDecision::Unknown)
-    }
-
-    /// Where a chat of project `id` runs and how its turns start; `None` when there is no such project or this
-    /// provider cannot run chats.
-    fn chat_place(&self, _id: &str) -> Result<Option<crate::ask_orq::ChatPlace>, String> {
-        Ok(None)
     }
 }
 
@@ -1164,7 +1054,7 @@ pub fn public_settings(path: &std::path::Path) -> Result<Value, String> {
     // Off unless this one setting is a real `true`; `remote_control` never turns it on.
     let remote_actions = doc.get("remote_actions").and_then(|item| item.as_bool()) == Some(true);
     Ok(
-        json!({"implementer": section("implementer"), "reviewer": section("reviewer"), "ask_orq_agent": section("ask_orq_agent"), "models": models, "remote_actions": remote_actions, "version": crate::remote_settings::version_of(&text)}),
+        json!({"implementer": section("implementer"), "reviewer": section("reviewer"), "models": models, "remote_actions": remote_actions, "version": crate::remote_settings::version_of(&text)}),
     )
 }
 
@@ -1239,30 +1129,15 @@ pub fn handle_with_body(
     )
 }
 
-/// A check that an assertion from the page confirms the change asked for (see [`step_up_purpose`]),
-/// given only for a request from a passkey session; it spends the challenge the assertion answers.
+/// A check that an assertion from the page confirms the change asked for (a `remote_actions.on`
+/// challenge), given only for a request from a passkey session; it spends the challenge the assertion answers.
 pub type StepUp<'a> = &'a dyn Fn(&Value) -> bool;
-
-/// The purpose a step-up assertion for a request on `path` must have been issued for: allowing a rule in
-/// an Ask orq chat and confirming a chat's proposal have their own, so no challenge can be spent on another
-/// change.
-pub fn step_up_purpose(path: &str) -> &'static str {
-    let path = path.split_once('?').map_or(path, |(path, _)| path);
-    match crate::ask_orq::target(path) {
-        Some((_, tail)) if matches!(tail.as_slice(), [_, "allow"]) => "chat.allow",
-        Some((_, tail)) if matches!(tail.as_slice(), [_, "proposals", _, "confirm"]) => {
-            "chat.proposal"
-        }
-        _ => "remote_actions.on",
-    }
-}
 
 /// The risky action a `method` request on `path` with `body` is, as its audit action, when a passkey session
 /// may take it only within a few minutes of a step-up; `None` for any other request.
 ///
-/// A chat allow or a proposal confirm carrying its own purpose-bound `assertion` is let through here: that fresh
-/// assertion is checked where the rule is allowed or the proposal confirmed. Project settings count only when
-/// they turn the queue's hours (its auto-start) or automatic after-merge cleanup on.
+/// Project settings count only when they turn the queue's hours (its auto-start) or automatic after-merge
+/// cleanup on.
 pub fn step_up_action(
     method: &str,
     path: &str,
@@ -1278,15 +1153,6 @@ pub fn step_up_action(
             .ok()
             .unwrap_or(Value::Null)
     };
-    if let Some((_, tail)) = crate::ask_orq::target(path) {
-        // Confirming an Ask orq proposal takes the action it names, which a person must step up for.
-        let action = match tail.as_slice() {
-            [_, "proposals", _, "confirm"] => "chat.proposal_confirm",
-            [_, "allow"] => "chat.allow",
-            _ => return None,
-        };
-        return fields().get("assertion").is_none().then_some(action);
-    }
     if run_target(path, "discard").is_some() {
         return Some("run.discard");
     }
@@ -1400,8 +1266,6 @@ pub fn action_body_cap(path: &str) -> usize {
         MAX_TODO_BODY
     } else if run_target(path, "design-issues").is_some() {
         MAX_DESIGN_ISSUES_BODY
-    } else if crate::ask_orq::target(path).is_some() {
-        crate::ask_orq::MAX_BODY
     } else {
         MAX_ACTION_BODY
     }
@@ -1782,14 +1646,10 @@ enum EffortChoice<'a> {
 /// or null is not touched. An effort must be one of the levels listed for its harness, null clears it, and
 /// one left out is kept unless the harness lists levels that do not include it. Leaves an audit line for
 /// the attempt.
-///
-/// The Ask orq agent (`ask_orq_agent`) is set the same way, but only to a Claude model, since a chat relies on
-/// Claude Code's settings and refusals, and only from a passkey session, since its replies can quote files.
 fn set_agents(
     roots: &StorageRoots,
     provider: Option<&dyn ProjectsProvider>,
     body: &[u8],
-    confirm: Option<StepUp>,
 ) -> Response {
     use crate::remote_audit::{record, Attempt, Outcome};
     use crate::remote_settings::{write_if_version, SettingsWriteError};
@@ -1818,10 +1678,7 @@ fn set_agents(
         audit(Outcome::Refused, Some("bad request body"));
         error(400, "the request body is not one this action takes")
     };
-    if let Some(refusal) = body_refusal(
-        body,
-        &["implementer", "reviewer", "ask_orq_agent", "version"],
-    ) {
+    if let Some(refusal) = body_refusal(body, &["implementer", "reviewer", "version"]) {
         audit(Outcome::Refused, Some("bad request body"));
         return refusal;
     }
@@ -1830,7 +1687,7 @@ fn set_agents(
         return bad_body();
     };
     let mut chosen: Vec<(&str, &str, &str, EffortChoice)> = Vec::new();
-    for role in ["implementer", "reviewer", "ask_orq_agent"] {
+    for role in ["implementer", "reviewer"] {
         match &fields[role] {
             Value::Null => {}
             Value::Object(agent)
@@ -1857,19 +1714,6 @@ fn set_agents(
     }
     if chosen.is_empty() {
         return bad_body();
-    }
-    if let Some((_, harness, _, _)) = chosen
-        .iter()
-        .find(|(role, _, _, _)| *role == "ask_orq_agent")
-    {
-        if confirm.is_none() {
-            audit(Outcome::Refused, Some("needs a passkey sign-in"));
-            return error(403, "Changing the Ask orq agent needs a passkey sign-in");
-        }
-        if *harness != "claude" {
-            audit(Outcome::Refused, Some("the Ask orq agent is Claude only"));
-            return error(422, "The Ask orq agent can only be a Claude model");
-        }
     }
     let options = match provider.map(|provider| provider.setting_options()) {
         Some(Ok(Some(options))) => options,
@@ -5573,9 +5417,6 @@ fn route(
         return error(401, "a valid bearer token is required");
     }
     let (path, query) = request.path.split_once('?').unwrap_or((request.path, ""));
-    if let Some((id, tail)) = crate::ask_orq::target(path) {
-        return crate::ask_orq::route(roots, provider, id, &tail, request.method, body, confirm);
-    }
     if let Some((id, feature)) = run_start_target(path) {
         match request.method {
             "POST" => return start_run(roots, provider, id, feature, body),
@@ -5685,7 +5526,7 @@ fn route(
         return set_session_settings(roots, body, confirm.is_some());
     }
     if path == "/api/settings/agents" && request.method == "POST" {
-        return set_agents(roots, provider, body, confirm);
+        return set_agents(roots, provider, body);
     }
     if let Some(id) = (request.method == "POST")
         .then(|| project_target(path, "settings"))

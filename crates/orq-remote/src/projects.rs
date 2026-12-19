@@ -2415,16 +2415,6 @@ pub struct StoreProjects {
     ci_wait: Option<orq_orchestrator::CiWaitConfig>,
     /// The program asked which models take images when a design role is saved; `pi` on PATH when unset.
     pi: Option<PathBuf>,
-    /// The program an Ask orq turn starts; `claude` when unset.
-    chat_agent: Option<PathBuf>,
-    /// How long an Ask orq turn may run; [`orq_core::ask_orq::TIME_LIMIT`] when unset.
-    chat_time_limit: Option<std::time::Duration>,
-    /// The program a confirmed MCP sync runs; `mcpctl` on PATH when unset.
-    mcpctl: Option<PathBuf>,
-    /// How long a confirmed MCP sync waits on a run in setup; the trait's default when unset.
-    mcp_setup_wait: Option<std::time::Duration>,
-    /// How long `mcpctl sync` may run in one project; the trait's default when unset.
-    mcp_sync_limit: Option<std::time::Duration>,
 }
 
 /// A report serve builds for a run whose own build of it failed: the run, its head, and the evidence its events hold.
@@ -2530,8 +2520,6 @@ impl StoreProjects {
     /// server runs none of their tests.
     pub fn new(roots: orq_core::storage::StorageRoots, scan_root: std::path::PathBuf) -> Self {
         fail_interrupted_accepts(&orq_orchestrator::RunStore::new(&roots.state));
-        // An Ask orq reply the last server was watching is not left looking as if it were still being written.
-        let _ = orq_core::ask_orq::interrupt_running(&roots);
         StoreProjects {
             roots,
             scan_root,
@@ -2556,24 +2544,7 @@ impl StoreProjects {
             glab: None,
             ci_wait: None,
             pi: None,
-            chat_agent: None,
-            chat_time_limit: None,
-            mcpctl: None,
-            mcp_setup_wait: None,
-            mcp_sync_limit: None,
         }
-    }
-
-    /// Has each Ask orq turn start `agent` instead of the `claude` on PATH.
-    pub fn with_chat_agent(mut self, agent: PathBuf) -> Self {
-        self.chat_agent = Some(agent);
-        self
-    }
-
-    /// Stops an Ask orq turn after `limit` instead of [`orq_core::ask_orq::TIME_LIMIT`].
-    pub fn with_chat_time_limit(mut self, limit: std::time::Duration) -> Self {
-        self.chat_time_limit = Some(limit);
-        self
     }
 
     /// Has the target push ask GitHub about its branch through `gh` instead of the `gh` on PATH.
@@ -2591,24 +2562,6 @@ impl StoreProjects {
     /// Has a quick fix's CI watch wait as `config` says instead of the pipeline's own waits.
     pub fn with_ci_wait(mut self, config: orq_orchestrator::CiWaitConfig) -> Self {
         self.ci_wait = Some(config);
-        self
-    }
-
-    /// Has a confirmed MCP sync run `mcpctl` instead of the `mcpctl` on PATH.
-    pub fn with_mcpctl(mut self, mcpctl: PathBuf) -> Self {
-        self.mcpctl = Some(mcpctl);
-        self
-    }
-
-    /// Has a confirmed MCP sync wait at most `wait` on a run that is setting up its MCP servers.
-    pub fn with_mcp_setup_wait(mut self, wait: std::time::Duration) -> Self {
-        self.mcp_setup_wait = Some(wait);
-        self
-    }
-
-    /// Has a confirmed MCP sync stop `mcpctl sync` after `limit` in a project.
-    pub fn with_mcp_sync_limit(mut self, limit: std::time::Duration) -> Self {
-        self.mcp_sync_limit = Some(limit);
         self
     }
 
@@ -3526,131 +3479,6 @@ impl StoreProjects {
         Ok(Some(orq_features::ledger_path(&git)))
     }
 
-    /// Project `id`'s ledger as read, and its bytes, when entry `feature` may be removed from it; otherwise why
-    /// not, safe to show (see [`removal_refusal`]). `ours` is the owner of the entry's run lock when this
-    /// removal holds it.
-    #[allow(clippy::type_complexity)]
-    fn removable_ledger(
-        &self,
-        id: &str,
-        feature: &str,
-        ours: Option<&str>,
-    ) -> Result<Result<(orq_features::LoadedLedger, Vec<u8>), String>, String> {
-        let Some(project) = discover(&self.scan_root)
-            .into_iter()
-            .find(|project| project.id == id)
-        else {
-            return Ok(Err("this project is not there any more".to_string()));
-        };
-        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        let path = orq_features::ledger_path(&git);
-        let Some(bytes) = read_ledger_bytes(&path)? else {
-            return Ok(Err(format!(
-                "this project has no feature named {feature:?}"
-            )));
-        };
-        let loaded = orq_features::LoadedLedger::from_bytes(&path, bytes.clone())
-            .map_err(|error| format!("{error:?}"))?;
-        match removal_refusal(
-            &loaded,
-            &orq_orchestrator::RunStore::new(&self.roots.state),
-            &orq_git::project_id(&git),
-            feature,
-            ours,
-        )? {
-            Some(why) => Ok(Err(why)),
-            None => Ok(Ok((loaded, bytes))),
-        }
-    }
-
-    /// Where project `id`'s kept worktree on `branch` is, as the run index lists it, with its identity (see
-    /// [`worktree_identity`]): none when there is no such project or worktree, or an active run holds it.
-    fn kept_worktree_path(
-        &self,
-        id: &str,
-        branch: &str,
-    ) -> Result<Option<(PathBuf, String)>, String> {
-        let Some(project) = discover(&self.scan_root)
-            .into_iter()
-            .find(|project| project.id == id)
-        else {
-            return Ok(None);
-        };
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let kept = orq_orchestrator::RunIndex::load(&store)
-            .and_then(|index| index.list(&store, &project.path))
-            .map_err(|why| orq_core::redact::redact(&why.to_string()))?;
-        Ok(kept
-            .into_iter()
-            .find(|worktree| worktree.branch == branch)
-            .map(|worktree| {
-                let identity = worktree_identity(&worktree);
-                (worktree.path, identity)
-            }))
-    }
-
-    /// The id runs of project `id` are recorded under; none when the project is not there.
-    fn run_project_id(&self, id: &str) -> Result<Option<String>, String> {
-        let Some(project) = discover(&self.scan_root)
-            .into_iter()
-            .find(|project| project.id == id)
-        else {
-            return Ok(None);
-        };
-        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        Ok(Some(orq_git::project_id(&git)))
-    }
-
-    /// Removes entry `feature` from project `id`'s ledger after writing it to `backup`, checked again while
-    /// this removal holds the entry's run lock as `owner`, so a run cannot start on it in between.
-    fn remove_holding_lock(
-        &self,
-        id: &str,
-        feature: &str,
-        backup: &Path,
-        owner: &str,
-    ) -> Result<Option<String>, String> {
-        use orq_features::SaveError;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let (loaded, bytes) = match self.removable_ledger(id, feature, Some(owner))? {
-            Ok(found) => found,
-            Err(why) => return Ok(Some(why)),
-        };
-        let mut entries: Vec<serde_json::Value> =
-            serde_json::from_slice(&bytes).map_err(|error| format!("{error}"))?;
-        entries.retain(|entry| entry["featureName"] != feature);
-        let contents =
-            serde_json::to_string_pretty(&entries).map_err(|error| format!("{error}"))? + "\n";
-        // The backup is a new private file: one already there is never written over.
-        if let Some(parent) = backup.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| format!("{error}"))?;
-        }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(backup)
-            .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
-            .map_err(|error| format!("{error}"))?;
-        let refused = match loaded.save(&contents) {
-            Ok(()) => return Ok(None),
-            Err(SaveError::Conflict) => {
-                "the ledger changed since it was read; nothing was removed, try again"
-            }
-            Err(SaveError::Locked) => {
-                "the ledger is locked by another writer; nothing was removed, try again"
-            }
-            Err(SaveError::Io(error)) => {
-                let _ = std::fs::remove_file(backup);
-                return Err(format!("{error}"));
-            }
-        };
-        // Nothing was removed, so the backup of it is not kept.
-        let _ = std::fs::remove_file(backup);
-        Ok(Some(refused.to_string()))
-    }
-
     fn own_run(
         &self,
         id: &str,
@@ -4019,23 +3847,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         replace: bool,
     ) -> Result<orq_core::remote_inbox::PlanDecision, String> {
         self.decide_plan_run(id, run, replace)
-    }
-
-    fn chat_place(&self, id: &str) -> Result<Option<orq_core::ask_orq::ChatPlace>, String> {
-        let Some((git, root)) = self.settings_key(id)? else {
-            return Ok(None);
-        };
-        Ok(Some(orq_core::ask_orq::ChatPlace {
-            root,
-            project: orq_git::project_id(&git),
-            program: self
-                .chat_agent
-                .clone()
-                .unwrap_or_else(|| PathBuf::from("claude")),
-            time_limit: self
-                .chat_time_limit
-                .unwrap_or(orq_core::ask_orq::TIME_LIMIT),
-        }))
     }
 
     fn push_text(
@@ -4772,55 +4583,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         }
     }
 
-    fn feature_removal_refusal(&self, id: &str, feature: &str) -> Result<Option<String>, String> {
-        Ok(self.removable_ledger(id, feature, None)?.err())
-    }
-
-    /// Takes the entry's run lock first, as a starting run does, so no run can start on the entry between the
-    /// check and the save; a lock already held refuses the removal.
-    fn remove_feature(
-        &self,
-        id: &str,
-        feature: &str,
-        backup: &Path,
-    ) -> Result<Option<String>, String> {
-        use orq_orchestrator::Claim;
-        let Some(project_id) = self.run_project_id(id)? else {
-            return Ok(Some("this project is not there any more".to_string()));
-        };
-        let runs = orq_orchestrator::RunStore::new(&self.roots.state);
-        let lock = run_lock_id(feature);
-        let owner = format!(
-            "ledger-remove-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos())
-        );
-        match runs.claim_lock(&project_id, &lock, &owner) {
-            Ok(Claim::Taken) => {}
-            Ok(Claim::AlreadyHeld | Claim::HeldByAnother) => {
-                return Ok(Some(
-                    self.removable_ledger(id, feature, None)?
-                        .err()
-                        .unwrap_or_else(|| {
-                            format!(
-                            "{feature} is in an active run; it is not removed while the run is on"
-                        )
-                        }),
-                ))
-            }
-            Err(_) => {
-                return Ok(Some(format!(
-                    "the run lock of {feature} could not be taken; nothing was removed"
-                )))
-            }
-        }
-        let removed = self.remove_holding_lock(id, feature, backup, &owner);
-        let _ = runs.finish_run(&project_id, &lock, &owner);
-        removed
-    }
-
     /// The popup's Add and Edit for the web's editor, saved against the ledger exactly as the editor read it:
     /// a version that no longer matches, or a file changed before the write, is a conflict and nothing is written.
     fn save_feature(
@@ -5156,60 +4918,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         })))
     }
 
-    fn kept_worktrees_of(&self, id: &str) -> Result<Option<Vec<serde_json::Value>>, String> {
-        let Some(project) = discover(&self.scan_root)
-            .into_iter()
-            .find(|project| project.id == id)
-        else {
-            return Ok(Some(Vec::new()));
-        };
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        // A store that cannot be read shows no kept worktrees, as in `kept_worktrees`.
-        let kept = match orq_orchestrator::RunIndex::load(&store)
-            .and_then(|index| index.list(&store, &project.path))
-        {
-            Ok(kept) => kept,
-            Err(why) => {
-                eprintln!(
-                    "orq serve: the kept worktrees of {} could not be read: {}",
-                    project.name,
-                    orq_core::redact::redact(&why.to_string())
-                );
-                Vec::new()
-            }
-        };
-        Ok(Some(kept.iter().map(kept_worktree_json).collect()))
-    }
-
-    fn storage_status(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
-        let projects = discover(&self.scan_root);
-        let Some(project) = projects.iter().find(|project| project.id == id) else {
-            return Ok(None);
-        };
-        let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        // Shown to one decimal, rounded down, as a refusal words it.
-        let free_disk_gb = orq_orchestrator::worktrees_free_disk(&git.root)
-            .ok()
-            .map(|free| (free.bytes / 100_000_000) as f64 / 10.0);
-        let machine = self.machine_runs_now()?;
-        // A project whose settings cannot be read shows no minimum rather than hiding the others.
-        let minimums: Vec<serde_json::Value> = projects
-            .iter()
-            .map(|project| {
-                let minimum = orq_git::resolve_project(&project.path)
-                    .ok()
-                    .and_then(|git| self.settings_of_git(&git).ok())
-                    .and_then(|settings| settings.min_free_disk_gb);
-                serde_json::json!({"id": project.id, "name": project.name, "min_free_disk_gb": minimum})
-            })
-            .collect();
-        Ok(Some(serde_json::json!({
-            "free_disk_gb": free_disk_gb,
-            "machine_min_free_disk_gb": machine.limits.min_free_disk_gb,
-            "projects": minimums,
-        })))
-    }
-
     fn delete_kept_worktree(
         &self,
         id: &str,
@@ -5252,172 +4960,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 )
             })
             .collect()
-    }
-
-    fn worktree_active_run(&self, id: &str, branch: &str) -> Result<Option<String>, String> {
-        let Some(project_id) = self.run_project_id(id)? else {
-            return Ok(None);
-        };
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let failed = |why: orq_orchestrator::StoreError| orq_core::redact::redact(&why.to_string());
-        for (run, _) in store.active_project_runs(&project_id).map_err(failed)? {
-            if store.load(&run).map_err(failed)?.branch == branch {
-                return Ok(Some(run));
-            }
-        }
-        Ok(None)
-    }
-
-    fn mcp_projects(&self) -> Result<Vec<orq_core::remote_inbox::McpProject>, String> {
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let failed = |why: String| orq_core::redact::redact(&why);
-        let index =
-            orq_orchestrator::RunIndex::load(&store).map_err(|why| failed(why.to_string()))?;
-        let mut projects = Vec::new();
-        for project in discover(&self.scan_root) {
-            if !project.path.join(".mcpctl.toml").is_file() {
-                continue;
-            }
-            let mut worktrees: Vec<(String, PathBuf)> = index
-                .list(&store, &project.path)
-                .map_err(|why| failed(why.to_string()))?
-                .into_iter()
-                .map(|kept| (kept.branch, kept.path))
-                .collect();
-            // A folder git cannot resolve has no runs recorded under it.
-            if let Ok(git) = orq_git::resolve_project(&project.path) {
-                let project_id = orq_git::project_id(&git);
-                for (run, _) in store
-                    .active_project_runs(&project_id)
-                    .map_err(|why| failed(why.to_string()))?
-                {
-                    let record = store.load(&run).map_err(|why| failed(why.to_string()))?;
-                    worktrees.push((record.branch, record.worktree));
-                }
-            }
-            // Only worktrees still there, each once, the main checkout never among them.
-            worktrees.retain(|(_, path)| path.is_dir() && *path != project.path);
-            worktrees.sort();
-            worktrees.dedup_by(|a, b| a.1 == b.1);
-            projects.push(orq_core::remote_inbox::McpProject {
-                id: project.id,
-                checkout: project.path,
-                worktrees,
-            });
-        }
-        Ok(projects)
-    }
-
-    fn mcp_setup_run(&self, id: &str) -> Result<Option<String>, String> {
-        let Some(project_id) = self.run_project_id(id)? else {
-            return Ok(None);
-        };
-        let store = orq_orchestrator::RunStore::new(&self.roots.state);
-        let failed = |why: orq_orchestrator::StoreError| orq_core::redact::redact(&why.to_string());
-        for (run, _) in store.active_project_runs(&project_id).map_err(failed)? {
-            let set_up = store
-                .events(&run)
-                .map_err(failed)?
-                .iter()
-                .any(|event| event.kind == "mcp.setup" || event.kind.starts_with("stage."));
-            if !set_up {
-                return Ok(Some(run));
-            }
-        }
-        Ok(None)
-    }
-
-    fn mcpctl_program(&self) -> PathBuf {
-        self.mcpctl
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("mcpctl"))
-    }
-
-    fn mcp_setup_wait(&self) -> std::time::Duration {
-        self.mcp_setup_wait
-            .unwrap_or(std::time::Duration::from_secs(120))
-    }
-
-    fn mcp_sync_limit(&self) -> std::time::Duration {
-        self.mcp_sync_limit
-            .unwrap_or(std::time::Duration::from_secs(120))
-    }
-
-    fn worktree_build_output(
-        &self,
-        id: &str,
-        branch: &str,
-    ) -> Result<Option<serde_json::Value>, String> {
-        let Some((path, identity)) = self.kept_worktree_path(id, branch)? else {
-            return Ok(None);
-        };
-        let folders = build_output_folders(&path);
-        let bytes: u64 = folders
-            .iter()
-            .map(|folder| folder_bytes(&path.join(folder)))
-            .sum();
-        let holding_source: Vec<&str> = folders
-            .iter()
-            .copied()
-            .filter(|folder| holds_source_files(&path, folder))
-            .collect();
-        Ok(Some(serde_json::json!({
-            "folders": folders,
-            "holding_source": holding_source,
-            "bytes": bytes,
-            "size": orq_core::retention::human_bytes(bytes),
-            "worktree": identity,
-        })))
-    }
-
-    fn clean_worktree(
-        &self,
-        id: &str,
-        branch: &str,
-        worktree: &str,
-        folders: &[&str],
-    ) -> Result<Result<u64, String>, String> {
-        // Only a worktree no active run holds is listed as kept, so a run that started since keeps its output.
-        let Some((path, identity)) = self.kept_worktree_path(id, branch)? else {
-            return Ok(Err(format!(
-                "there is no kept worktree on {branch} now, or a run is using it"
-            )));
-        };
-        // A worktree made on the branch since the card was shown is another one, whose output was not proposed;
-        // a card that named none (the identity is never empty) is refused too.
-        if worktree != identity {
-            return Ok(Err(format!(
-                "the worktree on {branch} is not the one proposed; it is not cleaned"
-            )));
-        }
-        if folders.is_empty() {
-            return Ok(Err(format!(
-                "no build output of {branch} was proposed for deletion"
-            )));
-        }
-        // Only what the card named goes, and each of it only while it is still build output and nothing more.
-        let present = build_output_folders(&path);
-        for folder in folders {
-            if !present.contains(folder) {
-                return Ok(Err(format!(
-                    "{branch}'s {folder}/ is no longer build output to delete; it is not cleaned"
-                )));
-            }
-            if holds_source_files(&path, folder) {
-                return Ok(Err(format!(
-                    "{branch}'s {folder}/ holds files git tracks or does not ignore; it is not cleaned"
-                )));
-            }
-        }
-        let mut freed = 0;
-        for folder in folders {
-            let folder = path.join(folder);
-            let bytes = folder_bytes(&folder);
-            std::fs::remove_dir_all(&folder)
-                .map_err(|why| orq_core::redact::redact(&format!("{}: {why}", folder.display())))?;
-            freed += bytes;
-        }
-        Ok(Ok(freed))
     }
 
     fn clean_up_run(
@@ -6843,85 +6385,6 @@ fn failed_recently(failed_at: Option<&str>, now: u64) -> bool {
 /// The most a feature ledger may weigh before the server refuses to read it.
 const LEDGER_LIMIT: u64 = 1024 * 1024;
 
-/// The id of entry `feature`'s run lock: its name as a run names its features' locks.
-fn run_lock_id(feature: &str) -> String {
-    feature
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
-
-/// Why entry `feature` of ledger `loaded` (of project `project_id`, whose runs `runs` records) may not be
-/// removed, safe to show; `None` when it may be. An entry is kept when it is not there, is completed, another
-/// entry depends on it, or an active run is on it, alone or as a member of a group run. `ours` is the owner
-/// of the entry's run lock when the removal itself holds it.
-fn removal_refusal(
-    loaded: &orq_features::LoadedLedger,
-    runs: &orq_orchestrator::RunStore,
-    project_id: &str,
-    feature: &str,
-    ours: Option<&str>,
-) -> Result<Option<String>, String> {
-    let entries = loaded.entries();
-    let Some(entry) = entries.iter().find(|entry| entry.feature_name == feature) else {
-        return Ok(Some(format!(
-            "this project has no feature named {feature:?}"
-        )));
-    };
-    if entry.status.as_str() == "completed" {
-        return Ok(Some(format!(
-            "{feature} is completed; a completed entry is not removed"
-        )));
-    }
-    let dependents: Vec<&str> = entries
-        .iter()
-        .filter(|other| other.depends_on.iter().any(|name| name == feature))
-        .map(|other| other.feature_name.as_str())
-        .collect();
-    if !dependents.is_empty() {
-        return Ok(Some(format!(
-            "{} depends on {feature}; it is not removed while another entry needs it",
-            dependents.join(", ")
-        )));
-    }
-    let active = runs
-        .active_project_runs(project_id)
-        .map_err(|error| format!("{error:?}"))?;
-    if let Some((run, _)) = active.iter().find(|(_, on)| on == feature) {
-        return Ok(Some(format!(
-            "{feature} is in active run {run}; it is not removed while the run is on"
-        )));
-    }
-    // A run holds each of its features' locks, alone or in a group, from before its record is written until it
-    // lets them go.
-    // A lock that cannot be read may be a run's: the entry is kept.
-    let Ok(holder) = runs.active_run(project_id, &run_lock_id(feature)) else {
-        return Ok(Some(format!(
-            "whether {feature} is in an active run cannot be told; it is not removed"
-        )));
-    };
-    match holder {
-        Some(owner) if Some(owner.as_str()) != ours => {
-            let recorded = runs.load(&owner).is_ok();
-            if !recorded || active.iter().any(|(run, _)| *run == owner) {
-                return Ok(Some(format!(
-                    "{feature} is in active run {owner}; it is not removed while the run is on"
-                )));
-            }
-            Ok(Some(format!(
-                "{feature} is still held by run {owner}; it is not removed until that run lets it go"
-            )))
-        }
-        _ => Ok(None),
-    }
-}
-
 /// How many features the ledger at `path` lists; none when it does not exist. The file is opened
 /// without following a link and without waiting on a pipe, must be a regular file, and is read
 /// only up to a limit, so a ledger planted in a repository cannot reach elsewhere or stall a request.
@@ -7385,74 +6848,6 @@ fn kept_worktree_json(worktree: &orq_orchestrator::KeptWorktree) -> serde_json::
         "size": worktree.size.map(orq_core::retention::human_bytes),
         "version": worktree.version,
     })
-}
-
-/// Which kept worktree `worktree` is, so a later action can tell it from another made on the same branch since:
-/// the newest run recorded on it and its folder's identity on disk (device, inode and, where the disk keeps it,
-/// when it was made). Names no path.
-fn worktree_identity(worktree: &orq_orchestrator::KeptWorktree) -> String {
-    use std::os::unix::fs::MetadataExt;
-    let run = worktree.run_id.as_deref().unwrap_or("-");
-    let Ok(meta) = std::fs::symlink_metadata(&worktree.path) else {
-        return format!("{run}:-");
-    };
-    let made = meta
-        .created()
-        .ok()
-        .and_then(|made| made.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or_else(|| "-".to_string(), |made| made.as_nanos().to_string());
-    format!("{run}:{}:{}:{made}", meta.dev(), meta.ino())
-}
-
-/// The build output folders in worktree `path` a clean deletes: `target` beside a `Cargo.toml` and
-/// `node_modules` beside a `package.json`; real folders only, never a link to somewhere else.
-fn build_output_folders(path: &Path) -> Vec<&'static str> {
-    [("target", "Cargo.toml"), ("node_modules", "package.json")]
-        .into_iter()
-        .filter(|(folder, manifest)| {
-            path.join(manifest).is_file()
-                && std::fs::symlink_metadata(path.join(folder)).is_ok_and(|meta| meta.is_dir())
-        })
-        .map(|(folder, _)| folder)
-        .collect()
-}
-
-/// Whether `folder` of worktree `path` holds a file git tracks or does not ignore, so is more than build output;
-/// true too when git cannot tell, so a clean never deletes what it could not check.
-fn holds_source_files(path: &Path, folder: &str) -> bool {
-    let listed = std::process::Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "--directory",
-            "--",
-        ])
-        .arg(format!("{folder}/"))
-        .output();
-    match listed {
-        Ok(out) if out.status.success() => !out.stdout.iter().all(u8::is_ascii_whitespace),
-        _ => true,
-    }
-}
-
-/// The bytes of the files under `root`, links not followed; what cannot be read counts as nothing.
-fn folder_bytes(root: &Path) -> u64 {
-    let mut total = 0;
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            match entry.path().symlink_metadata() {
-                Ok(meta) if meta.is_dir() => pending.push(entry.path()),
-                Ok(meta) => total += meta.len(),
-                Err(_) => {}
-            }
-        }
-    }
-    total
 }
 
 /// Deletes `project`'s kept worktree on `branch` through `index`, as the web is told it went.

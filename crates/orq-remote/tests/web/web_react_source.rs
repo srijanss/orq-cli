@@ -187,24 +187,6 @@ fn the_source_never_stores_anything_or_writes_html_from_text() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    // Ask orq keeps its picked project once, whichever of the page's files holds the picker.
-    let page = without_comments(&web_deps::page_source());
-    assert!(
-        page.contains("const ASK_PROJECT_KEY = \"orq.ask.project\";"),
-        "Ask orq keeps its project under its own key"
-    );
-    const ASK_PROJECT_STORE: [&str; 3] = [
-        "localStorage.getItem(ASK_PROJECT_KEY)",
-        "localStorage.removeItem(ASK_PROJECT_KEY)",
-        "localStorage.setItem(ASK_PROJECT_KEY, next)",
-    ];
-    for line in ASK_PROJECT_STORE {
-        assert_eq!(
-            page.matches(line).count(),
-            1,
-            "the picked project is kept once: {line}"
-        );
-    }
     let src = crate_dir().join("web-src/src");
     for (path, text) in sources() {
         // The worker alone keeps the app shell in the Cache API, and worker.js alone registers it.
@@ -242,20 +224,12 @@ fn the_source_never_stores_anything_or_writes_html_from_text() {
             }
             assert!(!text.contains(banned), "{} uses {banned}", path.display());
         }
-        // Only the theme switch, the Dashboard's pins, Ask orq's project picker and the phone tab bar's second row
-        // keep anything on the device (the last under "orq.tabbar.more"):
-        // the theme's one choice under "orq.theme", the pinned project ids under "orq.pinned" and the project
-        // picked outside a project under "orq.ask.project".
+        // Only the theme switch, the Dashboard's pins and the phone tab bar's second row keep anything on the
+        // device: the theme's one choice under "orq.theme", the pinned project ids under "orq.pinned" and the
+        // second row's state under "orq.tabbar.more".
         let is_theme = path.file_name().map_or(false, |n| n == "theme.jsx");
         let is_pins = path.file_name().map_or(false, |n| n == "pins.js");
-        let text = if is_page {
-            // Each of the three is in the page once (checked above), so a mask hides no second use.
-            let mut masked = text.clone();
-            for line in ASK_PROJECT_STORE {
-                masked = masked.replace(line, "askProjectStore");
-            }
-            masked
-        } else if from_src == "shell.jsx" {
+        let text = if from_src == "shell.jsx" {
             // The phone tab bar keeps whether its second row was left open under "orq.tabbar.more".
             assert!(
                 text.contains("const MORE_KEY = \"orq.tabbar.more\";"),

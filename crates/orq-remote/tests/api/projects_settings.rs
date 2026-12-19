@@ -57,6 +57,10 @@ credentials = "/home/dev/.ssh/id_ed25519"
 harness = "pi"
 model = "openai/gpt-6.1-sol"
 token = "tok-SECRET-3"
+# Left by the removed Ask orq: still in old files, read by nobody.
+[ask_orq_agent]
+harness = "claude"
+model = "opus"
 [models.opus]
 harness = "claude"
 model = "opus"
@@ -75,7 +79,6 @@ fn the_settings_list_the_agents_and_models_and_nothing_else_from_the_config() {
         json!({
             "implementer": {"harness": "claude", "model": "opus", "effort": "high"},
             "reviewer": {"harness": "pi", "model": "openai/gpt-6.1-sol", "effort": null},
-            "ask_orq_agent": null,
             "models":[{"name": "opus", "harness": "claude", "model": "opus", "effort": null}],
             "remote_actions": false
         }),
@@ -115,7 +118,7 @@ fn no_config_file_means_empty_settings_and_a_broken_one_is_an_error_naming_no_pa
         (status, without_version(&body["settings"])),
         (
             200,
-            json!({"implementer": null, "reviewer": null, "ask_orq_agent": null, "models": [], "remote_actions": false})
+            json!({"implementer": null, "reviewer": null, "models": [], "remote_actions": false})
         ),
         "{body}"
     );

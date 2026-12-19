@@ -51,15 +51,6 @@ export const ROUTES = {
     "/api/projects/{project}/pull",
     "/api/projects/{project}/push-target",
     "/api/projects/{project}/design-packages",
-    // Ask orq's chats.
-    "/api/projects/{project}/chats",
-    "/api/projects/{project}/chats/{chat}/messages",
-    "/api/projects/{project}/chats/{chat}/stop",
-    "/api/projects/{project}/chats/{chat}/tools/{tool}",
-    "/api/projects/{project}/chats/{chat}/actions/{tool}",
-    "/api/projects/{project}/chats/{chat}/chips/{chip}/tap",
-    "/api/projects/{project}/chats/{chat}/proposals/{proposal}/confirm",
-    "/api/projects/{project}/chats/{chat}/proposals/{proposal}/dismiss",
     // The Todo list.
     "/api/todo",
     "/api/todo/{item}",
@@ -97,7 +88,6 @@ export const ROUTES = {
     "/api/push/mutes/{id}",
   ],
   delete: [
-    "/api/projects/{project}/chats/{chat}",
     "/api/push/subscriptions/{id}",
     "/api/push/mutes/{id}",
   ],
@@ -220,11 +210,6 @@ export function runPath(control, runId, tail) {
 // not the sign-in, so it does not sign out.
 export async function actionRequest(path, token, body, answered = false) {
   return sendAction("POST", path, token, body, answered);
-}
-
-// Ask orq's chat delete, sent like an action.
-export async function deleteRequest(path, token, body) {
-  return sendAction("DELETE", path, token, body);
 }
 
 // A risky action from a passkey session needs a recent step-up: when the server answers step_up_required,

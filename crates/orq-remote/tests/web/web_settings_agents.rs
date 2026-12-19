@@ -104,8 +104,8 @@ fn edit_offers_the_options_and_save_asks_then_sends_the_choice_with_the_version(
     let frames = out["frames"].as_array().unwrap();
     assert_eq!(
         count(&frames[1], "[data-agent-edit]"),
-        3,
-        "both cards and the Ask orq agent card offer Edit: {out}"
+        2,
+        "both cards offer Edit: {out}"
     );
     assert_eq!(count(&frames[2], "[data-agent-harness]"), 1, "{out}");
     assert_eq!(count(&frames[2], "[data-agent-model]"), 1, "{out}");
@@ -171,8 +171,8 @@ fn cancel_closes_the_editor_and_sends_nothing() {
     assert_eq!(count(last(&out), "[data-agent-harness]"), 0, "{out}");
     assert_eq!(
         count(last(&out), "[data-agent-edit]"),
-        3,
-        "the implementer, reviewer and Ask orq agent cards: {out}"
+        2,
+        "the implementer and reviewer cards: {out}"
     );
 }
 

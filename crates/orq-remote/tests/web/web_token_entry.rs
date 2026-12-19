@@ -63,7 +63,7 @@ fn code_without_push() -> String {
         !masked.contains("pushRequest(token, \""),
         "every push request names its method in one of the known forms"
     );
-    upload_masked(&ask_masked(&masked))
+    upload_masked(&masked)
 }
 
 /// The code with the design package upload's own forms masked. `uploadRequest` alone uses XMLHttpRequest (fetch
@@ -143,74 +143,6 @@ fn upload_masked(code: &str) -> String {
             ENTRY,
             "found = { compression: directory.getUint16(at + 10, true),",
         )
-}
-
-/// The code with Ask orq's own forms masked. Its address lines read and write only `?ask=<chat>`, away from the
-/// token. Its one stored value is the project picked outside a project, under its own key. Its one DELETE is sent
-/// through the action helper (a chat, or a rule allowed in it).
-fn ask_masked(code: &str) -> String {
-    const READ: &str = "const value = new URLSearchParams(window.location.search).get(ASK_PARAM);";
-    const PARAMS: &str = "const askParams = new URLSearchParams(window.location.search);";
-    const WRITE: &str = "if (next !== window.location.pathname + window.location.search + window.location.hash) window.history.replaceState(window.history.state, \"\", next);";
-    for line in [READ, PARAMS, WRITE] {
-        assert_eq!(
-            code.matches(line).count(),
-            1,
-            "Ask orq's address line appears once: {line}"
-        );
-    }
-    for name in ["function askFromAddress(", "function useAskAddress("] {
-        let body = code
-            .split(name)
-            .nth(1)
-            .expect(name)
-            .split(FILE_END)
-            .next()
-            .unwrap()
-            .split("\nfunction ")
-            .next()
-            .unwrap();
-        assert!(
-            !body.to_lowercase().contains("token"),
-            "{name} never sees the token"
-        );
-    }
-    const STORED: [&str; 3] = [
-        "localStorage.getItem(ASK_PROJECT_KEY)",
-        "localStorage.removeItem(ASK_PROJECT_KEY)",
-        "localStorage.setItem(ASK_PROJECT_KEY, next)",
-    ];
-    for line in STORED {
-        assert_eq!(
-            code.matches(line).count(),
-            1,
-            "the picked project is kept once: {line}"
-        );
-    }
-    assert_eq!(
-        code.matches("localStorage").count(),
-        STORED.len(),
-        "nothing else is kept in localStorage"
-    );
-    assert!(
-        code.contains("const ASK_PROJECT_KEY = \"orq.ask.project\";"),
-        "under its own key"
-    );
-    const DELETE: &str = "return sendAction(\"DELETE\", path, token, body);";
-    assert_eq!(
-        code.matches(DELETE).count(),
-        1,
-        "one DELETE, from deleteRequest"
-    );
-    let mut masked = code
-        .replace(READ, "const value = askInAddress;")
-        .replace(PARAMS, "const askParams = askQuery;")
-        .replace(WRITE, "replaceAsk(next);")
-        .replace(DELETE, "return sendAction(askDelete, path, token, body);");
-    for line in STORED {
-        masked = masked.replace(line, &line.replace("localStorage", "askProjectStore"));
-    }
-    masked
 }
 
 #[test]
@@ -332,7 +264,7 @@ fn the_token_never_reaches_a_url_a_log_or_the_history() {
     }
     // There are two fetches, a read and the confirmed action, and each takes the path it is given.
     assert_eq!(code.matches("fetch(").count(), 2);
-    // The action fetch is sent with "POST" from actionRequest, or with Ask orq's masked DELETE.
+    // The action fetch is sent with "POST" from actionRequest.
     assert!(
         code.contains("fetch(path, { method: \"GET\"")
             && code.contains("fetch(path, { method: method,")
@@ -341,8 +273,8 @@ fn the_token_never_reaches_a_url_a_log_or_the_history() {
     );
     assert_eq!(
         code.matches("sendAction(").count(),
-        3,
-        "sendAction is defined once and called by actionRequest and deleteRequest"
+        2,
+        "sendAction is defined once and called by actionRequest"
     );
     // Every path is a fixed same-origin one, plus an encoded run id, with no query string.
     for call in code.split("<Loaded ").skip(1) {
