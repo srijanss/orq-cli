@@ -705,9 +705,8 @@ fn go_once(root: &Path, batch: &[Job]) {
             Vec::new(),
         ),
         None => {
-            let scratch = log_file(&newest.state, &newest.run).with_extension("part");
             let limit = std::time::Duration::from_secs(newest.timeout_secs);
-            run_limited(root, &newest.commands, limit, &scratch)
+            run_limited(root, &newest.commands, limit)
         }
     };
     for job in &with_commands {
@@ -941,15 +940,48 @@ fn append_log(path: &Path, section: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, &all[keep..])
 }
 
+/// What a command printed, drained from its pipe as it runs and held in memory, only its last
+/// `LOG_LIMIT` bytes.
+struct Capture {
+    printed: std::sync::Arc<Mutex<Vec<u8>>>,
+    reader: std::thread::JoinHandle<()>,
+}
+
+impl Capture {
+    fn start(mut pipe: std::io::PipeReader) -> Capture {
+        use std::io::Read;
+        let printed = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let held = printed.clone();
+        let reader = std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk) {
+                let mut held = locked(&held);
+                held.extend_from_slice(&chunk[..n]);
+                let over = held.len().saturating_sub(LOG_LIMIT as usize);
+                held.drain(..over);
+            }
+        });
+        Capture { printed, reader }
+    }
+
+    /// What was printed, once the command ended: waits briefly for the pipe to close, which a process
+    /// the command left running may hold open.
+    fn finish(self) -> Vec<u8> {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while !self.reader.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        locked(&self.printed).clone()
+    }
+}
+
 /// Runs each argv in `root` in order like [`run_commands`], but each for at most `limit`: one still going
 /// then is killed with its process group and counts as failed. Also gives what the go printed, stdout and
-/// stderr together, redacted, with each command line before its output; `scratch` holds a command's
-/// output while it runs.
+/// stderr together, redacted, with each command line before its output.
 fn run_limited(
     root: &Path,
     commands: &[Vec<String>],
     limit: std::time::Duration,
-    scratch: &Path,
 ) -> (Vec<Value>, bool, Vec<u8>) {
     use std::os::unix::process::CommandExt;
     let mut results = Vec::new();
@@ -961,13 +993,15 @@ fn run_limited(
             continue;
         }
         section.extend_from_slice(format!("$ {}\n", shown(argv).join(" ")).as_bytes());
-        let output = scratch
-            .parent()
-            .and_then(|dir| std::fs::create_dir_all(dir).ok())
-            .and_then(|()| std::fs::File::create(scratch).ok());
-        let (out, err) = match output.and_then(|file| Some((file.try_clone().ok()?, file))) {
-            Some((out, err)) => (Stdio::from(out), Stdio::from(err)),
-            None => (Stdio::null(), Stdio::null()),
+        let pipe =
+            std::io::pipe().and_then(|(reader, writer)| Ok((reader, writer.try_clone()?, writer)));
+        let (capture, out, err) = match pipe {
+            Ok((reader, out, err)) => (
+                Some(Capture::start(reader)),
+                Stdio::from(out),
+                Stdio::from(err),
+            ),
+            Err(_) => (None, Stdio::null(), Stdio::null()),
         };
         let started = Command::new(&argv[0])
             .args(&argv[1..])
@@ -1002,13 +1036,13 @@ fn run_limited(
                 Err(error) => break Err(error),
             }
         };
-        if let Ok(printed) = tail(scratch) {
+        if let Some(capture) = capture {
+            let printed = capture.finish();
             section.extend_from_slice(&orq_core::redact::redact_bytes(&printed));
             if !printed.ends_with(b"\n") && !printed.is_empty() {
                 section.push(b'\n');
             }
         }
-        let _ = std::fs::remove_file(scratch);
         failed = true;
         match status {
             Ok(Some(status)) => {

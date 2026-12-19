@@ -79,6 +79,27 @@ fn the_log_holds_both_commands_output_in_order_with_their_lines_and_redacted() {
 }
 
 #[test]
+fn output_is_not_kept_on_disk_unredacted_while_a_command_runs() {
+    let s = setup("safety-no-scratch", None);
+    let dir = s.roots.state.join("logs").join("run-1-COM-01");
+    let marks = s.marks.display();
+    let look = sh(&format!(
+        "echo printing; ls -A {} > {marks}/listing 2>/dev/null; true",
+        dir.display()
+    ));
+    write_run_toml(&s, &format!("[after_merge]\ncommands = [{look}]\n"));
+    let (run, _head) = merged_run(&s);
+    assert_eq!(run, "run-1-COM-01");
+    round(&s);
+    wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    let listing = std::fs::read_to_string(s.marks.join("listing")).unwrap();
+    assert_eq!(listing.trim(), "", "files beside the log: {listing}");
+    assert!(std::fs::read_to_string(dir.join("after-merge.log"))
+        .unwrap()
+        .contains("printing"));
+}
+
+#[test]
 fn without_timeout_secs_the_default_applies_and_a_bad_value_is_refused() {
     let parsed = AfterMergeCommands::parse("[after_merge]\n")
         .unwrap()
