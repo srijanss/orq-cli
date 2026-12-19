@@ -272,6 +272,12 @@ the one scenario that failed, while (b) would have moved every scenario out of R
   so is one after 200 scenarios; a scenario still running after 150 s fails.
 - Scenarios wait in turn for a free worker, and the 150 s start when a worker takes one, so a slow scenario does not
   use up the time of those queued behind it; a scenario whose test went away while it waited is dropped.
+- nextest stops a test after 180 s (`slow-timeout` 60 s × 3), queue time included. So a test waits at most 20 s
+  for a worker (`QUEUE_LIMIT`); then it closes its connection, which takes the scenario out of the queue, and runs
+  the scenario in a node of its own, as when the socket path is too long. After `accepted` it waits at most 155 s
+  (`ANSWER_LIMIT`; the server fails a scenario at 150 s), so queue and answer together stay within 180 s.
+  `web/web_harness_server.rs` checks the limits against the deadline and the client's fallback against a server
+  that never accepts.
 - Failures are never silent: the server answers `accepted` when a worker takes the scenario. When no server answers, the test
   starts one (twice at most); when the server stops after `accepted` without an answer, or the server cannot start,
   `react_harness` returns an error with the reason and the server's log, and the test fails. A page error fails the

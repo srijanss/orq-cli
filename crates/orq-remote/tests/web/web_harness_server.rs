@@ -134,6 +134,48 @@ fn a_scenario_waiting_for_a_worker_is_accepted_only_when_the_worker_takes_it_and
 }
 
 #[test]
+fn a_scenario_no_worker_takes_in_time_runs_in_a_node_of_its_own_within_the_test_deadline() {
+    if !web_deps::ready() {
+        return;
+    }
+    // A server that holds every request and never accepts one: all its workers are busy.
+    let dir = web_deps::private_temp_dir("queued-fallback");
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("server.sock")).unwrap();
+    let held = std::thread::spawn(move || {
+        let (mut held, _) = listener.accept().unwrap();
+        // The client withdraws: its connection closes without a scenario ever being accepted.
+        let mut rest = Vec::new();
+        held.read_to_end(&mut rest).unwrap();
+        String::from_utf8_lossy(&rest).contains("\"scenario\"")
+    });
+    let page = dir.join("fine.js");
+    std::fs::write(&page, FINE_PAGE).unwrap();
+
+    let started = Instant::now();
+    let output = web_deps::react_harness_in(&dir, &page, SCENARIO, Duration::from_secs(2)).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        started.elapsed() < web_deps::TEST_DEADLINE,
+        "queue wait and run took {:?}, past the runner's deadline",
+        started.elapsed()
+    );
+    assert!(
+        held.join().unwrap(),
+        "the server saw the request before it was withdrawn"
+    );
+}
+
+#[test]
+fn the_queue_and_answer_limits_fit_the_runners_deadline() {
+    assert!(
+        web_deps::QUEUE_LIMIT + web_deps::ANSWER_LIMIT <= web_deps::TEST_DEADLINE,
+        "{:?} + {:?}",
+        web_deps::QUEUE_LIMIT,
+        web_deps::ANSWER_LIMIT
+    );
+}
+
+#[test]
 fn a_scenario_whose_test_went_away_while_it_waited_is_never_run() {
     let limit = Duration::from_secs(4);
     let Some(server) = Server::start("queued-gone", limit) else {

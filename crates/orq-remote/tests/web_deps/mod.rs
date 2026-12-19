@@ -125,11 +125,14 @@ const ACCEPTED: &[u8] = b"accepted\n";
 const SERVER_STARTS: usize = 2;
 /// How long a starting server has to listen.
 const SERVER_START_LIMIT: Duration = Duration::from_secs(60);
+/// When nextest stops a test: `slow-timeout` in .config/nextest.toml, 60 s times 3. Queue time counts.
+pub const TEST_DEADLINE: Duration = Duration::from_secs(180);
 /// How long a test waits for its answer once a worker took the scenario. The server fails a
 /// scenario itself after 150 s.
-const ANSWER_LIMIT: Duration = Duration::from_secs(165);
-/// How long a test waits for a worker to take its scenario. nextest stops a test after 180 s.
-const QUEUE_LIMIT: Duration = Duration::from_secs(600);
+pub const ANSWER_LIMIT: Duration = Duration::from_secs(155);
+/// How long a test waits for a worker to take its scenario before it withdraws and runs the
+/// scenario in a node of its own. Together with the answer limit it stays within the test deadline.
+pub const QUEUE_LIMIT: Duration = Duration::from_secs(20);
 /// A Unix socket's path must fit in 108 bytes (104 on macOS); a longer one runs the scenario
 /// in a node of its own instead.
 const SOCKET_PATH_LIMIT: usize = 100;
@@ -145,25 +148,40 @@ pub fn react_harness(
     bundle: impl AsRef<Path>,
     scenario: impl AsRef<str>,
 ) -> std::io::Result<Output> {
+    react_harness_in(&harness_dir(), bundle, scenario, QUEUE_LIMIT)
+}
+
+/// `react_harness` with the server directory and the time to wait for a worker given. A scenario no
+/// worker took in that time is withdrawn from the queue and run in a node of its own, so queue time
+/// and run time together stay within the runner's deadline however many scenarios are ahead of it.
+pub fn react_harness_in(
+    dir: &Path,
+    bundle: impl AsRef<Path>,
+    scenario: impl AsRef<str>,
+    queue_limit: Duration,
+) -> std::io::Result<Output> {
     let bundle = std::path::absolute(bundle.as_ref())?;
     let scenario = scenario.as_ref();
-    let dir = harness_dir();
     let socket = dir.join("server.sock");
+    let one_shot = || {
+        node()
+            .arg(react_harness_script())
+            .arg(&bundle)
+            .arg(scenario)
+            .output()
+    };
     let Some(bundle_text) = bundle
         .to_str()
         .filter(|_| socket.as_os_str().len() < SOCKET_PATH_LIMIT)
     else {
-        return node()
-            .arg(react_harness_script())
-            .arg(&bundle)
-            .arg(scenario)
-            .output();
+        return one_shot();
     };
     let request = serde_json::json!({"bundle": bundle_text, "scenario": scenario}).to_string();
     let mut starts = 0;
     loop {
-        match ask(&socket, &request) {
+        match ask(&socket, &request, queue_limit) {
             Asked::Answered(output) => return Ok(output),
+            Asked::Queued => return one_shot(),
             Asked::Broke(reason) => {
                 return Err(std::io::Error::other(format!(
                     "the web harness server at {}: {reason}",
@@ -224,11 +242,14 @@ enum Asked {
     Answered(Output),
     /// The server never took the scenario: there is none, or it was stopping.
     NotServing,
+    /// No worker took the scenario within the queue limit; the connection is closed, which takes
+    /// the scenario out of the server's queue.
+    Queued,
     Broke(String),
 }
 
 /// Sends one scenario and reads its answer.
-fn ask(socket: &Path, request: &str) -> Asked {
+fn ask(socket: &Path, request: &str, queue_limit: Duration) -> Asked {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let mut stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
@@ -240,7 +261,7 @@ fn ask(socket: &Path, request: &str) -> Asked {
     // A failed send shows as no "accepted" below: a server that is stopping closes without reading.
     let _ = stream.write_all(format!("{request}\n").as_bytes());
     // "accepted" comes when a worker takes the scenario, after the scenarios ahead of it.
-    let _ = stream.set_read_timeout(Some(QUEUE_LIMIT));
+    let _ = stream.set_read_timeout(Some(queue_limit));
     let mut reply = [0u8; ACCEPTED.len()];
     let mut got = 0;
     while got < reply.len() {
@@ -250,11 +271,17 @@ fn ask(socket: &Path, request: &str) -> Asked {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             // Closed before it took the scenario, so the scenario never ran.
             Err(error) if got == 0 && error.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(error)
+                if got == 0
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
+                return Asked::Queued
+            }
             Err(error) => {
-                return Asked::Broke(format!(
-                    "no worker took the scenario within {} s ({error})",
-                    QUEUE_LIMIT.as_secs()
-                ))
+                return Asked::Broke(format!("reading the server's answer failed ({error})"))
             }
         }
     }
