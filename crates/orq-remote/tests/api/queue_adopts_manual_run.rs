@@ -629,6 +629,152 @@ fn a_group_run_started_by_hand_adopts_each_member_entry() {
     );
 }
 
+/// The queue's entry for `feature` itself (not a queued action on one of its runs): the run it holds.
+fn entry_run(s: &Setup, feature: &str) -> Option<String> {
+    Store::open(&s.roots.database())
+        .unwrap()
+        .queue(&s.repo)
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|entry| entry.feature == feature && entry.action.is_none())
+        .unwrap()
+        .run
+}
+
+/// The id of a run started `later` seconds from now, after every entry of the queue was added.
+fn later_run(later: u64) -> String {
+    run_id_at(now() + later)
+}
+
+#[test]
+fn a_run_whose_start_a_run_limit_refused_is_not_adopted() {
+    let s = setup("adopt-refused", &["COM-01"], Delivery::Review, |_| {});
+    let refused = later_run(1);
+    seed_run(&s.roots.state, &s.repo, &refused, "COM-01");
+    orq_orchestrator::record_limit_refusal(
+        &RunStore::new(&s.roots.state),
+        &refused,
+        &orq_orchestrator::LimitRefusal {
+            reason: "alpha has 2 runs active, its limit".into(),
+            limit: orq_orchestrator::RunLimit::Project,
+        },
+    )
+    .unwrap();
+
+    round(&s);
+    assert_eq!(started(&s), ["COM-01"], "the queue starts COM-01 itself");
+    assert_eq!(entry_run(&s, "COM-01").as_deref(), Some("run-1-COM-01"));
+    assert_eq!(adopted_events(&s, &refused), Vec::<Value>::new());
+}
+
+#[test]
+fn a_skipped_entry_takes_no_run_started_by_hand() {
+    let s = setup(
+        "adopt-skipped",
+        &["COM-01", "COM-02"],
+        Delivery::Review,
+        |_| {},
+    );
+    Store::open(&s.roots.database())
+        .unwrap()
+        .queue_skip(&s.repo, "COM-01", "its tests need a person")
+        .unwrap();
+    let run = later_run(1);
+    seed_run(&s.roots.state, &s.repo, &run, "COM-01");
+
+    round(&s);
+    assert_eq!(entry_run(&s, "COM-01"), None);
+    assert_eq!(adopted_events(&s, &run), Vec::<Value>::new());
+    assert_eq!(adopted_audit(&s), Vec::<Value>::new());
+}
+
+#[test]
+fn a_run_a_queued_action_holds_is_not_adopted_and_the_action_is_unchanged() {
+    let s = setup("adopt-held", &["COM-01"], Delivery::Review, |_| {});
+    let stopped = later_run(1);
+    seed_run(&s.roots.state, &s.repo, &stopped, "COM-01");
+    end_run(&s, &stopped, "blocked");
+    let resume = orq_core::store::run_queue::QueueAction {
+        kind: orq_core::store::run_queue::QueueKind::Resume,
+        run: stopped.clone(),
+        answer: None,
+    };
+    Store::open(&s.roots.database())
+        .unwrap()
+        .queue_add_action(&s.repo, &resume, "web", now() as i64)
+        .unwrap();
+
+    round(&s);
+    assert_ne!(entry_run(&s, "COM-01"), Some(stopped.clone()));
+    assert_eq!(adopted_events(&s, &stopped), Vec::<Value>::new());
+    assert_eq!(adopted_audit(&s), Vec::<Value>::new());
+    let actions: Vec<_> = Store::open(&s.roots.database())
+        .unwrap()
+        .queue(&s.repo)
+        .unwrap()
+        .entries
+        .into_iter()
+        .filter_map(|entry| entry.action)
+        .collect();
+    assert_eq!(actions, [resume], "the Resume still names its own run");
+}
+
+#[test]
+fn a_group_run_the_queue_finds_late_is_taken_by_each_member_entry() {
+    let s = setup(
+        "adopt-late-group",
+        &["COM-01", "COM-02", "COM-03"],
+        Delivery::Review,
+        |_| {},
+    );
+    let run = later_run(1);
+    seed_run(&s.roots.state, &s.repo, &run, "COM-01");
+    event(
+        &RunStore::new(&s.roots.state),
+        &run,
+        "run.grouped",
+        json!({"features": ["COM-01", "COM-02"]}),
+    );
+
+    round(&s);
+    assert_eq!(entry_run(&s, "COM-01").as_deref(), Some(run.as_str()));
+    assert_eq!(entry_run(&s, "COM-02").as_deref(), Some(run.as_str()));
+    assert_eq!(
+        adopted_events(&s, &run),
+        [
+            json!({"feature": "COM-01", "by": "cli"}),
+            json!({"feature": "COM-02", "by": "cli"})
+        ]
+    );
+    assert!(
+        !started(&s)
+            .iter()
+            .any(|what| what == "COM-01" || what == "COM-02"),
+        "{:?}",
+        started(&s)
+    );
+}
+
+#[test]
+fn of_several_runs_started_by_hand_the_entry_takes_the_newest() {
+    let s = setup("adopt-newest", &["COM-01"], Delivery::Review, |_| {});
+    let older = later_run(1);
+    seed_run(&s.roots.state, &s.repo, &older, "COM-01");
+    end_run(&s, &older, "failed");
+    let newer = later_run(2);
+    seed_run(&s.roots.state, &s.repo, &newer, "COM-01");
+
+    round(&s);
+    assert_eq!(entry_run(&s, "COM-01").as_deref(), Some(newer.as_str()));
+    assert_eq!(adopted_events(&s, &older), Vec::<Value>::new());
+    assert_eq!(
+        started(&s),
+        Vec::<String>::new(),
+        "the queue started nothing"
+    );
+}
+
 #[test]
 fn a_run_of_a_feature_not_in_the_queue_changes_nothing() {
     let s = setup("adopt-not-queued", &["COM-01"], Delivery::Review, |_| {});
