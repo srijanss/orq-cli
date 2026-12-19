@@ -4132,6 +4132,29 @@ fn stages(
             return stopped(Ending::Failed, format!("setup failed: {}", failure.reason));
         }
     }
+    // Before the session of a resumed run, whatever its kind (implement or investigate): the TDD feature the run
+    // it continues left open under the name of one of `members` whose kind opens none is closed. `Some` with how
+    // the run stops when it cannot be.
+    let close_stale = |members: &[String]| -> Result<Option<Report>, StoreError> {
+        if resumed_from.is_none() {
+            return Ok(None);
+        }
+        match close_stale_tdd_feature(
+            worktree,
+            &orq_features::ledger_path(options.project),
+            members,
+        ) {
+            Ok(Some((feature, kind))) => record_ledger_event(
+                store,
+                record,
+                "tdd.stale_feature_closed",
+                serde_json::json!({ "feature": feature, "kind": kind.as_str() }),
+            ),
+            Ok(None) => {}
+            Err(why) => return stopped(Ending::Failed, why).map(Some),
+        }
+        Ok(None)
+    };
     // A session implementing `members` of the run's features, logged to `log`: `Some` with how the run stops when it does not finish.
     let implement = |members: &[String], log: &Path| -> Result<Option<Report>, StoreError> {
         {
@@ -4181,21 +4204,8 @@ fn stages(
             let continued_log = resumed_from
                 .filter(|_| review_again.is_none())
                 .map(|_| short_log(worktree, &record.base_sha));
-            if resumed_from.is_some() {
-                match close_stale_tdd_feature(
-                    worktree,
-                    &orq_features::ledger_path(options.project),
-                    members,
-                ) {
-                    Ok(Some((feature, kind))) => record_ledger_event(
-                        store,
-                        record,
-                        "tdd.stale_feature_closed",
-                        serde_json::json!({ "feature": feature, "kind": kind.as_str() }),
-                    ),
-                    Ok(None) => {}
-                    Err(why) => return stopped(Ending::Failed, why).map(Some),
-                }
+            if let Some(stop) = close_stale(members)? {
+                return Ok(Some(stop));
             }
             let open_tdd = continued_log
                 .as_ref()
@@ -4432,6 +4442,9 @@ fn stages(
             &orq_features::ledger_path(options.project),
             options.features,
         ) {
+            if let Some(stop) = close_stale(options.features)? {
+                return Ok(stop);
+            }
             return investigate(
                 store,
                 record,

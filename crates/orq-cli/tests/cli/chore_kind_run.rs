@@ -509,6 +509,15 @@ impl Stale {
         std::fs::read_to_string(self.home.join("seen").join(what)).ok()
     }
 
+    /// The person edits the feature `sweep`'s kind in the ledger by hand.
+    fn change_kind(&self, kind: &str) {
+        let ledger = self.repo.root().join(".tdd-features.json");
+        let mut entries: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&ledger).unwrap()).unwrap();
+        entries[0]["kind"] = kind.into();
+        std::fs::write(&ledger, entries.to_string()).unwrap();
+    }
+
     fn runs(&self) -> Vec<String> {
         orq_orchestrator::RunStore::new(&self.state_dir())
             .run_ids()
@@ -588,7 +597,13 @@ case "$*" in
   ;;
 *)
   # Only the first run's implement session fails; later sessions (the review's) are the resume's agent.
-  if [ -e '{home}/first-done' ]; then exec "$(cat '{home}/resume-agent')" "$@"; fi
+  if [ -e '{home}/first-done' ]; then
+    # The first session of a resume whose prompt is not a continuing one (an investigation's).
+    if [ ! -e '{seen}/other-state' ]; then
+      if [ -e .tdd-state.json ]; then echo present > '{seen}/other-state'; else echo absent > '{seen}/other-state'; fi
+    fi
+    exec "$(cat '{home}/resume-agent')" "$@"
+  fi
   touch '{home}/first-done'
   printf '%s' '{open_state}' > .tdd-state.json
   sed -i -E 's/"status": ?"[a-z_]+"/"status":"in_progress"/' '{ledger}'
@@ -754,6 +769,28 @@ fn a_tdd_feature_open_under_another_name_is_left_open_when_the_run_resumes() {
     assert!(
         prompt.contains("still open in the TDD state"),
         "the session is still told of the open feature: {prompt}"
+    );
+}
+
+/// An investigate feature opens no TDD feature either: its resumed session starts with the stale one closed too.
+#[test]
+fn a_resumed_run_whose_kind_changed_to_investigate_has_its_stale_tdd_feature_closed_before_the_session(
+) {
+    let stale = stale_run("sweep", "");
+    stale.change_kind("investigate");
+    let finishing = orq_test_support::FakeAgent::builder().build();
+
+    let resumed = stale.resume(&stale.first_run, &finishing);
+
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&resumed.stdout),
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    assert_eq!(
+        stale.seen("other-state").as_deref(),
+        Some("absent\n"),
+        "the investigation's session starts with the stale feature closed: {said}"
     );
 }
 
