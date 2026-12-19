@@ -20,11 +20,22 @@ experimental = ["setup-scripts"]
 command = ["sh", "-c", '''
 printf "ORQ_TEST_SANDBOX=1\n" >> "$NEXTEST_ENV"
 shm="${ORQ_TEST_SHM:-/dev/shm}"
-if [ -d "$shm" ] && [ -w "$shm" ] && [ "$(stat -f -c %T "$shm" 2>/dev/null)" = tmpfs ] \
-  && [ "$(df -Pk "$shm" | awk 'NR==2 {print $4}')" -ge 1048576 ] 2>/dev/null; then
+min_kb="${ORQ_TEST_SHM_MIN_KB:-1048576}"
+if [ -d "$shm" ] && [ -w "$shm" ] && [ "$(stat -f -c %T "$shm" 2>/dev/null)" = tmpfs ]; then
+  # Cleanup comes before the free-space check, so leftovers that fill /dev/shm cannot keep it full.
   find "$shm" -maxdepth 1 -type d -name "orq-test-*" -user "$(id -u)" -mmin +60 \
     -exec sh -c 'for d in "$@"; do pid=$(cat "$d/owner.pid" 2>/dev/null); if [ -z "$(find "$d" -maxdepth 0 -mmin +1440)" ] && [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then :; else rm -rf "$d"; fi; done' sh {} + 2>/dev/null
-  d=$(mktemp -d "$shm/orq-test-XXXXXXXX") && printf "%s\n" "$PPID" > "$d/owner.pid" && printf "TMPDIR=%s\n" "$d" >> "$NEXTEST_ENV"
+  free_kb=$(df -Pk "$shm" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ "${free_kb:-0}" -ge "$min_kb" ] 2>/dev/null && d=$(mktemp -d "$shm/orq-test-XXXXXXXX"); then
+    # A tmpfs mounted noexec cannot run the fake executables tests write: it must run a script.
+    printf "#!/bin/sh\nexit 0\n" > "$d/probe" && chmod +x "$d/probe"
+    if "$d/probe" 2>/dev/null; then
+      rm -f "$d/probe"
+      printf "%s\n" "$PPID" > "$d/owner.pid" && printf "TMPDIR=%s\n" "$d" >> "$NEXTEST_ENV"
+    else
+      rm -rf "$d"
+    fi
+  fi
 fi
 ''']
 

@@ -616,7 +616,8 @@ whole suite), so the gate's own first run after this change is the check.
 - **RAM cost.** `/dev/shm` is RAM: 3.9 GB on this VM (half of 8 GB), shared by every parallel gate. The script only uses
   it when it is a writable tmpfs with at least 1 GiB free. Tests clean up their own `process_temp_dir` at exit; the
   per-run directory is removed by a later run once its nextest process (`owner.pid`) has gone, or after a day.
-- **Fallback.** If `/dev/shm` is missing, not tmpfs, not writable or short of space, no TMPDIR line is written and tests
+- **Fallback.** If `/dev/shm` is missing, not tmpfs, not writable, short of space (cleanup of old directories runs
+  first) or mounted `noexec` (the script runs a small probe from the new directory), no TMPDIR line is written and tests
   use `/tmp` as before. Plain `cargo test` sets nothing and is unchanged.
 - The guard test is `crates/orq-test-support/tests/test_support/nextest_scratch_on_tmpfs.rs`: it runs the script with a
   fake `$NEXTEST_ENV` and a fake shm path (`ORQ_TEST_SHM`).

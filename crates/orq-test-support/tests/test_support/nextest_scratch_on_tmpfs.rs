@@ -33,6 +33,12 @@ fn is_tmpfs(path: &Path) -> bool {
 
 /// Runs the orq-sandbox script with `shm` as the shm path; returns the lines it wrote to `$NEXTEST_ENV`.
 fn run_sandbox(shm: &Path, env_file: &Path) -> Vec<String> {
+    run_sandbox_with_min_kb(shm, env_file, "1024")
+}
+
+/// As `run_sandbox`, with the free space the script requires (`ORQ_TEST_SHM_MIN_KB`) set to `min_kb`,
+/// so the tests do not depend on how big the host's /dev/shm is.
+fn run_sandbox_with_min_kb(shm: &Path, env_file: &Path, min_kb: &str) -> Vec<String> {
     let script = script_of(&nextest_toml(), "orq-sandbox");
     let _ = std::fs::remove_file(env_file);
     let out = Command::new("sh")
@@ -40,6 +46,7 @@ fn run_sandbox(shm: &Path, env_file: &Path) -> Vec<String> {
         .arg(script)
         .env("NEXTEST_ENV", env_file)
         .env("ORQ_TEST_SHM", shm)
+        .env("ORQ_TEST_SHM_MIN_KB", min_kb)
         .output()
         .unwrap();
     assert!(
@@ -117,6 +124,59 @@ fn a_shm_path_that_is_not_writable_writes_no_tmpdir_line() {
         return; // running as root: permissions do not apply
     }
     assert_eq!(lines, ["ORQ_TEST_SANDBOX=1"]);
+}
+
+/// A tmpfs mounted `noexec` (a common /dev/shm setting) cannot run the fake executables tests write, so
+/// the script must leave TMPDIR alone there. Needs unprivileged user namespaces; without them it returns.
+#[test]
+fn a_noexec_tmpfs_writes_no_tmpdir_line() {
+    let dir = orq_test_support::process_temp_dir().join("noexec-shm");
+    let mount_point = dir.join("mnt");
+    std::fs::create_dir_all(&mount_point).unwrap();
+    let env_file = dir.join("nextest-env");
+    let out = Command::new("unshare")
+        .args(["-r", "-m", "sh", "-c"])
+        .arg(
+            r#"mount -t tmpfs -o noexec,size=8m tmpfs "$ORQ_TEST_SHM" || exit 99; sh -c "$SCRIPT""#,
+        )
+        .env("SCRIPT", script_of(&nextest_toml(), "orq-sandbox"))
+        .env("NEXTEST_ENV", &env_file)
+        .env("ORQ_TEST_SHM", &mount_point)
+        .env("ORQ_TEST_SHM_MIN_KB", "1024")
+        .output();
+    let Ok(out) = out else { return };
+    if out.status.code() == Some(99) || !env_file.exists() {
+        return; // no user namespaces here: the mount could not be made
+    }
+    let lines: Vec<String> = std::fs::read_to_string(&env_file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(lines, ["ORQ_TEST_SANDBOX=1"], "{lines:?}");
+}
+
+/// Too little free space writes no TMPDIR line, and leftovers of gone runs are still removed, so they
+/// cannot keep a full /dev/shm full for ever.
+#[test]
+fn too_little_free_space_writes_no_tmpdir_line_but_still_removes_the_leftovers_of_gone_runs() {
+    let Some(shm) = fake_shm("low") else { return };
+    let gone = shm.join("orq-test-gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(gone.join("owner.pid"), "999999999").unwrap();
+    assert!(Command::new("touch")
+        .args(["-d", "3 hours ago"])
+        .arg(&gone)
+        .status()
+        .unwrap()
+        .success());
+    let env_file = orq_test_support::process_temp_dir().join("tmpfs-low.env");
+    std::fs::create_dir_all(env_file.parent().unwrap()).unwrap();
+    let lines = run_sandbox_with_min_kb(&shm, &env_file, "999999999999");
+    let left_over = gone.exists();
+    let _ = std::fs::remove_dir_all(&shm);
+    assert_eq!(lines, ["ORQ_TEST_SANDBOX=1"]);
+    assert!(!left_over, "the leftover of a gone run is removed");
 }
 
 #[test]
