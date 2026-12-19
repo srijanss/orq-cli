@@ -328,9 +328,9 @@ fn each_harness_names_the_skill_and_the_thinking_flag_its_own_way_and_only_claud
         "{claude:?}"
     );
     assert!(
-        claude[8].starts_with("/implement-and-review COM-01"),
+        claude[10].starts_with("/implement-and-review COM-01"),
         "{}",
-        claude[8]
+        claude[10]
     );
 
     for harness in ["claude", "pi"] {

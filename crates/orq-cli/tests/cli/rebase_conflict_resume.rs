@@ -101,7 +101,7 @@ fn harness(w: &World, on_implement: &str, on_fix: &str) {
     executable(
         &w.home.join("bin/claude"),
         &format!(
-            "#!/bin/sh\ncase \"$*\" in\n*'local gate failed'*|*PushNotification*) exit 0;;\n*\"{FIX_TASK}\"*) printf '%s' \"$*\" > '{task}'; {on_fix}; exit 0;;\nesac\n{on_implement}\nexec '{agent}' \"$@\"\n",
+            "#!/bin/sh\ncase \"$*\" in\n*'local gate failed'*|*'--tools PushNotification'*) exit 0;;\n*\"{FIX_TASK}\"*) printf '%s' \"$*\" > '{task}'; {on_fix}; exit 0;;\nesac\n{on_implement}\nexec '{agent}' \"$@\"\n",
             task = task.display(),
             agent = w.agent.path().display(),
         ),

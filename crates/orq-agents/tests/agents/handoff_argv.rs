@@ -39,10 +39,10 @@ fn a_handoff_summary_goes_into_the_one_prompt_argument_after_the_request_and_bef
     let argv = claude.implement_argv(&request).unwrap();
     assert_eq!(
         argv.len(),
-        5,
+        7,
         "the summary stays inside the one prompt argument: {argv:?}"
     );
-    let prompt = &argv[4];
+    let prompt = &argv[6];
     let request_at = prompt
         .find("/implement-and-review COM-02")
         .expect("the request");
@@ -63,6 +63,6 @@ fn a_handoff_summary_goes_into_the_one_prompt_argument_after_the_request_and_bef
                 ..request.clone()
             })
             .unwrap();
-        assert!(!argv[4].contains("Handoff"), "{}", argv[4]);
+        assert!(!argv[6].contains("Handoff"), "{}", argv[6]);
     }
 }
