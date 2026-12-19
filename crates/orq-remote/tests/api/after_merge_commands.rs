@@ -48,19 +48,19 @@ impl RunLauncher for Launcher {
     }
 }
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
+pub(crate) struct Setup {
+    pub(crate) scan: PathBuf,
+    pub(crate) roots: StorageRoots,
     launcher: Arc<Launcher>,
     /// The project's main checkout, on `main`.
-    repo: PathBuf,
+    pub(crate) repo: PathBuf,
     /// Where the fake commands leave their marks.
-    marks: PathBuf,
+    pub(crate) marks: PathBuf,
 }
 
 /// A project `alpha` on `main` with features COM-01 and COM-02 queued, delivered by merge-local, whose
 /// `.orq/run.toml` is `run_toml` when it is given.
-fn setup(label: &str, run_toml: Option<&str>) -> Setup {
+pub(crate) fn setup(label: &str, run_toml: Option<&str>) -> Setup {
     let base = web_deps::private_temp_dir(label);
     let roots = StorageRoots {
         data: base.join("data"),
@@ -161,7 +161,7 @@ fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
 }
 
 /// One round of the queue at noon, with no restart pending.
-fn round(s: &Setup) {
+pub(crate) fn round(s: &Setup) {
     provider(s).queue_round(&QueueRound {
         minute_of_day: 12 * 60,
         restart_pending: false,
@@ -246,7 +246,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// The newest event of `kind` on `run`, waiting up to ten seconds for it.
-fn wait_for(s: &Setup, run: &str, kind: &str) -> Option<Event> {
+pub(crate) fn wait_for(s: &Setup, run: &str, kind: &str) -> Option<Event> {
     let store = RunStore::new(&s.roots.state);
     let until = Instant::now() + Duration::from_secs(10);
     loop {
@@ -276,7 +276,7 @@ fn order(s: &Setup) -> Vec<String> {
 
 /// Starts COM-01, lets a round see it going, and lands its merge at the checkout's HEAD; the run's id
 /// and the merged sha. The round that then settles it is left to the caller.
-fn merged_run(s: &Setup) -> (String, String) {
+pub(crate) fn merged_run(s: &Setup) -> (String, String) {
     round(s);
     round(s);
     let head = git(&s.repo, &["rev-parse", "HEAD"]);
@@ -308,7 +308,7 @@ fn the_commands_run_in_order_in_the_main_checkout_and_the_run_records_them() {
 }
 
 /// Writes `text` as the project's `.orq/run.toml`.
-fn write_run_toml(s: &Setup, text: &str) {
+pub(crate) fn write_run_toml(s: &Setup, text: &str) {
     std::fs::create_dir_all(s.repo.join(".orq")).unwrap();
     std::fs::write(s.repo.join(".orq/run.toml"), text).unwrap();
 }

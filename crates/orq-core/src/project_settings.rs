@@ -69,9 +69,23 @@ impl AfterMerge {
 
 /// What a project's `.orq/run.toml` `[after_merge]` table asks for once a merge-local run's merge
 /// lands: argv lists, run in order in the project's main checkout. Never shell text.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfterMergeCommands {
     pub commands: Vec<Vec<String>>,
+    /// How long each command may run, in seconds (`timeout_secs`, default 1800).
+    pub timeout_secs: u64,
+}
+
+/// How long an `[after_merge]` command may run when `timeout_secs` is not set.
+pub const AFTER_MERGE_TIMEOUT_SECS: u64 = 1800;
+
+impl Default for AfterMergeCommands {
+    fn default() -> Self {
+        AfterMergeCommands {
+            commands: Vec::new(),
+            timeout_secs: AFTER_MERGE_TIMEOUT_SECS,
+        }
+    }
 }
 
 impl AfterMergeCommands {
@@ -87,8 +101,18 @@ impl AfterMergeCommands {
         let Some(table) = table.as_table_like() else {
             return Err("after_merge must be a table".to_string());
         };
+        let timeout_secs = match table.get("timeout_secs") {
+            None => AFTER_MERGE_TIMEOUT_SECS,
+            Some(value) => match value.as_integer() {
+                Some(secs) if secs > 0 => secs as u64,
+                _ => return Err("after_merge.timeout_secs must be a whole number above 0".into()),
+            },
+        };
         let Some(list) = table.get("commands") else {
-            return Ok(Some(AfterMergeCommands::default()));
+            return Ok(Some(AfterMergeCommands {
+                timeout_secs,
+                ..AfterMergeCommands::default()
+            }));
         };
         let Some(list) = list.as_array() else {
             return Err("after_merge.commands must be a list of argv lists".to_string());
@@ -111,7 +135,10 @@ impl AfterMergeCommands {
             }
             commands.push(words);
         }
-        Ok(Some(AfterMergeCommands { commands }))
+        Ok(Some(AfterMergeCommands {
+            commands,
+            timeout_secs,
+        }))
     }
 }
 

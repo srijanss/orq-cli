@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
-use orq_core::project_settings::{AfterMergeCommands, Delivery, ReleaseOnMerge, ReleaseSettings};
+use orq_core::project_settings::{
+    AfterMergeCommands, Delivery, ReleaseOnMerge, ReleaseSettings, AFTER_MERGE_TIMEOUT_SECS,
+};
 use orq_core::redact::redact;
 use orq_orchestrator::{Event, RunStore};
 use serde_json::{json, Value};
@@ -59,6 +61,8 @@ struct Job {
     merged: String,
     /// Empty when the project declares none, or this merge already had its go.
     commands: Vec<Vec<String>>,
+    /// How many seconds each of `commands` may run.
+    timeout_secs: u64,
     release: Option<(ReleaseSettings, Env)>,
 }
 
@@ -162,17 +166,17 @@ fn job_for(
             _ => None,
         }
     };
-    let commands = if had(&[STARTED, COMMANDS]) {
-        Vec::new()
+    let (commands, timeout_secs) = if had(&[STARTED, COMMANDS]) {
+        (Vec::new(), AFTER_MERGE_TIMEOUT_SECS)
     } else {
         match declared(root) {
-            None => Vec::new(),
+            None => (Vec::new(), AFTER_MERGE_TIMEOUT_SECS),
             Some(Err(why)) => {
                 let payload = json!({"ran": false, "ok": false, "merged": merged, "error": redact(&why), "commands": []});
                 append(runs, run, COMMANDS, payload);
-                Vec::new()
+                (Vec::new(), AFTER_MERGE_TIMEOUT_SECS)
             }
-            Some(Ok(declared)) => declared.commands,
+            Some(Ok(declared)) => (declared.commands, declared.timeout_secs),
         }
     };
     if commands.is_empty() && release.is_none() {
@@ -198,6 +202,7 @@ fn job_for(
         base: record.base_sha.clone(),
         merged,
         commands,
+        timeout_secs,
         release,
     })
 }
@@ -689,7 +694,7 @@ fn go_once(root: &Path, batch: &[Job]) {
         return;
     };
     let skipped = checkout_problem(root, &newest.branch, &newest.merged);
-    let (results, ok) = match &skipped {
+    let (results, ok, section) = match &skipped {
         Some(_) => (
             newest
                 .commands
@@ -697,12 +702,24 @@ fn go_once(root: &Path, batch: &[Job]) {
                 .map(|argv| json!({"argv": shown(argv), "skipped": true}))
                 .collect(),
             false,
+            Vec::new(),
         ),
-        None => run_commands(root, &newest.commands),
+        None => {
+            let scratch = log_file(&newest.state, &newest.run).with_extension("part");
+            let limit = std::time::Duration::from_secs(newest.timeout_secs);
+            run_limited(root, &newest.commands, limit, &scratch)
+        }
     };
     for job in &with_commands {
         let mut payload =
             json!({"ran": skipped.is_none(), "ok": ok, "merged": job.merged, "commands": results});
+        if skipped.is_none() {
+            let path = log_file(&job.state, &job.run);
+            match append_log(&path, &section) {
+                Ok(()) => payload["log"] = json!(path.display().to_string()),
+                Err(error) => eprintln!("orq: cannot write {}: {error}", path.display()),
+            }
+        }
         if let Some(why) = &skipped {
             payload["skipped_reason"] = json!(redact(why));
         }
@@ -881,6 +898,134 @@ pub(super) fn run_commands(root: &Path, commands: &[Vec<String>]) -> (Vec<Value>
         }
     }
     (results, !failed)
+}
+
+/// The file, in a run's log directory, that holds what its after-merge commands printed.
+const LOG_FILE: &str = "after-merge.log";
+/// How much of that file is kept: its last bytes.
+const LOG_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// Where `run`'s after-merge log is, under the state root `state`.
+fn log_file(state: &Path, run: &str) -> PathBuf {
+    state.join("logs").join(run).join(LOG_FILE)
+}
+
+/// The last `LOG_LIMIT` bytes of the file at `path`.
+fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(LOG_LIMIT)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Adds `section` to the log at `path`, keeping its last `LOG_LIMIT` bytes.
+fn append_log(path: &Path, section: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+    if size + section.len() as u64 <= LOG_LIMIT {
+        return std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(section);
+    }
+    let mut all = tail(path).unwrap_or_default();
+    all.extend_from_slice(section);
+    let keep = all.len().saturating_sub(LOG_LIMIT as usize);
+    std::fs::write(path, &all[keep..])
+}
+
+/// Runs each argv in `root` in order like [`run_commands`], but each for at most `limit`: one still going
+/// then is killed with its process group and counts as failed. Also gives what the go printed, stdout and
+/// stderr together, redacted, with each command line before its output; `scratch` holds a command's
+/// output while it runs.
+fn run_limited(
+    root: &Path,
+    commands: &[Vec<String>],
+    limit: std::time::Duration,
+    scratch: &Path,
+) -> (Vec<Value>, bool, Vec<u8>) {
+    use std::os::unix::process::CommandExt;
+    let mut results = Vec::new();
+    let mut section = Vec::new();
+    let mut failed = false;
+    for argv in commands {
+        if failed {
+            results.push(json!({"argv": shown(argv), "skipped": true}));
+            continue;
+        }
+        section.extend_from_slice(format!("$ {}\n", shown(argv).join(" ")).as_bytes());
+        let output = scratch
+            .parent()
+            .and_then(|dir| std::fs::create_dir_all(dir).ok())
+            .and_then(|()| std::fs::File::create(scratch).ok());
+        let (out, err) = match output.and_then(|file| Some((file.try_clone().ok()?, file))) {
+            Some((out, err)) => (Stdio::from(out), Stdio::from(err)),
+            None => (Stdio::null(), Stdio::null()),
+        };
+        let started = Command::new(&argv[0])
+            .args(&argv[1..])
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(out)
+            .stderr(err)
+            .process_group(0)
+            .spawn();
+        let mut child = match started {
+            Ok(child) => child,
+            Err(error) => {
+                failed = true;
+                let error = redact(&error.to_string());
+                section.extend_from_slice(format!("{error}\n").as_bytes());
+                results.push(json!({"argv": shown(argv), "error": error}));
+                continue;
+            }
+        };
+        let deadline = std::time::Instant::now() + limit;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(Some(status)),
+                Ok(None) if std::time::Instant::now() >= deadline => {
+                    // SAFETY: signals the process group `process_group(0)` made for the child.
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break Ok(None);
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Err(error) => break Err(error),
+            }
+        };
+        if let Ok(printed) = tail(scratch) {
+            section.extend_from_slice(&orq_core::redact::redact_bytes(&printed));
+            if !printed.ends_with(b"\n") && !printed.is_empty() {
+                section.push(b'\n');
+            }
+        }
+        let _ = std::fs::remove_file(scratch);
+        failed = true;
+        match status {
+            Ok(Some(status)) => {
+                failed = !status.success();
+                results.push(json!({"argv": shown(argv), "exit_code": status.code()}));
+            }
+            Ok(None) => {
+                let error = format!("timed out after {} s", limit.as_secs());
+                section.extend_from_slice(format!("{error}\n").as_bytes());
+                results.push(json!({"argv": shown(argv), "error": error}));
+            }
+            Err(error) => {
+                results.push(json!({"argv": shown(argv), "error": redact(&error.to_string())}));
+            }
+        }
+    }
+    (results, !failed, section)
 }
 
 /// Records `kind` on `run`; a run that cannot be written to is logged and goes on.

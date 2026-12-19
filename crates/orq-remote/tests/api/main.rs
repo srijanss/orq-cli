@@ -16,6 +16,7 @@ mod web_deps;
 mod action_body_transport;
 mod after_merge_cleanup;
 mod after_merge_commands;
+mod after_merge_commands_safety;
 mod after_merge_release;
 mod api_responses_redacted;
 mod authorization;
