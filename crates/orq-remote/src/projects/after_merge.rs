@@ -1050,7 +1050,12 @@ fn run_limited(
                 continue;
             }
         };
-        let deadline = std::time::Instant::now() + limit;
+        // A limit too long to be a time on the clock is a limit of a year.
+        let deadline = std::time::Instant::now()
+            .checked_add(limit)
+            .unwrap_or_else(|| {
+                std::time::Instant::now() + std::time::Duration::from_secs(365 * 24 * 3600)
+            });
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(Some(status)),

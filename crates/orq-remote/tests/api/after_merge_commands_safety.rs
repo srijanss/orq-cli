@@ -117,6 +117,20 @@ fn a_private_key_cut_in_the_middle_by_the_size_limit_does_not_reach_the_log() {
 }
 
 #[test]
+fn a_huge_timeout_secs_does_not_panic_the_go() {
+    let s = setup("safety-huge-limit", None);
+    let ok = sh("echo fine");
+    write_run_toml(
+        &s,
+        &format!("[after_merge]\ntimeout_secs = 9223372036854775807\ncommands = [{ok}]\n"),
+    );
+    let (run, _head) = merged_run(&s);
+    round(&s);
+    let done = wait_for(&s, &run, "after_merge.commands").expect("the go ended");
+    assert_eq!(done.payload["ok"], true, "{}", done.payload);
+}
+
+#[test]
 fn without_timeout_secs_the_default_applies_and_a_bad_value_is_refused() {
     let parsed = AfterMergeCommands::parse("[after_merge]\n")
         .unwrap()
