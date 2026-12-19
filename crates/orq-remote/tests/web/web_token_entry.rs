@@ -86,46 +86,6 @@ fn the_token_lives_in_memory_and_this_tabs_session_storage_only() {
     );
 }
 
-/// The code with the kind filter's own address handling masked: it alone reads the query and
-/// replaces the address in place, and only ever with the `kind` value, never the token.
-fn kind_filter_masked(code: &str) -> String {
-    const READ: &str = "const asked = new URLSearchParams(window.location.search).get(\"kind\");";
-    const PARAMS: &str = "const params = new URLSearchParams(window.location.search);";
-    const WRITE: &str = "window.history.replaceState(window.history.state, \"\", window.location.pathname + (search === \"\" ? \"\" : \"?\" + search) + window.location.hash);";
-    for line in [READ, PARAMS, WRITE] {
-        assert_eq!(
-            code.matches(line).count(),
-            1,
-            "the kind filter's address line appears once: {line}"
-        );
-    }
-    let body = code
-        .split("function useKindFilter(")
-        .nth(1)
-        .expect("useKindFilter")
-        .split(FILE_END)
-        .next()
-        .unwrap()
-        .split("\nfunction ")
-        .next()
-        .unwrap();
-    assert!(
-        body.contains(READ) && body.contains(PARAMS) && body.contains(WRITE),
-        "only the kind filter touches the address query"
-    );
-    assert!(
-        body.contains("params.delete(\"kind\")") && body.contains("params.set(\"kind\", next)"),
-        "the kind filter writes only the kind"
-    );
-    assert!(
-        !body.to_lowercase().contains("token"),
-        "the kind filter never sees the token"
-    );
-    code.replace(READ, "const asked = kindInAddress;")
-        .replace(PARAMS, "const params = addressQuery;")
-        .replace(WRITE, "replaceAddress(search);")
-}
-
 /// The code with the review list's own address lines masked: `askedWaiting` reads only `?status=`,
 /// and opening a review or going back to the list keeps the address query (which never holds the
 /// token) by appending it to a fixed page path.
@@ -155,7 +115,7 @@ fn review_status_masked(code: &str) -> String {
 
 #[test]
 fn the_token_never_reaches_a_url_a_log_or_the_history() {
-    let code = review_status_masked(&kind_filter_masked(&code_without_push()));
+    let code = review_status_masked(&code_without_push());
     for banned in [
         "location.search",
         "location.href",
