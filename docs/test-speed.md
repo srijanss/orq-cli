@@ -612,9 +612,30 @@ only `TMPDIR=/dev/shm` changed (every test kept):
 | api | 77 s | 24.6 s |
 | cli | 211 s | 57.5 s |
 
-One `orq run` in a cli test drops from about 1.1 s to 0.3 s. These are the investigation's numbers; the full
-`scripts/test-speed.sh gate` before/after on the change itself was not run by the session that made it (it may not run the
-whole suite), so the gate's own first run after this change is the check.
+One `orq run` in a cli test drops from about 1.1 s to 0.3 s. These are the investigation's numbers.
+
+**The gate, before and after.** These numbers come from the gate itself: nextest's `Summary` line in each run's `gate.log`
+(`~/.local/state/orq/logs/<run>/gate.log`), for the full orq-cli gate on this VM, one gate at a time. Every test passed
+in every run. `scripts/test-speed.sh gate` was not run separately.
+
+| run | date | tests | nextest time |
+|---|---|---:|---:|
+| run-1797661478-2861188-1 | 2026-12-19 17:46 | 5,338 | 463.6 s |
+| run-1797666116-4054711-1 | 2026-12-19 18:53 | 5,316 | 466.7 s |
+| run-1797666884-88687-1 | 2026-12-19 19:05 | 5,319 | 466.5 s |
+| run-1797668809-416505-1 | 2026-12-19 19:35 | 5,327 | 472.0 s |
+| run-1797669484-618640-1 | 2026-12-19 19:58 | 5,329 | 458.3 s |
+| run-1797672043-1056042-1 | 2026-12-19 20:37 | 5,331 | 470.7 s |
+| **before: median** | | | **466.6 s** |
+| run-1797673097-1366282-1 (this change) | 2026-12-19 20:46 | 5,339 | 249.9 s |
+| run-1797673811-1582756-1 | 2026-12-19 21:00 | 5,342 | 233.2 s |
+| run-1797674499-1792460-1 | 2026-12-19 21:32 | 5,360 | 237.8 s |
+| run-1797677231-2125965-1 | 2026-12-19 21:57 | 5,370 | 236.7 s |
+| **after: median** | | | **237.2 s** |
+
+The test step of the gate takes about 229 s less (49%), close to the investigation's 540 s to 231 s for the six main
+binaries. The build and the other gate steps are unchanged. Gates that run only some packages (quick fixes, e.g. the 633
+orq-core tests in 24 s) are not in the table. After these runs `/dev/shm` held 13 MB.
 
 - The nextest `orq-sandbox` setup script (`.config/nextest.toml`) makes a private directory `/dev/shm/orq-test-XXXXXXXX`
   and writes `TMPDIR=<it>` to `$NEXTEST_ENV`. It runs before `orq-web-harness`, which reads `${TMPDIR:-/tmp}`, so the web
