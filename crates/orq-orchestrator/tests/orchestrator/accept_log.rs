@@ -174,11 +174,13 @@ fn a_second_accept_writes_accept_2_log_and_a_passing_one_names_its_log_too() {
 /// A child process forked on another thread, which waits between its fork and its exec until dropped: as any process
 /// started on another thread while an accept runs, it holds a copy of every file this process has open. It holds a
 /// copy of `release` too, so it is let go by a byte sent, not by `release` closing.
+#[cfg(unix)]
 struct ForkedChild {
     release: std::io::PipeWriter,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl ForkedChild {
     /// Returns once the child is forked, holding its copies.
     fn fork() -> ForkedChild {
@@ -212,6 +214,7 @@ impl ForkedChild {
     }
 }
 
+#[cfg(unix)]
 impl Drop for ForkedChild {
     fn drop(&mut self) {
         use std::io::Write;
@@ -222,6 +225,7 @@ impl Drop for ForkedChild {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_second_accept_is_not_refused_while_a_child_forked_during_the_first_has_not_started_its_program(
 ) {
