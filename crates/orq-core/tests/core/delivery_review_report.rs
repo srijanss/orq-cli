@@ -50,6 +50,37 @@ fn a_critical_finding_holds_whatever_verdict_the_reviewer_gave() {
 }
 
 #[test]
+fn a_verdict_stricter_than_the_findings_is_kept_not_refused() {
+    let answer = |flagged: &[&str], verdict: &str, area: &str| {
+        json!({
+            "areas": areas(flagged),
+            "findings": [finding(area)],
+            "where_to_look": [],
+            "verdict": verdict,
+        })
+        .to_string()
+    };
+
+    let hold = parse_delivery_review(&answer(&["testing"], "hold", "testing")).unwrap();
+    assert_eq!(hold["verdict"], "check findings");
+    assert_eq!(hold["reviewer_verdict"], "hold");
+    assert_eq!(hold["findings"].as_array().unwrap().len(), 1);
+
+    let flagged = parse_delivery_review(&answer(
+        &["security", "maintainability"],
+        "check findings",
+        "maintainability",
+    ))
+    .unwrap();
+    assert_eq!(flagged["verdict"], "check findings");
+    assert!(flagged.get("reviewer_verdict").is_none());
+
+    let empty =
+        json!({"areas": areas(&[]), "findings": [], "where_to_look": [], "verdict": "hold"});
+    assert!(parse_delivery_review(&empty.to_string()).is_err());
+}
+
+#[test]
 fn an_answer_whose_findings_are_malformed_is_refused_rather_than_read_as_ready() {
     let answer = |areas: Vec<Value>, findings: Value, verdict: &str| {
         json!({

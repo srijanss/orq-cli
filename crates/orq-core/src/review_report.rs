@@ -466,8 +466,9 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     } else {
         "ready"
     };
-    // The verdict comes from the findings, so it is never laxer than the answer says: a verdict or
-    // an area flagged with findings that the findings do not bear out is refused.
+    // The verdict comes from the findings, so it is never laxer than they give. An answer claiming
+    // more than its findings bear out is kept (the reviewer's own verdict is stored beside), but
+    // refused when it has no findings at all: it may have lost them.
     let flagged_critical = areas
         .iter()
         .any(|a| a["verdict"] == "findings" && a["severity"] == "critical")
@@ -476,21 +477,27 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
         .iter()
         .any(|a| a["verdict"] == "findings")
         .then_some("check findings");
-    if let Some(said) = [Some(given_verdict), flagged_critical, flagged]
-        .into_iter()
-        .flatten()
-        .find(|said| verdict_rank(said) > verdict_rank(verdict))
-    {
-        return Err(format!(
-            "the answer says {said}, but its findings with a file, a line and a reason make it {verdict}"
-        ));
+    if findings.is_empty() {
+        if let Some(said) = [Some(given_verdict), flagged_critical, flagged]
+            .into_iter()
+            .flatten()
+            .find(|said| verdict_rank(said) > verdict_rank(verdict))
+        {
+            return Err(format!(
+                "the answer says {said}, but it has no finding with a file, a line and a reason to show for it"
+            ));
+        }
     }
-    Ok(json!({
+    let mut review = json!({
         "areas": areas,
         "findings": findings,
         "where_to_look": where_to_look,
         "verdict": verdict,
-    }))
+    });
+    if verdict_rank(given_verdict) > verdict_rank(verdict) {
+        review["reviewer_verdict"] = json!(given_verdict);
+    }
+    Ok(review)
 }
 
 fn verdict_rank(verdict: &str) -> u8 {
