@@ -148,7 +148,8 @@ pub struct ImplementRequest<'a> {
     /// Said only when `frontend` is set.
     pub design_in_session: bool,
     /// The crates under `crates/` the run's branch changed since its base: the session is told to run
-    /// their full test suites before it finishes. `None` says nothing about it.
+    /// their full test suites before it finishes, unless `leave_full_suite_to_gate`, when it is only told to
+    /// close each cycle on the tests of what it changed. `None` says nothing about it.
     pub changed_crates: Option<ChangedCrates<'a>>,
     /// The features whose ledger kind is `refactor`: the session is told to start each with
     /// init_feature(kind="refactor") and keep the tests passing throughout. Empty says nothing.
@@ -1158,9 +1159,12 @@ fn continuing_wording(
 /// check with no feature open; an outside-in-tdd too old to run one falls back to the closing REFACTOR of the
 /// last feature or review fix. A run of `chores_only` has no TDD cycle to close or fall back to: it runs narrow
 /// checks until then, fixes a failure the chore's way, and with no check it notes that the sweep did not run.
+/// When orq's gate runs the full suite after the session (`leave_full_suite_to_gate`), there is no sweep: the
+/// gate runs every crate's tests anyway, so only the narrow closing of each cycle (or a chore's narrow checks) is said.
 fn changed_crates_wording(
     changed: &ChangedCrates<'_>,
     chores_only: bool,
+    leave_full_suite_to_gate: bool,
 ) -> Result<String, AdapterError> {
     const SELECTORS: &str = "as the `--test <name>` selectors of the crate's tests the change touched or named, not whole crates: with -p <package>, `--test <name>` for an integration-test file, `--lib` for the crate's unit tests, `--bin <name>` for a binary's, `--doc` for its doctests. A crate's integration tests are modules of one binary (tests/<name>/main.rs, `--test <name>`): name a module with a filter after it, `--test <name> <module>::`. For example, a change to crates/orq-agents/src/lib.rs that crates/orq-agents/tests/agents/changed_crates_prompt.rs covers closes with regressionScope \"-p orq-agents --test agents changed_crates_prompt::\".";
     const ONCE: &str = " Run the full crate sweep once, after the review loop has ended done: call run_tests with no feature open, which runs it as a check (mode \"check\", outside-in-tdd 0.8.0 or later), with the sweep's regressionScope.";
@@ -1182,6 +1186,14 @@ fn changed_crates_wording(
     const NO_FEATURE: &str = " If run_tests refuses the check anyway (\"No active feature\") once every feature is complete, do not start a feature to run it and do not report a problem: write in your notes that the final crate sweep did not run after the last change, and finish normally: a crate suite is a check the gate runs anyway, so the finish rule says OK.";
     const NOTES: &str = " In your notes, say whether the final crate sweep ran and its counts (tests passed and failed), or that it did not run and why.";
     const GATE: &str = " The gate still runs the whole workspace once after review.";
+    // With the gate running the full suite, the session runs no sweep: it only closes each cycle narrowly.
+    let narrow_only = if chores_only {
+        format!(
+            "\n\nCrate tests: run only the tests that cover what the change touched, {SELECTORS}"
+        )
+    } else {
+        format!("\n\nCrate tests: close each cycle's base-level REFACTOR with a narrow regressionScope: only the tests that cover what the cycle changed, {SELECTORS}")
+    };
     let (ChangedCrates::Known {
         time_limit_seconds, ..
     }
@@ -1208,6 +1220,9 @@ fn changed_crates_wording(
                     });
                 }
             }
+            if leave_full_suite_to_gate {
+                return Ok(narrow_only);
+            }
             let folders: Vec<String> = crates
                 .iter()
                 .map(|c| format!("crates/{}/tests/", c.folder))
@@ -1227,6 +1242,9 @@ fn changed_crates_wording(
                     field: "changed crates base",
                     value: base.to_string(),
                 });
+            }
+            if leave_full_suite_to_gate {
+                return Ok(narrow_only);
             }
             Ok(format!(
                 "\n\nCrate suites: run the full test suites of every crate this branch changed. List them with `git diff --name-only {base}..HEAD`: each crates/<name>/ in it that has a tests/ folder (crates/<name>/tests/). Then call run_tests with a regressionScope naming those crates as packages, space-separated (\"-p <package> -p <other>\", each crate's package name from its Cargo.toml), which runs each crate's tests folder and unit tests in one call.{narrow}{fallback}{ONCE}{timeout} If the branch changed no crate, skip this step.{fails}{NO_FEATURE}{NOTES}{GATE}"
@@ -1369,7 +1387,11 @@ fn implement_prompt(
             prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);
         }
         if let Some(changed) = &request.changed_crates {
-            prompt.push_str(&changed_crates_wording(changed, chores_only)?);
+            prompt.push_str(&changed_crates_wording(
+                changed,
+                chores_only,
+                request.leave_full_suite_to_gate,
+            )?);
         }
     }
     if request.frontend {

@@ -70,8 +70,18 @@ fn a_quick_fix_session_is_told_to_run_light_and_not_to_sweep_crates() {
 
         let said = prompt(&request(harness, false));
         assert!(!said.contains("Quick fix"), "{harness}: {said}");
+        // Without the quick fix the gate still runs the full suite, so the session closes its cycles narrowly
+        // and runs no crate sweep either.
         assert!(
-            said.contains("Crate suites: run the full test suites"),
+            said.contains("orq's gate runs the full suite after review"),
+            "{harness}: {said}"
+        );
+        assert!(
+            said.contains("close each cycle's base-level REFACTOR with a narrow regressionScope"),
+            "{harness}: {said}"
+        );
+        assert!(
+            !said.contains("Crate suites: run the full test suites"),
             "{harness}: {said}"
         );
     }

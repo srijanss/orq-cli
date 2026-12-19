@@ -130,6 +130,8 @@ fn the_crate_suites_wording_points_to_the_finish_rule() {
             },
         ] {
             let mut request = implement_request(harness, model, false, None);
+            // The crate sweep is asked for only when the gate does not run the full suite.
+            request.leave_full_suite_to_gate = false;
             request.changed_crates = Some(changed.clone());
             let prompt = prompt_of(harness, &request);
             assert!(

@@ -4182,7 +4182,8 @@ fn stages(
             let refactor_refs: Vec<&str> = ledger.refactors.iter().map(String::as_str).collect();
             let chore_refs: Vec<&str> = ledger.chores.iter().map(String::as_str).collect();
             // The session runs the suites of the crates its branch changed before it finishes; before any
-            // change it computes them from the base itself.
+            // change it computes them from the base itself. When the gate runs the full suite after the
+            // session, it runs no such sweep and is only told to close its cycles on the tests it changed.
             let changed = changed_crates_since(worktree, &record.base_sha);
             let base_is_commit = (7..=64).contains(&record.base_sha.len())
                 && record.base_sha.bytes().all(|b| b.is_ascii_hexdigit());

@@ -1,5 +1,7 @@
-//! Once its review loop has ended, an implement session runs the full test suites of every crate its branch
-//! changed, so a crate test that reads the changed source fails in the session and not first in the gate.
+//! When orq's gate does not run the full suite after it (full_suite_in_session, or no gate), an implement session
+//! runs the full test suites of every crate its branch changed once its review loop has ended, so a crate test that
+//! reads the changed source fails in the session. When the gate runs the full suite, the session runs no crate sweep
+//! and only closes its cycles narrowly: the gate catches what a sweep would, and a gate-fix session repairs it.
 
 use orq_agents::{adapter_for, ChangedCrate, ChangedCrates, ImplementRequest, ModelSpec};
 
@@ -28,7 +30,8 @@ fn request<'a>(
         handoff: None,
         continuing: None,
         review_again: None,
-        leave_full_suite_to_gate: true,
+        // The sweep is asked for only when the gate does not run the full suite (full_suite_in_session).
+        leave_full_suite_to_gate: false,
         allowed_commands: &[],
         declared_files: &[],
         answer: None,
@@ -358,6 +361,83 @@ fn both_wordings_report_the_final_sweep_in_the_notes_and_no_longer_sweep_each_re
                         "{harness} attended={attended} {changed:?} still has {stale:?}: {prompt}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// The gate runs the whole workspace after the session, so a crate sweep in the session runs the same tests twice
+/// and contradicts the leave-the-full-suite-to-the-gate wording: the session only closes its cycles narrowly.
+#[test]
+fn with_the_gate_running_the_full_suite_the_session_closes_cycles_narrowly_and_runs_no_crate_sweep()
+{
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for attended in [true, false] {
+            for changed in [known(&crates), unknown(base)] {
+                let mut request = request(harness, attended, Some(changed.clone()));
+                request.leave_full_suite_to_gate = true;
+                let prompt = prompt(&request);
+                let at = |s: &str| {
+                    assert!(
+                        prompt.contains(s),
+                        "{harness} attended={attended} {changed:?} lacks {s:?}: {prompt}"
+                    )
+                };
+                at("orq's gate runs the full suite after review");
+                at("close each cycle's base-level REFACTOR with a narrow regressionScope: only the tests that cover what the cycle changed");
+                at("`--test <name>` for an integration-test file, `--lib` for the crate's unit tests, `--bin <name>` for a binary's, `--doc` for its doctests");
+                at("regressionScope \"-p orq-agents --test agents changed_crates_prompt::\"");
+                for sweep in [
+                    "Crate suites: run the full test suites",
+                    "crate sweep",
+                    "the sweep",
+                    "timeoutSeconds",
+                    "retryTimeoutSeconds",
+                    "If the sweep fails",
+                    "start one review round of just those fix commits",
+                    "say whether the final crate sweep ran",
+                    "git diff --name-only",
+                    "regressionScope \"-p orq-remote\"",
+                ] {
+                    assert!(
+                        !prompt.contains(sweep),
+                        "{harness} attended={attended} {changed:?} still has {sweep:?}: {prompt}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A run of chores only has no TDD cycle to close: with the gate running the full suite it still runs narrow
+/// checks of what the change touched, and no crate sweep.
+#[test]
+fn with_the_gate_running_the_full_suite_a_run_of_chores_only_runs_narrow_checks_and_no_crate_sweep()
+{
+    let crates = [named("orq-remote")];
+    let base = "0123456789abcdef0123456789abcdef01234567";
+    for harness in ["claude", "pi"] {
+        for changed in [known(&crates), unknown(base)] {
+            let mut request = request(harness, false, Some(changed.clone()));
+            request.leave_full_suite_to_gate = true;
+            request.chore_features = &["COM-01"];
+            let prompt = prompt(&request);
+            assert!(
+                prompt.contains("run only the tests that cover what the change touched, as the `--test <name>` selectors"),
+                "{harness} {changed:?}: {prompt}"
+            );
+            for sweep in [
+                "Crate suites: run the full test suites",
+                "crate sweep",
+                "If the sweep fails",
+                "close each cycle's base-level REFACTOR",
+            ] {
+                assert!(
+                    !prompt.contains(sweep),
+                    "{harness} {changed:?} still has {sweep:?}: {prompt}"
+                );
             }
         }
     }
