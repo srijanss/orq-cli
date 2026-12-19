@@ -116,10 +116,7 @@ fn added_items_are_listed_newest_first_and_survive_a_restart() {
 }
 
 fn audit(s: &Setup) -> Vec<Value> {
-    send(s, "GET", "/api/audit", "").1["audit"]
-        .as_array()
-        .unwrap()
-        .clone()
+    orq_core::remote_audit::read(&s.roots, 200).unwrap()
 }
 
 /// The audit line's action, project, outcome and reason, newest first.

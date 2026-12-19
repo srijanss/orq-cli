@@ -899,7 +899,6 @@ fn is_application_path(path: &str) -> bool {
         | ["todos"]
         | ["reviews"]
         | ["settings"]
-        | ["settings", "audit"]
         | ["projects"]
         | ["features"]
         | ["orchestrations"]

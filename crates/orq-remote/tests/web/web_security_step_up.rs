@@ -1,7 +1,7 @@
 //! Web security: the risky actions need a passkey step-up made in the last five minutes, a passkey session
 //! ends when idle or too old and can be listed and revoked, the access token can be rotated from the web,
-//! and the audit log can be filtered. All over the socket with a software authenticator and a clock the
-//! test moves.
+//! and an answer is redacted in the audit log. All over the socket with a software authenticator and a clock
+//! the test moves.
 
 use crate::web_deps;
 
@@ -857,124 +857,6 @@ fn rotations_at_the_same_time_leave_the_server_on_the_token_in_the_file() {
 }
 
 #[test]
-fn the_audit_filters_return_only_matching_lines() {
-    use orq_core::remote_audit::{record, Attempt, Outcome};
-    let mut rig = rig("audit");
-    let old = 1_000_000_000;
-    record(
-        &rig.roots,
-        &Attempt {
-            identity: "orq serve",
-            action: "queue.start",
-            project: "p-0a1b2c3d",
-            run: None,
-            outcome: Outcome::Allowed,
-            reason: None,
-        },
-        old,
-    )
-    .unwrap();
-    let session = rig.sign_in();
-    rig.post(&session, "/api/projects/p-0a1b2c3d/runs/r1/discard", "{}");
-    rig.step_up(&session);
-    rig.post(&session, "/api/projects/p-0a1b2c3d/runs/r1/discard", "{}");
-    let lines = |query: &str| -> Vec<Value> {
-        let (status, body) = rig.get(&session, &format!("/api/audit{query}"));
-        assert_eq!(status, 200, "{query}: {body}");
-        body["audit"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{query}: {body}"))
-            .clone()
-    };
-    let all = lines("");
-    assert!(all.len() >= 4, "{all:?}");
-    let web = lines("?source=web");
-    assert!(
-        !web.is_empty() && web.iter().all(|line| line["source"] == "web"),
-        "{web:?}"
-    );
-    assert!(
-        web.iter()
-            .any(|line| line["action"] == "run.discard" && line["identity"] == "phone"),
-        "a web action names the passkey device: {web:?}"
-    );
-    let cli = lines("?source=cli");
-    assert_eq!(
-        cli.iter()
-            .map(|line| line["action"].as_str())
-            .collect::<Vec<_>>(),
-        vec![Some("queue.start")],
-        "{cli:?}"
-    );
-    let phone = lines("?identity=phone");
-    assert!(
-        !phone.is_empty() && phone.iter().all(|line| line["identity"] == "phone"),
-        "{phone:?}"
-    );
-    assert!(lines("?identity=token").is_empty(), "no token lines here");
-    let runs = lines("?action=run");
-    assert!(
-        runs.len() >= 2
-            && runs.iter().all(|line| line["action"]
-                .as_str()
-                .is_some_and(|action| action.starts_with("run."))),
-        "{runs:?}"
-    );
-    assert_eq!(
-        lines("?action=run.discard").len(),
-        runs.iter()
-            .filter(|line| line["action"] == "run.discard")
-            .count()
-    );
-    let recent = lines(&format!("?since={}", old + 1));
-    assert!(
-        recent.iter().all(|line| line["action"] != "queue.start") && recent.len() == all.len() - 1,
-        "{recent:?}"
-    );
-    assert_eq!(
-        lines(&format!("?until={old}")).len(),
-        1,
-        "until is inclusive"
-    );
-    let today_from_the_web = lines(&format!("?source=web&since={}", old + 1));
-    assert_eq!(today_from_the_web.len(), web.len());
-    assert_eq!(
-        rig.get(&session, "/api/audit?source=elsewhere").0,
-        400,
-        "an unknown source is refused, not ignored"
-    );
-}
-
-#[test]
-fn the_unfiltered_audit_is_the_plain_newest_lines() {
-    use orq_core::remote_audit::{read, read_filtered, record, Attempt, Filter, Outcome};
-    let rig = rig("audit-plain");
-    let reason = "x".repeat(4000);
-    for n in 0..300u64 {
-        record(
-            &rig.roots,
-            &Attempt {
-                identity: "orq serve",
-                action: "queue.start",
-                project: "p-0a1b2c3d",
-                run: None,
-                outcome: Outcome::Allowed,
-                reason: Some(&reason),
-            },
-            1_000 + n,
-        )
-        .unwrap();
-    }
-    let plain = read(&rig.roots, 200).unwrap();
-    assert_eq!(plain.len(), 200);
-    assert_eq!(
-        read_filtered(&rig.roots, 200, &Filter::default()).unwrap(),
-        plain,
-        "no filter reads as the plain audit does"
-    );
-}
-
-#[test]
 fn an_answer_line_shows_its_redacted_summary() {
     let mut rig = rig("answer");
     let session = rig.sign_in();
@@ -985,9 +867,12 @@ fn an_answer_line_shows_its_redacted_summary() {
         &json!({ "answer": answer }).to_string(),
     );
     assert_eq!(status, 202);
-    let (_, body) = rig.get(&session, "/api/audit?action=run.resume");
-    let line = &body["audit"][0];
-    let reason = line["reason"].as_str().unwrap_or_else(|| panic!("{body}"));
+    let lines = orq_core::remote_audit::read(&rig.roots, 50).unwrap();
+    let line = lines
+        .iter()
+        .find(|line| line["action"] == "run.resume")
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    let reason = line["reason"].as_str().unwrap_or_else(|| panic!("{line}"));
     assert!(
         reason.starts_with("answer: Use the staging key"),
         "{reason}"
@@ -1332,95 +1217,6 @@ fn rotating_without_a_recent_step_up_asks_for_the_passkey_and_tries_once_more() 
             .iter()
             .any(|t| t == "Confirm with your passkey to rotate the token."),
         "{out}"
-    );
-}
-
-fn query_of(url: &str) -> std::collections::HashMap<String, String> {
-    url.split_once('?')
-        .map_or("", |(_, query)| query)
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (key.to_string(), value.replace("%20", " "))
-        })
-        .collect()
-}
-
-#[test]
-fn the_audit_page_filters_and_has_a_today_from_the_web_preset() {
-    let line = json!({"time": START, "identity": "phone", "action": "run.resume", "project": "p-0a1b2c3d", "run": "r1", "outcome": "allowed", "reason": "answer: go on", "source": "web"});
-    let audit = json!({"status": 200, "json": {"audit": [line]}});
-    let steps = json!([
-        {"click": "[data-audit-today-web]"},
-        {"set": "[data-audit-identity]", "value": "phone"},
-        {"set": "[data-audit-action]", "value": "run"},
-        {"click": "[data-audit-apply]"},
-        {"set": "[data-audit-source]", "value": "cli"},
-        {"click": "[data-audit-apply]"}
-    ]);
-    let selectors = json!([
-        "[data-audit-today-web]",
-        "[data-audit-source]",
-        "[data-audit-identity]",
-        "[data-audit-action]",
-        "[data-audit-date]"
-    ]);
-    let Some(out) = page(json!({
-        "url": "/settings/audit", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
-        "responses": [audit, audit, audit, audit], "steps": steps, "selectors": selectors
-    })) else {
-        return;
-    };
-    let urls: Vec<String> = out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["url"].as_str())
-        .filter(|u| u.starts_with("/api/audit"))
-        .map(String::from)
-        .collect();
-    assert_eq!(
-        urls.first().map(String::as_str),
-        Some("/api/audit"),
-        "unfiltered at first: {out}"
-    );
-    assert!(
-        page_texts(&out).iter().any(|t| t == "answer: go on"),
-        "an answer line shows its summary: {out}"
-    );
-    let today = query_of(&urls[1]);
-    assert_eq!(
-        today.get("source").map(String::as_str),
-        Some("web"),
-        "{urls:?}"
-    );
-    let (since, until): (u64, u64) = (
-        today["since"].parse().unwrap(),
-        today["until"].parse().unwrap(),
-    );
-    assert!(
-        [82_799, 86_399, 89_999].contains(&(until - since)),
-        "one local day, both ends inclusive: {urls:?}"
-    );
-    let narrowed = query_of(&urls[2]);
-    assert_eq!(
-        (
-            narrowed.get("identity").map(String::as_str),
-            narrowed.get("action").map(String::as_str)
-        ),
-        (Some("phone"), Some("run")),
-        "{urls:?}"
-    );
-    assert_eq!(
-        narrowed.get("since"),
-        today.get("since"),
-        "the day stays: {urls:?}"
-    );
-    assert_eq!(
-        query_of(&urls[3]).get("source").map(String::as_str),
-        Some("cli"),
-        "{urls:?}"
     );
 }
 

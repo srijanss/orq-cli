@@ -16,7 +16,6 @@ const PAGE_PATHS = [
   "/reviews",
   "/reviews/{run}",
   "/settings",
-  "/settings/audit",
   "/projects",
   "/projects/{project}",
   "/projects/{project}/archived",

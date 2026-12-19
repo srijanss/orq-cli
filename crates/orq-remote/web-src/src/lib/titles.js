@@ -15,7 +15,6 @@ function pageName(path) {
   // A project's bare address opens its Features.
   const [section = "features", item] = parts.slice(inProject ? 3 : 1);
   if (section === "settings" && inProject) return "Project settings";
-  if (section === "settings" && item === "audit") return "Audit";
   if (item === undefined) return PAGES[section] ?? NOT_FOUND;
   try {
     return ITEMS[section] + " " + decodeURIComponent(item);

@@ -41,7 +41,7 @@ export function navigationEntries(projectId) {
   return entries;
 }
 
-// A section stays marked on the pages under it, like a run under Orchestrations or the audit under Settings.
+// A section stays marked on the pages under it, like a run under Orchestrations.
 function within(path, href) {
   return path === href || path.startsWith(href + "/");
 }

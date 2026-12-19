@@ -1,7 +1,7 @@
 //! The audit log of remote actions: one JSON line appended for every attempt, allowed or refused, saying
 //! when, who (the signed-in passkey's label), what, and on which project and run. An attempt is built
 //! only from these named fields, so no header or token can reach the file, and free text is redacted
-//! on the way in. Nothing here rewrites or removes a line; the web reads the log and cannot change it.
+//! on the way in. Nothing here rewrites or removes a line.
 
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -155,89 +155,12 @@ fn tail(mut file: std::fs::File, window: usize) -> std::io::Result<Vec<u8>> {
 
 /// The newest `limit` lines, newest first; no log yet reads as empty.
 pub fn read(roots: &StorageRoots, limit: usize) -> Result<Vec<Value>, String> {
-    read_window(
-        roots,
-        limit,
-        limit.saturating_mul(MAX_LINE),
-        &Filter::default(),
-    )
-}
-
-/// Which lines a filtered read keeps; `None` keeps any.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Filter {
-    /// `web` or `cli`, as [`source_of`] tells them.
-    pub source: Option<String>,
-    /// The passkey device's label, `token`, or the name a terminal action was recorded under.
-    pub identity: Option<String>,
-    /// An action (`run.discard`) or its kind, the part before the dot (`run`).
-    pub action: Option<String>,
-    /// Seconds since the epoch, both inclusive.
-    pub since: Option<u64>,
-    pub until: Option<u64>,
-}
-
-impl Filter {
-    fn keeps(&self, line: &Value) -> bool {
-        let text = |key: &str| line[key].as_str().unwrap_or("");
-        let action = text("action");
-        let time = line["time"].as_u64().unwrap_or(0);
-        self.source
-            .as_deref()
-            .is_none_or(|source| source_of(line) == source)
-            && self
-                .identity
-                .as_deref()
-                .is_none_or(|identity| text("identity") == identity)
-            && self.action.as_deref().is_none_or(|kind| {
-                action == kind
-                    || action
-                        .strip_prefix(kind)
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-            && self.since.is_none_or(|since| time >= since)
-            && self.until.is_none_or(|until| time <= until)
-    }
-}
-
-/// Where a line came from: `web` for a request to the web server, `cli` for orq's own and the terminal's.
-/// A line from before sources were recorded counts as web when it was recorded as plain `web`.
-pub fn source_of(line: &Value) -> &'static str {
-    match (line["source"].as_str(), line["identity"].as_str()) {
-        (Some("web"), _) | (None, Some("web")) => "web",
-        _ => "cli",
-    }
-}
-
-/// How much of the end of the log a filtered read looks through.
-const FILTER_WINDOW: usize = 8 * 1024 * 1024;
-
-/// The newest `limit` lines that `filter` keeps, newest first, from the last few megabytes of the log. With no
-/// filter it reads only as much as [`read`] does: the newest `limit` lines are in that.
-pub fn read_filtered(
-    roots: &StorageRoots,
-    limit: usize,
-    filter: &Filter,
-) -> Result<Vec<Value>, String> {
-    if *filter == Filter::default() {
-        return read(roots, limit);
-    }
-    read_window(roots, limit, FILTER_WINDOW, filter)
-}
-
-fn read_window(
-    roots: &StorageRoots,
-    limit: usize,
-    window: usize,
-    filter: &Filter,
-) -> Result<Vec<Value>, String> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let tail = match open(roots, false) {
-        Ok(file) => {
-            tail(file, window).map_err(|e| format!("cannot read the audit log: {}", e.kind()))?
-        }
+        Ok(file) => tail(file, limit.saturating_mul(MAX_LINE))
+            .map_err(|e| format!("cannot read the audit log: {}", e.kind()))?,
         Err(why) if why == "not found" => return Ok(Vec::new()),
         Err(why) => return Err(why),
     };
@@ -247,7 +170,6 @@ fn read_window(
         .rev()
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_str(line).unwrap_or_else(|_| json!({ "damaged": true })))
-        .filter(|line| filter.keeps(line))
         .take(limit)
         .collect())
 }

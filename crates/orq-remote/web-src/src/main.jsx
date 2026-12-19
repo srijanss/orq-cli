@@ -9,7 +9,7 @@ import { Icon } from "./icons.jsx";
 import { ThemeChoice } from "./theme.jsx";
 import { UNREACHABLE, authStatus, passkeyBlocker, passkeysAvailable, signOutOfSession } from "./passkey.js";
 import { SESSION, get, whenSignedOut } from "./api.js";
-import { currentPath, isPagePath, isPlainLeftClick, migrateLegacyHash, navigate, openAtDashboard, startArrivedPage, subscribeToLocation } from "./router.js";
+import { currentPath, isPagePath, migrateLegacyHash, openAtDashboard, startArrivedPage, subscribeToLocation } from "./router.js";
 import { reportConnection } from "./lib/connection.js";
 import { LINE_CURSOR, LOG_FILE, MARKED_LINE } from "./lib/logs.js";
 import { API_PROJECTS, API_SETTINGS, RUN_ID } from "./lib/paths.js";
@@ -24,7 +24,6 @@ import { stopPlanWatches } from "./components/draft-with-orq.jsx";
 import { EnrolPasskey } from "./components/enrol-passkey.jsx";
 import { UpdateBanner } from "./components/update-banner.jsx";
 import { ArchivedPage } from "./pages/archived.jsx";
-import { AuditPage } from "./pages/audit.jsx";
 import { Dashboard, TodosPage, parseDashboard, setLastProject, useTodo } from "./pages/dashboard.jsx";
 import { AllFeaturesPage, FeaturesPage } from "./pages/features.jsx";
 import { ProjectSettingsView, parseProjectSettings } from "./pages/project-settings.jsx";
@@ -146,14 +145,6 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
   if (projectId !== null) {
     return <ProjectPage token={token} projectId={projectId} projects={projects} path={hash} reloads={reloads} onRefresh={() => setReloads(reloads + 1)} />;
   }
-  if (hash === "/settings/audit") {
-    return (
-      <>
-        <PageHeader title="Audit" subtitle="Recent remote actions, read only" back={{ path: "/settings", label: "Back to settings" }} onRefresh={() => setReloads(reloads + 1)} />
-        <AuditPage reloads={reloads} token={token} />
-      </>
-    );
-  }
   if (hash === "/settings") {
     return (
       <>
@@ -163,14 +154,6 @@ function SignedIn({ token, onSignOut = null, projectId = null, projects = null, 
           {/* The passkeys are read before the settings; their card is placed lower by the stylesheet. */}
           <PasskeysCard token={token} onSignOut={onSignOut} />
           <Loaded key={API_SETTINGS} reloads={reloads} token={token} path={API_SETTINGS} loading="Loading the settings…" parse={parseSettings} draw={(settings) => <SettingsView settings={settings} reloads={reloads} token={token} onChanged={() => setReloads(reloads + 1)} />} />
-          <section className="card settings-card settings-audit">
-            <SettingsHead icon="doc">Activity</SettingsHead>
-            <a className="settings-link" href="/settings/audit" onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate("/settings/audit"); } }}>
-              Audit
-              <span className="muted">Recent remote actions</span>
-              <Icon name="chevronRight" size={18} />
-            </a>
-          </section>
           <section className="card settings-card settings-appearance">
             <SettingsHead icon="sun">Appearance</SettingsHead>
             <div className="settings-row">

@@ -5152,9 +5152,6 @@ fn route(
     if path == "/api/todo" {
         return todo_list(roots);
     }
-    if path == "/api/audit" {
-        return audit(roots, query);
-    }
     if path == "/api/settings/sessions" {
         return session_settings(roots);
     }
@@ -5285,45 +5282,6 @@ fn route(
     }
 }
 
-/// GET /api/audit `?source=web|cli&identity=…&action=…&since=…&until=…`: the newest audit lines that match
-/// every filter given; `action` takes a whole action or its kind, and the times are inclusive epoch seconds.
-fn audit(roots: &StorageRoots, query: &str) -> Response {
-    let mut filter = crate::remote_audit::Filter::default();
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let (Some(key), Some(value)) = (query_decode(key), query_decode(value)) else {
-            return error(400, "the query is not valid");
-        };
-        if value.is_empty() {
-            continue;
-        }
-        let time = |value: &str| {
-            value
-                .parse::<u64>()
-                .map_err(|_| error(400, "since and until are seconds since the epoch"))
-        };
-        match key.as_str() {
-            "source" if value == "web" || value == "cli" => filter.source = Some(value),
-            "source" => return error(400, "source must be web or cli"),
-            "identity" => filter.identity = Some(value),
-            "action" => filter.action = Some(value),
-            "since" => match time(&value) {
-                Ok(since) => filter.since = Some(since),
-                Err(refused) => return refused,
-            },
-            "until" => match time(&value) {
-                Ok(until) => filter.until = Some(until),
-                Err(refused) => return refused,
-            },
-            _ => return error(400, "unknown query parameter"),
-        }
-    }
-    match crate::remote_audit::read_filtered(roots, AUDIT_LIMIT, &filter) {
-        Ok(lines) => reply(200, json!({ "audit": lines })),
-        Err(why) => error(500, &why),
-    }
-}
-
 /// The filter, sort and paging a list endpoint accepts in its query string.
 struct ListQuery {
     state: Option<String>,
@@ -5370,8 +5328,6 @@ struct Page {
     running: usize,
 }
 
-/// Most audit lines one look returns, newest first.
-const AUDIT_LIMIT: usize = 200;
 const MAX_PAGE: usize = 200;
 
 impl ListQuery {

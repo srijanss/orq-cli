@@ -75,7 +75,6 @@ const READ_PATHS: &[&str] = &[
     "/api/reviews",
     "/api/reviews/r-1",
     "/api/settings",
-    "/api/audit",
     "/api/projects/p/runs/r-1",
     "/api/projects/p/runs/r-1/merge",
     "/api/projects/p/runs/r-1/approve",
@@ -88,7 +87,6 @@ const READ_PATHS: &[&str] = &[
     "/api/projects/p/reviews/r-1/merge",
     "/api/reviews/r-1/approve",
     "/api/settings/remote_actions",
-    "/api/audit/clear",
 ];
 
 const ACTION_PATHS: &[&str] = &[

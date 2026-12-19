@@ -28,7 +28,6 @@ mod passkey_token_policy;
 mod project_discovery;
 mod projects_accept_failed_tests;
 mod projects_attention;
-mod projects_audit;
 mod projects_delivery_review;
 mod projects_event_stream;
 mod projects_feature_effort_model;
