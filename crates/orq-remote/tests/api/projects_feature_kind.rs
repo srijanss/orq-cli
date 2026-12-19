@@ -1,5 +1,5 @@
-//! A feature is standard or frontend, kept in orq.db by project and feature name, never in the ledger, and set
-//! by `orq feature kind`. The features and runs lists say each one's kind.
+//! The features and runs lists say each feature's kind, and every one is standard: `orq feature kind` is
+//! removed, and the frontend kinds an older orq kept in orq.db are ignored, never a parse error.
 
 use crate::web_deps;
 
@@ -78,15 +78,18 @@ fn call(
     (r.status, r.body)
 }
 
-/// Sets the kind of `feature` of project alpha as `orq feature kind` does.
-fn set_kind(s: &Setup, feature: &str, kind: &str) {
+/// Keeps `feature` of project alpha frontend in orq.db, as the removed `orq feature kind` of an older orq did.
+fn old_frontend_row(s: &Setup, feature: &str) {
     let git = orq_git::resolve_project(&s.scan.join("alpha")).unwrap();
     let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
-    let set =
-        orq_remote::projects::set_feature_kind_at(&s.roots.database(), &git, &root, feature, kind)
-            .unwrap()
-            .unwrap();
-    assert_eq!(set.as_str(), kind);
+    drop(orq_core::store::Store::open(&s.roots.database()).unwrap());
+    rusqlite::Connection::open(s.roots.database())
+        .unwrap()
+        .execute(
+            "INSERT INTO feature_kinds (project_root, feature, kind) VALUES (?1, ?2, 'frontend')",
+            [root.to_str().unwrap(), feature],
+        )
+        .unwrap();
 }
 
 fn kinds(s: &Setup) -> Vec<(String, String)> {
@@ -116,30 +119,20 @@ fn pair(name: &str, kind: &str) -> (String, String) {
 }
 
 #[test]
-fn a_feature_set_to_frontend_reads_back_as_frontend_and_every_other_stays_standard() {
+fn a_feature_an_older_orq_kept_frontend_lists_as_standard() {
     let s = setup("kind-set");
-    let alpha = git_repo(&s.scan, "alpha");
-    let ledger = std::fs::read(alpha.join(".tdd-features.json")).unwrap();
+    git_repo(&s.scan, "alpha");
 
     assert_eq!(
         kinds(&s),
         [pair("page", "standard"), pair("engine", "standard")],
         "standard by default"
     );
-    set_kind(&s, "page", "frontend");
+    old_frontend_row(&s, "page");
     assert_eq!(
         kinds(&s),
-        [pair("page", "frontend"), pair("engine", "standard")]
-    );
-    set_kind(&s, "page", "standard");
-    assert_eq!(
-        kinds(&s),
-        [pair("page", "standard"), pair("engine", "standard")]
-    );
-    assert_eq!(
-        std::fs::read(alpha.join(".tdd-features.json")).unwrap(),
-        ledger,
-        "the ledger gets no new field"
+        [pair("page", "standard"), pair("engine", "standard")],
+        "the frontend kind kept in orq.db is ignored"
     );
 }
 
@@ -211,10 +204,11 @@ fn each_run_says_the_kind_of_its_feature() {
         [pair("engine", "standard"), pair("page", "standard")],
         "standard by default"
     );
-    set_kind(&s, "page", "frontend");
+    old_frontend_row(&s, "page");
     assert_eq!(
         run_kinds(&s),
-        [pair("engine", "standard"), pair("page", "frontend")]
+        [pair("engine", "standard"), pair("page", "standard")],
+        "the frontend kind kept in orq.db is ignored"
     );
 }
 
@@ -225,7 +219,7 @@ fn listing_reads_an_older_database_as_all_standard_without_upgrading_it() {
     let s = setup("kind-list-read-only");
     let alpha = git_repo(&s.scan, "alpha");
     create_run(&s, &alpha, "r-page", "page");
-    set_kind(&s, "page", "frontend");
+    old_frontend_row(&s, "page");
     let db = s.roots.database();
     let version = || -> u32 {
         rusqlite::Connection::open(&db)

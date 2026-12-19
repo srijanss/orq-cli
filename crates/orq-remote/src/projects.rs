@@ -5516,51 +5516,14 @@ fn ledger_entries(path: &Path) -> Result<usize, String> {
     read_ledger(path).map(|entries| entries.len())
 }
 
-/// The features marked frontend of the project whose main checkout is `root`, from orq.db at `database`.
-/// Without orq.db there are none, and reading never creates, migrates or writes it, so a project with no kinds set
-/// is as before.
+/// The features marked frontend of the project whose main checkout is `root`: none. A feature can no longer be
+/// marked frontend (`orq feature kind` is removed), and the kinds an older orq kept in orq.db at `database` are
+/// ignored, never read, so every feature loads as a standard one. The table stays where it is.
 pub fn frontend_features_at(
-    database: &Path,
-    root: &Path,
+    _database: &Path,
+    _root: &Path,
 ) -> Result<std::collections::HashSet<String>, String> {
-    if !database.exists() {
-        return Ok(Default::default());
-    }
-    let names = orq_core::store::Store::read_frontend_features(database, root)
-        .map_err(|error| format!("cannot read the feature kinds: {error}"))?;
-    Ok(names.into_iter().collect())
-}
-
-/// Sets the kind (`frontend` or `standard`) of `feature` of project `git`, whose main checkout is `root`, in orq.db
-/// at `database`. `Ok(Err(why))` when it is refused: an unknown kind, or a feature that is not in the ledger.
-pub fn set_feature_kind_at(
-    database: &Path,
-    git: &orq_git::Project,
-    root: &Path,
-    feature: &str,
-    kind: &str,
-) -> Result<Result<orq_core::store::FeatureKind, String>, String> {
-    let Some(kind) = orq_core::store::FeatureKind::parse(kind) else {
-        return Ok(Err(format!(
-            "unknown kind {:?}: a feature is frontend or standard",
-            orq_core::redact::redact(kind)
-        )));
-    };
-    if !read_ledger(&orq_features::ledger_path(git))?
-        .iter()
-        .any(|entry| entry.feature_name == feature)
-    {
-        return Ok(Err(format!(
-            "{} is not in this project's ledger",
-            orq_core::redact::redact(feature)
-        )));
-    }
-    let store = orq_core::store::Store::open(database)
-        .map_err(|error| format!("cannot open orq.db: {error}"))?;
-    store
-        .set_feature_kind(root, feature, kind)
-        .map_err(|error| format!("cannot save the kind: {error}"))?;
-    Ok(Ok(kind))
+    Ok(Default::default())
 }
 
 /// The ledger's entries; a missing ledger has none. It is opened without following a link and

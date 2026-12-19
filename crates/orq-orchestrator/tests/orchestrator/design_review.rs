@@ -1,4 +1,4 @@
-//! `orq design review`: the page as it is, reviewed by a read-only design reviewer, with no
+//! A design review round: the page as it is, reviewed by a read-only design reviewer, with no
 //! implementer, commit or push. The reviewer and the verifier are fake pi scripts that answer from
 //! a file; the capture is a stand-in that writes one screenshot, so no browser is needed.
 

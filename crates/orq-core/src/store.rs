@@ -214,33 +214,6 @@ const BREAKING: [bool; MIGRATIONS.len()] = [
     false, false, false, false, false,
 ];
 
-/// Which pipeline a feature runs through: the standard one, or the frontend one for a feature with a design
-/// package. A feature with no kind stored is standard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FeatureKind {
-    #[default]
-    Standard,
-    Frontend,
-}
-
-impl FeatureKind {
-    /// The kind named exactly `text`; any other word is no kind.
-    pub fn parse(text: &str) -> Option<FeatureKind> {
-        match text {
-            "standard" => Some(FeatureKind::Standard),
-            "frontend" => Some(FeatureKind::Frontend),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            FeatureKind::Standard => "standard",
-            FeatureKind::Frontend => "frontend",
-        }
-    }
-}
-
 /// Whether migration `version` leaves an older Orq unable to use the database. An unknown version is taken as breaking.
 pub fn is_breaking(version: u32) -> bool {
     version
@@ -271,8 +244,6 @@ const PINS_REMOVED_VERSION: u32 = 7;
 
 /// The schema version whose migration added `project_settings`.
 const PROJECT_SETTINGS_VERSION: u32 = 6;
-/// The schema version that added feature_kinds.
-const FEATURE_KINDS_VERSION: u32 = 16;
 
 /// The schema version whose migration added a project's run limit and disk floor.
 const RUN_LIMITS_VERSION: u32 = 8;
@@ -373,21 +344,6 @@ impl Store {
             });
         }
         store.project_settings_at(root, version)
-    }
-
-    /// The features marked frontend of the project whose main checkout is `root`, read without writing anything:
-    /// the database is not created, migrated or switched to WAL. A database from before feature kinds has none; one
-    /// newer than this Orq understands is refused.
-    pub fn read_frontend_features(path: &Path, root: &Path) -> Result<Vec<String>> {
-        let (store, version) = Self::open_read_only_at_any_version(path)?;
-        if version > Self::LATEST_VERSION {
-            store.check_newer(version, Self::LATEST_VERSION)?;
-        }
-        if version < FEATURE_KINDS_VERSION {
-            project_key(root)?;
-            return Ok(Vec::new());
-        }
-        store.frontend_features(root)
     }
 
     /// The schema `Store::open` would upgrade the database at `path` from, and the version an Orq that reads the
@@ -1125,60 +1081,6 @@ impl Store {
         Ok(SaveOutcome::Saved { revision })
     }
 
-    /// Keeps `kind` for `feature` of the project whose main checkout is `root`. Standard is the default, so it is
-    /// kept as no row at all.
-    pub fn set_feature_kind(&self, root: &Path, feature: &str, kind: FeatureKind) -> Result<()> {
-        let key = project_key(root)?;
-        match kind {
-            FeatureKind::Standard => self.conn.execute("DELETE FROM feature_kinds WHERE project_root = ?1 AND feature = ?2", params![key, feature]),
-            FeatureKind::Frontend => self.conn.execute(
-                "INSERT OR REPLACE INTO feature_kinds (project_root, feature, kind) VALUES (?1, ?2, ?3)",
-                params![key, feature, kind.as_str()],
-            ),
-        }
-        .map(drop)
-        .map_err(db)
-    }
-
-    /// The kind of `feature` of the project whose main checkout is `root`; standard when none is kept.
-    pub fn feature_kind(&self, root: &Path, feature: &str) -> Result<FeatureKind> {
-        let key = project_key(root)?;
-        let kind: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT kind FROM feature_kinds WHERE project_root = ?1 AND feature = ?2",
-                params![key, feature],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(db)?;
-        kind.map_or(Ok(FeatureKind::Standard), |kind| stored_kind(&kind))
-    }
-
-    /// The features of the project whose main checkout is `root` that are frontend, by name.
-    pub fn frontend_features(&self, root: &Path) -> Result<Vec<String>> {
-        let key = project_key(root)?;
-        let mut statement = self
-            .conn
-            .prepare(
-                "SELECT feature, kind FROM feature_kinds WHERE project_root = ?1 ORDER BY feature",
-            )
-            .map_err(db)?;
-        let rows = statement
-            .query_map(params![key], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(db)?;
-        let mut names = Vec::new();
-        for row in rows {
-            let (feature, kind) = row.map_err(db)?;
-            if stored_kind(&kind)? == FeatureKind::Frontend {
-                names.push(feature);
-            }
-        }
-        Ok(names)
-    }
-
     /// Every stored report, oldest first.
     pub fn all_reviews(&self) -> Result<Vec<ReviewRecord>> {
         self.query("1 = 1", [])
@@ -1272,16 +1174,6 @@ fn wal_may_hold_commits(path: &Path) -> bool {
         Ok(meta) => meta.len() > 0,
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
-}
-
-/// A kind read back from orq.db; a word this Orq does not know is refused rather than taken as standard.
-fn stored_kind(kind: &str) -> Result<FeatureKind> {
-    FeatureKind::parse(kind).ok_or_else(|| {
-        Error::new(
-            ErrorKind::InvalidData,
-            format!("orq.db has an unknown feature kind {kind:?}"),
-        )
-    })
 }
 
 fn db(error: rusqlite::Error) -> Error {

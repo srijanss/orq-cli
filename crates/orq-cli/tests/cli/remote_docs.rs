@@ -18,7 +18,7 @@ fn usage() -> String {
         .arg("no-such-command")
         .output()
         .unwrap();
-    String::from_utf8_lossy(&out.stderr).to_string()
+    String::from_utf8_lossy(&out.stderr).trim_end().to_string()
 }
 
 #[test]

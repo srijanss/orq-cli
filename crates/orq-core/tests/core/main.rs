@@ -12,7 +12,6 @@ mod passkey_support;
 
 mod delete_execute_only_parent;
 mod delivery_review_report;
-mod feature_kind_store;
 mod file_risk_classification;
 mod finding_attribution;
 mod finding_identity;

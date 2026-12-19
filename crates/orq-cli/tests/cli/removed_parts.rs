@@ -82,6 +82,105 @@ fn in_herdr_on_orq_run_and_orq_run_merge_is_a_usage_error_like_an_unknown_flag()
     );
 }
 
+#[test]
+fn orq_design_review_and_benchmark_and_orq_feature_kind_print_the_usage_like_an_unknown_command() {
+    for args in [
+        &["design", "review", "--repo", "/nowhere", "--feature", "F"][..],
+        &[
+            "design",
+            "benchmark",
+            "--repo",
+            "/nowhere",
+            "--cases",
+            "/nowhere",
+        ][..],
+        &[
+            "feature", "kind", "--repo", "/nowhere", "--id", "F", "frontend",
+        ][..],
+    ] {
+        let stderr = assert_answers_like(args, &["no-such-command"]);
+
+        assert!(!stderr.contains("orq design"), "{stderr}");
+        assert!(!stderr.contains("feature kind"), "{stderr}");
+    }
+}
+
+/// A feature an older orq kept frontend in orq.db is a standard one now: `orq features` lists it standard,
+/// and `orq run --check` starts it with no design settings and no design reviewer.
+#[test]
+fn a_feature_an_older_orq_kept_frontend_lists_and_runs_as_standard() {
+    let repo = orq_test_support::GitFixture::new();
+    orq_test_support::write_ledger(
+        repo.root(),
+        &[orq_test_support::LedgerEntry::new("page", "pending")],
+    );
+    let home = repo.root().with_extension("orq-home");
+    let roots = orq_core::storage::StorageRoots::resolve(&|name| match name {
+        "XDG_DATA_HOME" => Some(home.join("data").display().to_string()),
+        "XDG_CONFIG_HOME" => Some(home.join("config").display().to_string()),
+        "XDG_STATE_HOME" => Some(home.join("state").display().to_string()),
+        "XDG_CACHE_HOME" => Some(home.join("cache").display().to_string()),
+        _ => None,
+    })
+    .unwrap();
+    roots.create_all().unwrap();
+    drop(orq_core::store::Store::open(&roots.database()).unwrap());
+    let root = std::fs::canonicalize(repo.root()).unwrap();
+    rusqlite::Connection::open(roots.database())
+        .unwrap()
+        .execute(
+            "INSERT INTO feature_kinds (project_root, feature, kind) VALUES (?1, 'page', 'frontend')",
+            [root.to_str().unwrap()],
+        )
+        .unwrap();
+    let remote = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo.root())
+        .args(["remote", "add", "origin", "git@github.com:o/r.git"])
+        .output()
+        .unwrap();
+    assert!(remote.status.success());
+    let orq_here = |args: &[&str]| {
+        orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env_remove("TDD_FEATURES_PATH")
+            .args(args)
+            .arg("--repo")
+            .arg(repo.root())
+            .output()
+            .unwrap()
+    };
+
+    let listed = orq_here(&["features"]);
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed[0]["name"], "page");
+    assert_eq!(listed[0]["kind"], "standard");
+
+    let checked = orq_here(&[
+        "run",
+        "--feature",
+        "page",
+        "--remote",
+        "origin",
+        "--target",
+        "main",
+        "--check",
+    ]);
+    assert!(
+        checked.status.success(),
+        "a standard run needs no design settings: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+}
+
 /// Runs recorded while Herdr support was there hold `herdr.pane` events; they still load and list.
 #[test]
 fn a_run_record_holding_a_herdr_pane_event_still_lists() {

@@ -1,5 +1,5 @@
-//! `orq design review`: the page as it is, compared with the frozen design references by a
-//! read-only design reviewer, with no implementer, commit or push. The package is frozen, the page
+//! A frontend run's design review round: the page as it is, compared with the frozen design references
+//! by a read-only design reviewer, with no implementer, commit or push. The package is frozen, the page
 //! captured, and the reviewer started in a new session with read-only tools, the references and the
 //! captures attached. Its answer is data: it is checked against the review schema and the run, and
 //! anything that does not hold is invalid, never a pass.
@@ -117,15 +117,6 @@ impl DesignVerdict {
             DesignVerdict::Pass => "pass",
             DesignVerdict::ChangesRequired => "changes_required",
             DesignVerdict::Blocked => "blocked",
-        }
-    }
-
-    /// `orq design review`'s exit code: 0 pass, 1 changes required, 2 blocked or invalid.
-    pub fn exit_code(self) -> u8 {
-        match self {
-            DesignVerdict::Pass => 0,
-            DesignVerdict::ChangesRequired => 1,
-            DesignVerdict::Blocked => 2,
         }
     }
 }
@@ -1525,71 +1516,6 @@ fn review_images(context: &ReviewContext) -> Vec<PathBuf> {
         .chain(baseline.map(|(path, _, _)| path))
         .map(|path| context.design_dir.join(path))
         .collect()
-}
-
-/// One reference and one capture reviewed outside any run (`orq design benchmark`): the prompt,
-/// images and answer checks of a first round with no earlier rounds and no token check.
-pub(crate) struct PairReview {
-    context: ReviewContext,
-}
-
-impl PairReview {
-    /// `reference` (under `package/`) and `capture` (under `round-1/`) are relative to `design_dir`.
-    pub(crate) fn new(
-        run_id: &str,
-        design_dir: &Path,
-        reference: &str,
-        capture: &str,
-        viewport: &str,
-    ) -> Result<PairReview, String> {
-        let hash = |path: &str| {
-            std::fs::read(design_dir.join(path))
-                .map(|bytes| sha256_hex(&bytes))
-                .map_err(|e| format!("{path} could not be read ({:?})", e.kind()))
-        };
-        Ok(PairReview {
-            context: ReviewContext {
-                run_id: run_id.to_string(),
-                reference_hash: hash(reference)?,
-                capture_revision: hash(capture)?,
-                design_dir: design_dir.to_path_buf(),
-                round: 1,
-                references: vec![(reference.to_string(), viewport.to_string())],
-                captures: vec![(capture.to_string(), "/".to_string(), viewport.to_string())],
-                previous: Vec::new(),
-                rules: PackageRules::read(design_dir),
-                token_issues: Vec::new(),
-                person: Vec::new(),
-                rules_only: Vec::new(),
-                scope: None,
-                unloaded_images: Vec::new(),
-                omitted_unloaded_images: Vec::new(),
-                baseline: None,
-            },
-        })
-    }
-
-    /// The design reviewer's argv for this pair.
-    pub(crate) fn argv(
-        &self,
-        agent: &DesignAgent,
-        skill: &str,
-        schema: &str,
-    ) -> Result<Vec<String>, String> {
-        let prompt = review_prompt(skill, schema, "design reviewer", &self.context);
-        agent_argv(
-            agent,
-            DesignTools::Read,
-            &review_images(&self.context),
-            prompt,
-        )
-    }
-
-    /// The answer checked as a round's answer is: the schema, the ids, the evidence, the bases
-    /// and the severities orq fixes.
-    pub(crate) fn check(&self, answer: &str) -> Result<DesignReview, String> {
-        check_review(answer, &self.context).map(|(review, _)| review)
-    }
 }
 
 fn review_prompt(skill: &str, schema: &str, role: &str, context: &ReviewContext) -> String {

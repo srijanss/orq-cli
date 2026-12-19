@@ -1,11 +1,11 @@
 //! The ledger commands: `orq project inspect`, `orq features [archive]` and
-//! `orq feature add|edit|set-status|kind`.
+//! `orq feature add|edit|set-status`.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::{fail, launch_cwd, path_str, pipeline, printable, review, storage, usage_error};
+use crate::{fail, launch_cwd, path_str, pipeline, printable, review, usage_error};
 
 pub(crate) fn project_inspect(args: &[OsString]) -> ExitCode {
     let explicit: Option<PathBuf> = match args {
@@ -53,7 +53,7 @@ pub(crate) fn features(args: &[OsString]) -> ExitCode {
         Ok(entries) => entries,
         Err(err) => return fail(ledger_error_text(&err)),
     };
-    // Reading the kinds never creates orq.db, so a machine without one lists every feature as standard.
+    // Every feature is standard: the frontend kinds an older orq kept in orq.db are ignored.
     let frontend = match orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
     {
         Ok(roots) => match orq_remote::projects::frontend_features_at(
@@ -85,45 +85,6 @@ pub(crate) fn features(args: &[OsString]) -> ExitCode {
 /// The checkout a project's feature kinds are kept under: its main checkout, so a linked worktree shares them.
 pub(crate) fn kind_root(project: &orq_git::Project) -> PathBuf {
     orq_git::main_checkout_root(project).unwrap_or_else(|| project.root.clone())
-}
-
-/// `orq feature kind --repo <path> --id <name> frontend|standard`: sets a feature's kind in orq.db, never in the
-/// ledger. An unknown kind or a feature not in the ledger is refused with the reason.
-pub(crate) fn feature_kind(args: &[OsString]) -> ExitCode {
-    let (repo, id, kind) = match args {
-        [r, repo, i, id, kind] if r == "--repo" && i == "--id" => {
-            match (id.to_str(), kind.to_str()) {
-                (Some(id), Some(kind)) => (PathBuf::from(repo), id, kind),
-                _ => return usage_error(),
-            }
-        }
-        _ => return usage_error(),
-    };
-    let project = match orq_git::resolve_project(&repo) {
-        Ok(project) => project,
-        Err(err) => return fail(format!("cannot resolve project: {err:?}")),
-    };
-    let roots = match storage::open() {
-        Ok((roots, _, _)) => roots,
-        Err(err) => return fail(err),
-    };
-    match orq_remote::projects::set_feature_kind_at(
-        &roots.database(),
-        &project,
-        &kind_root(&project),
-        id,
-        kind,
-    ) {
-        Ok(Ok(kind)) => {
-            println!(
-                "{}",
-                serde_json::json!({ "name": id, "kind": kind.as_str() })
-            );
-            ExitCode::SUCCESS
-        }
-        Ok(Err(why)) => fail(format!("cannot set the kind of {id}: {why}")),
-        Err(err) => fail(err),
-    }
 }
 
 /// `orq features archive --repo <path> [--keep <N>] [--dry-run]`: moves completed features except the
