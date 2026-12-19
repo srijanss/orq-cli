@@ -853,3 +853,153 @@ fn the_final_diff_runs_no_textconv_filter_and_shows_the_stored_changes() {
     );
     assert!(!marker.exists(), "no textconv filter ran");
 }
+
+// ---------------------------------------------------------------- the reviewer agent's process
+
+/// A pi delivery reviewer whose program is a script of `body`, in a scratch folder of its own.
+fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReviewer, PathBuf) {
+    let dir = orq_test_support::process_temp_dir().join(format!("delivery-reviewer-{tag}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("pi");
+    fs::write(&program, format!("#!/bin/sh\n{body}")).unwrap();
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let reviewer = AgentDeliveryReviewer {
+        agent: ReviewerAgent {
+            program,
+            harness: "pi".to_string(),
+            model: "the-reviewer-model".to_string(),
+            thinking: Some("medium".to_string()),
+        },
+        cwd: dir.clone(),
+        log: dir.join("reviewer.log"),
+        timeout,
+    };
+    (reviewer, dir)
+}
+
+/// Whether `pid` is a running process: a zombie, killed but not yet reaped by whoever adopted
+/// it, is not running. Its state is the field after the `(comm)` of `/proc/<pid>/stat`.
+fn process_is_alive(pid: &str) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let state = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next());
+    !matches!(state, None | Some("Z") | Some("X"))
+}
+
+fn review_error(reviewer: &mut AgentDeliveryReviewer) -> String {
+    match reviewer.review("the prompt") {
+        Ok(answer) => panic!("the review answered: {}", answer.text),
+        Err(reason) => reason,
+    }
+}
+
+#[test]
+fn a_pi_reviewer_runs_read_only_without_the_checkouts_extensions_mcp_servers_or_context() {
+    // The reviewer runs in its scratch folder, so the script's relative paths land there.
+    let (mut reviewer, dir) = pi_reviewer(
+        "pi-argv",
+        "printf '%s\\n' \"$@\" > args\necho the-answer\n",
+        Duration::from_secs(30),
+    );
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text.trim(), "the-answer");
+    assert!(answer.usage.is_none(), "pi's usage is not known");
+    let args: Vec<String> = fs::read_to_string(dir.join("args"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for flag in [
+        "-p",
+        "--no-session",
+        "--no-extensions",
+        "--no-mcp",
+        "--no-context-files",
+    ] {
+        assert!(args.iter().any(|a| a == flag), "{flag} in {args:?}");
+    }
+    let tools = args.iter().position(|a| a == "--tools").expect("--tools");
+    assert_eq!(args[tools + 1], "read,grep,find,ls", "{args:?}");
+    let thinking = args
+        .iter()
+        .position(|a| a == "--thinking")
+        .expect("--thinking");
+    assert_eq!(args[thinking + 1], "medium", "{args:?}");
+    assert_eq!(
+        args.last().map(String::as_str),
+        Some("the prompt"),
+        "{args:?}"
+    );
+}
+
+#[test]
+fn a_hanging_reviewer_is_stopped_with_what_it_started() {
+    let (mut reviewer, dir) = pi_reviewer(
+        "hangs",
+        "sleep 300 &\necho $! > child.pid\nwait\n",
+        Duration::from_secs(1),
+    );
+    let pid_file = dir.join("child.pid");
+
+    let started = std::time::Instant::now();
+    let reason = review_error(&mut reviewer);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(reason.contains("did not answer"), "{reason}");
+    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while process_is_alive(&pid) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !process_is_alive(&pid),
+        "the reviewer's child {pid} is still running"
+    );
+}
+
+#[test]
+fn a_reviewer_that_exits_nonzero_gives_no_answer() {
+    let (mut reviewer, _dir) =
+        pi_reviewer("exits-3", "echo '{}'\nexit 3\n", Duration::from_secs(30));
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("the delivery reviewer failed"), "{reason}");
+}
+
+#[test]
+fn a_reviewer_that_cannot_start_gives_no_answer() {
+    let (mut reviewer, dir) = pi_reviewer("missing", "", Duration::from_secs(30));
+    fs::remove_file(dir.join("pi")).unwrap();
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("could not start"), "{reason}");
+}
+
+#[test]
+fn an_answer_over_the_size_limit_gives_no_answer() {
+    let (mut reviewer, _dir) = pi_reviewer(
+        "too-long",
+        "head -c 5000000 /dev/zero | tr '\\0' a\n",
+        Duration::from_secs(30),
+    );
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("bytes"), "{reason}");
+}
