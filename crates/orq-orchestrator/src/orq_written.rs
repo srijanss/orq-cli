@@ -80,8 +80,14 @@ pub fn record_orq_written(worktree: &Path) -> Vec<String> {
     let mut recorded: BTreeMap<String, String> = names
         .filter_map(|name| fingerprint(worktree, &name).map(|print| (name, print)))
         .collect();
-    if let Some(print) = Recorded::load(worktree).carried_tdd_config(worktree) {
-        recorded.insert(TDD_CONFIG.to_string(), print);
+    // A copy carrying recorded (the TDD config, a project's local files) stays orq's while it is still that.
+    let earlier = Recorded::load(worktree);
+    for name in earlier.0.keys() {
+        if !recorded.contains_key(name) && earlier.unchanged(worktree, name) == Some(true) {
+            if let Some(print) = fingerprint(worktree, name) {
+                recorded.insert(name.clone(), print);
+            }
+        }
     }
     match write_manifest(&path, &recorded) {
         Ok(()) => Vec::new(),
@@ -373,12 +379,6 @@ impl Recorded {
             text.and_then(|text| serde_json::from_str(&text).ok())
                 .unwrap_or_default(),
         )
-    }
-
-    /// The TDD config's fingerprint while it is still the copy orq carried in and recorded.
-    fn carried_tdd_config(&self, worktree: &Path) -> Option<String> {
-        let print = fingerprint(worktree, TDD_CONFIG)?;
-        (self.0.get(TDD_CONFIG) == Some(&print)).then_some(print)
     }
 
     /// For a file orq recorded writing, whether it is still exactly that; `None` for any other file.

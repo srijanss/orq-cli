@@ -358,6 +358,13 @@ fn carry_one(main: &Path, worktree: &Path, name: &str, chosen: bool, found: &mut
         ));
         return;
     }
+    // Recorded as orq's here, where orq made it: a file the worktree had is returned above, never claimed.
+    // (The dotenv link is recorded with the rest of orq's files.)
+    if name != DOTENV {
+        found
+            .notes
+            .extend(crate::orq_written::record_orq_written_file(worktree, name));
+    }
     if name == MCPCTL_TOML {
         if let Err(why) = exclude_locally(worktree, MCPCTL_LOCK) {
             found.notes.push(format!(

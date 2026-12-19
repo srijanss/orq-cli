@@ -1183,3 +1183,50 @@ fn a_venv_whose_committed_lockfile_belongs_to_another_manifest_keeps_the_worktre
     );
     assert!(w.worktree.join(".venv/bin/python").exists());
 }
+
+/// Carries `SPEC.md` from the main checkout the way a run does, then records what orq wrote.
+fn carry_spec(w: &World) {
+    fs::write(w.repo.join("SPEC.md"), "spec\n").unwrap();
+    let files = ["SPEC.md".to_string()];
+    orq_orchestrator::carry_local_files(&w.repo, &w.worktree, Some(&files));
+    assert!(orq_orchestrator::record_orq_written(&w.worktree).is_empty());
+}
+
+#[test]
+fn a_worktree_holding_only_the_unchanged_copy_of_a_local_file_is_removed() {
+    let w = world("local-copy-unchanged");
+    carry_spec(&w);
+
+    let outcome = cleanup_worktree(&w.store, "run-1", true, &CiOutcome::Passed).unwrap();
+
+    assert_eq!(outcome, CleanupOutcome::Removed);
+    assert!(!w.worktree.exists(), "the worktree directory is gone");
+}
+
+#[test]
+fn an_edited_copy_of_a_local_file_keeps_the_worktree_and_names_it() {
+    let w = world("local-copy-edited");
+    carry_spec(&w);
+    fs::write(w.worktree.join("SPEC.md"), "spec, edited\n").unwrap();
+
+    let outcome = cleanup_worktree(&w.store, "run-1", true, &CiOutcome::Passed).unwrap();
+
+    let CleanupOutcome::Kept { reason } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert!(reason.contains("SPEC.md"), "{reason}");
+}
+
+#[test]
+fn a_local_file_the_worktree_already_had_is_not_claimed_as_orqs() {
+    let w = world("local-copy-preexisting");
+    fs::write(w.worktree.join("SPEC.md"), "mine\n").unwrap();
+    fs::write(w.repo.join("SPEC.md"), "spec\n").unwrap();
+    let files = ["SPEC.md".to_string()];
+    orq_orchestrator::carry_local_files(&w.repo, &w.worktree, Some(&files));
+    assert!(orq_orchestrator::record_orq_written(&w.worktree).is_empty());
+
+    let outcome = cleanup_worktree(&w.store, "run-1", true, &CiOutcome::Passed).unwrap();
+
+    assert!(matches!(outcome, CleanupOutcome::Kept { .. }), "{outcome:?}");
+}
