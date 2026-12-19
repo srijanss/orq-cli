@@ -2223,12 +2223,32 @@ fn late_runs(
         .filter(|entry| adoptable(entry))
         .filter_map(|entry| {
             let feature = orq_orchestrator::feature_id(&entry.feature);
+            // A run id tells only the second a run started in: one of the entry's own second may
+            // have come, and ended, before the entry, so it counts only while it is still going.
             found
                 .iter()
-                .find(|(at, _, members)| at.0 >= entry.added_at && members.contains(&feature))
+                .find(|(at, run, members)| {
+                    members.contains(&feature)
+                        && (at.0 > entry.added_at
+                            || (at.0 == entry.added_at && still_going(runs, run)))
+                })
                 .map(|(_, run, _)| (entry.feature.clone(), run.clone()))
         })
         .collect())
+}
+
+/// Whether run `run` has not ended: running, paused, or waiting for design files or an accept.
+fn still_going(runs: &RunStore, run: &str) -> bool {
+    runs.events(run).is_ok_and(|events| {
+        matches!(
+            orq_orchestrator::summarize_live_run(&events).phase,
+            RunPhase::Running
+                | RunPhase::PauseRequested
+                | RunPhase::Paused
+                | RunPhase::DesignFilesNeeded
+                | RunPhase::Accepting
+        )
+    })
 }
 
 /// When run `run` started, as its id (`run-<seconds>-<pid>-<sequence>`) tells: the second, then the

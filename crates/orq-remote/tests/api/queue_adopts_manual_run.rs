@@ -558,6 +558,51 @@ fn a_run_that_ended_before_the_entry_was_added_is_not_adopted() {
     assert_eq!(adopted_events(&s, &old), Vec::<Value>::new());
 }
 
+/// When `feature`'s queue entry was added, in seconds since the epoch.
+fn added_at(s: &Setup, feature: &str) -> i64 {
+    Store::open(&s.roots.database())
+        .unwrap()
+        .queue(&s.repo)
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|entry| entry.feature == feature)
+        .unwrap()
+        .added_at
+}
+
+#[test]
+fn a_run_of_the_second_its_entry_was_added_in_is_adopted_only_while_it_is_still_going() {
+    let s = setup(
+        "adopt-same-second",
+        &["COM-01", "COM-02"],
+        Delivery::Review,
+        |_| {},
+    );
+    // Run ids tell the second a run started in, not whether it came before the entry in that second.
+    let ended = format!("run-{}-4242-1", added_at(&s, "COM-01"));
+    seed_run(&s.roots.state, &s.repo, &ended, "COM-01");
+    end_run(&s, &ended, "merged");
+    let going = format!("run-{}-4243-1", added_at(&s, "COM-02"));
+    seed_run(&s.roots.state, &s.repo, &going, "COM-02");
+
+    round(&s);
+    assert_eq!(
+        started(&s),
+        ["COM-01"],
+        "a run already ended then may have ended before the entry was added"
+    );
+    assert_eq!(adopted_events(&s, &ended), Vec::<Value>::new());
+    assert_eq!(
+        by_feature(&s),
+        rows(&[
+            ("COM-01", "running", Some("run-1-COM-01")),
+            ("COM-02", "running", Some(&going))
+        ]),
+        "a run still going then is taken"
+    );
+}
+
 #[test]
 fn a_group_run_started_by_hand_adopts_each_member_entry() {
     let s = setup(
