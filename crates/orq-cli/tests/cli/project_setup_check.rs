@@ -1,9 +1,9 @@
-//! The check at the end of `orq project setup` and `orq project new`: orq runs the project's
+//! The check at the end of `orq project setup`: orq runs the project's
 //! adapter once, as outside-in-tdd does, from the outside-in-tdd-mcp install that `mcpctl info`
 //! marks active, and says whether the project's tests run. The fake `mcpctl info` describes a
 //! fake install whose `source/adapters/cargo-adapter/run.sh` prints the JSON result in
-//! `FAKE_ADAPTER_RESULT`. The last two tests run the machine's installed adapter and its own
-//! cargo instead, and are skipped with a note where those are not there.
+//! `FAKE_ADAPTER_RESULT`. The last test runs the machine's installed adapter and its own
+//! cargo instead, and is skipped with a note where those are not there.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -116,24 +116,6 @@ fi
 printf '{"passed": %s, "failed": 0, "duration_ms": 1, "failures": [], "raw_output": ""}\n' "$passed"
 "#;
 
-/// `cargo new --lib <name>` makes the crate and its git repository; `cargo generate-lockfile`
-/// writes `Cargo.lock`.
-const FAKE_CARGO: &str = r#"#!/bin/sh
-printf '%s|cargo %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
-case "$1" in
-  new)
-    mkdir -p "$3/src"
-    printf '[package]\nname = "%s"\nversion = "0.1.0"\nedition = "2021"\n' "$3" > "$3/Cargo.toml"
-    printf 'pub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n' > "$3/src/lib.rs"
-    printf '/target\n' > "$3/.gitignore"
-    git init -q "$3"
-    ;;
-  generate-lockfile)
-    printf 'version = 4\n' > Cargo.lock
-    ;;
-esac
-"#;
-
 /// A PATH of fake tools (with the real git and mkdir), a fake outside-in-tdd-mcp install, and
 /// the file every fake's calls go to.
 struct Fixture {
@@ -158,8 +140,7 @@ impl Fixture {
             );
         }
         write_executable(&bin.join("mcpctl"), FAKE_MCPCTL);
-        write_executable(&bin.join("cargo"), FAKE_CARGO);
-        for tool in ["uv", "node", "npm"] {
+        for tool in ["cargo", "uv", "node", "npm"] {
             write_executable(&bin.join(tool), "#!/bin/sh\n");
         }
         let adapter = tdd_home
@@ -218,7 +199,7 @@ impl Fixture {
             .env("FAKE_CALLS", &self.calls)
             .env("FAKE_TDD_HOME", self.tdd_home.path())
             .env("FAKE_ADAPTER_RESULT", result)
-            // `project new` commits: git stays away from the developer's config.
+            // git stays away from the developer's config.
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_NAME", "Test")
@@ -254,27 +235,6 @@ impl Fixture {
         args.extend(extra);
         let out = self.orq_with(&args, result, env);
         (repo, out)
-    }
-
-    /// `orq project new demo --language rust --yes` in a new parent folder, with the adapter
-    /// printing `result`; the parent and the project's path.
-    fn new_project(&self, extra: &[&str], result: &str) -> (TempDir, PathBuf, Output) {
-        let parent = TempDir::new("orq-check-parent");
-        let dir = canonical(parent.path());
-        let mut args = vec![
-            "project",
-            "new",
-            "demo",
-            "--dir",
-            dir.as_str(),
-            "--language",
-            "rust",
-            "--yes",
-        ];
-        args.extend(extra);
-        let out = self.orq(&args, result);
-        let project = Path::new(&dir).join("demo");
-        (parent, project, out)
     }
 }
 
@@ -928,69 +888,6 @@ fn no_check_sets_up_without_calling_mcpctl_info_or_the_adapter() {
     assert!(!out.contains("no tests found"), "{out}");
 }
 
-#[test]
-fn a_new_project_whose_starter_test_passes_says_ready() {
-    let fixture = Fixture::new();
-
-    let (_parent, project, out) = fixture.new_project(&[], &result(1, 0, serde_json::json!([])));
-
-    assert!(out.status.success(), "orq failed: {}", text(&out));
-    let project = project.display().to_string();
-    assert_eq!(
-        fixture.adapter_calls(),
-        vec![format!("{project}|run.sh --tests {project}")]
-    );
-    let out = text(&out);
-    assert!(
-        out.contains("ready: 1 tests passed through cargo-adapter"),
-        "{out}"
-    );
-}
-
-#[test]
-fn a_new_project_whose_adapter_finds_no_tests_fails_keeping_the_project() {
-    let fixture = Fixture::new();
-
-    let (_parent, project, out) = fixture.new_project(&[], &result(0, 0, serde_json::json!([])));
-
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let out = text(&out);
-    assert!(
-        out.contains(
-            "no tests found running --tests through cargo-adapter: the starter's test should run"
-        ),
-        "{out}"
-    );
-    assert!(!out.contains("ready:"), "{out}");
-    assert!(
-        project.join("tests/smoke.rs").is_file(),
-        "the starter is kept"
-    );
-    assert!(
-        project.join(".tdd-config.json").is_file(),
-        "the setup is kept"
-    );
-}
-
-#[test]
-fn no_check_makes_a_new_project_without_calling_mcpctl_info_or_the_adapter() {
-    let fixture = Fixture::new();
-
-    let (_parent, _project, out) =
-        fixture.new_project(&["--no-check"], &result(0, 0, serde_json::json!([])));
-
-    assert!(out.status.success(), "orq failed: {}", text(&out));
-    assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
-    assert!(
-        !fixture
-            .calls()
-            .iter()
-            .any(|call| call.contains("mcpctl info")),
-        "{:?}",
-        fixture.calls()
-    );
-}
-
 /// One installed version as `mcpctl info outside-in-tdd-mcp` prints it: every installed version
 /// in turn, oldest first, each with the folder it is installed in and the checkout it came from.
 fn info_block(version: &str, active: bool, install: &Path, source: &Path) -> String {
@@ -1463,47 +1360,6 @@ fn last_line(output: &Output) -> String {
         .last()
         .unwrap_or_default()
         .to_string()
-}
-
-/// The whole path once, with nothing faked but `mcpctl setup`: the real `cargo new`, what the
-/// real `mcpctl info` says of this machine's installs, and the installed cargo adapter running
-/// the real `cargo test` on the target orq wrote.
-#[test]
-fn a_new_rust_project_ends_ready_through_the_installed_adapter_and_the_real_cargo() {
-    let Some(info) = real_install_info() else {
-        return;
-    };
-    let fixture = Fixture::new();
-    let parent = scratch("orq-check-real-new");
-    let dir = parent.display().to_string();
-
-    let output = orq_with_the_real_cargo(
-        &fixture,
-        &[
-            "project",
-            "new",
-            "real-lib",
-            "--dir",
-            dir.as_str(),
-            "--language",
-            "rust",
-            "--yes",
-        ],
-        &info,
-    );
-
-    assert!(output.status.success(), "orq failed: {}", text(&output));
-    assert_eq!(
-        config(&parent.join("real-lib"))["defaultTestDir"],
-        "--tests"
-    );
-    // The starter's integration test, and any unit test `cargo new --lib` puts in the library.
-    let last = last_line(&output);
-    assert!(
-        last.starts_with("ready: ") && last.ends_with(" tests passed through cargo-adapter"),
-        "{}",
-        text(&output)
-    );
 }
 
 /// A real workspace of two crates, each with one integration test: the installed cargo adapter

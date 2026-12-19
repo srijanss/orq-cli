@@ -106,6 +106,26 @@ fn orq_design_review_and_benchmark_and_orq_feature_kind_print_the_usage_like_an_
 }
 
 #[test]
+fn orq_project_new_prints_the_usage_like_an_unknown_command() {
+    let stderr = assert_answers_like(
+        &[
+            "project",
+            "new",
+            "demo",
+            "--dir",
+            "/nowhere",
+            "--language",
+            "rust",
+            "--yes",
+        ],
+        &["project", "no-such-command"],
+    );
+
+    assert!(!stderr.contains("project new"), "{stderr}");
+    assert!(stderr.contains("orq project setup"), "{stderr}");
+}
+
+#[test]
 fn design_issues_on_orq_run_resume_is_a_usage_error_like_an_unknown_flag() {
     let resume = ["run", "resume", "r-1", "--repo", "/nowhere"];
     let stderr = assert_answers_like(

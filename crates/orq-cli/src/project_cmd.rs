@@ -250,24 +250,16 @@ pub(crate) fn project_setup(args: &[OsString]) -> ExitCode {
             if !check {
                 return ExitCode::SUCCESS;
             }
-            check_adapter(&mcpctl, &root, &done.adapter, NoTests::Note)
+            check_adapter(&mcpctl, &root, &done.adapter)
         }
         Err(message) => fail(message),
     }
 }
 
-/// What a check that finds no tests means.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NoTests {
-    /// An existing repository may have none yet: a note.
-    Note,
-    /// A new project's starter has one: an error.
-    Error,
-}
-
 /// Runs the project's adapter once and says how it went: success when its tests pass, or when
-/// it finds none and `no_tests` is only a note; the files written stay either way.
-fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str, no_tests: NoTests) -> ExitCode {
+/// it finds none, which an existing repository may have yet (a note); the files written stay
+/// either way.
+fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str) -> ExitCode {
     match prove_adapter(mcpctl, root, adapter) {
         Ok(Proof::Ready(passed)) => {
             println!(
@@ -276,7 +268,7 @@ fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str, no_tests: NoTests) -
             );
             ExitCode::SUCCESS
         }
-        Ok(Proof::NoTests(test_dir)) if no_tests == NoTests::Note => {
+        Ok(Proof::NoTests(test_dir)) => {
             println!(
                 "set up, no tests found running {} through {}",
                 printable(&test_dir),
@@ -284,9 +276,6 @@ fn check_adapter(mcpctl: &Path, root: &Path, adapter: &str, no_tests: NoTests) -
             );
             ExitCode::SUCCESS
         }
-        Ok(Proof::NoTests(test_dir)) => fail(format!(
-            "no tests found running {test_dir} through {adapter}: the starter's test should run"
-        )),
         Err(message) => fail(message),
     }
 }
@@ -728,322 +717,14 @@ fn set_up(root: &Path, language: Language, mcpctl: &Path) -> Result<SetupDone, S
     Ok(SetupDone { adapter, report })
 }
 
-/// A project name: letters, digits, `-` and `_`, not starting with `-` (a tool would read it as
-/// an option).
+/// An adapter's name: letters, digits, `-` and `_`, not starting with `-` (a tool would read it
+/// as an option).
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// `orq project new <name> [--dir <parent>] [--language rust|python|js] [--yes] [--no-check]`:
-/// makes `<parent>/<name>` with a language starter and one passing test, sets it up as `orq
-/// project setup` does, commits it on `main` and runs the adapter once, where finding no test is
-/// an error. No remote is made.
-pub(crate) fn project_new(args: &[OsString]) -> ExitCode {
-    let mut name: Option<String> = None;
-    let mut dir: Option<PathBuf> = None;
-    let mut chosen: Option<Language> = None;
-    let mut yes = false;
-    let mut check = true;
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.to_str() {
-            Some("--no-check") => check = false,
-            Some("--dir") => match rest.next() {
-                Some(path) => dir = Some(PathBuf::from(path)),
-                None => return usage_error(),
-            },
-            Some("--language") => match rest
-                .next()
-                .and_then(|v| v.to_str())
-                .and_then(Language::parse)
-            {
-                Some(language) => chosen = Some(language),
-                None => return usage_error(),
-            },
-            Some("--yes") => yes = true,
-            Some(other) if name.is_none() && !other.starts_with("--") => {
-                name = Some(other.to_string())
-            }
-            _ => return usage_error(),
-        }
-    }
-    let Some(name) = name else {
-        return usage_error();
-    };
-    if !valid_name(&name) {
-        return fail(format!(
-            "{name} is not a project name: use letters, digits, - and _ only, not starting with -"
-        ));
-    }
-    // `~/code` is the web's scan root, so a project made there shows up on it.
-    let parent = match dir {
-        Some(dir) => dir,
-        None => match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-            Some(home) => PathBuf::from(home).join("code"),
-            None => return fail("HOME is not set: pass --dir <parent>"),
-        },
-    };
-    let project = parent.join(&name);
-    // A symlink there counts too, even one pointing nowhere.
-    if std::fs::symlink_metadata(&project).is_ok() {
-        return fail(format!(
-            "{} already exists: orq project new makes a new folder and changes nothing in one \
-             that is there",
-            project.display()
-        ));
-    }
-    // A new folder has nothing to detect the language from, so nothing is guessed.
-    let language =
-        match chosen {
-            Some(language) => language,
-            None if yes => return fail(
-                "--yes needs --language rust|python|js: a new project's language is not guessed",
-            ),
-            None => match ask_language(None) {
-                Ok(language) => language,
-                Err(message) => return fail(message),
-            },
-        };
-    if let Some((manifest, kind)) = enclosing_workspace(&parent, language) {
-        return fail(format!(
-            "{} is inside a {kind} ({}): the new project would join it and change its files; \
-             pass a --dir outside it",
-            parent.display(),
-            manifest.display()
-        ));
-    }
-    let mcpctl = match check_tools(language) {
-        Ok(mcpctl) => mcpctl,
-        Err(message) => return fail(message),
-    };
-    if let Err(err) = std::fs::create_dir_all(&parent) {
-        return fail(format!("cannot make {}: {err}", parent.display()));
-    }
-    match make_project(&parent, &project, &name, language, &mcpctl) {
-        Ok(done) => {
-            println!("created: {}", printable(&project.display().to_string()));
-            print_setup(language, &done, &project);
-            println!("committed: the starter, on main");
-            println!("no remote: add one with git remote add origin <url>");
-            if !check {
-                return ExitCode::SUCCESS;
-            }
-            check_adapter(&mcpctl, &project, &done.adapter, NoTests::Error)
-        }
-        Err((step, message)) => {
-            // What was made stays for the person to look at; nothing is deleted.
-            let left = if std::fs::symlink_metadata(&project).is_ok() {
-                format!(
-                    "; {} is left as it is for you to look at",
-                    project.display()
-                )
-            } else {
-                String::new()
-            };
-            fail(format!("{step} failed: {message}{left}"))
-        }
-    }
-}
-
-/// The manifest of a workspace of the language's own tool that holds `parent`, and what kind it
-/// is: cargo, uv and npm would add the new project to it and change the workspace's files.
-fn enclosing_workspace(parent: &Path, language: Language) -> Option<(PathBuf, &'static str)> {
-    // The tools see the real folder, so symlinks are followed as far as the parent exists.
-    let absolute = std::path::absolute(parent).ok()?;
-    let real = absolute
-        .ancestors()
-        .find(|dir| dir.exists())?
-        .canonicalize()
-        .ok()?;
-    let (manifest, kind) = match language {
-        Language::Rust => ("Cargo.toml", "Cargo workspace"),
-        Language::Python => ("pyproject.toml", "uv workspace"),
-        Language::Js => ("package.json", "npm workspace"),
-    };
-    real.ancestors().find_map(|dir| {
-        let path = dir.join(manifest);
-        // Only a regular file is read: a FIFO there would block the read forever.
-        if !path.is_file() {
-            return None;
-        }
-        let text = std::fs::read_to_string(&path).ok()?;
-        let toml = || text.parse::<toml_edit::DocumentMut>().ok();
-        let workspace = match language {
-            Language::Rust => toml().is_some_and(|doc| doc.contains_key("workspace")),
-            Language::Python => toml().is_some_and(|doc| {
-                doc.get("tool")
-                    .and_then(|tool| tool.get("uv"))
-                    .and_then(|uv| uv.get("workspace"))
-                    .is_some()
-            }),
-            Language::Js => serde_json::from_str::<serde_json::Value>(&text)
-                .is_ok_and(|json| json.get("workspaces").is_some()),
-        };
-        workspace.then_some((path, kind))
-    })
-}
-
-/// The JS/TS starter's library and its smoke test.
-const JS_INDEX: &str = "export function add(a: number, b: number): number {
-  return a + b;
-}
-";
-const JS_SMOKE_TEST: &str = r#"import { expect, test } from "vitest";
-import { add } from "../src/index";
-
-test("the library adds", () => {
-  expect(add(2, 2)).toBe(4);
-});
-"#;
-
-/// The module `uv init --package` made: the one folder under `src/`, its name only letters,
-/// digits and `_`, so it goes into the smoke test's string as it is.
-fn package_module(project: &Path) -> Result<String, String> {
-    let src = project.join("src");
-    let entries = std::fs::read_dir(&src).map_err(|err| format!("{}: {err}", src.display()))?;
-    let mut modules = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("{}: {err}", src.display()))?;
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            modules.push(entry.file_name().to_string_lossy().into_owned());
-        }
-    }
-    match modules.as_slice() {
-        [module]
-            if !module.is_empty()
-                && module
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-        {
-            Ok(module.clone())
-        }
-        _ => Err(format!(
-            "{} should hold the one package folder uv makes, found: {}",
-            src.display(),
-            if modules.is_empty() {
-                "none".to_string()
-            } else {
-                printable(&modules.join(", "))
-            }
-        )),
-    }
-}
-
-/// Makes the starter, the repository and the setup, then the first commit; on failure, the step
-/// that failed and why.
-fn make_project(
-    parent: &Path,
-    project: &Path,
-    name: &str,
-    language: Language,
-    mcpctl: &Path,
-) -> Result<SetupDone, (String, String)> {
-    let tool = |program: &str| find_program(program).ok_or_else(|| missing_tool(program));
-    let step = |program: &str, args: &[&str], dir: &Path| -> Result<(), (String, String)> {
-        let label = format!("{program} {}", args.join(" "));
-        let path = tool(program).map_err(|message| (label.clone(), message))?;
-        run_tool(&path, args, dir).map_err(|message| (label, message))
-    };
-    let write = |relative: &str, text: &str| -> Result<(), (String, String)> {
-        let path = project.join(relative);
-        let label = format!("writing {relative}");
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|err| (label.clone(), err.to_string()))?;
-        }
-        std::fs::write(&path, text).map_err(|err| (label, err.to_string()))
-    };
-    match language {
-        Language::Rust => {
-            step("cargo", &["new", "--lib", name], parent)?;
-            let krate = name.replace('-', "_");
-            write(
-                "tests/smoke.rs",
-                &format!(
-                    "use {krate}::add;\n\n#[test]\nfn the_library_adds() {{\n    assert_eq!(add(2, 2), 4);\n}}\n"
-                ),
-            )?;
-            step("cargo", &["generate-lockfile"], project)?;
-        }
-        Language::Python => {
-            // Without --no-workspace, uv adds the project to any enclosing Python project as a
-            // workspace member, writing a [tool.uv.workspace] table into that project's files.
-            step("uv", &["init", "--package", "--no-workspace", name], parent)?;
-            // uv's own rule names the module, so it is read from what uv made, not guessed.
-            let module = package_module(project)
-                .map_err(|message| ("finding the package uv made".to_string(), message))?;
-            // import_module takes any module name, even one that is not a Python identifier.
-            write(
-                "tests/test_smoke.py",
-                &format!(
-                    "import importlib\n\n\ndef test_the_package_imports():\n    package = importlib.import_module(\"{module}\")\n    assert package.__name__ == \"{module}\"\n"
-                ),
-            )?;
-            step(
-                "uv",
-                &["add", "--dev", "pytest", "pytest-json-report"],
-                project,
-            )?;
-        }
-        Language::Js => {
-            std::fs::create_dir(project)
-                .map_err(|err| ("making the folder".to_string(), err.to_string()))?;
-            let manifest = serde_json::json!({
-                // npm takes only lowercase package names.
-                "name": name.to_ascii_lowercase(),
-                "version": "0.1.0",
-                "private": true,
-                "type": "module",
-                "scripts": { "test": "vitest run" },
-            });
-            let mut manifest =
-                serde_json::to_string_pretty(&manifest).expect("a JSON value serializes");
-            manifest.push('\n');
-            write("package.json", &manifest)?;
-            write(GITIGNORE, "node_modules/\ndist/\n")?;
-            write("src/index.ts", JS_INDEX)?;
-            write("tests/smoke.test.ts", JS_SMOKE_TEST)?;
-            step(
-                "npm",
-                &["install", "--save-dev", "vitest", "typescript"],
-                project,
-            )?;
-        }
-    }
-    if project.join(".git").exists() {
-        step("git", &["symbolic-ref", "HEAD", "refs/heads/main"], project)?;
-    } else {
-        step("git", &["init", "-b", "main"], project)?;
-    }
-    let done = set_up(project, language, mcpctl)
-        .map_err(|message| ("orq project setup".to_string(), message))?;
-    step("git", &["add", "-A"], project)?;
-    step(
-        "git",
-        &["commit", "-q", "-m", &format!("Start {name}")],
-        project,
-    )?;
-    Ok(done)
-}
-
-/// Runs a tool in `dir` with no input; on failure, the error carries its last line of output.
-fn run_tool(program: &Path, args: &[&str], dir: &Path) -> Result<(), String> {
-    let output = Command::new(program)
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|err| format!("could not be started: {err}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    match last_line(&output.stderr).or_else(|| last_line(&output.stdout)) {
-        Some(line) => Err(line),
-        None => Err(format!("{}", output.status)),
-    }
 }
 
 /// The last non-empty line of a tool's output, cut to `MAX_LINE` characters.

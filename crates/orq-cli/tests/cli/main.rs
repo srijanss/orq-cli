@@ -45,7 +45,6 @@ mod orq_serve;
 mod orq_serve_loopback_token;
 mod project_inspect;
 mod project_inspect_precedence;
-mod project_new;
 mod project_setup;
 mod project_setup_check;
 mod project_setup_lock_rollback;
