@@ -21,8 +21,8 @@ mod storage;
 mod worktree;
 
 use features_cmd::{
-    feature_add, feature_edit, feature_set_status, features, features_archive, kind_root,
-    ledger_error_text, project_inspect,
+    feature_add, feature_edit, feature_set_status, features, features_archive, ledger_error_text,
+    project_inspect,
 };
 use run_cmd::{
     run, run_discard, run_merge, run_needs_input, run_needs_input_send, run_pause, run_push_send,

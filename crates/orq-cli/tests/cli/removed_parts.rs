@@ -105,6 +105,17 @@ fn orq_design_review_and_benchmark_and_orq_feature_kind_print_the_usage_like_an_
     }
 }
 
+#[test]
+fn design_issues_on_orq_run_resume_is_a_usage_error_like_an_unknown_flag() {
+    let resume = ["run", "resume", "r-1", "--repo", "/nowhere"];
+    let stderr = assert_answers_like(
+        &[&resume[..], &["--design-issues", "issues.json"]].concat(),
+        &[&resume[..], &["--no-such-flag", "issues.json"]].concat(),
+    );
+
+    assert!(!stderr.contains("--design-issues"), "{stderr}");
+}
+
 /// A feature an older orq kept frontend in orq.db is a standard one now: `orq features` lists it standard,
 /// and `orq run --check` starts it with no design settings and no design reviewer.
 #[test]

@@ -195,8 +195,6 @@ pub enum Ending {
     Paused,
     /// The run's delivery is merge-local: its base branch was fast-forwarded to it, nothing pushed.
     Merged,
-    /// A frontend run waits for the design files its events list; resumed once they are there.
-    DesignFilesNeeded,
     /// An investigate run left its report: there is nothing to review, gate or deliver.
     Completed,
 }
@@ -210,7 +208,6 @@ impl Ending {
             Ending::NeedsReview => "needs_review",
             Ending::Paused => "paused",
             Ending::Merged => "merged",
-            Ending::DesignFilesNeeded => "design_files_needed",
             Ending::Completed => "completed",
         }
     }
@@ -503,7 +500,6 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
         eprintln!("orq: using GATE_CMD from {file} as the gate");
     }
     project_limits(options, store)?;
-    refuse_grouped_frontend(options)?;
     let resumed = if options.resume {
         let members: Vec<String> = options.features.iter().map(|f| slug(f)).collect();
         let planned = if options.review_again {
@@ -596,139 +592,6 @@ fn preflight(options: &Options<'_>, store: &RunStore) -> Result<Preflight, Start
         provider,
         repository,
     })
-}
-
-/// The features of this run marked frontend in orq.db (kept under the project's main checkout). A machine
-/// without orq.db has none.
-fn frontend_features(
-    options: &Options<'_>,
-) -> Result<std::collections::HashSet<String>, StartError> {
-    let Ok(roots) = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
-    else {
-        return Ok(Default::default());
-    };
-    let root = orq_git::main_checkout_root(options.project)
-        .unwrap_or_else(|| options.project.root.clone());
-    orq_remote::projects::frontend_features_at(&roots.database(), &root).map_err(other)
-}
-
-/// A grouped run with frontend features is a design group only when they all name the same design package
-/// (`Design package:` in the ledger, else the feature's own folder): one mixing packages is refused, naming
-/// each member's.
-fn refuse_grouped_frontend(options: &Options<'_>) -> Result<(), StartError> {
-    if options.features.len() < 2 {
-        return Ok(());
-    }
-    let frontend = frontend_features(options)?;
-    let packages = group_packages(
-        &orq_features::ledger_path(options.project),
-        options.features,
-        &frontend,
-    )
-    .map_err(other)?;
-    match packages.first() {
-        Some((_, first)) if packages.iter().any(|(_, package)| package != first) => {
-            let named: Vec<String> = packages
-                .iter()
-                .map(|(member, package)| format!("{member} uses {package}"))
-                .collect();
-            Err(other(format!(
-                "the frontend members of a group must share one design package: {}",
-                named.join(", ")
-            )))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Each of `features` that is `frontend`, in order, with the design package it names: its ledger scope's
-/// package, else its own folder.
-fn group_packages(
-    ledger: &Path,
-    features: &[String],
-    frontend: &std::collections::HashSet<String>,
-) -> Result<Vec<(String, String)>, String> {
-    let mut packages = Vec::new();
-    for member in features.iter().filter(|f| frontend.contains(f.as_str())) {
-        let scope =
-            ledger_design_scope(ledger, member).map_err(|reason| format!("{member}: {reason}"))?;
-        packages.push((
-            member.clone(),
-            scope.map_or_else(|| member.clone(), |s| s.package),
-        ));
-    }
-    Ok(packages)
-}
-
-/// The members of a group run in its order: whether each is `frontend`, and the shared package's components
-/// its ledger scope names (none: the whole package, or a standard member).
-fn design_group_members(
-    ledger: &Path,
-    features: &[String],
-    frontend: &std::collections::HashSet<String>,
-) -> Result<Vec<orq_orchestrator::DesignGroupMember>, String> {
-    features
-        .iter()
-        .map(|feature| {
-            let is_frontend = frontend.contains(feature.as_str());
-            let components = if is_frontend {
-                ledger_design_scope(ledger, feature)
-                    .map_err(|reason| format!("{feature}: {reason}"))?
-                    .and_then(|scope| scope.components)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            Ok(orq_orchestrator::DesignGroupMember {
-                feature: feature.clone(),
-                frontend: is_frontend,
-                components,
-            })
-        })
-        .collect()
-}
-
-/// Where a design group run is, for its progress lines: "member 3 of 7: egiftit-home-process".
-fn member_progress(at: &orq_orchestrator::MemberAt<'_>) -> String {
-    format!("member {} of {}: {}", at.index, at.of, at.member.feature)
-}
-
-/// How a design group run ends when a member stops it: the member's ending, its reason naming the member.
-fn member_stop(stop: orq_orchestrator::DesignGroupStop<Report>) -> Report {
-    let mut report = stop.stop;
-    let at = format!("member {} of {}: {}", stop.index, stop.of, stop.member);
-    report.detail = Some(match report.detail.take() {
-        Some(detail) => format!("{at}: {detail}"),
-        None => at,
-    });
-    report
-}
-
-/// How a stage of the run ends: `Some` with how the run stops.
-type StageStop = Result<Option<Report>, StoreError>;
-
-/// A design group run's steps, each one of the run's own stage closures.
-struct PipelineGroupSteps<'s> {
-    implement: &'s dyn Fn(&orq_orchestrator::MemberAt<'_>) -> StageStop,
-    gate: &'s dyn Fn(&orq_orchestrator::MemberAt<'_>) -> StageStop,
-    design: &'s dyn Fn(&orq_orchestrator::MemberAt<'_>, &[String]) -> StageStop,
-    finish: &'s dyn Fn() -> StageStop,
-}
-
-impl orq_orchestrator::DesignGroupSteps for PipelineGroupSteps<'_> {
-    type Stop = Report;
-    fn implement(&mut self, at: &orq_orchestrator::MemberAt<'_>) -> StageStop {
-        (self.implement)(at)
-    }
-    fn gate(&mut self, at: &orq_orchestrator::MemberAt<'_>) -> StageStop {
-        (self.gate)(at)
-    }
-    fn design(&mut self, at: &orq_orchestrator::MemberAt<'_>, done: &[String]) -> StageStop {
-        (self.design)(at, done)
-    }
-    fn finish(&mut self) -> StageStop {
-        (self.finish)()
-    }
 }
 
 /// The refusals the project's and the machine's settings make: too little free disk where the
@@ -850,22 +713,6 @@ fn outgrown_quick_fix(
             }
         }),
     )
-}
-
-/// The last step before a review delivery is ready: the final design step, then, when it did not stop the run,
-/// the quick-fix lane check (`outgrown`, a detail when the change no longer fits), which sees every commit the
-/// design step made. `Some` with how the run stops.
-fn design_then_lane_check(
-    design: impl FnOnce() -> Result<Option<Report>, StoreError>,
-    outgrown: impl FnOnce() -> Result<Option<String>, StoreError>,
-) -> Result<Option<Report>, StoreError> {
-    if let Some(stop) = design()? {
-        return Ok(Some(stop));
-    }
-    match outgrown()? {
-        Some(detail) => stopped(Ending::Blocked, detail).map(Some),
-        None => Ok(None),
-    }
 }
 
 /// `listed`, a path the project gives from its root, in the form git names changed files: no `.` parts,
@@ -1316,8 +1163,8 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     // one still stopped on it is the resumed run's conflict.
     if let Some(resumed) = resumed.as_ref() {
         let from = resumed.from.run_id.as_str();
-        let carried = orq_orchestrator::carry_rebase(&store, &record, from)
-            .and_then(|()| match &resumed.finished_by_hand {
+        let carried = orq_orchestrator::carry_rebase(&store, &record, from).and_then(|()| {
+            match &resumed.finished_by_hand {
                 Some(onto) => {
                     orq_orchestrator::record_rebase_finished_by_hand(&store, &record, onto)
                 }
@@ -1325,17 +1172,8 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
                     orq_orchestrator::carry_conflict(&store, &record, from)
                 }
                 None => Ok(()),
-            })
-            // A frontend run's design rounds, budget and frozen package go on in the run that resumes it.
-            .and_then(|()| {
-                orq_orchestrator::carry_design(
-                    &store,
-                    &record,
-                    from,
-                    &root.join("logs").join(from),
-                    &root.join("logs").join(&run_id),
-                )
-            });
+            }
+        });
         if let Err(err) = carried {
             let mut message = format!("cannot carry the rebase of {from} into the resumed run: {err:?}; {from} was left as it was, resume it again");
             if let Err(lock) = finish(&store) {
@@ -1545,9 +1383,6 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Some(note) = flaky_note(&store, &report.run_id) {
             add_note(&mut report, note);
         }
-    }
-    if let Some(note) = design_review_note(options, &settings, &report.ending) {
-        add_note(&mut report, note);
     }
     // Delivered, the run's features, and those its sessions started, are finished, as is an investigate
     // feature whose report is in. Completed while the run still holds the locks, like the reopening below.
@@ -2789,15 +2624,6 @@ fn changes_base(record: &RunRecord, events: &[orq_orchestrator::Event]) -> Strin
     onto.unwrap_or(&record.base_sha).to_string()
 }
 
-/// What the run's sessions said in their finish notes, in the order they finished.
-fn session_notes(events: &[orq_orchestrator::Event]) -> Vec<String> {
-    events
-        .iter()
-        .filter(|event| event.kind == "session.notes")
-        .filter_map(|event| event.payload["notes"].as_str().map(str::to_string))
-        .collect()
-}
-
 /// The files the run's commits changed: since the commit its branch was last rebased (or stopped
 /// rebasing) onto, else since its base.
 fn changed_files(
@@ -2946,55 +2772,6 @@ fn session_ledger(ledger: &Path, features: &[String]) -> Result<SessionLedger, S
         }
     }
     Ok(found)
-}
-
-/// The design scope `feature`'s ledger description names (`Design package:` and `Design components:` lines).
-/// `None` without the lines (the package is the feature's own folder, the whole page), or without a description.
-fn ledger_design_scope(
-    ledger: &Path,
-    feature: &str,
-) -> Result<Option<orq_orchestrator::DesignScope>, String> {
-    let specs = feature_specs(ledger, &[feature.to_string()]);
-    let description = specs.first().map(|(_, spec)| spec.as_str());
-    orq_orchestrator::design_scope(feature, description)
-}
-
-/// The design scope a run's package step passes on: the ledger's, read only while the run has no frozen
-/// package. A run whose package is frozen (resumed) keeps the scope it was frozen with, whatever the ledger
-/// says now, so `None` is passed and the frozen scope wins.
-fn run_design_scope(
-    ledger: &Path,
-    logs: &Path,
-    feature: &str,
-) -> Result<Option<orq_orchestrator::DesignScope>, String> {
-    if logs.join("design/manifest.json").exists() {
-        return Ok(None);
-    }
-    ledger_design_scope(ledger, feature)
-}
-
-/// `task` with the run's frozen design scope appended, so a fix or code review session is told the same
-/// components as the design review.
-fn with_design_scope(task: &str, logs: &Path) -> String {
-    match design_scope_note_of(logs) {
-        Some(note) => format!("{task}{note}"),
-        None => task.to_string(),
-    }
-}
-
-/// What the run's fix and code review sessions are told of its frozen design scope: `None` for a feature
-/// that builds the whole page.
-fn design_scope_note_of(logs: &Path) -> Option<String> {
-    orq_orchestrator::frozen_design_scope(logs)
-        .as_ref()
-        .and_then(orq_orchestrator::design_scope_note)
-}
-
-/// The name of the run's package folder under `designs/`: the shared package its frozen scope records, else
-/// `feature`'s own.
-fn package_name(logs: &Path, feature: &str) -> String {
-    orq_orchestrator::frozen_design_scope(logs)
-        .map_or_else(|| feature.to_string(), |scope| scope.package)
 }
 
 /// A file whose change is normal whatever the features declare: an existing test under a `tests/`
@@ -3249,47 +3026,6 @@ fn changed_crates_since(worktree: &Path, base: &str) -> Option<Vec<orq_agents::C
 }
 
 /// Add `note` to what the report says about its ending.
-/// The project's design settings ask for the design to be reviewed in the session (`[design] review = "session"`).
-fn session_review_asked(settings: &orq_orchestrator::RunSettings) -> bool {
-    settings
-        .design
-        .as_ref()
-        .is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session)
-}
-
-/// A frontend run's design is reviewed in its implement session with the person, not in the automated
-/// rounds: asked for in the settings, and the run is attended. An unattended (queue) run has nobody to
-/// talk to, so it keeps the rounds whatever the setting.
-fn design_in_session(options: &Options<'_>, settings: &orq_orchestrator::RunSettings) -> bool {
-    session_review_asked(settings) && !options.unattended
-}
-
-/// The report's note on how a frontend run's design was reviewed, when the settings ask for the session:
-/// a delivered attended run says it was reviewed there, an unattended one that it kept the rounds.
-fn design_review_note(
-    options: &Options<'_>,
-    settings: &orq_orchestrator::RunSettings,
-    ending: &Ending,
-) -> Option<String> {
-    if options.publish || !session_review_asked(settings) {
-        return None;
-    }
-    let frontend = frontend_features(options).ok()?;
-    if !options
-        .features
-        .iter()
-        .any(|feature| frontend.contains(feature))
-    {
-        return None;
-    }
-    if options.unattended {
-        Some("Design reviewed in automated rounds: an unattended run keeps them whatever the design review setting".to_string())
-    } else {
-        matches!(ending, Ending::Merged | Ending::ReviewReady)
-            .then(|| "Design reviewed in the session".to_string())
-    }
-}
-
 fn add_note(report: &mut Report, note: String) {
     report.detail = Some(match report.detail.take() {
         Some(detail) => format!("{detail}; {note}"),
@@ -4206,24 +3942,6 @@ fn stages(
         |stage: &str| paused_at.is_some_and(|c| c.completed_stages.iter().any(|d| d == stage));
     let worktree = record.worktree.as_path();
     let implementer = with_run_model(&options.implementer, options, settings);
-    // A frontend run (one feature marked frontend) has the design package and design review steps.
-    let frontend = if options.publish {
-        Default::default()
-    } else {
-        frontend_features(options).map_err(|e| StoreError::Corrupt(start_error_text(e)))?
-    };
-    let frontend_run = options.features.len() == 1 && frontend.contains(&options.features[0]);
-    // A group with frontend members (sharing one package, checked at start) is a design group: each member
-    // gets its own session, the gate and, a frontend member, its own design loop.
-    let group_members = design_group_members(
-        &orq_features::ledger_path(options.project),
-        options.features,
-        &frontend,
-    )
-    .map_err(StoreError::Corrupt)?;
-    let design_group = options.features.len() > 1 && group_members.iter().any(|m| m.frontend);
-    // The person reviews the design in the implement session: the automated design rounds are skipped.
-    let design_in_session = design_in_session(options, settings);
     // What the sessions before built waits on this run now, and is not started again.
     if !options.publish && (resumed_from.is_some() || options.features.len() > 1) {
         take_over_built_features(
@@ -4376,44 +4094,8 @@ fn stages(
         {
             return stopped(Ending::Failed, format!("setup failed: {}", failure.reason));
         }
-
-        // A resumed run whose agent session already finished goes on from the next stage; that was
-        // recorded when the run began, so it survives a failure anywhere before here.
-        if implement_inherited_from.is_none() && frontend_run {
-            if let Some(stop) = design_package(
-                store,
-                run_id,
-                options,
-                &options.features[0],
-                settings,
-                logs,
-                worktree,
-            )? {
-                return Ok(stop);
-            }
-        }
-        // A design group's package is frozen once, for its first frontend member; a resumed group checks the
-        // package it carried, unchanged.
-        if let Some(first) = group_members
-            .iter()
-            .find(|m| m.frontend)
-            .filter(|_| design_group)
-        {
-            if let Some(stop) = design_package(
-                store,
-                run_id,
-                options,
-                &first.feature,
-                settings,
-                logs,
-                worktree,
-            )? {
-                return Ok(stop);
-            }
-        }
     }
-    // A session implementing `members` of the run's features (all of them, or one design group member), logged
-    // to `log`: `Some` with how the run stops when it does not finish.
+    // A session implementing `members` of the run's features, logged to `log`: `Some` with how the run stops when it does not finish.
     let implement = |members: &[String], log: &Path| -> Result<Option<Report>, StoreError> {
         {
             if resumed_from.is_some() {
@@ -4547,9 +4229,8 @@ fn stages(
                     answer: options.answer,
                     undeclared_files: &undeclared_files,
                     reopened_findings: &reopened_findings,
-                    // A frontend run's session, or a design group's frontend member's.
-                    frontend: !members.is_empty() && members.iter().all(|m| frontend.contains(m)),
-                    design_in_session,
+                    frontend: false,
+                    design_in_session: false,
                     changed_crates,
                     refactor_features: &refactor_refs,
                     chore_features: &chore_refs,
@@ -4717,9 +4398,8 @@ fn stages(
             );
         }
     }
-    // A resumed run whose agent session already finished goes on from the next stage. A design group's members
-    // have sessions of their own.
-    if !options.publish && implement_inherited_from.is_none() && !design_group {
+    // A resumed run whose agent session already finished goes on from the next stage.
+    if !options.publish && implement_inherited_from.is_none() {
         if let Some(stop) = implement(options.features, &logs.join("implement.log"))? {
             return Ok(stop);
         }
@@ -4744,41 +4424,18 @@ fn stages(
         std::cell::RefCell::new(None);
     // Runs the gate, with its fix sessions, on the run's branch as it is now: `Some` with how the run
     // stops when the branch does not pass.
-    // A design group member's gate (`member` named) is scoped to what the group has changed so far, with
-    // logs of its own; the run's gate over the whole branch is the full one.
-    let check_for = |member: Option<&str>| -> Result<Option<Report>, StoreError> {
+    let check = || -> Result<Option<Report>, StoreError> {
         let stopped_now = |ending: Ending, detail: String| stopped(ending, detail).map(Some);
-        let (gate, scope, suffix) = match member {
-            Some(member) => {
-                let configured = settings.member_gate.as_deref().or(settings.gate.as_deref());
-                let changed =
-                    changed_files(record, &store.events(run_id)?).map_err(StoreError::Corrupt)?;
-                let gate =
-                    orq_orchestrator::choose_gate_scoped(worktree, configured, Some(&changed))
-                        .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-                let apps = orq_orchestrator::scoped_test_apps(worktree, configured, &changed);
-                (
-                    gate,
-                    orq_orchestrator::GateScope::Member {
-                        member: member.to_string(),
-                        apps,
-                    },
-                    format!("-{member}"),
-                )
-            }
-            None => {
-                let gate = if starts_a_quick_fix(options) {
-                    quick_fix_gate(record, &store.events(run_id)?, settings)?
-                } else {
-                    choose_gate(worktree, settings.gate.as_deref())
-                        .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?
-                };
-                *ran_gate.borrow_mut() = Some(gate.clone());
-                (gate, orq_orchestrator::GateScope::Full, String::new())
-            }
+        let gate = if starts_a_quick_fix(options) {
+            quick_fix_gate(record, &store.events(run_id)?, settings)?
+        } else {
+            choose_gate(worktree, settings.gate.as_deref())
+                .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?
         };
-        let gate_log = logs.join(format!("gate{suffix}.log"));
-        let fix_log = logs.join(format!("gate-fix{suffix}.log"));
+        *ran_gate.borrow_mut() = Some(gate.clone());
+        let scope = orq_orchestrator::GateScope::Full;
+        let gate_log = logs.join("gate.log");
+        let fix_log = logs.join("gate-fix.log");
         // The session reads a copy of the gate log in its worktree, and says there that the failure is not
         // the run's; it is told the report's place in its environment too.
         let session_files = worktree.join(orq_orchestrator::SESSION_FILES_DIR);
@@ -4799,7 +4456,7 @@ fn stages(
         };
         // Someone watching the run gets the session on the terminal, closed once it says it is finished.
         let fix_marker = (options.interactive && settings.auto_exit != Some(false))
-            .then(|| logs.join(format!("gate-fix{suffix}.done")));
+            .then(|| logs.join("gate-fix.done"));
         // A gate that runs cargo-nextest names its failing tests the way the session re-runs them; another
         // gate's project may have neither crates nor nextest, so its session is not told to.
         let nextest_rerun = runs_nextest(&gate);
@@ -4807,7 +4464,7 @@ fn stages(
             "The local gate failed after your changes. Its log is at {}. Read it, fix the cause in this worktree and commit the fix. \
              If the failure has nothing to do with your changes (a flaky test, a test already broken on the target branch, a broken environment), do not fix it: \
              write a line saying what fails and why it is not caused by your changes to {} and stop.",
-            session_files.join(format!("gate{suffix}.log")).display(),
+            session_files.join("gate.log").display(),
             unrelated_report.display()
         );
         if nextest_rerun {
@@ -4856,8 +4513,7 @@ fn stages(
                             exit_marker: fix_marker.as_deref().and_then(Path::to_str),
                             attended: options.interactive,
                             allowed_commands: &allowed_commands,
-                            // A frontend member's gate, or a frontend run's.
-                            frontend: member.map_or(frontend_run, |m| frontend.contains(m)),
+                            frontend: false,
                         })
                     })
                     .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
@@ -4944,7 +4600,6 @@ fn stages(
         }
         Ok(None)
     };
-    let check = || check_for(None);
     // A rebase stopped on a conflict: a session of the implementer resolves it and finishes the
     // rebase; `Some` with how the run stops when it does not. A published branch is the user's own
     // checkout, never edited by an agent.
@@ -5011,340 +4666,6 @@ fn stages(
             }
         }
     };
-    // A frontend run's design review step: `Some` with how the run stops when its page does not pass. The step
-    // carries on from what the run's events record, and a pass holds only for the head it reviewed, so calling
-    // it again after a later change reviews once more, to verify.
-    // `feature`'s design loop, `at` naming the design group member it is (`None`: the run's one feature), its
-    // rounds kept in `design_logs`.
-    let design_for = |feature: &str,
-                      at: Option<&orq_orchestrator::MemberAt<'_>>,
-                      design_logs: &Path|
-     -> Result<Option<Report>, StoreError> {
-        let needs_review = |reason: String| stopped(Ending::NeedsReview, reason).map(Some);
-        if design_in_session {
-            return Ok(None);
-        }
-        let Some(design_settings) = settings.design.as_ref() else {
-            return needs_review("this frontend feature's project has no design settings: add a [design] table to .orq/run.toml".to_string());
-        };
-        let agents = match design_agents(options.project) {
-            Ok(agents) => agents,
-            Err(reason) => return needs_review(format!("the design review cannot run: {reason}")),
-        };
-        let main_checkout = crate::kind_root(options.project);
-        let skill = orq_agents::design_skill("design-review").unwrap_or_default();
-        let max = u32::from(design_settings.max_correction_rounds);
-        let review = |round: u32, person: &[orq_orchestrator::PersonGrant]| {
-            if let Some(at) = at {
-                eprintln!("orq: {}, design round {round}", member_progress(at));
-            }
-            let run = orq_orchestrator::DesignReviewRun {
-                run_id,
-                main_checkout: &main_checkout,
-                feature,
-                settings: design_settings,
-                run_logs: design_logs,
-                worktree,
-                round,
-                reviewer: &agents.0,
-                verifier: &agents.1,
-                skill,
-                schema: orq_agents::DESIGN_REVIEW_SCHEMA,
-                agent_timeout: DESIGN_AGENT_TIMEOUT,
-            };
-            // A viewport with no reference is also held against the target's page, captured once per run
-            // (shared by every member and round) while the target's head is the same.
-            let baseline_cache = logs.join("design-baseline");
-            let baseline = orq_orchestrator::DesignBaseline {
-                repo: &options.project.root,
-                branch: &record.target_branch,
-                cache: &baseline_cache,
-                run_branch: &record.branch,
-                settings,
-            };
-            orq_orchestrator::review_design_with_baseline(
-                &run,
-                &orq_orchestrator::capture_design,
-                person,
-                Some(&baseline),
-            )
-        };
-        // Each part of a correction round is a fix session of its own, with the part's task (the whole
-        // round's task when the round is one part).
-        let correct = |batch: u32, part: &orq_orchestrator::CorrectionPart| {
-            // A scoped feature's part already ends with its scope note: the loop planned the part with room for it.
-            let task = &part.task;
-            let allowed_commands = recheck_permissions(store, record, settings, logs)?;
-            let marker = (options.interactive && settings.auto_exit != Some(false))
-                .then(|| logs.join("design-fix.done"));
-            let args = adapter_for(&options.implementer.harness)
-                .and_then(|adapter| {
-                    adapter.fix_argv(&FixRequest {
-                        implementer: spec(&implementer),
-                        task,
-                        exit_marker: marker.as_deref().and_then(Path::to_str),
-                        attended: options.interactive,
-                        allowed_commands: &allowed_commands,
-                        // The design loop runs only for a frontend feature.
-                        frontend: true,
-                    })
-                })
-                .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-            let session = ImplementSession {
-                program: claude_program,
-                args: &args,
-                env: database_env,
-                cwd: worktree,
-                session_id: None,
-                log: &logs.join("design-fix.log"),
-                terminal: options.interactive,
-                exit_marker: marker.as_deref(),
-            };
-            fix_features.before("design_fix");
-            let outcome =
-                orq_orchestrator::run_design_correction_part(store, run_id, &session, batch, part);
-            fix_features.settle();
-            record_extra_features(
-                store,
-                record,
-                &orq_features::ledger_path(options.project),
-                options.features,
-                "design fix",
-            );
-            record_undeclared_files(
-                store,
-                record,
-                &orq_features::ledger_path(options.project),
-                options.features,
-                settings.rebase_generated.as_deref().unwrap_or_default(),
-                "design_fix",
-            );
-            outcome
-        };
-        // The fix commits of a batch go through the project's code review again (review-and-fix over them).
-        let review_code = |batch: u32, from: &str| {
-            let reviewer = spec(&options.reviewer);
-            let mut reviewer_options =
-                format!("--reviewer {} --model {}", reviewer.harness, reviewer.model);
-            if let Some(thinking) = &reviewer.thinking {
-                reviewer_options.push_str(&format!(" --thinking {thinking}"));
-            }
-            let skill = orq_agents::skill_command(&options.implementer.harness, "review-and-fix")
-                .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-            let Some(task) =
-                orq_orchestrator::design_code_review_task(&skill, from, &reviewer_options, batch)
-            else {
-                return Ok(orq_orchestrator::CorrectionOutcome::Stopped(format!("design correction round {batch} recorded no head to review its fix commits from")));
-            };
-            let task = with_design_scope(&task, design_logs);
-            let allowed_commands = recheck_permissions(store, record, settings, logs)?;
-            let marker = (options.interactive && settings.auto_exit != Some(false))
-                .then(|| logs.join("design-code-review.done"));
-            let args = adapter_for(&options.implementer.harness)
-                .and_then(|adapter| {
-                    adapter.fix_argv(&FixRequest {
-                        implementer: spec(&implementer),
-                        task: &task,
-                        exit_marker: marker.as_deref().and_then(Path::to_str),
-                        attended: options.interactive,
-                        allowed_commands: &allowed_commands,
-                        frontend: true,
-                    })
-                })
-                .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-            let session = ImplementSession {
-                program: claude_program,
-                args: &args,
-                env: database_env,
-                cwd: worktree,
-                session_id: None,
-                log: &logs.join("design-code-review.log"),
-                terminal: options.interactive,
-                exit_marker: marker.as_deref(),
-            };
-            fix_features.before("design_code_review");
-            let outcome = orq_orchestrator::run_design_code_review(store, run_id, &session, batch);
-            fix_features.settle();
-            record_extra_features(
-                store,
-                record,
-                &orq_features::ledger_path(options.project),
-                options.features,
-                "design code review",
-            );
-            record_undeclared_files(
-                store,
-                record,
-                &orq_features::ledger_path(options.project),
-                options.features,
-                settings.rebase_generated.as_deref().unwrap_or_default(),
-                "design_code_review",
-            );
-            outcome
-        };
-        // A run that paused for design files checks the feature's package again and freezes it anew on resume.
-        let refreeze = |requested: &orq_orchestrator::DesignFilesNeeded| {
-            let run = orq_orchestrator::DesignPackageRun {
-                main_checkout: &main_checkout,
-                feature,
-                settings: design_settings,
-                run_logs: design_logs,
-                worktree,
-                limits: Default::default(),
-            };
-            refreeze_package(&run, requested)
-        };
-        let mut steps = PipelineDesignSteps {
-            worktree,
-            max_correction_rounds: max,
-            feature,
-            run_logs: design_logs,
-            review: &review,
-            correct: &correct,
-            review_code: &review_code,
-            refreeze: &refreeze,
-        };
-        // A design group member's loop counts only its own rounds and correction budget.
-        let member = at.map(|at| at.member.feature.as_str());
-        match design_loop_ending(orq_orchestrator::run_design_loop_member(
-            store, run_id, member, max, &mut steps,
-        )?) {
-            None => Ok(None),
-            Some((ending, text)) => stopped(ending, text).map(Some),
-        }
-    };
-    let design = || -> Result<Option<Report>, StoreError> {
-        if !frontend_run {
-            return Ok(None);
-        }
-        design_for(&options.features[0], None, logs)
-    };
-    // A design group runs its members in order, each with its own session, the gate and, a frontend member, its
-    // design loop scoped to its components; then one design code review and one code review over the whole
-    // branch. The run then goes on to rebase, the gate and delivery once, as any group does.
-    if design_group && !done("gate") {
-        let implement_member = |at: &orq_orchestrator::MemberAt<'_>| -> StageStop {
-            eprintln!("orq: {}, implement", member_progress(at));
-            let feature = at.member.feature.clone();
-            implement(
-                std::slice::from_ref(&feature),
-                &logs.join(format!("implement-{feature}.log")),
-            )
-        };
-        let gate_member = |at: &orq_orchestrator::MemberAt<'_>| -> StageStop {
-            eprintln!("orq: {}, gate", member_progress(at));
-            check_for(Some(&at.member.feature))
-        };
-        let design_member = |at: &orq_orchestrator::MemberAt<'_>, done: &[String]| -> StageStop {
-            // A member's rounds are kept in a folder of its own, its scope naming its components and the earlier
-            // members' as done.
-            let design_logs = if orq_orchestrator::frozen_design_scope(logs).is_some() {
-                match orq_orchestrator::member_design_logs(
-                    logs,
-                    &at.member.feature,
-                    &at.member.components,
-                    done,
-                ) {
-                    Ok(path) => path,
-                    Err(reason) => return stopped(Ending::Failed, reason).map(Some),
-                }
-            } else {
-                logs.to_path_buf()
-            };
-            design_for(&at.member.feature, Some(at), &design_logs)
-        };
-        let finish = || -> StageStop {
-            eprintln!("orq: the group's design code review and code review over the whole branch");
-            let reviews = [
-                (orq_orchestrator::GROUP_DESIGN_CODE_REVIEW_STAGE, "These are the commits of every member of a design group, each built and design reviewed in turn: review the whole branch once more for how the members' components fit the design together."),
-                (orq_orchestrator::GROUP_CODE_REVIEW_STAGE, "These are the commits of every member of a design group: review the whole branch once, as one change."),
-            ];
-            for (stage, what) in reviews {
-                let reviewer = spec(&options.reviewer);
-                let mut reviewer_options =
-                    format!("--reviewer {} --model {}", reviewer.harness, reviewer.model);
-                if let Some(thinking) = &reviewer.thinking {
-                    reviewer_options.push_str(&format!(" --thinking {thinking}"));
-                }
-                let skill =
-                    orq_agents::skill_command(&options.implementer.harness, "review-and-fix")
-                        .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-                let task = format!(
-                    "{skill} {}..HEAD {reviewer_options}\n\n{what}",
-                    record.base_sha
-                );
-                let allowed_commands = recheck_permissions(store, record, settings, logs)?;
-                let marker = (options.interactive && settings.auto_exit != Some(false))
-                    .then(|| logs.join(format!("{stage}.done")));
-                let args = adapter_for(&options.implementer.harness)
-                    .and_then(|adapter| {
-                        adapter.fix_argv(&FixRequest {
-                            implementer: spec(&implementer),
-                            task: &task,
-                            exit_marker: marker.as_deref().and_then(Path::to_str),
-                            attended: options.interactive,
-                            allowed_commands: &allowed_commands,
-                            // The whole group's branch, standard members too.
-                            frontend: false,
-                        })
-                    })
-                    .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-                let session = ImplementSession {
-                    program: claude_program,
-                    args: &args,
-                    env: database_env,
-                    cwd: worktree,
-                    session_id: None,
-                    log: &logs.join(format!("{stage}.log")),
-                    terminal: options.interactive,
-                    exit_marker: marker.as_deref(),
-                };
-                fix_features.before(stage);
-                let outcome =
-                    orq_orchestrator::run_design_group_review(store, run_id, &session, stage);
-                fix_features.settle();
-                record_extra_features(
-                    store,
-                    record,
-                    &orq_features::ledger_path(options.project),
-                    options.features,
-                    stage,
-                );
-                record_undeclared_files(
-                    store,
-                    record,
-                    &orq_features::ledger_path(options.project),
-                    options.features,
-                    settings.rebase_generated.as_deref().unwrap_or_default(),
-                    stage,
-                );
-                if let orq_orchestrator::CorrectionOutcome::Stopped(reason) = outcome? {
-                    return stopped(Ending::Failed, reason).map(Some);
-                }
-                // A review that left its fix uncommitted would rebase and deliver without it.
-                if let ImplementCheck::Blocked { reason } = check_implement_outcome(store, run_id)?
-                {
-                    return stopped(
-                        Ending::Blocked,
-                        format!("the {stage} session left the branch unready: {reason}"),
-                    )
-                    .map(Some);
-                }
-            }
-            Ok(None)
-        };
-        let mut steps = PipelineGroupSteps {
-            implement: &implement_member,
-            gate: &gate_member,
-            design: &design_member,
-            finish: &finish,
-        };
-        if let Some(stop) =
-            orq_orchestrator::run_design_group(store, run_id, &group_members, &mut steps)?
-        {
-            return Ok(member_stop(stop));
-        }
-    }
     if !done("gate") {
         if at_boundary(
             store,
@@ -5371,40 +4692,15 @@ fn stages(
                 return Ok(stop);
             }
         }
-        if let Some(stop) = design()? {
-            return Ok(stop);
-        }
         if let Some(stop) = check()? {
             return Ok(stop);
         }
     }
-    // Evidence is bound to the commit: a gate fix since the design passed gets a verification review first.
-    if let Some(stop) = design()? {
-        return Ok(stop);
-    }
     if starts_a_quick_fix(options) && !options.publish {
-        // A rebase, design or gate fix since the session may have grown it past the lane.
+        // A rebase or gate fix since the session may have grown it past the lane.
         let events = store.events(run_id)?;
         if let Some(detail) = outgrown_quick_fix(options, record, &events, &settings)? {
             return stopped(Ending::Blocked, detail);
-        }
-        // A fix to a template, stylesheet or script shows the pages its session named, or why it does not. A
-        // capture that cannot happen is in the record, never a failed run.
-        match changed_files(record, &events) {
-            Ok(changed) => {
-                orq_orchestrator::capture_quick_fix_pages(
-                    &orq_orchestrator::QuickFixPagesRun {
-                        worktree,
-                        design: settings.design.as_ref(),
-                        changed: &changed,
-                        notes: &session_notes(&events),
-                        run_logs: logs,
-                        env: &databases.env,
-                    },
-                    &orq_orchestrator::capture_design,
-                );
-            }
-            Err(err) => eprintln!("orq: no page screenshots: {err}"),
         }
         // In a merge-local project a quick fix that passed waits for the person to merge it: it is neither
         // merged nor pushed, and keeps its branch and worktree. In a review project it goes on to the review
@@ -5433,18 +4729,12 @@ fn stages(
         if cleanup_worktree(store, run_id, ready, ci)? == orq_orchestrator::CleanupOutcome::Removed
         {
             let keep = settings.keep_test_db.unwrap_or(false);
-            let mut dropped = orq_orchestrator::drop_test_databases(
+            let dropped = orq_orchestrator::drop_test_databases(
                 &options.project.root,
                 &databases.names,
                 settings.test_db_drop_cmd.as_deref(),
                 keep,
             );
-            // Those of the worktree the design review captured the target's page in, should any be left.
-            dropped.extend(orq_orchestrator::drop_baseline_databases(
-                &options.project.root,
-                &record.branch,
-                settings,
-            ));
             if !dropped.is_empty() {
                 use std::io::Write;
                 let log = std::fs::OpenOptions::new()
@@ -5505,11 +4795,7 @@ fn stages(
             options.set_aside,
             options.rebase,
             &mut |reason| resolve_conflict(reason),
-            &mut || match check()? {
-                // A catch-up rebase moves the head: the page is verified again before it lands.
-                None => design(),
-                stop => Ok(stop),
-            },
+            &mut || check(),
             &mut || match delivery_review(store, record, options, logs)? {
                 Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
                     unavailable = None;
@@ -5803,15 +5089,7 @@ fn stages(
         }
     }
     let mut detail = None;
-    // A CI fix since the design passed gets a verification review before the review is ready.
     if ready {
-        // The design step may commit more (a correction round and its code review): the lane is checked again
-        // after it, so a quick fix it grew past the limits stops here too.
-        if let Some(stop) = design_then_lane_check(design, || {
-            outgrown_quick_fix(options, record, &store.events(run_id)?, settings)
-        })? {
-            return Ok(stop);
-        }
         // The final review of what the review request holds is reported with it and never blocks it. The
         // quick-fix lane skips it: the change is small and its PR/MR is where the person looks.
         let reviewed = if starts_a_quick_fix(options) {
@@ -5859,130 +5137,6 @@ fn stages(
         ci_green,
     })
 }
-
-/// A frontend run's `design_package` step, before any agent: the feature's package is checked and frozen. `Some`
-/// with how the run stops: waiting for design files (listed in its events), or a package that cannot be used.
-/// `feature` is the run's one frontend feature, or a design group's first frontend member: the package is frozen
-/// once, for the whole group.
-fn design_package(
-    store: &RunStore,
-    run_id: &str,
-    options: &Options<'_>,
-    feature: &str,
-    settings: &orq_orchestrator::RunSettings,
-    logs: &Path,
-    worktree: &Path,
-) -> Result<Option<Report>, StoreError> {
-    let Some(design) = settings.design.as_ref() else {
-        return stopped(Ending::NeedsReview, "this frontend feature's project has no design settings: add a [design] table to .orq/run.toml").map(Some);
-    };
-    orq_orchestrator::record_design_package(store, run_id, "stage.started", serde_json::json!({}))?;
-    let main_checkout = crate::kind_root(options.project);
-    let run = orq_orchestrator::DesignPackageRun {
-        main_checkout: &main_checkout,
-        feature,
-        settings: design,
-        run_logs: logs,
-        worktree,
-        limits: Default::default(),
-    };
-    // A package already frozen for the run (carried from the run it resumes) is checked unchanged, never frozen again.
-    let files_needed = |needed: orq_orchestrator::DesignFilesNeeded| {
-        let files: Vec<serde_json::Value> = needed
-            .files
-            .iter()
-            .map(|f| serde_json::json!({"what": f.what, "path": f.path}))
-            .collect();
-        orq_orchestrator::record_design_package(
-            store,
-            run_id,
-            "design.files_needed",
-            serde_json::json!({"feature": needed.feature, "files": files}),
-        )?;
-        stopped(Ending::DesignFilesNeeded, needed.message()).map(Some)
-    };
-    let scope = match run_design_scope(&orq_features::ledger_path(options.project), logs, feature) {
-        Ok(scope) => scope,
-        Err(reason) => {
-            return stopped(
-                Ending::Failed,
-                format!("the design package cannot be used: {reason}"),
-            )
-            .map(Some)
-        }
-    };
-    match orq_orchestrator::resume_design_package_scoped(&run, scope.as_ref()) {
-        orq_orchestrator::DesignPackageOutcome::Frozen(manifest) => {
-            // Infer mode: the design preparer writes what the package lacks before the implementer.
-            // A run reviewed in the session needs no design reviewer: with no preparer either, the package is
-            // frozen as supplied.
-            let preparer_agent = if design.mode != orq_orchestrator::DesignMode::Infer {
-                None
-            } else if design_in_session(options, settings) {
-                match session_design_preparer(options.project) {
-                    Ok(preparer) => preparer,
-                    Err(reason) => {
-                        return stopped(
-                            Ending::NeedsReview,
-                            format!("the design preparer cannot run: {reason}"),
-                        )
-                        .map(Some)
-                    }
-                }
-            } else {
-                match design_agents(options.project) {
-                    Ok((_, _, preparer)) => Some(preparer),
-                    Err(reason) => {
-                        return stopped(
-                            Ending::NeedsReview,
-                            format!("the design preparer cannot run: {reason}"),
-                        )
-                        .map(Some)
-                    }
-                }
-            };
-            if let Some(preparer_agent) = preparer_agent {
-                let skill = orq_agents::design_skill("design-prepare").unwrap_or_default();
-                let mut preparer = orq_orchestrator::AgentPreparer {
-                    agent: &preparer_agent,
-                    worktree,
-                    skill: &skill,
-                    log: logs.join("design/preparer.log"),
-                    timeout: DESIGN_AGENT_TIMEOUT,
-                };
-                match orq_orchestrator::prepare_design(&run, &manifest, &mut preparer) {
-                    orq_orchestrator::DesignPrepareOutcome::Skipped
-                    | orq_orchestrator::DesignPrepareOutcome::Prepared(_) => {}
-                    orq_orchestrator::DesignPrepareOutcome::FilesNeeded(needed) => {
-                        return files_needed(needed)
-                    }
-                    orq_orchestrator::DesignPrepareOutcome::Failed(reason) => {
-                        return stopped(Ending::Failed, reason).map(Some)
-                    }
-                }
-            }
-            orq_orchestrator::record_design_package(
-                store,
-                run_id,
-                "stage.completed",
-                serde_json::json!({}),
-            )?;
-            Ok(None)
-        }
-        orq_orchestrator::DesignPackageOutcome::FilesNeeded(needed) => files_needed(needed),
-        orq_orchestrator::DesignPackageOutcome::Refused(problems) => stopped(
-            Ending::Failed,
-            format!("the design package cannot be used: {}", problems.join("; ")),
-        )
-        .map(Some),
-        orq_orchestrator::DesignPackageOutcome::Changed(reason) => {
-            stopped(Ending::NeedsReview, reason).map(Some)
-        }
-    }
-}
-
-/// How long one design agent (preparer, reviewer or verifier) may take.
-const DESIGN_AGENT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// How long the delivery reviewer may take.
 const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -6042,7 +5196,7 @@ fn delivery_reviewer(
         return Box::new(Unstartable(refused));
     }
     Box::new(orq_orchestrator::AgentDeliveryReviewer {
-        agent: orq_orchestrator::DesignAgent {
+        agent: orq_orchestrator::ReviewerAgent {
             program,
             harness: reviewer.harness.clone(),
             model: reviewer.model.clone(),
@@ -6073,249 +5227,6 @@ fn sandbox_refuses(program: &Path) -> Option<String> {
             temp.display()
         )
     })
-}
-
-/// The design reviewer, verifier and preparer the project's settings name.
-fn design_agents(
-    project: &orq_git::Project,
-) -> Result<
-    (
-        orq_orchestrator::DesignAgent,
-        orq_orchestrator::DesignAgent,
-        orq_orchestrator::DesignAgent,
-    ),
-    String,
-> {
-    let settings = crate::project_settings(project)?;
-    let uses_pi = [
-        &settings.design_reviewer,
-        &settings.design_verifier,
-        &settings.design_preparer,
-    ]
-    .iter()
-    .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
-    let listing = if uses_pi {
-        find_program("pi")
-            .and_then(|program| crate::pi_model_listing(&program, crate::PI_LISTING_WAIT))
-    } else {
-        None
-    };
-    let agents = orq_core::project_settings::design_agents(
-        &settings,
-        orq_agents::effort_levels,
-        listing.as_deref(),
-    )?;
-    Ok((
-        design_agent(&agents.reviewer),
-        design_agent(&agents.verifier),
-        design_agent(&agents.preparer),
-    ))
-}
-
-/// The design preparer of a run reviewed in the session: the one the settings name, else none.
-fn session_design_preparer(
-    project: &orq_git::Project,
-) -> Result<Option<orq_orchestrator::DesignAgent>, String> {
-    let settings = crate::project_settings(project)?;
-    let uses_pi = [&settings.design_preparer, &settings.design_reviewer]
-        .iter()
-        .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
-    let listing = if uses_pi {
-        find_program("pi")
-            .and_then(|program| crate::pi_model_listing(&program, crate::PI_LISTING_WAIT))
-    } else {
-        None
-    };
-    let preparer = orq_core::project_settings::session_design_preparer(
-        &settings,
-        orq_agents::effort_levels,
-        listing.as_deref(),
-    )?;
-    Ok(preparer.as_ref().map(design_agent))
-}
-
-fn design_agent(agent: &orq_core::project_settings::ProjectAgent) -> orq_orchestrator::DesignAgent {
-    orq_orchestrator::DesignAgent {
-        program: PathBuf::from(&agent.harness),
-        harness: agent.harness.clone(),
-        model: agent.model.clone(),
-        thinking: agent.effort.clone(),
-    }
-}
-
-// A correction part's task must pass the implementer's context check.
-const _: () = assert!(orq_orchestrator::DESIGN_FIX_TASK_LIMIT <= orq_agents::MAX_CONTEXT_CHARS);
-
-/// How the run stops when its design review step ends: `None` when the page passed. A review that asks for files
-/// pauses as `design_files_needed`, with the files listed and the report named.
-fn design_loop_ending(outcome: orq_orchestrator::DesignLoopOutcome) -> Option<(Ending, String)> {
-    let with_report = |reason: String, report: Option<PathBuf>| match report {
-        Some(report) => format!("{reason}; the report is at {}", report.display()),
-        None => reason,
-    };
-    match outcome {
-        orq_orchestrator::DesignLoopOutcome::Passed { .. } => None,
-        orq_orchestrator::DesignLoopOutcome::NeedsReview { reason, report } => {
-            Some((Ending::NeedsReview, with_report(reason, report)))
-        }
-        orq_orchestrator::DesignLoopOutcome::Stopped { reason } => Some((Ending::Failed, reason)),
-        orq_orchestrator::DesignLoopOutcome::FilesNeeded {
-            reason,
-            request,
-            report,
-            ..
-        } => Some((
-            Ending::DesignFilesNeeded,
-            format!("{}\n{}", with_report(reason, report), request.message()),
-        )),
-    }
-}
-
-/// Checks the package anew for a run its design review paused for files, which goes on only once each
-/// file asked for (`requested`) is there, and freezes it.
-fn refreeze_package(
-    run: &orq_orchestrator::DesignPackageRun,
-    requested: &orq_orchestrator::DesignFilesNeeded,
-) -> orq_orchestrator::Refreeze {
-    // The scope the run's package was frozen with stays the one checked anew.
-    refreeze_of(orq_orchestrator::refreeze_design_package_scoped(
-        run, requested, None,
-    ))
-}
-
-/// What the package checked anew on resume means for the design loop.
-fn refreeze_of(outcome: orq_orchestrator::DesignPackageOutcome) -> orq_orchestrator::Refreeze {
-    match outcome {
-        orq_orchestrator::DesignPackageOutcome::Frozen(_) => orq_orchestrator::Refreeze::Frozen,
-        orq_orchestrator::DesignPackageOutcome::FilesNeeded(needed) => {
-            orq_orchestrator::Refreeze::FilesNeeded(needed)
-        }
-        orq_orchestrator::DesignPackageOutcome::Refused(problems) => {
-            orq_orchestrator::Refreeze::Stopped(format!(
-                "the design package cannot be used: {}",
-                problems.join("; ")
-            ))
-        }
-        orq_orchestrator::DesignPackageOutcome::Changed(reason) => {
-            orq_orchestrator::Refreeze::Stopped(reason)
-        }
-    }
-}
-
-/// The design loop's steps on the run's worktree: the real capture and review, and the implementer's fix session.
-struct PipelineDesignSteps<'a> {
-    worktree: &'a Path,
-    max_correction_rounds: u32,
-    /// The feature whose package folder the design comes from.
-    feature: &'a str,
-    /// The run's logs, where a shared package's frozen scope is recorded.
-    run_logs: &'a Path,
-    /// A review of round `n`, given the person's issues the run holds so far.
-    review:
-        &'a dyn Fn(u32, &[orq_orchestrator::PersonGrant]) -> orq_orchestrator::DesignReviewOutcome,
-    correct: &'a dyn Fn(
-        u32,
-        &orq_orchestrator::CorrectionPart,
-    ) -> Result<orq_orchestrator::CorrectionOutcome, StoreError>,
-    review_code: &'a dyn Fn(u32, &str) -> Result<orq_orchestrator::CorrectionOutcome, StoreError>,
-    refreeze: &'a dyn Fn(&orq_orchestrator::DesignFilesNeeded) -> orq_orchestrator::Refreeze,
-}
-
-impl orq_orchestrator::DesignLoopSteps for PipelineDesignSteps<'_> {
-    fn head(&mut self) -> Result<String, StoreError> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(self.worktree)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .map_err(|e| StoreError::Corrupt(format!("cannot read the run's head: {e}")))?;
-        if !out.status.success() {
-            return Err(StoreError::Corrupt(
-                "cannot read the run's head".to_string(),
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    }
-
-    fn review(&mut self, round: u32) -> Result<orq_orchestrator::DesignReviewOutcome, StoreError> {
-        Ok((self.review)(round, &[]))
-    }
-
-    fn review_with_person(
-        &mut self,
-        round: u32,
-        person: &[orq_orchestrator::PersonGrant],
-    ) -> Result<orq_orchestrator::DesignReviewOutcome, StoreError> {
-        Ok((self.review)(round, person))
-    }
-
-    /// A whole round as one part; the loop gives the implementer parts through `correct_part`.
-    fn correct(
-        &mut self,
-        batch: u32,
-        issues: &[orq_orchestrator::ReviewIssue],
-        suggestions: &[String],
-    ) -> Result<orq_orchestrator::CorrectionOutcome, StoreError> {
-        let part = orq_orchestrator::CorrectionPart {
-            part: 1,
-            of: 1,
-            sections: Vec::new(),
-            issues: issues.to_vec(),
-            suggestions: suggestions.to_vec(),
-            task: with_design_scope(
-                &orq_orchestrator::design_fix_task(
-                    batch,
-                    self.max_correction_rounds,
-                    issues,
-                    suggestions,
-                ),
-                self.run_logs,
-            ),
-        };
-        (self.correct)(batch, &part)
-    }
-
-    fn correct_part(
-        &mut self,
-        batch: u32,
-        part: &orq_orchestrator::CorrectionPart,
-    ) -> Result<orq_orchestrator::CorrectionOutcome, StoreError> {
-        (self.correct)(batch, part)
-    }
-
-    fn review_code(
-        &mut self,
-        batch: u32,
-        from: &str,
-    ) -> Result<orq_orchestrator::CorrectionOutcome, StoreError> {
-        (self.review_code)(batch, from)
-    }
-
-    /// The package folder's name: the shared package the run was frozen with, else the feature's own.
-    fn package_feature(&mut self) -> Option<String> {
-        Some(package_name(self.run_logs, self.feature))
-    }
-
-    fn design_scope_note(&mut self) -> Option<String> {
-        design_scope_note_of(self.run_logs)
-    }
-
-    fn refreeze(
-        &mut self,
-        requested: &orq_orchestrator::DesignFilesNeeded,
-    ) -> Result<orq_orchestrator::Refreeze, StoreError> {
-        Ok((self.refreeze)(requested))
-    }
-}
-
-/// A refusal's text, for a run that has already started.
-fn start_error_text(err: StartError) -> String {
-    match err {
-        StartError::Busy(text)
-        | StartError::Refused(text)
-        | StartError::Limit(text)
-        | StartError::Other(text) => text,
-    }
 }
 
 /// How long a run waits for its review report before moving on without it.
@@ -6708,7 +5619,6 @@ fn ci_verdict(outcome: CiFixOutcome) -> CiOutcome {
 #[cfg(test)]
 mod tests {
     use super::ahead_count;
-    use std::cell::Cell;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{ExitStatus, Output};
 
@@ -6718,48 +5628,6 @@ mod tests {
             stdout: stdout.as_bytes().to_vec(),
             stderr: b"fatal: bad object\n".to_vec(),
         }
-    }
-
-    /// The quick-fix lane is checked after the final design step, so a quick fix the design correction grew past
-    /// the lane stops as too big; a design step that stops the run is not followed by the check.
-    #[test]
-    fn the_lane_check_runs_after_the_design_step_and_only_when_it_did_not_stop_the_run() {
-        use super::{design_then_lane_check, stopped, Ending};
-        // The design step commits a sixth file; only a check made after it sees it.
-        let committed = Cell::new(false);
-        let stop = design_then_lane_check(
-            || {
-                committed.set(true);
-                Ok(None)
-            },
-            || {
-                Ok(committed
-                    .get()
-                    .then(|| "too big for a quick fix: it changes 6 files".to_string()))
-            },
-        )
-        .unwrap()
-        .expect("the quick fix grown by the design step stops");
-        assert_eq!(stop.ending.name(), "blocked");
-        assert!(stop.detail.unwrap().contains("too big for a quick fix"));
-
-        // One that still fits goes on.
-        let fits = design_then_lane_check(|| Ok(None), || Ok(None)).unwrap();
-        assert!(fits.is_none());
-
-        // A design step that stops the run keeps its own ending, and the lane is not checked.
-        let checked = Cell::new(false);
-        let design_stop = design_then_lane_check(
-            || stopped(Ending::NeedsReview, "design needs review").map(Some),
-            || {
-                checked.set(true);
-                Ok(Some("too big".to_string()))
-            },
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(design_stop.ending.name(), "needs_review");
-        assert!(!checked.get());
     }
 
     /// The implement session is told the crates its branch changed that have a tests folder, each once,
@@ -6911,126 +5779,6 @@ mod tests {
         );
     }
 
-    /// A design review that asks for files pauses the run as `design_files_needed`, with the reason, the
-    /// list of files and the report; on resume the package checked anew is frozen, still lacks files, or is refused.
-    #[test]
-    fn a_design_review_asking_for_files_pauses_for_them_and_the_resumed_package_is_checked_anew() {
-        use orq_orchestrator::{
-            DesignFilesNeeded, DesignLoopOutcome, DesignPackageOutcome, NeededFile, Refreeze,
-        };
-        let request = DesignFilesNeeded {
-            feature: "landing-page".to_string(),
-            files: vec![NeededFile {
-                what: "the approved signature artwork".to_string(),
-                path: "designs/landing-page/assets/signatures.svg".to_string(),
-            }],
-        };
-        let paused = DesignLoopOutcome::FilesNeeded {
-            reason: "the design needs files the package does not have: designs/landing-page/assets/signatures.svg (the approved signature artwork)".to_string(),
-            request: request.clone(),
-            open: Vec::new(),
-            report: Some(std::path::PathBuf::from("/logs/run-1/design/report.md")),
-        };
-        let (ending, text) = super::design_loop_ending(paused).expect("the run stops");
-        assert!(matches!(ending, super::Ending::DesignFilesNeeded));
-        assert!(
-            text.starts_with("the design needs files the package does not have: "),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "- the approved signature artwork: designs/landing-page/assets/signatures.svg"
-            ),
-            "{text}"
-        );
-        assert!(text.contains("/logs/run-1/design/report.md"), "{text}");
-        assert!(super::design_loop_ending(DesignLoopOutcome::Passed {
-            head: "h".to_string()
-        })
-        .is_none());
-        let (ending, _) = super::design_loop_ending(DesignLoopOutcome::NeedsReview {
-            reason: "r".to_string(),
-            report: None,
-        })
-        .unwrap();
-        assert!(matches!(ending, super::Ending::NeedsReview));
-        let (ending, text) = super::design_loop_ending(DesignLoopOutcome::Stopped {
-            reason: "s".to_string(),
-        })
-        .unwrap();
-        assert!(matches!(ending, super::Ending::Failed));
-        assert_eq!(text, "s");
-
-        assert_eq!(
-            super::refreeze_of(DesignPackageOutcome::FilesNeeded(request.clone())),
-            Refreeze::FilesNeeded(request)
-        );
-        assert_eq!(
-            super::refreeze_of(DesignPackageOutcome::Refused(vec![
-                "DESIGN.md is not UTF-8".to_string()
-            ])),
-            Refreeze::Stopped(
-                "the design package cannot be used: DESIGN.md is not UTF-8".to_string()
-            )
-        );
-        assert_eq!(
-            super::refreeze_of(DesignPackageOutcome::Changed("moved".to_string())),
-            Refreeze::Stopped("moved".to_string())
-        );
-    }
-
-    /// On resume the package is checked for the files the design review asked for, not only by its own checks.
-    #[test]
-    fn a_resumed_run_stays_paused_until_the_files_its_design_review_asked_for_are_there() {
-        use orq_orchestrator::{
-            DesignFilesNeeded, DesignMode, DesignPackageRun, DesignSettings, NeededFile, Refreeze,
-        };
-        let (checkout, logs, worktree) = (
-            orq_test_support::TempDir::new("orq-refreeze-checkout"),
-            orq_test_support::TempDir::new("orq-refreeze-logs"),
-            orq_test_support::TempDir::new("orq-refreeze-worktree"),
-        );
-        let settings = DesignSettings {
-            start_command: None,
-            ready_path: "/".to_string(),
-            ready_timeout: std::time::Duration::from_secs(1),
-            max_correction_rounds: 3,
-            verify_after_rounds: 2,
-            mode: DesignMode::Prepared,
-            review: orq_orchestrator::DesignReviewBy::Rounds,
-            viewports: Default::default(),
-        };
-        let run = DesignPackageRun {
-            main_checkout: checkout.path(),
-            feature: "landing-page",
-            settings: &settings,
-            run_logs: logs.path(),
-            worktree: worktree.path(),
-            limits: Default::default(),
-        };
-        let request = DesignFilesNeeded {
-            feature: "landing-page".to_string(),
-            files: vec![NeededFile {
-                what: "the approved signature artwork".to_string(),
-                path: "designs/landing-page/assets/signatures.svg".to_string(),
-            }],
-        };
-        assert_eq!(
-            super::refreeze_package(&run, &request),
-            Refreeze::FilesNeeded(request.clone())
-        );
-        let asked = checkout
-            .path()
-            .join("designs/landing-page/assets/signatures.svg");
-        std::fs::create_dir_all(asked.parent().unwrap()).unwrap();
-        std::fs::write(&asked, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
-        assert_ne!(
-            super::refreeze_package(&run, &request),
-            Refreeze::FilesNeeded(request),
-            "the file asked for is there now"
-        );
-    }
-
     #[test]
     fn the_commit_count_must_come_from_a_successful_git_and_be_a_number() {
         assert_eq!(ahead_count(&output(0, "3\n")), Ok(3));
@@ -7179,112 +5927,6 @@ mod tests {
         // An unreadable ledger gives no specs rather than failing the run.
         assert!(super::feature_specs(&dir.join("missing.json"), &features).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_features_design_scope_comes_from_its_ledger_description() {
-        let dir = orq_test_support::process_temp_dir()
-            .join(format!("orq-design-scope-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let ledger = dir.join(".tdd-features.json");
-        std::fs::write(
-            &ledger,
-            r#"[{"featureName":"home-process","description":"Build it.\nDesign package: home\nDesign components: H02, H03\nDesign components done: H01","status":"pending"},{"featureName":"plain","description":"no design lines","status":"pending"},{"featureName":"bad","description":"Design package: two words","status":"pending"}]"#,
-        )
-        .unwrap();
-        let scope = super::ledger_design_scope(&ledger, "home-process")
-            .unwrap()
-            .unwrap();
-        assert_eq!(scope.package, "home");
-        assert_eq!(
-            scope.components,
-            Some(vec!["H02".to_string(), "H03".to_string()])
-        );
-        assert_eq!(scope.done, vec!["H01".to_string()]);
-        // Without the lines, or without a description, nothing changes.
-        assert_eq!(super::ledger_design_scope(&ledger, "plain").unwrap(), None);
-        assert_eq!(super::ledger_design_scope(&ledger, "gone").unwrap(), None);
-        // A line that cannot be read stops the run with the reason.
-        assert!(super::ledger_design_scope(&ledger, "bad").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_design_steps_give_the_loop_the_scope_note_rather_than_lengthening_planned_tasks() {
-        let logs = orq_test_support::process_temp_dir()
-            .join(format!("orq-design-scope-note-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&logs);
-        std::fs::create_dir_all(logs.join("design")).unwrap();
-        assert_eq!(super::design_scope_note_of(&logs), None);
-        let scope = orq_orchestrator::DesignScope {
-            feature: "home-process".to_string(),
-            package: "home".to_string(),
-            components: Some(vec!["H02".to_string()]),
-            done: Vec::new(),
-        };
-        std::fs::write(
-            logs.join("design/scope.json"),
-            serde_json::to_string(&scope).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            super::design_scope_note_of(&logs),
-            orq_orchestrator::design_scope_note(&scope)
-        );
-        let _ = std::fs::remove_dir_all(&logs);
-    }
-
-    #[test]
-    fn a_resumed_runs_design_scope_is_the_frozen_one_whatever_the_ledger_now_says() {
-        let dir = orq_test_support::process_temp_dir()
-            .join(format!("orq-design-scope-resume-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("logs/design")).unwrap();
-        let ledger = dir.join(".tdd-features.json");
-        std::fs::write(&ledger, r#"[{"featureName":"home-process","description":"Design package: two words","status":"pending"}]"#).unwrap();
-        let logs = dir.join("logs");
-        // A run starting its package reads the ledger, and a line that cannot be read stops it.
-        assert!(super::run_design_scope(&ledger, &logs, "home-process").is_err());
-        // A run whose package is frozen keeps the frozen scope: the ledger is not read again.
-        std::fs::write(logs.join("design/manifest.json"), "{}").unwrap();
-        assert_eq!(
-            super::run_design_scope(&ledger, &logs, "home-process"),
-            Ok(None)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_features_design_scope_comes_from_its_ledger_description_and_reaches_the_fix_tasks_and_package_folder(
-    ) {
-        let logs = orq_test_support::process_temp_dir()
-            .join(format!("orq-design-scope-logs-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&logs);
-        std::fs::create_dir_all(&logs).unwrap();
-        // Without a frozen scope the task and the folder are as before.
-        assert_eq!(super::with_design_scope("fix it", &logs), "fix it");
-        assert_eq!(super::package_name(&logs, "home-process"), "home-process");
-        let scope = orq_orchestrator::DesignScope {
-            feature: "home-process".to_string(),
-            package: "home".to_string(),
-            components: Some(vec!["H02".to_string()]),
-            done: vec!["H01".to_string()],
-        };
-        std::fs::create_dir_all(logs.join("design")).unwrap();
-        std::fs::write(
-            logs.join("design/scope.json"),
-            serde_json::to_string(&scope).unwrap(),
-        )
-        .unwrap();
-        let task = super::with_design_scope("fix it", &logs);
-        assert!(task.starts_with("fix it"), "{task}");
-        assert!(
-            task.contains("H02") && task.contains("designs/home/") && task.contains("H01"),
-            "{task}"
-        );
-        assert_eq!(super::package_name(&logs, "home-process"), "home");
-        let _ = std::fs::remove_dir_all(&logs);
     }
 
     fn record_in(worktree: std::path::PathBuf) -> orq_orchestrator::RunRecord {

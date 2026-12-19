@@ -2176,13 +2176,6 @@ fn action_applies(
             record.feature_id
         ));
     }
-    // A run its design review stopped goes on with a person's design issues, not another code review.
-    if action.kind == QueueKind::ReviewAgain
-        && orq_orchestrator::design_review_stopped(&events)
-        && !review_again_possible(&record)
-    {
-        return Err(orq_orchestrator::DESIGN_STOPPED_REASON.to_string());
-    }
     let applies = match action.kind {
         QueueKind::Resume => matches!(
             summary.phase,

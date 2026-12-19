@@ -20,8 +20,7 @@
 //! - worktree_step_env.rs sets CARGO_HOME to check that a gate step does not inherit it.
 //!
 //! The tests that rerun one of their own tests in a child of this binary name it by its module path
-//! (`stopped_owner_ends_children::…`, `design_capture::…`, `terminal_handback::…`,
-//! `run_settings::…`).
+//! (`stopped_owner_ends_children::…`, `terminal_handback::…`, `run_settings::…`).
 
 mod accept_environment;
 mod accept_events;
@@ -35,20 +34,6 @@ mod ci_wait;
 mod delivery_review;
 mod delivery_review_post;
 mod delivery_review_send_back;
-mod design_capture;
-mod design_fix_parts;
-mod design_infer;
-mod design_infer_viewports;
-mod design_issue_needs_file;
-mod design_loop;
-mod design_package;
-mod design_person_issues;
-mod design_review;
-mod design_review_baseline;
-mod design_review_rules;
-mod design_shared_package;
-mod design_token_check;
-mod design_tokens;
 mod discard_run;
 mod fix_features;
 mod format_only_own_files;
@@ -76,7 +61,6 @@ mod project_run_limit_store;
 mod quick_fix_ci_watch;
 mod quick_fix_gate;
 mod quick_fix_landing;
-mod quick_fix_pages;
 mod quick_fix_review_rounds;
 mod reap;
 mod reap_databases;

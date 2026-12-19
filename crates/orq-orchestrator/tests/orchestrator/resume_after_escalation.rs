@@ -218,7 +218,7 @@ fn resume_after_escalation_a_run_blocked_by_its_escalated_review_is_resumed_with
 }
 
 #[test]
-fn resume_after_escalation_a_run_its_design_review_stopped_without_issues_is_refused_with_how_it_goes_on(
+fn resume_after_escalation_a_needs_review_run_with_no_escalated_review_is_refused_also_an_old_one_its_design_review_stopped(
 ) {
     let w = world_at(
         "design-stopped",
@@ -234,7 +234,7 @@ fn resume_after_escalation_a_run_its_design_review_stopped_without_issues_is_ref
 
     assert_eq!(
         refused,
-        "run-1: its design review stopped it: add design issues to run another round, or accept or discard it"
+        "run-1: its worktree has no escalated review to review again; accept or discard it"
     );
     let plain = world(
         "needs-review",

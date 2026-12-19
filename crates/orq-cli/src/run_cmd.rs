@@ -6,10 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::{
-    agents_of, fail, find_program, group_error, kind_root, ledger_error_text,
-    load_machine_run_limits, load_model_config, pi_model_listing, pipeline, printable,
-    project_settings, run_branches_from_the_target, storage, target_ahead_warning, usage_error,
-    PI_LISTING_WAIT,
+    agents_of, fail, find_program, group_error, ledger_error_text, load_machine_run_limits,
+    load_model_config, pi_model_listing, pipeline, printable, project_settings,
+    run_branches_from_the_target, storage, target_ahead_warning, usage_error, PI_LISTING_WAIT,
 };
 
 /// Exit codes of `orq run`, one per outcome (0 is a run that reached review_ready).
@@ -244,69 +243,6 @@ fn refuse(resuming: Option<&str>, message: &str, code: u8) -> ExitCode {
         None => eprintln!("orq: {message}"),
     }
     ExitCode::from(code)
-}
-
-/// Why a run of `features` may not start when one of them is frontend (marked in orq.db) and the project cannot
-/// run its design steps: no `[design]` table (`has_design_table` false), or design agents the project settings do
-/// not accept. Names the first frontend feature. `Ok(None)` when it may start, and always when none is frontend.
-/// A run whose design is reviewed in the session (`needs_design_agents` false) runs no design review, so its
-/// agents are not checked.
-fn frontend_design_refusal(
-    project: &orq_git::Project,
-    features: &[String],
-    has_design_table: bool,
-    needs_design_agents: bool,
-) -> Result<Option<String>, String> {
-    let Ok(roots) = orq_core::storage::StorageRoots::resolve(&|name| std::env::var(name).ok())
-    else {
-        return Ok(None);
-    };
-    let frontend =
-        orq_remote::projects::frontend_features_at(&roots.database(), &kind_root(project))?;
-    let Some(feature) = features
-        .iter()
-        .find(|feature| frontend.contains(feature.as_str()))
-    else {
-        return Ok(None);
-    };
-    let reason = if !has_design_table {
-        Some("this frontend feature's project has no design settings: add a [design] table to .orq/run.toml".to_string())
-    } else if needs_design_agents {
-        checked_design_agents(&project_settings(project)?).err()
-    } else {
-        None
-    };
-    Ok(reason.map(|reason| {
-        format!(
-            "feature {} may not start a run: {}",
-            printable(feature),
-            printable(&reason)
-        )
-    }))
-}
-
-/// The design agents a project with `settings` uses, checked as `orq_core::project_settings::design_agents`
-/// does; pi's models are listed only when a design role uses pi.
-pub(crate) fn checked_design_agents(
-    settings: &orq_core::project_settings::ProjectSettings,
-) -> Result<orq_core::project_settings::DesignAgents, String> {
-    let uses_pi = [
-        &settings.design_reviewer,
-        &settings.design_verifier,
-        &settings.design_preparer,
-    ]
-    .iter()
-    .any(|agent| agent.as_ref().is_some_and(|agent| agent.harness == "pi"));
-    let listing = if uses_pi {
-        find_program("pi").and_then(|program| pi_model_listing(&program, PI_LISTING_WAIT))
-    } else {
-        None
-    };
-    orq_core::project_settings::design_agents(
-        settings,
-        orq_agents::effort_levels,
-        listing.as_deref(),
-    )
 }
 
 /// The implementer effort and model the features of a run ask for.
@@ -632,26 +568,6 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     if let Some(model) = choice.model {
         models.implementer.model = model;
     }
-    // A frontend run whose design steps cannot run is refused before it is recorded; a resume (run again once
-    // the agents are set) and a publish keep what the run itself does.
-    if !parsed.resume && !parsed.publish {
-        // An attended run reviewed in the session needs no design reviewer; an unattended one keeps the rounds.
-        let in_session = !parsed.unattended
-            && run_settings
-                .design
-                .as_ref()
-                .is_some_and(|design| design.review == orq_orchestrator::DesignReviewBy::Session);
-        match frontend_design_refusal(
-            &project,
-            &features,
-            run_settings.design.is_some(),
-            !in_session,
-        ) {
-            Ok(None) => {}
-            Ok(Some(message)) => return refuse(resuming, &message, EXIT_INELIGIBLE),
-            Err(message) => return fail(message),
-        }
-    }
     if parsed.detach || parsed.check {
         if parsed.run_id.is_some() || (parsed.detach && parsed.check) {
             return usage_error();
@@ -808,9 +724,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
                 | pipeline::Ending::Paused
                 | pipeline::Ending::Merged
                 | pipeline::Ending::Completed => 0,
-                pipeline::Ending::Blocked
-                | pipeline::Ending::NeedsReview
-                | pipeline::Ending::DesignFilesNeeded => EXIT_BLOCKED,
+                pipeline::Ending::Blocked | pipeline::Ending::NeedsReview => EXIT_BLOCKED,
                 pipeline::Ending::Failed => EXIT_FAILED,
             })
         }
@@ -1414,9 +1328,7 @@ fn list_runs_reconciled(
 /// new run on the same branch and worktree. Nothing changes without confirmation, for a run that is
 /// not paused, or when the checkpoint no longer matches the checkout. A run blocked on a rebase
 /// conflict resumes from the gate once a person finished the rebase; with `--fix-conflicts`, while
-/// the rebase is still stopped, a session of its implementer resolves it first. With
-/// `--design-issues <file.json>`, a frontend run that ended needing review or failed in its design review
-/// step is given a person's issues and one extra correction round for them.
+/// the rebase is still stopped, a session of its implementer resolves it first.
 /// `orq run merge <run-id> --set-aside`: resumes a merge-local run blocked by uncommitted changes in
 /// the checkout, setting aside the changes that overlap the run's files while it is merged.
 pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
@@ -1473,39 +1385,6 @@ pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
     run_resume(&resume, true)
 }
 
-/// The longest `--design-issues` file read, in bytes.
-const DESIGN_ISSUES_MAX: u64 = 256 * 1024;
-
-/// `--design-issues <file>` of `orq run resume`, checked against run `run_id` without recording
-/// anything: the file's text and the run's viewports, or the readable reason it is refused.
-fn person_design_issues(
-    root: &Path,
-    repo: &Path,
-    store: &orq_orchestrator::RunStore,
-    run_id: &str,
-    file: &Path,
-) -> Result<(String, Vec<String>), String> {
-    use std::io::Read;
-    let name = file.display();
-    let mut text = String::new();
-    std::fs::File::open(file)
-        .and_then(|f| f.take(DESIGN_ISSUES_MAX + 1).read_to_string(&mut text))
-        .map_err(|e| format!("cannot read the design issues file {name}: {e}"))?;
-    if text.len() as u64 > DESIGN_ISSUES_MAX {
-        return Err(format!(
-            "the design issues file {name} is over {DESIGN_ISSUES_MAX} bytes"
-        ));
-    }
-    let settings = orq_orchestrator::load_run_settings(repo, &|name| std::env::var(name).ok())
-        .ok()
-        .and_then(|settings| settings.design);
-    let viewports =
-        orq_orchestrator::design_run_viewports(&root.join("logs").join(run_id), settings.as_ref());
-    orq_orchestrator::check_design_person_issues(store, run_id, &text, &viewports)
-        .map_err(|reason| format!("the design issues file {name} is refused: {reason}"))?;
-    Ok((text, viewports))
-}
-
 pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     let mut run_id = None;
     let mut yes = false;
@@ -1514,16 +1393,11 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     let mut fix_conflicts = false;
     let mut review_again = false;
     let mut answer: Option<OsString> = None;
-    let mut design_issues: Option<PathBuf> = None;
     let mut repo = PathBuf::from(".");
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
             Some("--yes") => yes = true,
-            Some("--design-issues") => match iter.next() {
-                Some(value) => design_issues = Some(PathBuf::from(value)),
-                None => return usage_error(),
-            },
             Some("--fix-conflicts") => fix_conflicts = true,
             Some("--review-again") => review_again = true,
             Some("--answer") => match iter.next() {
@@ -1573,20 +1447,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
             other => format!("cannot read run {}: {other:?}", printable(&run_id)),
         });
     }
-    // The person's issues are checked before anything starts, and recorded only once every other check passed.
-    let design_issues = match &design_issues {
-        None => None,
-        Some(file) => match person_design_issues(&root, &repo, &store, &run_id, file) {
-            Ok(issues) => Some(issues),
-            Err(reason) => {
-                return fail(format!(
-                    "cannot resume {}: {}",
-                    printable(&run_id),
-                    printable(&reason)
-                ))
-            }
-        },
-    };
     // A run sent back from its delivery review, also one that ended with its review ready, goes round
     // again from its session.
     let stopped = store
@@ -1648,8 +1508,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     };
     let checked = if review_again {
         orq_orchestrator::check_group_resume_reviewing_again(&store, &repo, &run_id)
-    } else if design_issues.is_some() {
-        orq_orchestrator::check_group_resume_with_design_issues(&store, &repo, &run_id)
     } else {
         orq_orchestrator::check_group_resume_fixing(&store, &repo, &run_id, fix_conflicts)
     };
@@ -1746,19 +1604,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     }
     if let Some(answer) = answer {
         forwarded.extend(["--answer".into(), answer]);
-    }
-    // Recorded on the stopped run once every check passed: the resumed run carries it with the rest of the
-    // design review step. Should the run still not start, issues given again replace these.
-    if let Some((text, viewports)) = &design_issues {
-        if let Err(reason) =
-            orq_orchestrator::record_design_person_issues(&store, &run_id, text, viewports)
-        {
-            return fail(format!(
-                "cannot resume {}: {}",
-                printable(&run_id),
-                printable(&reason)
-            ));
-        }
     }
     run_as(&forwarded, Some(&run_id))
 }

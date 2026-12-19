@@ -11,7 +11,7 @@ use std::time::Duration;
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
     held_by_delivery_review, land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer,
-    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, DesignAgent, Event, Landing,
+    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent,
     ReviewerAnswer, RunRecord, RunStore, SessionUsage,
 };
 use serde_json::{json, Value};
@@ -745,7 +745,7 @@ fn the_projects_reviewer_agent_reviews_read_only_and_its_usage_is_recorded() {
     )
     .unwrap();
     let mut reviewer = AgentDeliveryReviewer {
-        agent: DesignAgent {
+        agent: ReviewerAgent {
             program,
             harness: "claude".to_string(),
             model: "the-reviewer-model".to_string(),

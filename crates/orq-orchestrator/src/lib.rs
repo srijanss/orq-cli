@@ -11,12 +11,6 @@ mod conflict_fix;
 mod delivery_review;
 mod delivery_review_post;
 mod delivery_send_back;
-mod design_capture;
-mod design_infer;
-mod design_loop;
-mod design_package;
-mod design_review;
-mod design_tokens;
 mod discard;
 mod fix_features;
 mod format_revert;
@@ -90,53 +84,13 @@ pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
     held_by_delivery_review, run_delivery_review, stored_delivery_review, AgentDeliveryReviewer,
-    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAnswer,
-    DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent,
+    ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use delivery_review_post::post_delivery_review;
 pub use delivery_send_back::{
     cancel_send_back, ready_for_review, send_back_delivery_review, sent_back_before,
     sent_back_since_ending, SEND_BACK_LIMIT,
-};
-pub use design_capture::{
-    capture_design, capture_quick_fix_pages, capture_viewports, design_routes, find_chromium_in,
-    named_pages, CaptureOutcome, CaptureRecord, CaptureRun, CaptureViewport, NamedPages,
-    PageCapture, QuickFixPage, QuickFixPagesRun, QuickFixScreenshots, QuickFixShot,
-    QUICK_FIX_PAGES_DIR,
-};
-pub use design_infer::{
-    prepare_design, AgentPreparer, DesignPrepareOutcome, DesignPreparer, InferenceLabel,
-    InferredValue, PrepareAnswer, PrepareConflict, PrepareRequest, PreparedDesign, PreparedFile,
-    PreparerNeed,
-};
-pub use design_loop::{
-    carry_design, check_design_person_issues, design_code_review_task, design_fix_task,
-    design_round_label, design_run_viewports, design_scope_note, plan_correction_parts,
-    plan_correction_parts_noted, record_design_package, record_design_person_issues,
-    run_design_code_review, run_design_correction, run_design_correction_part, run_design_group,
-    run_design_group_review, run_design_loop, run_design_loop_member, CorrectionOutcome,
-    CorrectionPart, DesignGroupMember, DesignGroupSteps, DesignGroupStop, DesignLoopOutcome,
-    DesignLoopSteps, MemberAt, Refreeze, DESIGN_CODE_REVIEW_STAGE, DESIGN_FIX_STAGE,
-    DESIGN_FIX_TASK_LIMIT, DESIGN_PACKAGE_STAGE, DESIGN_REVIEW_STAGE, GROUP_CODE_REVIEW_STAGE,
-    GROUP_DESIGN_CODE_REVIEW_STAGE,
-};
-pub use design_package::{
-    design_components, design_scope, frozen_design_scope, member_design_logs,
-    refreeze_design_package, refreeze_design_package_scoped, resume_design_package,
-    resume_design_package_scoped, start_design_package, start_design_package_scoped,
-    AssignedViewport, DesignFilesNeeded, DesignManifest, DesignPackageOutcome, DesignPackageRun,
-    DesignScope, ManifestFile, MissingPieces, NeededFile, PackageLimits,
-};
-pub use design_review::{
-    drop_refused_needs, person_issues, review_design, review_design_with_baseline,
-    review_design_with_person, CheckStatus, DesignAgent, DesignBaseline, DesignReview,
-    DesignReviewOutcome, DesignReviewRun, DesignVerdict, IssueBasis, IssueNeeds, IssueStatus,
-    PersonGrant, ReviewCheck, ReviewIssue, Severity,
-};
-pub use design_tokens::{
-    apply_token_issues, check_design_tokens, normalize_token_value, parse_token_rules,
-    parse_tokens_css, parse_tokens_json, token_rule_selectors, DesignTokens, Rgba, RuleResult,
-    RuleStatus, TokenBinding, TokenCheck, TokenCheckStatus, TokenRule, TokenValue, TokenWarning,
 };
 pub use discard::{
     discard_preview, discard_run, discard_run_before_remove, discard_run_then,
@@ -207,13 +161,12 @@ pub use rebase::{private_ref_name, rebase_onto_commit, rebase_onto_target, Rebas
 pub use report_evidence::{recorded_evidence, RecordedEvidence};
 pub use resume::{
     active_runs, carry_rebase, check_answer_reaches_session, check_group_resume,
-    check_group_resume_fixing, check_group_resume_reviewing_again,
-    check_group_resume_with_design_issues, design_review_stopped, holds_run_slot, later_run_of,
+    check_group_resume_fixing, check_group_resume_reviewing_again, holds_run_slot, later_run_of,
     newest_run_of, newest_runs_of, plan_group_resume, plan_group_resume_fixing,
     plan_group_resume_reviewing_again, plan_group_resume_with, plan_resume, rebased_onto,
     record_group, record_inherited_implement, resumable_members, resume_check, resume_takes_a_slot,
     run_members, supersede_resumed, supersede_resumed_answered, supersede_resumed_with_session,
-    ResumePlan, DESIGN_STOPPED_REASON,
+    ResumePlan,
 };
 pub use retention_facts::{collect_run_facts, collect_run_facts_for, parse_rfc3339};
 pub use review_draft::{

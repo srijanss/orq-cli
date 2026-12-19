@@ -4,14 +4,15 @@
 //! the review report, the web and the merge request read one source. A failure of the review itself
 //! is recorded as "review unavailable" and never fails the run.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::Delivery;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::design_review::{agent_argv, run_agent_logged, DesignAgent, DesignTools};
 use crate::implement::{next_event_id, now_rfc3339};
 use crate::outcome::git_raw;
 use crate::session_usage::{usage_from_result, SessionUsage};
@@ -25,6 +26,129 @@ pub const DELIVERY_REVIEW_FILE: &str = "delivery-review.json";
 pub(crate) const DIFF_FILE: &str = "delivery-review.diff";
 /// The largest delivery review file read back.
 const MAX_STORED_BYTES: u64 = 4 * 1024 * 1024;
+/// The most a reviewer's answer may hold.
+const MAX_ANSWER: u64 = 4 * 1024 * 1024;
+
+/// The project's reviewer agent: the program run, its harness and model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewerAgent {
+    /// The harness's program: `pi` or `claude`, looked up on `PATH`, or a path.
+    pub program: PathBuf,
+    /// `pi` or `claude`.
+    pub harness: String,
+    pub model: String,
+    pub thinking: Option<String>,
+}
+
+/// A one-shot, read-only session of the agent's harness with read and search tools (never a write,
+/// edit or shell tool), the prompt last.
+fn agent_argv(agent: &ReviewerAgent, prompt: String) -> Result<Vec<String>, String> {
+    let mut argv = vec!["-p".to_string()];
+    match agent.harness.as_str() {
+        "pi" => {
+            // The checkout is the code under review, not a config: none of its extensions, MCP
+            // servers or context files load, so nothing of it runs or joins the session.
+            argv.extend(
+                [
+                    "--no-session",
+                    "--no-extensions",
+                    "--no-mcp",
+                    "--no-context-files",
+                    "--model",
+                    &agent.model,
+                ]
+                .map(str::to_string),
+            );
+            if let Some(thinking) = &agent.thinking {
+                argv.extend(["--thinking".to_string(), thinking.clone()]);
+            }
+            argv.extend(["--tools", "read,grep,find,ls"].map(str::to_string));
+        }
+        "claude" => {
+            argv.extend(["--model", &agent.model].map(str::to_string));
+            if let Some(thinking) = &agent.thinking {
+                argv.extend(["--effort".to_string(), thinking.clone()]);
+            }
+            argv.extend(
+                [
+                    "--tools",
+                    "Read,Grep,Glob",
+                    "--allowedTools",
+                    "Read,Grep,Glob",
+                    "--disable-slash-commands",
+                    "--strict-mcp-config",
+                    "--setting-sources",
+                    "user",
+                ]
+                .map(str::to_string),
+            );
+        }
+        other => return Err(format!("a reviewer cannot use the {other} harness")),
+    }
+    argv.push(prompt);
+    Ok(argv)
+}
+
+/// Runs the agent in `cwd`, in a process group of its own, and returns what it printed; its
+/// errors go to `log`. Stopped, with everything it started, at `timeout`.
+fn run_agent_logged(
+    agent: &ReviewerAgent,
+    role: &str,
+    argv: &[String],
+    cwd: &Path,
+    log: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+    let log = std::fs::File::create(log)
+        .map_err(|e| format!("the {role}'s log could not be made ({:?})", e.kind()))?;
+    let mut child = Command::new(&agent.program)
+        .args(argv)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout.map(|s| s.take(MAX_ANSWER + 1).read_to_end(&mut out));
+        out
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => break Err(format!("the {role} did not answer within {timeout:?}")),
+            Err(e) => {
+                break Err(format!(
+                    "the {role} could not be waited for ({:?})",
+                    e.kind()
+                ))
+            }
+        }
+    };
+    // Whatever the session left running is stopped with it.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    if status.is_err() {
+        let _ = child.wait();
+    }
+    let status = status?;
+    let out = reader.join().unwrap_or_default();
+    // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
+    if out.len() as u64 > MAX_ANSWER {
+        return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"));
+    }
+    if !status.success() {
+        return Err(format!("the {role} failed ({status})"));
+    }
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
 
 /// What a reviewer answered, with what its session used when the harness said.
 pub struct ReviewerAnswer {
@@ -41,7 +165,7 @@ pub trait DeliveryReviewer {
 /// search tools, never a write, edit or shell tool) in the run's worktree. A claude session answers
 /// in JSON so its usage is recorded; pi's usage is not known and so not recorded.
 pub struct AgentDeliveryReviewer {
-    pub agent: DesignAgent,
+    pub agent: ReviewerAgent,
     pub cwd: PathBuf,
     pub log: PathBuf,
     pub timeout: Duration,
@@ -49,13 +173,12 @@ pub struct AgentDeliveryReviewer {
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        let mut argv = agent_argv(&self.agent, DesignTools::Search, &[], prompt.to_string())
-            .map_err(|_| {
-                format!(
-                    "the delivery reviewer cannot use the {} harness",
-                    self.agent.harness
-                )
-            })?;
+        let mut argv = agent_argv(&self.agent, prompt.to_string()).map_err(|_| {
+            format!(
+                "the delivery reviewer cannot use the {} harness",
+                self.agent.harness
+            )
+        })?;
         let claude = self.agent.harness == "claude";
         if claude {
             // The prompt stays the last argument.

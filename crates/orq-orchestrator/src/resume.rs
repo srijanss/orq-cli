@@ -247,7 +247,6 @@ pub fn plan_group_resume_fixing(
         &crate::interrupted::process_is_alive,
         fix_conflicts,
         false,
-        false,
     )
 }
 
@@ -268,7 +267,6 @@ pub fn plan_group_resume_reviewing_again(
         &crate::interrupted::process_is_alive,
         false,
         true,
-        false,
     )
 }
 
@@ -416,35 +414,12 @@ pub fn plan_group_resume_with(
     members: &[String],
     alive: &dyn Fn(u32, Option<u64>) -> bool,
 ) -> Result<ResumePlan, String> {
-    plan(store, repo, project_id, members, alive, false, false, false)
+    plan(store, repo, project_id, members, alive, false, false)
 }
 
-/// Why a run that needs review, with `events`, cannot be reviewed again without an escalated review
-/// or one left open:
-/// one its design review stopped goes on only with a person's design issues.
-fn no_review_again(run_id: &str, events: &[Event]) -> String {
-    if design_review_stopped(events) {
-        format!("{run_id}: {DESIGN_STOPPED_REASON}")
-    } else {
-        format!(
-            "{run_id}: its worktree has no escalated review to review again; accept or discard it"
-        )
-    }
-}
-
-/// Why a run its design review stopped is not reviewed again.
-pub const DESIGN_STOPPED_REASON: &str =
-    "its design review stopped it: add design issues to run another round, or accept or discard it";
-
-/// Whether a run with `events` ended needing review in one of its design review steps.
-pub fn design_review_stopped(events: &[Event]) -> bool {
-    use crate::design_loop::{DESIGN_CODE_REVIEW_STAGE, DESIGN_FIX_STAGE, DESIGN_REVIEW_STAGE};
-    let summary = summarize_run(events);
-    summary.phase == RunPhase::NeedsReview
-        && matches!(
-            summary.stage.as_deref(),
-            Some(DESIGN_REVIEW_STAGE | DESIGN_FIX_STAGE | DESIGN_CODE_REVIEW_STAGE)
-        )
+/// Why a run that needs review cannot be reviewed again without an escalated review or one left open.
+fn no_review_again(run_id: &str) -> String {
+    format!("{run_id}: its worktree has no escalated review to review again; accept or discard it")
 }
 
 fn plan(
@@ -455,7 +430,6 @@ fn plan(
     alive: &dyn Fn(u32, Option<u64>) -> bool,
     fix_conflicts: bool,
     review_again: bool,
-    design_issues: bool,
 ) -> Result<ResumePlan, String> {
     let feature_id = members
         .first()
@@ -515,7 +489,7 @@ fn plan(
     let delivery_sent_back = crate::delivery_send_back::sent_back_since_ending(&events);
     match phase {
         RunPhase::Completed if delivery_sent_back => {}
-        // Waiting for design files: resumed once they are there, its package checked again first.
+        // An old run waiting for design files resumes as a standard run.
         RunPhase::Failed
         | RunPhase::Blocked
         | RunPhase::NeedsReview
@@ -617,17 +591,15 @@ fn plan(
     // escalated or, with none, of the one its finished session left with a blocking finding open
     // (an escalated review is always left open too, and both are the latest review, so it wins);
     // without either, nothing says what to review, so it is not resumed as new work.
-    // A design run given a person's issues goes on with its design review step instead.
-    let design_round = design_issues || crate::design_loop::design_grant_waiting(&events);
     // A quick fix ready to merge that the person sends back goes round again from its session, with
     // their note: its related tests and review round run again as they did.
     let sent_back = crate::accept::quick_fix_ready(&events) || delivery_sent_back;
     let review_again = match summarize_run(&events).phase {
-        RunPhase::NeedsReview if design_round || sent_back => None,
+        RunPhase::NeedsReview if sent_back => None,
         RunPhase::NeedsReview => Some(
             crate::review_escalation::review_left_open(&from.worktree, &from.base_sha)
                 .map_err(|e| format!("{}: cannot read the review ledger: {e}", from.run_id))?
-                .ok_or_else(|| no_review_again(&from.run_id, &events))?,
+                .ok_or_else(|| no_review_again(&from.run_id))?,
         ),
         // A failed run is reviewed again only when asked, from its last review, and only when
         // something came after it: otherwise there is nothing new to review.
@@ -986,27 +958,6 @@ pub fn check_group_resume_fixing(
 ) -> Result<(), String> {
     check_group_resume_as(store, run_id, &|record, members| {
         plan_group_resume_fixing(store, repo, &record.project_id, members, fix_conflicts)
-    })
-}
-
-/// [`check_group_resume`] for a resume that gives the person's issues to a design run, whose design
-/// review step then goes on with an extra correction round (checked by `check_design_person_issues`).
-pub fn check_group_resume_with_design_issues(
-    store: &RunStore,
-    repo: &Path,
-    run_id: &str,
-) -> Result<(), String> {
-    check_group_resume_as(store, run_id, &|record, members| {
-        plan(
-            store,
-            repo,
-            &record.project_id,
-            members,
-            &crate::interrupted::process_is_alive,
-            false,
-            false,
-            true,
-        )
     })
 }
 

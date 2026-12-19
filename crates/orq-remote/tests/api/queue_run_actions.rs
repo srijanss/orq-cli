@@ -850,8 +850,7 @@ fn escalated_up_to(worktree: &Path, start: &str, head: &str) {
 }
 
 #[test]
-fn a_needs_review_run_says_whether_it_can_be_reviewed_again_and_one_its_design_review_stopped_cannot_be_queued_to(
-) {
+fn a_needs_review_run_says_whether_it_can_be_reviewed_again() {
     let s = setup("qra-review-again-possible", |_| {});
     worktree_run(&s, "run-esc", "COM-01", "needs_review");
     let worktree = s.repo.join(".claude/worktrees/run-esc");
@@ -860,37 +859,8 @@ fn a_needs_review_run_says_whether_it_can_be_reviewed_again_and_one_its_design_r
         &git(&s.repo, &["rev-parse", "main"]),
         &git(&worktree, &["rev-parse", "HEAD"]),
     );
-    // A design run that ended needing review in its design review step, with no code review escalated.
-    let design = s.repo.join(".claude/worktrees/run-design");
-    git(
-        &s.repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "orq/run-design",
-            design.to_str().unwrap(),
-        ],
-    );
-    seed_run(&s.roots.state, &s.repo, "run-design", "COM-02");
-    let store = RunStore::new(&s.roots.state);
-    let record = store.load("run-design").unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "run-design-d".into(),
-            run_id: "run-design".into(),
-            project_id: record.project_id,
-            feature_id: record.feature_id,
-            kind: "stage.started".into(),
-            stage: Some("design_review".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:30Z".into(),
-            payload: json!({}),
-        })
-        .unwrap();
-    end_run(&s, "run-design", "needs_review");
+    // A run that ended needing review with no code review escalated.
+    worktree_run(&s, "run-plain", "COM-02", "needs_review");
 
     let page = |run: &str| {
         send(&s, "GET", &format!("/api/projects/alpha/runs/{run}"), b"").1["run"]
@@ -898,7 +868,7 @@ fn a_needs_review_run_says_whether_it_can_be_reviewed_again_and_one_its_design_r
             .clone()
     };
     assert_eq!(page("run-esc"), json!(true));
-    assert_eq!(page("run-design"), json!(false));
+    assert_eq!(page("run-plain"), json!(false));
     let (status, list) = send(&s, "GET", "/api/projects/alpha/runs", b"");
     assert_eq!(status, 200, "{list}");
     let listed = |run: &str| {
@@ -911,23 +881,7 @@ fn a_needs_review_run_says_whether_it_can_be_reviewed_again_and_one_its_design_r
             .clone()
     };
     assert_eq!(listed("run-esc"), json!(true), "{list}");
-    assert_eq!(listed("run-design"), json!(false), "{list}");
-
-    let queued = send(
-        &s,
-        "POST",
-        "/api/projects/alpha/queue",
-        json!({"action": "review_again", "run": "run-design"})
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(
-        queued,
-        (
-            409,
-            json!({"error": "Review again run-design cannot be queued: its design review stopped it: add design issues to run another round, or accept or discard it"})
-        )
-    );
+    assert_eq!(listed("run-plain"), json!(false), "{list}");
     add(&s, json!({"action": "review_again", "run": "run-esc"}));
 }
 
