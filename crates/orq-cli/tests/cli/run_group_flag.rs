@@ -8,7 +8,6 @@ fn run_args(repo: &std::path::Path, extra: &[&str]) -> Output {
         .arg(repo)
         .args(["--remote", "origin", "--target", "main"])
         .args(extra)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

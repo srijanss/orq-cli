@@ -160,7 +160,7 @@ impl CliLauncher {
     }
 
     /// [`Self::launch`], or, when `unattended`, a run nobody watches: the queue's, which starts
-    /// detached and unattended and never in a Herdr pane, where nobody would answer it.
+    /// detached and unattended, so it never waits for an answer.
     fn launch_as(
         &self,
         repo: &Path,
@@ -214,9 +214,6 @@ impl CliLauncher {
         detached.push("--detach".into());
         if unattended {
             detached.push("--unattended".into());
-        } else {
-            // While Herdr is running the run goes in a pane of its own, where its session can be answered.
-            detached.push("--in-herdr".into());
         }
         let (ok, out, err) = self.run(&detached)?;
         crate::launch_outcome(ok, &out, &err).map_err(LaunchError::Failed)
@@ -262,7 +259,6 @@ impl RunLauncher for CliLauncher {
     }
 
     fn resume(&self, repo: &Path, run: &str) -> Result<String, LaunchError> {
-        // While Herdr is running the resumed run goes in a pane of its own, as a started one does.
         self.carry_on(run, &["resume", run, "--yes"], repo)
     }
 
@@ -312,7 +308,7 @@ impl RunLauncher for CliLauncher {
 }
 
 impl CliLauncher {
-    /// Runs `orq run <command...> --detach --in-herdr --repo <repo>`, which continues `run`, and returns the run that
+    /// Runs `orq run <command...> --detach --repo <repo>`, which continues `run`, and returns the run that
     /// carries on. Only the command's own "cannot resume|merge <run>: <why>" is a reason for the web; anything
     /// else is the operator's.
     fn carry_on(&self, run: &str, command: &[&str], repo: &Path) -> Result<String, LaunchError> {
@@ -322,12 +318,7 @@ impl CliLauncher {
         }
         let mut args: Vec<std::ffi::OsString> = vec!["run".into()];
         args.extend(command.iter().map(Into::into));
-        args.extend([
-            "--detach".into(),
-            "--in-herdr".into(),
-            "--repo".into(),
-            repo.into(),
-        ]);
+        args.extend(["--detach".into(), "--repo".into(), repo.into()]);
         let (ok, out, err) = self.run(&args)?;
         if !ok {
             let reason = crate::launch_outcome(false, "", &err).unwrap_or_else(|reason| reason);

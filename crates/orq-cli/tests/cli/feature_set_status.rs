@@ -9,7 +9,6 @@ fn set_status(repo: &Path, id: &str, status: &str) -> Output {
         .args(["feature", "set-status", "--repo"])
         .arg(repo)
         .args(["--id", id, "--status", status])
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
@@ -52,7 +51,6 @@ fn promoting_a_draft_prints_the_new_entry_and_updates_the_ledger() {
     let listed = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["features", "--repo"])
         .arg(repo.root())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap();

@@ -137,7 +137,6 @@ fn two_projects_run_the_same_feature_at_once_and_each_sees_only_its_own_run() {
             .env("ORQ_FORGE", "gh")
             .env("GIT_SSH_COMMAND", &ssh)
             .env("PATH", &path)
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -164,7 +163,6 @@ fn two_projects_run_the_same_feature_at_once_and_each_sees_only_its_own_run() {
             .arg(&p.root)
             .arg("--json")
             .env("XDG_STATE_HOME", &state)
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap();
         assert!(

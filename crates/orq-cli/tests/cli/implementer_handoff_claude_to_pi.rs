@@ -117,7 +117,6 @@ fn orq(w: &World, args: &[&str]) -> Output {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &w.path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

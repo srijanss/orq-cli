@@ -10,7 +10,6 @@ fn runs(args: &[&str], state_home: &Path) -> Output {
         .arg("runs")
         .args(args)
         .env("XDG_STATE_HOME", state_home)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -28,7 +27,6 @@ fn project_id(repo: &Path) -> String {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_orq"))
         .args(["project", "inspect", "--cwd"])
         .arg(repo)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     assert!(
@@ -269,8 +267,7 @@ fn runs_without_xdg(repo: &Path, home: Option<&Path>) -> Output {
     command
         .args(["runs", "--repo"])
         .arg(repo)
-        .env_remove("XDG_STATE_HOME")
-        .env_remove("HERDR_ACTIVE_PANE_CWD");
+        .env_remove("XDG_STATE_HOME");
     match home {
         Some(home) => command.env("HOME", home),
         None => command.env_remove("HOME"),

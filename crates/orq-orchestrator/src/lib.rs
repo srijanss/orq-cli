@@ -37,7 +37,6 @@ mod needs_input;
 mod notify;
 mod orq_written;
 mod outcome;
-mod pane;
 mod push_stage;
 mod reap;
 mod rebase;
@@ -204,7 +203,6 @@ pub use notify::{
 };
 pub use orq_written::{limit_review_rounds, record_orq_written, release_review_round_limit};
 pub use outcome::{check_implement_outcome, record_implement_unfinished, ImplementCheck};
-pub use pane::{record_pane, run_pane, PaneRef};
 pub use push_stage::{push_run_branch, push_run_branch_with, PushOutcome, RetryPolicy};
 pub use reap::{
     plan_orphans, plan_reap, reap_orphan_ref, reap_run, reap_run_databases, Orphans, ReapItem,

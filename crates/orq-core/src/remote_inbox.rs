@@ -1,7 +1,7 @@
 //! A read-only view of the review inbox for a remote browser.
 //!
 //! This is the request handler only: it takes an already-parsed request and
-//! returns a JSON answer, reading the same stored reports Herdr shows. It has
+//! returns a JSON answer, reading the stored reports. It has
 //! no way to change anything; merging happens at the provider, after
 //! following the link in the answer. Every request is read from storage afresh,
 //! so a lifecycle change shows on the next request.

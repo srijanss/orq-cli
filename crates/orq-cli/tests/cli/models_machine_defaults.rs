@@ -13,7 +13,6 @@ fn models(repo: &Path, config_home: &Path) -> Output {
         .args(["models", "--repo"])
         .arg(repo)
         .env("XDG_CONFIG_HOME", config_home)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

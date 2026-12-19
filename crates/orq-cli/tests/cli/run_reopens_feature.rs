@@ -144,7 +144,6 @@ fn run(w: &World, provider: &FakeProvider) -> Output {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
@@ -279,7 +278,6 @@ fn project_id(repo: &Path) -> String {
     let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["project", "inspect", "--cwd"])
         .arg(repo)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();

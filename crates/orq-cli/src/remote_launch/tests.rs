@@ -72,11 +72,6 @@ fn a_run_is_checked_then_started_detached_leaving_the_default_models_to_the_run(
         lines[1].contains("--detach") && !lines[1].contains("--check"),
         "{calls}"
     );
-    // While Herdr is running the run goes in a pane of its own, where its session can be answered.
-    assert!(
-        lines[1].contains("--in-herdr") && !lines[0].contains("--in-herdr"),
-        "{calls}"
-    );
     for line in &lines {
         assert!(
             line.contains("--feature ready")
@@ -233,7 +228,7 @@ fn finite_output_past_the_cap_on_both_streams_is_drained_and_the_run_id_survives
 }
 
 #[test]
-fn a_resume_runs_orq_run_resume_detached_in_herdr_and_its_refusal_is_the_reason() {
+fn a_resume_runs_orq_run_resume_detached_and_its_refusal_is_the_reason() {
     let dir = scratch("resume");
     let repo = repo(&dir);
     let exe = dir.join("orq");
@@ -250,13 +245,9 @@ fn a_resume_runs_orq_run_resume_detached_in_herdr_and_its_refusal_is_the_reason(
 
     assert_eq!(launcher.resume(&repo, "r-1").unwrap(), "run-77");
     let calls = std::fs::read_to_string(dir.join("calls.log")).unwrap();
-    // While Herdr is running the resumed run goes in a pane of its own, as a started one does.
     assert_eq!(
         calls.trim_end(),
-        format!(
-            "run resume r-1 --yes --detach --in-herdr --repo {}",
-            repo.display()
-        )
+        format!("run resume r-1 --yes --detach --repo {}", repo.display())
     );
 
     // The command's own refusal is the reason, without the machine's paths.
@@ -545,8 +536,8 @@ fn one_launcher_uses_its_program_until_it_is_deleted_then_asks_for_the_fallback_
     );
 }
 
-/// A group start runs `orq run --group A,B` in place of `--feature`, checked first and then detached in
-/// Herdr as a run of one feature is, with the chosen profiles or none named.
+/// A group start runs `orq run --group A,B` in place of `--feature`, checked first and then detached
+/// as a run of one feature is, with the chosen profiles or none named.
 #[test]
 fn a_group_start_runs_one_orq_run_of_the_group_checked_then_detached() {
     let dir = scratch("launch-group");
@@ -569,7 +560,7 @@ fn a_group_start_runs_one_orq_run_of_the_group_checked_then_detached() {
     let lines: Vec<&str> = calls.lines().collect();
     assert_eq!(lines.len(), 4, "{calls}");
     assert!(
-        lines[0].contains("--check") && lines[1].contains("--detach --in-herdr"),
+        lines[0].contains("--check") && lines[1].contains("--detach"),
         "{calls}"
     );
     for line in &lines {
@@ -604,7 +595,7 @@ fn a_group_start_runs_one_orq_run_of_the_group_checked_then_detached() {
 }
 
 #[test]
-fn a_set_aside_merge_runs_orq_run_merge_detached_in_herdr_and_its_refusal_is_the_reason() {
+fn a_set_aside_merge_runs_orq_run_merge_detached_and_its_refusal_is_the_reason() {
     let dir = scratch("merge-set-aside");
     let repo = repo(&dir);
     let exe = dir.join("orq");
@@ -624,7 +615,7 @@ fn a_set_aside_merge_runs_orq_run_merge_detached_in_herdr_and_its_refusal_is_the
     assert_eq!(
         calls.trim_end(),
         format!(
-            "run merge r-1 --set-aside --detach --in-herdr --repo {}",
+            "run merge r-1 --set-aside --detach --repo {}",
             repo.display()
         )
     );
@@ -708,7 +699,7 @@ fn a_resume_with_an_answer_or_a_review_again_passes_them_to_orq_run_resume() {
         .lines()
         .map(str::to_string)
         .collect();
-    let tail = format!("[--detach][--in-herdr][--repo][{}]", repo.display());
+    let tail = format!("[--detach][--repo][{}]", repo.display());
     assert_eq!(
         calls,
         vec![
@@ -751,7 +742,7 @@ fn a_resume_with_design_issues_hands_them_to_orq_run_resume_in_a_private_file_re
     assert_eq!(
         calls.trim_end(),
         format!(
-            "[run][resume][r-1][--yes][--design-issues][{file}][--detach][--in-herdr][--repo][{}]",
+            "[run][resume][r-1][--yes][--design-issues][{file}][--detach][--repo][{}]",
             repo.display()
         )
     );
@@ -784,10 +775,10 @@ fn a_resume_with_design_issues_hands_them_to_orq_run_resume_in_a_private_file_re
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
 }
 
-/// Nobody watches a run the queue starts: it starts detached and unattended, never in a Herdr pane,
-/// with the queued profiles when the entry chose them.
+/// Nobody watches a run the queue starts: it starts detached and unattended, with the queued
+/// profiles when the entry chose them.
 #[test]
-fn a_queued_start_is_checked_then_started_detached_unattended_and_never_in_herdr() {
+fn a_queued_start_is_checked_then_started_detached_and_unattended() {
     let dir = scratch("launch-queued");
     let repo = repo(&dir);
     let config = dir.join("config.toml");
@@ -818,9 +809,7 @@ fn a_queued_start_is_checked_then_started_detached_unattended_and_never_in_herdr
     );
     for detached in [lines[1], lines[3]] {
         assert!(
-            detached.contains("--detach")
-                && detached.contains("--unattended")
-                && !detached.contains("--in-herdr"),
+            detached.contains("--detach") && detached.contains("--unattended"),
             "{detached}"
         );
     }

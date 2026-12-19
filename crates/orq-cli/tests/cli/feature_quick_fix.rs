@@ -11,7 +11,6 @@ fn feature(repo: &Path, verb: &str, args: &[&str]) -> Output {
         .args(["feature", verb, "--repo"])
         .arg(repo)
         .args(args)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()

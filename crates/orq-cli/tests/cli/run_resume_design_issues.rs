@@ -58,8 +58,6 @@ fn orq(w: &World, args: &[&str]) -> Output {
         .args(args)
         .env("XDG_CONFIG_HOME", w.base.join("config"))
         .env("XDG_STATE_HOME", w.base.join("state"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
-        .env_remove("HERDR_SOCKET_PATH")
         .output()
         .unwrap()
 }

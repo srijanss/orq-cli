@@ -159,8 +159,6 @@ fn orq_command(w: &World, provider_bin: &Path) -> Command {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
-        .env_remove("HERDR_SOCKET_PATH")
         .env_remove("TDD_FEATURES_PATH");
     command
 }
@@ -497,27 +495,12 @@ impl Drop for Served {
 }
 
 #[test]
-fn a_run_the_queue_starts_runs_unattended_outside_herdr_even_while_herdr_runs() {
+fn a_run_the_queue_starts_runs_unattended() {
     let agent = feature_agent();
     let w = world("queued", &agent, "", "OK");
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .build();
-    // Herdr looks to be running, and any call to it is recorded.
-    let herdr_calls = w.bin.join("herdr.log");
-    std::fs::write(
-        w.bin.join("herdr"),
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n",
-            herdr_calls.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        w.bin.join("herdr"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
     let repo = w.repo.root().to_str().unwrap();
     let queued = orq_command(&w, &provider.bin_dir())
         .args(["queue", "add", "COM-01", "--repo", repo])
@@ -530,7 +513,6 @@ fn a_run_the_queue_starts_runs_unattended_outside_herdr_even_while_herdr_runs() 
         .args(["serve", "--listen", "127.0.0.1:0"])
         .current_dir(repo)
         .env("ORQ_REMOTE_PROJECTS_ROOT", w.repo.root().parent().unwrap())
-        .env("HERDR_SOCKET_PATH", w.bin.join("herdr.sock"))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let _served = Served(serve.spawn().unwrap());
@@ -561,11 +543,6 @@ fn a_run_the_queue_starts_runs_unattended_outside_herdr_even_while_herdr_runs() 
         Some("-p"),
         "{:?}",
         argv_lines(&w)
-    );
-    assert!(
-        !herdr_calls.exists(),
-        "the queue's run went to Herdr: {}",
-        std::fs::read_to_string(&herdr_calls).unwrap_or_default()
     );
 }
 

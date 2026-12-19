@@ -67,7 +67,6 @@ fn models(repo: &Path, home: &Path) -> serde_json::Value {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     assert!(
@@ -263,7 +262,6 @@ fn settings_still_in_the_write_ahead_log_are_never_read_as_older_ones() {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     set_mode(&shm, 0o600);

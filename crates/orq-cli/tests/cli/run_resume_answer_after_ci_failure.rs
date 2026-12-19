@@ -194,7 +194,6 @@ fn orq(w: &World, args: &[&str]) -> Output {
         .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

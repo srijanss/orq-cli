@@ -120,7 +120,6 @@ impl Group {
             .env("ORQ_CHROMIUM", self.home.join("no-chromium"))
             .env("ORQ_FORGE", "gh")
             .env("GIT_SSH_COMMAND", self.home.join("ssh"))
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .env_remove("TDD_FEATURES_PATH")
             .env_remove("ORQ_GATE")
             .env_remove("ORQ_MEMBER_GATE");

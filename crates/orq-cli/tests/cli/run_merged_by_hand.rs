@@ -53,7 +53,6 @@ fn project_id(repo: &Path) -> String {
     let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["project", "inspect", "--cwd"])
         .arg(repo)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -147,7 +146,6 @@ fn orq(m: &Merged, args: &[&str]) -> Output {
         .args(args)
         .env("XDG_STATE_HOME", &m.home)
         .env_remove("TDD_FEATURES_PATH")
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

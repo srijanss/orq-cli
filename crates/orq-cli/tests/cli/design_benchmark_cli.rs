@@ -114,7 +114,6 @@ impl Fixture {
             .env("XDG_DATA_HOME", self.home.path().join("data"))
             .env("XDG_STATE_HOME", self.home.path().join("state"))
             .env("XDG_CACHE_HOME", self.home.path().join("cache"))
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap()
     }

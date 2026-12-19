@@ -132,7 +132,6 @@ fn run_with_fix(w: &World, extra: &[&str], model: &str, fix: &str) -> (Output, P
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("ORQ_MODEL")
         .output()
         .unwrap();

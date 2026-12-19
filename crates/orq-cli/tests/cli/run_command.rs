@@ -37,7 +37,6 @@ fn run(repo: &Path, env: &Env, extra: &[&str]) -> Output {
         .args(extra)
         .env("XDG_CONFIG_HOME", &env.config)
         .env("XDG_STATE_HOME", &env.state)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -858,8 +857,7 @@ fn run_command(
         .env("XDG_DATA_HOME", &w.env.data)
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path_with(agent, provider, &w.tag))
-        .env_remove("HERDR_ACTIVE_PANE_CWD");
+        .env("PATH", path_with(agent, provider, &w.tag));
     command
 }
 
@@ -1838,7 +1836,6 @@ fn a_foreground_run_killed_mid_flight_is_recognised_as_interrupted_and_resumes()
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1939,7 +1936,6 @@ fn the_runs_listing_shows_a_killed_run_as_failed_not_running() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -1995,7 +1991,6 @@ fn the_runs_listing_leaves_a_live_run_alone_and_records_a_dead_pause_requested_r
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -2081,7 +2076,6 @@ fn the_runs_listing_keeps_a_paused_run_paused_even_though_its_process_is_gone() 
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -2172,7 +2166,6 @@ fn the_runs_listing_says_so_when_a_dead_run_cannot_be_recorded_as_failed() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -2519,7 +2512,6 @@ fn a_ci_failure_the_fix_session_calls_unrelated_blocks_the_run_and_says_what_to_
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -2572,7 +2564,6 @@ fn a_feature_with_a_run_in_progress_is_refused_with_its_own_exit_code() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .spawn()
         .unwrap();
     let started = std::time::Instant::now();
@@ -2629,7 +2620,6 @@ fn a_harness_found_through_a_relative_path_entry_still_runs_inside_the_worktree(
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(entries).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -2682,7 +2672,6 @@ fn a_lock_that_cannot_be_released_fails_the_run_but_keeps_the_review_url() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -2755,7 +2744,6 @@ fn a_detached_run_returns_at_once_while_the_run_goes_on_and_finishes_after_the_l
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -2869,7 +2857,6 @@ fn a_group_of_one_runs_the_feature_to_review_ready_like_feature_does_attached_or
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -3223,7 +3210,6 @@ fn a_resumed_group_run_whose_session_ended_early_runs_the_session_again_and_reac
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", path_marking(&w, &second, &provider, &completed))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -3288,7 +3274,6 @@ fn a_detached_launch_of_a_feature_that_is_already_running_fails_with_the_reason_
     let inspected = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["project", "inspect", "--cwd"])
         .arg(repo.root())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     let project: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
@@ -3344,7 +3329,6 @@ fn a_detached_group_is_refused_when_any_member_not_only_the_first_is_already_run
     let inspected = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["project", "inspect", "--cwd"])
         .arg(repo.root())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     let project: serde_json::Value = serde_json::from_slice(&inspected.stdout).unwrap();
@@ -3423,7 +3407,6 @@ fn the_detached_runner_and_its_agent_live_in_a_session_of_their_own() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -3508,7 +3491,6 @@ fn the_runner_log_and_its_directory_are_private_to_the_user() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -3579,7 +3561,6 @@ fn detaching_keeps_an_option_value_that_is_spelled_like_the_flag() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", &path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -4091,7 +4072,6 @@ fn run_with_push_allowed(
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("ORQ_CLAUDE_PUSH")
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     (output, bin.join("claude.heard"))
@@ -4298,7 +4278,6 @@ fn a_gate_failure_the_fix_session_calls_unrelated_blocks_the_run_and_says_what_t
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 
@@ -4537,7 +4516,6 @@ fn a_feature_a_fix_session_started_in_a_run_that_failed_is_completed_by_the_run_
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 

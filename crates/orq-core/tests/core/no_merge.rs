@@ -446,7 +446,6 @@ fn no_production_code_path_can_invoke_a_merge() {
         "orq-core",
         "orq-features",
         "orq-git",
-        "orq-herdr",
         "orq-orchestrator",
     ] {
         for (path, text) in crate_sources(krate) {
@@ -496,7 +495,6 @@ fn only_the_person_started_push_commands_build_a_target_push_and_only_target_pus
         "orq-core",
         "orq-features",
         "orq-git",
-        "orq-herdr",
         "orq-orchestrator",
         "orq-remote",
     ] {
@@ -525,33 +523,6 @@ fn only_the_person_started_push_commands_build_a_target_push_and_only_target_pus
         checkers[0].ends_with("orq-orchestrator/src/target_push.rs"),
         "{checkers:?}"
     );
-}
-
-#[test]
-fn the_terminal_ui_exposes_no_approve_or_merge_control() {
-    let mut seen = 0;
-    for krate in ["orq-herdr"] {
-        for (path, text) in crate_sources(krate) {
-            seen += 1;
-            let lower = text.to_lowercase();
-            for needle in [
-                "approve",
-                "auto-merge",
-                "automerge",
-                "\"merge\"",
-                "\"merge ",
-                "merge now",
-                "merge it",
-            ] {
-                assert!(
-                    !lower.contains(needle),
-                    "{} mentions the control {needle}",
-                    path.display()
-                );
-            }
-        }
-    }
-    assert!(seen > 0, "no UI source files were scanned");
 }
 
 #[test]

@@ -949,6 +949,62 @@ type ReadSettings = Box<dyn Fn() -> RestartSettings + Send + Sync>;
 /// How long the installed orq has to answer `--version` before it is ignored.
 const INSTALLED_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long another process's look at the installed orq ([`ServeFiles`]) waits for `--version`.
+const SERVE_FILES_VERSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The most version output that is read; anything longer is not a version.
+const VERSION_PROBE_MAX_BYTES: u64 = 1024;
+
+/// `<bin> --version` stdout, or `None` when it fails, cannot start or does not
+/// finish within `timeout`. The child is killed and reaped on every path.
+fn version_probe(bin: &OsString, timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        // One byte past the limit is enough to know the output is too long.
+        let _ = stdout
+            .take(VERSION_PROBE_MAX_BYTES + 1)
+            .read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+
+    // One deadline covers both the output and the process exiting: a child
+    // that closes stdout and keeps running is cut off the same way.
+    let deadline = std::time::Instant::now() + timeout;
+    let bytes = rx
+        .recv_timeout(timeout)
+        .ok()
+        .filter(|bytes| bytes.len() as u64 <= VERSION_PROBE_MAX_BYTES);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if bytes.is_some() && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = bytes?;
+    status?
+        .success()
+        .then(|| String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
 /// The runs a restart waits for, by id.
 type ActiveRuns = Box<dyn Fn() -> Vec<String> + Send + Sync>;
 /// The binary a restart would start, or why there is none.
@@ -1079,7 +1135,7 @@ impl RestartControl {
                 return version.clone();
             }
         }
-        let version = crate::doctor::version_probe(
+        let version = version_probe(
             &self.installed.clone().into_os_string(),
             INSTALLED_VERSION_TIMEOUT,
         )
@@ -1345,9 +1401,12 @@ impl orq_core::remote_inbox::ServerControl for ServeFiles {
         let running = servers(&self.roots, false)
             .into_iter()
             .find_map(|server| server.version);
-        let installed = crate::herdr_version(&self.installed.clone().into_os_string())
-            .map(|out| out.trim().to_string())
-            .filter(|out| !out.is_empty());
+        let installed = version_probe(
+            &self.installed.clone().into_os_string(),
+            SERVE_FILES_VERSION_TIMEOUT,
+        )
+        .map(|out| out.trim().to_string())
+        .filter(|out| !out.is_empty());
         let (active_runs, unreadable) = match waited_runs(&self.roots.state) {
             Ok(runs) => (runs, None),
             Err(why) => (Vec::new(), Some(why)),

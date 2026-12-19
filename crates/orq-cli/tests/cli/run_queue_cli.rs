@@ -28,7 +28,6 @@ impl Sandbox {
         command.env("XDG_STATE_HOME", self.home.join("state"));
         command.env("XDG_CONFIG_HOME", self.home.join("config"));
         command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.env_remove("TDD_FEATURES_PATH");
         command.output().unwrap()
     }
@@ -272,7 +271,6 @@ fn approving_a_quick_fix_from_the_terminal_queues_it_and_a_normal_entry_not() {
         command.env("XDG_STATE_HOME", s.home.join("state"));
         command.env("XDG_CONFIG_HOME", s.home.join("config"));
         command.env("XDG_CACHE_HOME", s.home.join("cache"));
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.env_remove("TDD_FEATURES_PATH");
         let out = command.output().unwrap();
         assert!(
@@ -324,7 +322,6 @@ fn a_quick_fix_approved_when_its_queue_cannot_be_opened_stays_approved_and_says_
     command.env("XDG_STATE_HOME", s.home.join("state"));
     command.env("XDG_CONFIG_HOME", s.home.join("config"));
     command.env("XDG_CACHE_HOME", s.home.join("cache"));
-    command.env_remove("HERDR_ACTIVE_PANE_CWD");
     command.env_remove("TDD_FEATURES_PATH");
     let out = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);

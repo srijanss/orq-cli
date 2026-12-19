@@ -30,7 +30,6 @@ fn run(repo: &Path, env: &Env, extra: &[&str]) -> Output {
         .args(extra)
         .env("XDG_CONFIG_HOME", &env.config)
         .env("XDG_STATE_HOME", &env.state)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -120,7 +119,6 @@ fn a_check_refuses_like_a_launch_would_a_feature_that_may_not_start_is_busy_or_b
         &orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
             .args(["project", "inspect", "--cwd"])
             .arg(repo.root())
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap()
             .stdout,
@@ -222,7 +220,6 @@ fn a_check_of_a_group_is_busy_when_a_later_member_has_an_active_run() {
         &orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
             .args(["project", "inspect", "--cwd"])
             .arg(repo.root())
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap()
             .stdout,

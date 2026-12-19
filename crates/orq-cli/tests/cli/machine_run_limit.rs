@@ -66,7 +66,6 @@ fn orq(repo: &Path, home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output 
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("ORQ_TEST_FREE_DISK_BYTES");
     for (name, value) in env {
         command.env(name, value);

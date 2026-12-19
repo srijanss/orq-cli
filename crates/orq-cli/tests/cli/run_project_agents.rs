@@ -72,7 +72,6 @@ fn check(repo: &Path, home: &Path, extra: &[&str]) -> Output {
         .env("XDG_DATA_HOME", home.join("data"))
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -276,7 +275,6 @@ fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     assert_eq!(

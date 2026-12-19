@@ -7,7 +7,6 @@ fn features(repo: &Path) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["features", "--repo"])
         .arg(repo)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()

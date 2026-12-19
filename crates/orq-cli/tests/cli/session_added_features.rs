@@ -149,7 +149,6 @@ fn run(w: &World, path: std::ffi::OsString) -> Output {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", path)
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()

@@ -122,7 +122,6 @@ fn run(w: &World, agent: &FakeAgent, seen: &Path) -> Output {
         .env("PATH", path_with(w, agent, &github(), seen))
         // A value orq itself was started with, which the project's own setting replaces.
         .env("CARGO_INCREMENTAL", "1")
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }

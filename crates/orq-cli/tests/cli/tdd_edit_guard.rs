@@ -722,8 +722,6 @@ fn guarded_run(tag: &str) -> (Output, PathBuf, GitFixture) {
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("ORQ_TDD_EDIT_GUARD")
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
-        .env_remove("HERDR_SOCKET_PATH")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap();

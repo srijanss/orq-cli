@@ -12,7 +12,6 @@ orq-agents = { path = "../orq-agents" }
 orq-core = { path = "../orq-core" }
 orq-features = { path = "../orq-features" }
 orq-git = { path = "../orq-git" }
-orq-herdr = { path = "../orq-herdr" }
 orq-orchestrator = { path = "../orq-orchestrator" }
 orq-remote = { path = "../orq-remote" }
 serde_json = "1"

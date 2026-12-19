@@ -116,7 +116,6 @@ impl Fixture {
             .env("XDG_STATE_HOME", self.home.path().join("state"))
             .env("XDG_CACHE_HOME", self.home.path().join("cache"))
             .env("ORQ_CHROMIUM", self.home.path().join("no-chromium"))
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .output()
             .unwrap()
     }

@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::{
-    agents_of, fail, find_program, group_error, herdr_running, kind_root, launch_in_herdr,
-    ledger_error_text, load_machine_run_limits, load_model_config, pi_model_listing, pipeline,
-    printable, project_settings, run_branches_from_the_target, storage, target_ahead_warning,
-    usage_error, PI_LISTING_WAIT,
+    agents_of, fail, find_program, group_error, kind_root, ledger_error_text,
+    load_machine_run_limits, load_model_config, pi_model_listing, pipeline, printable,
+    project_settings, run_branches_from_the_target, storage, target_ahead_warning, usage_error,
+    PI_LISTING_WAIT,
 };
 
 /// Exit codes of `orq run`, one per outcome (0 is a run that reached review_ready).
@@ -48,9 +48,6 @@ struct RunArgs {
     switch_implementer: bool,
     switch_reviewer: bool,
     detach: bool,
-    /// `--in-herdr`, with `--detach`: while Herdr is running, the run goes in the foreground of a
-    /// new Herdr pane instead, where its session can be watched and answered.
-    in_herdr: bool,
     /// `--check`: make every check a launch makes, then stop without starting anything.
     check: bool,
     /// `--unattended`: nobody watches the run (the queue started it), so its sessions run headless,
@@ -71,7 +68,7 @@ struct RunArgs {
 }
 
 /// The `orq run` flags that take a value; parsing and forwarding both read this list.
-pub(crate) const RUN_VALUE_FLAGS: [&str; 15] = [
+const RUN_VALUE_FLAGS: [&str; 15] = [
     "--repo",
     "--feature",
     "--group",
@@ -102,7 +99,6 @@ fn parse_run_args(args: &[OsString]) -> Option<RunArgs> {
             "--switch-implementer" => parsed.switch_implementer = true,
             "--switch-reviewer" => parsed.switch_reviewer = true,
             "--detach" => parsed.detach = true,
-            "--in-herdr" => parsed.in_herdr = true,
             "--check" => parsed.check = true,
             "--unattended" => parsed.unattended = true,
             "--set-aside" => parsed.set_aside = true,
@@ -154,15 +150,15 @@ fn checked_group(text: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// The `orq run` arguments without the `--detach` and `--in-herdr` flags, which say how the run is
-/// launched, not what it does. An option value spelled like either is kept: values are skipped as
-/// the parser reads them.
+/// The `orq run` arguments without the `--detach` flag, which says how the run is launched, not
+/// what it does. An option value spelled like it is kept: values are skipped as the parser reads
+/// them.
 pub(crate) fn without_detach_flag(args: &[OsString]) -> Vec<OsString> {
     let mut kept = Vec::with_capacity(args.len());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
-            Some("--detach" | "--in-herdr") => {}
+            Some("--detach") => {}
             Some(name) if RUN_VALUE_FLAGS.contains(&name) => {
                 kept.push(arg.clone());
                 kept.extend(iter.next().cloned());
@@ -760,9 +756,6 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
     }
     if parsed.detach {
         let forwarded = without_detach_flag(args);
-        if parsed.in_herdr && herdr_running(&|name| std::env::var(name).ok()) {
-            return launch_in_herdr(&project.root, &forwarded);
-        }
         return match pipeline::launch_detached(&forwarded) {
             Ok((run_id, log)) => {
                 println!("run: {run_id}");
@@ -1431,7 +1424,6 @@ pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
     let mut set_aside = false;
     let mut no_ci_check = false;
     let mut detach = false;
-    let mut in_herdr = false;
     let mut repo = PathBuf::from(".");
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -1439,7 +1431,6 @@ pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
             Some("--set-aside") => set_aside = true,
             Some("--no-ci-check") => no_ci_check = true,
             Some("--detach") => detach = true,
-            Some("--in-herdr") => in_herdr = true,
             Some("--repo") => match iter.next() {
                 Some(value) => repo = PathBuf::from(value),
                 None => return usage_error(),
@@ -1473,12 +1464,8 @@ pub(crate) fn run_merge(args: &[OsString]) -> ExitCode {
         "--repo".into(),
         repo.into_os_string(),
     ];
-    // The merge carries on as the resume it is, detached or in a Herdr pane when asked, as the web does.
-    for (wanted, flag) in [
-        (no_ci_check, "--no-ci-check"),
-        (detach, "--detach"),
-        (in_herdr, "--in-herdr"),
-    ] {
+    // The merge carries on as the resume it is, detached when asked, as the web does.
+    for (wanted, flag) in [(no_ci_check, "--no-ci-check"), (detach, "--detach")] {
         if wanted {
             resume.push(flag.into());
         }
@@ -1524,7 +1511,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     let mut yes = false;
     let mut no_ci_check = false;
     let mut detach = false;
-    let mut in_herdr = false;
     let mut fix_conflicts = false;
     let mut review_again = false;
     let mut answer: Option<OsString> = None;
@@ -1545,7 +1531,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
                 None => return usage_error(),
             },
             Some("--detach") => detach = true,
-            Some("--in-herdr") => in_herdr = true,
             Some("--no-ci-check") => no_ci_check = true,
             Some("--repo") => match iter.next() {
                 Some(value) => repo = PathBuf::from(value),
@@ -1749,9 +1734,6 @@ pub(crate) fn run_resume(args: &[OsString], set_aside: bool) -> ExitCode {
     }
     if detach {
         forwarded.push("--detach".into());
-    }
-    if in_herdr {
-        forwarded.push("--in-herdr".into());
     }
     if set_aside {
         forwarded.push("--set-aside".into());

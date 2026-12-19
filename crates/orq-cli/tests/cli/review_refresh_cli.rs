@@ -29,7 +29,6 @@ impl Sandbox {
         command.env("XDG_STATE_HOME", self.home.join("state"));
         command.env("XDG_CONFIG_HOME", self.home.join("config"));
         command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.env_remove("GITHUB_TOKEN");
         let system = std::env::var("PATH").unwrap_or_default();
         match provider {
@@ -479,7 +478,6 @@ fn deliver(sandbox: &Sandbox, fixture: &GitFixture, provider: &FakeProvider) -> 
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("GITHUB_TOKEN")
         .output()
         .unwrap();
@@ -610,10 +608,7 @@ impl Sandbox {
         }
         // No installed orq: a server looks at it from its start, and would restart into the machine's.
         command.env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"));
-        command
-            .env("HOME", &self.home)
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
-            .env_remove("GITHUB_TOKEN");
+        command.env("HOME", &self.home).env_remove("GITHUB_TOKEN");
         command.env(
             "PATH",
             format!(

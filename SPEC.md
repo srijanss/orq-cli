@@ -8,9 +8,9 @@
 - **Terminal command / executable:** **`orq`** (not `orq-cli`).
 - **CLI crate / package:** **`orq-cli`**; the published Rust binary is named `orq`.
 - **Repository / Rust workspace:** **`orq`** (recommended monorepo name).
-- **Other workspace crates:** `orq-core`, `orq-features`, `orq-orchestrator`, `orq-git`, `orq-agents`, `orq-storage`, `orq-herdr`, `orq-server` (introduced only when needed).
+- **Other workspace crates:** `orq-core`, `orq-features`, `orq-orchestrator`, `orq-git`, `orq-agents`, `orq-storage`, `orq-server` (introduced only when needed).
 - **Future browser UI:** **Orq Web**, sourced from `web/`.
-- **Herdr integration:** **Orq for Herdr** began as a popup frontend to Orq, not a separate execution engine. The popup (`orq ui`) has since been retired: Orq Web is the frontend, and the popup sections below are kept as design history.
+- **Herdr integration:** **Orq for Herdr** began as a popup frontend to Orq, not a separate execution engine. The popup (`orq ui`) has since been retired, and so has the rest of the Herdr support (the `orq-herdr` crate, `orq doctor herdr` and `--in-herdr` runs in a Herdr pane): Orq Web is the frontend, runs it starts are detached, and the Herdr sections below are kept as design history.
 - **Configuration examples:** preserve each repository's existing `.tdd-features.json`; Orq's own settings (model profiles and per-role defaults, see §5) live in `.orq.toml`. Orq reads `.tdd-config.json` but never writes it.
 - **Availability caveat:** verify crates.io, repository naming and command collisions before publishing; this spec does not assert that the names are available.
 

@@ -217,7 +217,6 @@ fn run(w: &World, provider: &FakeProvider, forge: &str) -> Output {
         .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -514,7 +513,6 @@ fn the_second_fix_attempts_failure_log_holds_the_job_logs_of_the_commit_the_firs
         .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
 

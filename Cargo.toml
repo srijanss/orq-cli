@@ -6,7 +6,6 @@ members = [
     "crates/orq-core",
     "crates/orq-features",
     "crates/orq-git",
-    "crates/orq-herdr",
     "crates/orq-orchestrator",
     "crates/orq-remote",
     "crates/orq-test-support",

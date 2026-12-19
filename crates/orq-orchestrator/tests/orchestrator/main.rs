@@ -108,7 +108,6 @@ mod run_env_event;
 mod run_group_store;
 mod run_list;
 mod run_merged_by_hand;
-mod run_pane;
 mod run_pause_boundary;
 mod run_pause_checkpoint;
 mod run_pause_request;

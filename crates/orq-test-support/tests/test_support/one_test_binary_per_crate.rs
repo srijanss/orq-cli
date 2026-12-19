@@ -84,11 +84,6 @@ const MERGED: &[MergedCrate] = &[
         ],
     },
     MergedCrate {
-        name: "orq-herdr",
-        binary: "herdr",
-        separate: &[],
-    },
-    MergedCrate {
         name: "orq-test-support",
         binary: "test_support",
         separate: &[

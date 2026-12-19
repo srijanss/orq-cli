@@ -15,7 +15,6 @@ fn orq(repo: &GitFixture) -> Command {
         .env("XDG_STATE_HOME", home.join("state"))
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .env_remove("TDD_FEATURES_PATH");
     command
 }
@@ -205,7 +204,6 @@ impl Frontend {
             .env("ORQ_CHROMIUM", self.home.join("no-chromium"))
             .env("ORQ_FORGE", "gh")
             .env("GIT_SSH_COMMAND", self.home.join("ssh"))
-            .env_remove("HERDR_ACTIVE_PANE_CWD")
             .env_remove("TDD_FEATURES_PATH");
         command
     }

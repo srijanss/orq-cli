@@ -122,7 +122,6 @@ fn run(w: &World, agent: &FakeAgent, seen: &Path) -> Output {
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", path_with(w, agent, &github(), seen))
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap()
 }
@@ -529,7 +528,6 @@ fn fix_prompt(w: &World, agent: &FakeAgent, provider: &FakeProvider, flags: &[&s
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
         .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("HERDR_ACTIVE_PANE_CWD")
         .output()
         .unwrap();
     std::fs::read_to_string(&fix_seen).unwrap_or_else(|_| {

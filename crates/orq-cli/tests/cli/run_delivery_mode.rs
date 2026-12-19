@@ -1339,62 +1339,20 @@ fn a_merge_local_run_that_catches_up_with_a_base_adding_a_stack_reports_the_step
     );
 }
 
-/// The web launcher runs `orq run merge <run> --set-aside --detach --in-herdr --repo <repo>`: it returns at once
-/// naming the run that carries on, which merges on its own; without Herdr running it is detached as before.
+/// The web launcher runs `orq run merge <run> --set-aside --detach --repo <repo>`: it returns at once
+/// naming the run that carries on, which merges on its own.
 #[test]
-fn merging_with_set_aside_detached_in_herdr_names_the_run_that_carries_on_and_it_still_merges() {
+fn merging_with_set_aside_detached_names_the_run_that_carries_on_and_it_still_merges() {
     let (w, blocked) = blocked_on_a_dirty_checkout("merge-set-aside-detached");
-    merges_detached_in_herdr(&w, &blocked);
-}
-
-/// A test run from a Herdr pane (or under a server started in one) inherits that Herdr's variables. The run
-/// the test starts must not open a pane in that Herdr: it runs detached in the test's sandbox and merges.
-#[test]
-fn merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_and_still_merges() {
-    // The person's Herdr, set up by the caller: it notes being asked anything, next to itself.
-    let dir = orq_test_support::process_temp_dir().join("orq-real-herdr");
-    let herdr = dir.join("herdr");
-    let called = dir.join("herdr-called");
-    let socket = dir.join("herdr.sock");
-    let pane: [(&str, &std::ffi::OsStr); 6] = [
-        ("HERDR_ENV", "1".as_ref()),
-        ("HERDR_SOCKET_PATH", socket.as_os_str()),
-        ("HERDR_BIN_PATH", herdr.as_os_str()),
-        ("HERDR_PANE_ID", "w1:p1".as_ref()),
-        ("HERDR_TAB_ID", "w1:t1".as_ref()),
-        ("HERDR_WORKSPACE_ID", "w1".as_ref()),
-    ];
-    let name = "run_delivery_mode::merging_detached_in_herdr_from_inside_a_herdr_pane_never_reaches_that_herdr_and_still_merges";
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    executable(
-        &herdr,
-        &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", called.display()),
-    );
-    if orq_test_support::in_own_process_with_env(name, &pane) {
-        assert!(
-            !called.exists(),
-            "the person's Herdr was asked: {}",
-            std::fs::read_to_string(&called).unwrap_or_default()
-        );
-        return;
-    }
-    // In the test's own process, which carries the pane's variables.
-    let (w, blocked) = blocked_on_a_dirty_checkout("merge-set-aside-detached-in-pane");
-    merges_detached_in_herdr(&w, &blocked);
-}
-
-fn merges_detached_in_herdr(w: &World, blocked: &str) {
     let repo = w.repo.root().to_str().unwrap().to_string();
     let out = orq(
-        w,
+        &w,
         &[
             "run",
             "merge",
-            blocked,
+            &blocked,
             "--set-aside",
             "--detach",
-            "--in-herdr",
             "--repo",
             &repo,
         ],
@@ -1417,12 +1375,12 @@ fn merges_detached_in_herdr(w: &World, blocked: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     // The detached runner records the run as it starts, so it may not be there yet.
     let ended = |run: &str| {
-        store(w)
+        store(&w)
             .events(run)
             .is_ok_and(|events| events.iter().any(|e| e.kind == "run.completed"))
     };
     while !ended(&merged) && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    assert_eq!(ending(w, &merged).as_deref(), Some("merged"));
+    assert_eq!(ending(&w, &merged).as_deref(), Some("merged"));
 }

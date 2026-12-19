@@ -53,7 +53,6 @@ impl Sandbox {
             ),
         );
         command.env("ORQ_REVIEW_SUMMARY_TIMEOUT_MS", "1500");
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.output().unwrap()
     }
 }

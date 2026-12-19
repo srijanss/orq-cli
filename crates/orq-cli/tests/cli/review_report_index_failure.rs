@@ -28,7 +28,6 @@ impl Sandbox {
         command.env("XDG_STATE_HOME", self.home.join("state"));
         command.env("XDG_CONFIG_HOME", self.home.join("config"));
         command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.output().unwrap()
     }
 

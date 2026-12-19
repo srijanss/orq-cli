@@ -9,9 +9,8 @@
 //! stay directly under `tests/`, be named here with its reason, and be listed in
 //! crates/orq-test-support/tests/one_test_binary_per_crate.rs. `CARGO_BIN_EXE_orq` is set by cargo
 //! for every integration test of this package, so `orq_test_support::orq_binary()` works here.
-//! The two tests that rerun themselves in a child of this binary with variables set
-//! (`in_own_process_with_env`) name themselves by module path: `feature_effort_model::…` and
-//! `run_delivery_mode::…`.
+//! The test that reruns itself in a child of this binary with variables set
+//! (`in_own_process_with_env`) names itself by module path: `feature_effort_model::…`.
 
 mod capability_missing_skipped_with_event;
 mod chore_kind_run;
@@ -24,10 +23,6 @@ mod design_group_run;
 mod design_preparer_finds_existing_assets;
 mod design_review_cli;
 mod design_review_in_session;
-mod doctor_herdr;
-mod doctor_herdr_version;
-mod doctor_herdr_version_bounded;
-mod doctor_herdr_version_timeout;
 mod feature_add;
 mod feature_edit;
 mod feature_effort_flags;
@@ -95,7 +90,6 @@ mod run_discard_command;
 mod run_env_table;
 mod run_escalated_review;
 mod run_group_flag;
-mod run_in_herdr;
 mod run_interactive_terminal;
 mod run_merged_by_hand;
 mod run_model_option;

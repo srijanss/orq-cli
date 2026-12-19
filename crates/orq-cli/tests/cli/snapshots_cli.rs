@@ -30,7 +30,6 @@ impl Sandbox {
         command.env("XDG_STATE_HOME", self.home.join("state"));
         command.env("XDG_CONFIG_HOME", self.home.join("config"));
         command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("HERDR_ACTIVE_PANE_CWD");
         command.output().unwrap()
     }
 
@@ -73,8 +72,7 @@ impl Sandbox {
         command
             .env("HOME", &self.home)
             .env_remove("INVOCATION_ID")
-            .env_remove("NOTIFY_SOCKET")
-            .env_remove("HERDR_ACTIVE_PANE_CWD");
+            .env_remove("NOTIFY_SOCKET");
         ServeGuard(
             command
                 .stdout(Stdio::null())

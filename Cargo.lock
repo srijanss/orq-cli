@@ -667,7 +667,6 @@ dependencies = [
  "orq-core",
  "orq-features",
  "orq-git",
- "orq-herdr",
  "orq-orchestrator",
  "orq-remote",
  "orq-test-support",
@@ -710,14 +709,6 @@ name = "orq-git"
 version = "0.106.0"
 dependencies = [
  "orq-test-support",
-]
-
-[[package]]
-name = "orq-herdr"
-version = "0.106.0"
-dependencies = [
- "orq-test-support",
- "serde_json",
 ]
 
 [[package]]
