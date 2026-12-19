@@ -616,3 +616,36 @@ fn a_long_history_on_the_conflicting_files_is_cut_to_the_latest_commits_and_says
     );
     assert!(task.len() < 6000, "{} bytes", task.len());
 }
+
+/// What `GIT_EDITOR` the conflict-fix session sees, with `env` as the session's own variables.
+fn editor_seen_by_session(tag: &str, env: &[(String, String)]) -> String {
+    let w = world(tag, true);
+    let args = vec![
+        "-c".to_string(),
+        "printf '%s' \"$GIT_EDITOR\" > ../editor.txt".to_string(),
+    ];
+    let log = w.root.join("fix.log");
+    let session = ImplementSession {
+        program: "sh",
+        args: &args,
+        env,
+        cwd: &w.worktree,
+        session_id: None,
+        log: &log,
+        terminal: false,
+        exit_marker: None,
+    };
+    fix_rebase_conflicts(&w.store, "run-1", &session).unwrap();
+    fs::read_to_string(w.root.join("editor.txt")).unwrap()
+}
+
+#[test]
+fn the_conflict_fix_session_gets_git_editor_true_so_rebase_continue_never_opens_an_editor() {
+    assert_eq!(editor_seen_by_session("editor-default", &[]), "true");
+}
+
+#[test]
+fn a_project_git_editor_does_not_override_the_conflict_fix_sessions() {
+    let env = [("GIT_EDITOR".to_string(), "vim".to_string())];
+    assert_eq!(editor_seen_by_session("editor-project", &env), "true");
+}

@@ -31,7 +31,20 @@ pub fn fix_rebase_conflicts(
     // The commit the rebase is replaying onto, read before the session can touch it.
     let onto = rebase_onto(&record)?;
     // The session's own success is not trusted: only the repository state counts.
-    run_session_stage(store, run_id, session, FIX_STAGE, 1)?;
+    // `git rebase --continue` must never wait on an editor for the replayed commit's message, so
+    // orq's `GIT_EDITOR=true` wins over any `GIT_EDITOR` the project's environment sets.
+    let mut variables: Vec<(String, String)> = session
+        .env
+        .iter()
+        .filter(|(name, _)| name != "GIT_EDITOR")
+        .cloned()
+        .collect();
+    variables.push(("GIT_EDITOR".to_string(), "true".to_string()));
+    let session = ImplementSession {
+        env: &variables,
+        ..*session
+    };
+    run_session_stage(store, run_id, &session, FIX_STAGE, 1)?;
     let still_rebasing = rebase_in_progress(&record)?;
     if !still_rebasing && completed_onto(&record, &onto)? {
         record_event(

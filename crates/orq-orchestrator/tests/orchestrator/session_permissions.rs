@@ -1225,3 +1225,23 @@ fn a_refresh_leaves_out_the_command_rules_a_wildcard_deny_refuses() {
         "{commands:?}"
     );
 }
+
+/// The conflict-fix session finishes with `git rebase --continue`: exactly that command runs
+/// unasked, and no other form of `git rebase` does.
+#[test]
+fn a_session_may_run_exactly_git_rebase_continue() {
+    let (_repo, worktree) = checkout("permissions-rebase-continue");
+    let base = head(&worktree);
+
+    let notes = write_run_permissions(&worktree, &[], Path::new("/logs/r"), &base);
+
+    assert_eq!(notes, Vec::<String>::new());
+    let allow = allowed(&worktree);
+    assert!(allow.contains(&"Bash(git rebase --continue)".to_string()));
+    assert!(
+        !allow.iter().any(|rule| {
+            rule.starts_with("Bash(git rebase") && rule != "Bash(git rebase --continue)"
+        }),
+        "no other git rebase form is allowed: {allow:?}"
+    );
+}

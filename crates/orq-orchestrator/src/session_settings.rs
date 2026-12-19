@@ -329,8 +329,9 @@ pub fn remove_needs_input_hook(worktree: &Path) -> Vec<String> {
 }
 
 /// What a run's session may do without asking, beside editing the worktree: read, use its skills,
-/// the local git commands, building and testing, read-only commands to explore and debug with, and
-/// the MCP tools the implement-and-review skill works through.
+/// the local git commands (and `git rebase --continue`, no other rebase), building and testing,
+/// read-only commands to explore and debug with, and the MCP tools the implement-and-review skill
+/// works through.
 const ALLOWED: &[&str] = &[
     "Read",
     "Glob",
@@ -353,6 +354,9 @@ const ALLOWED: &[&str] = &[
     "Bash(git ls-files:*)",
     "Bash(git grep:*)",
     "Bash(git merge-base:*)",
+    // Exactly this command, no `:*`: `--exec`, `--onto`, `--abort`, `--skip` and a plain `git rebase`
+    // stay refused. It lets the conflict-fix session finish the rebase it resolved.
+    "Bash(git rebase --continue)",
     "Bash(cargo build:*)",
     "Bash(cargo test:*)",
     "Bash(cargo check:*)",
