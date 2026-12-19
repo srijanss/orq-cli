@@ -152,7 +152,14 @@ fn a_scenario_no_worker_takes_in_time_runs_in_a_node_of_its_own_within_the_test_
     std::fs::write(&page, FINE_PAGE).unwrap();
 
     let started = Instant::now();
-    let output = web_deps::react_harness_in(&dir, &page, SCENARIO, Duration::from_secs(2)).unwrap();
+    let output = web_deps::react_harness_in(
+        &dir,
+        &page,
+        SCENARIO,
+        Duration::from_secs(2),
+        Duration::from_secs(60),
+    )
+    .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(
         started.elapsed() < web_deps::TEST_DEADLINE,
@@ -162,6 +169,42 @@ fn a_scenario_no_worker_takes_in_time_runs_in_a_node_of_its_own_within_the_test_
     assert!(
         held.join().unwrap(),
         "the server saw the request before it was withdrawn"
+    );
+}
+
+#[test]
+fn a_hanging_scenario_run_in_a_node_of_its_own_is_stopped_at_the_answer_limit() {
+    if !web_deps::ready() {
+        return;
+    }
+    let dir = web_deps::private_temp_dir("queued-fallback-hang");
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("server.sock")).unwrap();
+    let _held = std::thread::spawn(move || {
+        let (mut held, _) = listener.accept().unwrap();
+        let mut rest = Vec::new();
+        let _ = held.read_to_end(&mut rest);
+    });
+    let page = dir.join("hanging.js");
+    std::fs::write(&page, HANGING_PAGE).unwrap();
+
+    let started = Instant::now();
+    let output = web_deps::react_harness_in(
+        &dir,
+        &page,
+        SCENARIO,
+        Duration::from_secs(1),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("did not finish within 5 s"),
+        "{output:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(40),
+        "took {:?}",
+        started.elapsed()
     );
 }
 

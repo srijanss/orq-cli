@@ -148,28 +148,85 @@ pub fn react_harness(
     bundle: impl AsRef<Path>,
     scenario: impl AsRef<str>,
 ) -> std::io::Result<Output> {
-    react_harness_in(&harness_dir(), bundle, scenario, QUEUE_LIMIT)
+    react_harness_in(&harness_dir(), bundle, scenario, QUEUE_LIMIT, ANSWER_LIMIT)
 }
 
-/// `react_harness` with the server directory and the time to wait for a worker given. A scenario no
-/// worker took in that time is withdrawn from the queue and run in a node of its own, so queue time
-/// and run time together stay within the runner's deadline however many scenarios are ahead of it.
+/// A node of its own for one scenario, stopped and reported as a failed scenario (as the server
+/// does) when it runs past `limit`.
+fn run_one_shot(bundle: &Path, scenario: &str, limit: Duration) -> std::io::Result<Output> {
+    let mut child = node()
+        .arg(react_harness_script())
+        .arg(bundle)
+        .arg(scenario)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + limit;
+    let (status, timed_out) = loop {
+        if let Some(status) = child.try_wait()? {
+            break (status, false);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break (child.wait()?, true);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout.join().unwrap_or_default();
+    let mut stderr = stderr.join().unwrap_or_default();
+    if timed_out {
+        stderr.extend_from_slice(
+            format!(
+                "the web harness: the scenario did not finish within {} s\n",
+                limit.as_secs()
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// `react_harness` with the server directory, the time to wait for a worker and the time to wait for
+/// the answer given. A scenario no worker took in the queue time is withdrawn from the queue and run
+/// in a node of its own, which gets the answer time, so queue time and run time together stay within
+/// the runner's deadline however many scenarios are ahead of it.
 pub fn react_harness_in(
     dir: &Path,
     bundle: impl AsRef<Path>,
     scenario: impl AsRef<str>,
     queue_limit: Duration,
+    answer_limit: Duration,
 ) -> std::io::Result<Output> {
     let bundle = std::path::absolute(bundle.as_ref())?;
     let scenario = scenario.as_ref();
     let socket = dir.join("server.sock");
-    let one_shot = || {
-        node()
-            .arg(react_harness_script())
-            .arg(&bundle)
-            .arg(scenario)
-            .output()
-    };
+    let one_shot = || run_one_shot(&bundle, scenario, answer_limit);
     let Some(bundle_text) = bundle
         .to_str()
         .filter(|_| socket.as_os_str().len() < SOCKET_PATH_LIMIT)
@@ -179,7 +236,7 @@ pub fn react_harness_in(
     let request = serde_json::json!({"bundle": bundle_text, "scenario": scenario}).to_string();
     let mut starts = 0;
     loop {
-        match ask(&socket, &request, queue_limit) {
+        match ask(&socket, &request, queue_limit, answer_limit) {
             Asked::Answered(output) => return Ok(output),
             Asked::Queued => return one_shot(),
             Asked::Broke(reason) => {
@@ -249,7 +306,7 @@ enum Asked {
 }
 
 /// Sends one scenario and reads its answer.
-fn ask(socket: &Path, request: &str, queue_limit: Duration) -> Asked {
+fn ask(socket: &Path, request: &str, queue_limit: Duration, answer_limit: Duration) -> Asked {
     use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let mut stream = match UnixStream::connect(socket) {
         Ok(stream) => stream,
@@ -295,7 +352,7 @@ fn ask(socket: &Path, request: &str, queue_limit: Duration) -> Asked {
             ))
         };
     }
-    let _ = stream.set_read_timeout(Some(ANSWER_LIMIT));
+    let _ = stream.set_read_timeout(Some(answer_limit));
     let mut answer = Vec::new();
     if let Err(error) = stream.read_to_end(&mut answer) {
         return Asked::Broke(format!(
