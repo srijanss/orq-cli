@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.115.2"
+version = "0.115.3"
 edition = "2021"
 
 # Every orq run builds the whole workspace (and its hundreds of test binaries) into its own worktree's
