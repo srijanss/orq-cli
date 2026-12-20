@@ -48,8 +48,6 @@ const TABS: &str = "nav.tabbar a";
 const FIRST: &str = "nav.tabbar > [data-tab-row=\"1\"] > a";
 const SECOND: &str = "nav.tabbar > [data-tab-row=\"2\"] > :is(a, button)";
 const LABELS: &str = "nav.tabbar a .tab-label";
-/// The `dots` icon's path, which the old More tab showed.
-const DOTS: &str = "M5 12h.010M12 12h.010M19 12h.010";
 
 fn probed<'a>(frame: &'a Value, selector: &str) -> &'a Vec<Value> {
     frame["probes"][selector]
@@ -342,44 +340,6 @@ fn without_a_project_the_rows_hold_the_same_sections() {
 }
 
 #[test]
-fn the_tab_bar_has_no_backdrop_or_more_tab() {
-    let gone = [
-        "[data-tab-backdrop]",
-        ".tabbar-all",
-        ".tabbar-backdrop",
-        "nav.tabbar button:not([data-tab-handle])",
-        "[data-tab-more]",
-        ".more-sheet",
-    ];
-    let Some(out) = shell(
-        json!({"path": "/projects/demo/features", "projectId": "demo", "phone": true, "probe": [TABS], "selectors": gone}),
-    ) else {
-        return;
-    };
-    let frame = &out["frames"][0];
-    for selector in gone {
-        assert_eq!(frame["matches"][selector], 0, "{selector}: {out}");
-    }
-    assert!(
-        probed(frame, TABS).iter().all(|item| item["icon"] != DOTS),
-        "no dots icon: {out}"
-    );
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/web-src/src/shell.jsx"
-    ))
-    .unwrap();
-    for dead in [
-        "BAR_TABS",
-        "overflows",
-        "data-tab-backdrop",
-        "name=\"dots\"",
-    ] {
-        assert!(!source.contains(dead), "{dead} is no longer in the shell");
-    }
-}
-
-#[test]
 fn the_bar_holds_each_section_once_as_icons_with_hidden_names() {
     let Some(out) = on_phone("/projects/demo/features", json!([])) else {
         return;
@@ -524,57 +484,8 @@ fn the_tabs_show_only_larger_icons_and_keep_their_names_for_screen_readers() {
 }
 
 #[test]
-fn the_bars_use_the_sidebar_colours_and_the_current_tab_in_either_row_is_the_light_pill() {
+fn the_stylesheet_has_no_leftovers_of_the_old_tab_bar() {
     let css = css();
-    let both = rule(&css, ".topbar, .tabbar {");
-    assert!(
-        both.contains("background: var(--sidebar)") && both.contains("color: var(--sidebar-text)"),
-        "{both}"
-    );
-    let tab = rule(phone(&css), ".tabbar a {");
-    assert!(tab.contains("color: var(--sidebar-muted)"), "{tab}");
-    let current = rule(phone(&css), ".tabbar a[aria-current=\"page\"] {");
-    assert!(
-        current.contains("background: var(--sidebar-active-bg)")
-            && current.contains("color: var(--sidebar-active-text)"),
-        "{current}"
-    );
-}
-
-#[test]
-fn the_handle_drops_the_buttons_44px_minimum_so_it_fits_above_the_first_row() {
-    let css = css();
-    let handle = rule(phone(&css), ".tabbar-handle {");
-    assert!(
-        handle.contains("height: 1.125rem") && handle.contains("min-height: 0"),
-        "the handle is only as tall as the space above the tabs: {handle}"
-    );
-}
-
-#[test]
-fn the_two_rows_use_a_five_column_grid() {
-    let css = css();
-    let phone = phone(&css);
-    let row = rule(phone, ".tabbar-row {");
-    assert!(
-        row.contains("display: grid")
-            && row.contains("grid-template-columns: repeat(5, 1fr)")
-            && row.contains("gap: 0.25rem"),
-        "{row}"
-    );
-    assert!(
-        !css.contains("@media (min-width: 600px) and (max-width: 767px)"),
-        "one column template at every phone width"
-    );
-    let grip = rule(phone, ".tabbar-handle::before {");
-    assert!(
-        grip.contains("width: 36px") && grip.contains("height: 4px"),
-        "a short grip: {grip}"
-    );
-    assert!(
-        rule(phone, ".tabbar-more {").contains("overflow: hidden"),
-        "the closed second row shows nothing"
-    );
     for dead in [
         ".tabbar-all",
         ".tabbar-backdrop",
@@ -587,26 +498,6 @@ fn the_two_rows_use_a_five_column_grid() {
     ] {
         assert!(!css.contains(dead), "{dead} is no longer used");
     }
-}
-
-#[test]
-fn the_top_bar_is_fixed_and_the_content_clears_both_bars() {
-    let css = css();
-    let phone = phone(&css);
-    let top = rule(phone, ".topbar {");
-    assert!(
-        top.contains("position: sticky") && top.contains("top: 0"),
-        "{top}"
-    );
-    assert!(
-        top.contains("display: grid") && top.contains("grid-template-columns: 1fr auto 1fr"),
-        "theme, brand, refresh: {top}"
-    );
-    assert!(
-        rule(phone, ".topbar .brand {").contains("justify-self: center"),
-        "the app icon and name sit in the centre of the header"
-    );
-    assert!(rule(phone, ".content {").contains("padding-bottom: calc(var(--tabbar-height, 8.5rem + env(safe-area-inset-bottom)) + 0.75rem)"), "content is not hidden under the tab bar, at its measured height");
 }
 
 use crate::web_chromium;
@@ -810,12 +701,4 @@ fn in_a_browser_the_bar_works_without_storage() {
         web_chromium::measure_with(&chromium, 390, "/dashboard", &projects(), steps, &broken)
             .result;
     assert_eq!(result["evals"]["expanded"], "true", "{result}");
-}
-
-#[test]
-fn the_drawer_is_gone_from_the_stylesheet() {
-    let css = css();
-    for dead in [".scrim", "drawer-open", "data-menu-button", ".close-button"] {
-        assert!(!css.contains(dead), "{dead} is no longer used");
-    }
 }

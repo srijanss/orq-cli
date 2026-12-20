@@ -180,29 +180,6 @@ fn a_passkeys_card_with_none_says_so() {
 }
 
 #[test]
-fn a_passkey_row_keeps_its_name_left_its_actions_right_and_its_id_in_a_title() {
-    let selectors = [
-        ".passkeys li > .passkey-name[title=\"AbC-123_xyz\"] > strong",
-        ".passkeys li > .passkey-name > .status-pill",
-        ".passkeys li > .passkey-actions > [data-passkey-rename]",
-        ".passkeys li > .passkey-actions > [data-passkey-remove]",
-    ];
-    let passkeys = json!([{"id": "AbC-123_xyz", "label": "Laptop", "this_device": true}]);
-    let Some(out) = settings(listing(passkeys), vec![], &selectors) else {
-        return;
-    };
-    let frame = last(&out);
-    for selector in selectors {
-        assert_eq!(count(frame, selector), 1, "{selector}: {out}");
-    }
-    assert!(
-        !texts(frame).iter().any(|t| t == "AbC-123_xyz"),
-        "{:?}",
-        texts(frame)
-    );
-}
-
-#[test]
 fn removing_a_push_device_asks_first() {
     let device = json!({"id": 1, "label": "Safari on iPhone", "created_at": 1_790_000_000});
     let extra = json!({"push": {"permission": "default", "subscription": null}, "push_replies": {

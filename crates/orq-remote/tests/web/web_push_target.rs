@@ -690,66 +690,6 @@ fn the_push_works_with_the_line_closed() {
 }
 
 #[test]
-fn the_icon_and_message_carry_the_warning_class_on_the_card_the_queue_and_the_run_page_but_the_pushed_note_does_not(
-) {
-    let hold = json!({"status": 200, "stream": [], "end": "hold"});
-    let Some(out) = as_session("/dashboard", vec![projects(unpushed("github"))], vec![]) else {
-        return;
-    };
-    assert_eq!(
-        (
-            count(last(&out), ".unpushed-warning"),
-            count(last(&out), "details[data-unpushed-details]")
-        ),
-        (1, 0),
-        "the card is one line with no details: {out}"
-    );
-
-    let Some(out) = as_session(
-        "/projects/alpha/queue",
-        vec![queue_page(unpushed("github")), projects(Value::Null)],
-        vec![],
-    ) else {
-        return;
-    };
-    assert_eq!(count(last(&out), ".unpushed-warning"), 1, "{out}");
-
-    let Some(out) = as_session(
-        "/projects/alpha/orchestrations/run-1-PUSH-01",
-        vec![
-            run_page(unpushed("github"), json!([])),
-            projects(Value::Null),
-            hold,
-        ],
-        vec![],
-    ) else {
-        return;
-    };
-    assert_eq!(count(last(&out), ".unpushed-warning"), 1, "{out}");
-
-    let pushed = json!({"status": 200, "json": {"from": "0000000000000000000000000000000000000000", "to": HEAD, "count": 2, "runs": []}});
-    let steps = vec![
-        json!({"click": "[data-push-target]"}),
-        json!({"click": "[data-push-send]"}),
-    ];
-    let Some(out) = as_session(
-        "/dashboard",
-        vec![projects(unpushed("github")), state(None, true), pushed],
-        steps,
-    ) else {
-        return;
-    };
-    assert_eq!(
-        (
-            count(last(&out), "[data-push-done]"),
-            count(last(&out), ".unpushed-warning")
-        ),
-        (1, 0),
-        "{out}"
-    );
-}
-
-#[test]
 fn the_spinner_does_not_spin_with_reduced_motion() {
     let css =
         std::fs::read_to_string(format!("{}/web/app.css", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -773,31 +713,6 @@ fn the_spinner_does_not_spin_with_reduced_motion() {
         .find_map(|block| rule(block.split("\n}").next().unwrap()))
         .expect("a .spinner rule in the reduced-motion block");
     assert_eq!(reduced.trim(), "animation: none;", "{reduced}");
-}
-
-#[test]
-fn the_warning_token_is_defined_in_every_theme_block_and_the_line_uses_it() {
-    let css =
-        std::fs::read_to_string(format!("{}/web/app.css", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let themes = css.matches("--status-pending-bg:").count();
-    assert!(themes >= 4, "four theme blocks: {themes}");
-    assert_eq!(
-        css.matches("--warning:").count(),
-        themes,
-        "one --warning per theme block"
-    );
-    assert!(
-        css.contains("--warning: #fcd34d") && css.contains("--warning: #92400e"),
-        "dark and light values"
-    );
-    let rule = css
-        .split(".unpushed-warning")
-        .nth(1)
-        .expect("a .unpushed-warning rule");
-    assert!(
-        rule.split('}').next().unwrap().contains("var(--warning)"),
-        "{rule}"
-    );
 }
 
 /// The confirmation is in the popup, and nowhere else on the page.
@@ -1141,21 +1056,6 @@ fn after_a_failed_push_tab_and_shift_tab_on_the_popup_go_to_its_first_and_last_s
         focused(&all[6], "[data-modal-close]"),
         "Tab from the popup goes to Close: {:?}",
         all[6]["settled"]["focusMatches"]
-    );
-}
-
-#[test]
-fn only_the_commit_list_scrolls_inside_the_popup() {
-    let css =
-        std::fs::read_to_string(format!("{}/web/app.css", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let rule = css
-        .split(".push-confirm .push-commits {")
-        .nth(1)
-        .expect("a .push-confirm .push-commits rule");
-    let rule = rule.split('}').next().unwrap();
-    assert!(
-        rule.contains("max-height:") && rule.contains("overflow-y: auto"),
-        "{rule}"
     );
 }
 

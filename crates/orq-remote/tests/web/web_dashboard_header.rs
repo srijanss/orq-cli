@@ -7,12 +7,6 @@ use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
-
 #[test]
 fn title_subtext_connection_last_updated_and_refresh_share_one_header_row() {
     if !web_deps::ready() {
@@ -62,20 +56,5 @@ fn title_subtext_connection_last_updated_and_refresh_share_one_header_row() {
     assert!(
         texts.iter().any(|t| t.starts_with("Last updated:")),
         "{texts:?}"
-    );
-}
-
-#[test]
-fn the_status_group_sits_at_the_right_of_the_row() {
-    let css = css();
-    let at = css
-        .find(".header-status {")
-        .expect("no .header-status rule");
-    let rule = &css[at..at + css[at..].find('}').unwrap()];
-    assert!(
-        rule.contains("display: flex")
-            && rule.contains("align-items: center")
-            && rule.contains("margin-left: auto"),
-        "{rule}"
     );
 }

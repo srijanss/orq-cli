@@ -59,10 +59,6 @@ fn last(out: &Value) -> &Value {
     out["frames"].as_array().unwrap().last().unwrap()
 }
 
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap()
-}
-
 #[test]
 fn a_running_row_shows_pause_and_keeps_stop_behind_a_dots_button_that_opens_it_and_stop_still_asks()
 {
@@ -104,29 +100,4 @@ fn a_row_with_one_action_shows_it_without_a_menu() {
     };
     assert_eq!(count(last(&out), SELECTORS[6]), 0, "{out}");
     assert_eq!(count(last(&out), SELECTORS[5]), 1, "{out}");
-}
-
-#[test]
-fn the_menu_is_closed_until_opened_on_a_wide_screen_and_a_phone_hides_the_dots_and_shows_every_action(
-) {
-    let css = css();
-    assert!(
-        css.contains(".run-more-menu { display: none;"),
-        "closed until opened"
-    );
-    assert!(
-        css.contains(".run-more.open .run-more-menu { display: flex;"),
-        "open shows it"
-    );
-    let phone = css
-        .split("@media (max-width: 767px) {")
-        .skip(1)
-        .map(|block| &block[..block.find("\n}").unwrap()])
-        .find(|block| block.contains(".run-more"))
-        .expect("a phone rule for the menu");
-    assert!(
-        phone.contains(".run-more-toggle { display: none; }"),
-        "{phone}"
-    );
-    assert!(phone.contains("display: contents"), "{phone}");
 }

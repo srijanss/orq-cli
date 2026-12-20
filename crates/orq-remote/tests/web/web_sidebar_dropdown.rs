@@ -30,12 +30,6 @@ fn projects() -> Value {
     json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
 }
 
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
-
 #[test]
 fn the_project_chooser_is_a_button_with_a_listbox_not_a_native_select() {
     let sel = json!([
@@ -106,44 +100,5 @@ fn escape_and_an_outside_click_close_the_list() {
     assert!(
         source.contains("\"Escape\"") && source.contains("pointerdown"),
         "the list closes on Escape and on a press outside"
-    );
-}
-
-#[test]
-fn the_list_floats_over_the_page_and_is_compact() {
-    let css = css();
-    let start = css.find("\n.dropdown-list {").unwrap();
-    let rule = &css[start..start + css[start..].find('}').unwrap()];
-    assert!(
-        rule.contains("position: absolute") && rule.contains("z-index"),
-        "{rule}"
-    );
-    let start = css.find("\n.project-switcher {").unwrap();
-    let rule = &css[start..start + css[start..].find('}').unwrap()];
-    assert!(rule.contains("min-height: 38px"), "{rule}");
-}
-
-#[test]
-fn in_the_collapsed_rail_the_icons_are_centred() {
-    let css = css();
-    for needle in [
-        ".shell.collapsed .sidebar nav a {",
-        ".shell.collapsed .sign-out {",
-        ".shell.collapsed .sidebar-foot {",
-        ".shell.collapsed .sidebar-head {",
-    ] {
-        let start = css
-            .find(needle)
-            .unwrap_or_else(|| panic!("{needle} missing"));
-        let rule = &css[start..start + css[start..].find('}').unwrap()];
-        assert!(
-            rule.contains("justify-content: center") || rule.contains("align-items: center"),
-            "{needle}: {rule}"
-        );
-    }
-    let start = css.find(".shell.collapsed .sidebar nav a").unwrap();
-    assert!(
-        css[start..start + 200].contains("padding: 0"),
-        "no side padding pushes the icon off centre"
     );
 }

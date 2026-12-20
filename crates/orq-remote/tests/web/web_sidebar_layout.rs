@@ -144,62 +144,6 @@ fn the_sidebar_stays_in_view_and_only_the_middle_scrolls() {
     );
 }
 
-#[test]
-fn dividers_separate_the_sections_from_settings_and_the_bottom_items() {
-    let Some(out) = run(
-        "/dashboard",
-        json!([projects()]),
-        json!([{"submit": TOKEN}]),
-    ) else {
-        return;
-    };
-    let frame = &out["frames"][1]["settled"];
-    let seps = frame["classes"].as_array().unwrap();
-    assert!(seps.iter().any(|c| c == "sidebar-divider"), "{out}");
-    let css = css();
-    assert!(rule(&css, ".sidebar-divider {").contains("var(--sidebar-divider)"));
-    assert_eq!(
-        css.matches("--sidebar-divider:").count(),
-        4,
-        "one in each token block"
-    );
-}
-
-#[test]
-fn the_bottom_items_are_a_theme_row_and_a_sign_out_row_that_fills_the_width() {
-    let css = css();
-    assert!(rule(&css, ".sidebar-foot {").contains("flex-direction: column"));
-    assert!(rule(&css, ".sign-out {").contains("width: 100%"));
-}
-
-#[test]
-fn the_sign_out_row_starts_at_the_same_left_inset_as_the_nav_links() {
-    let css = css();
-    let link = rule(&css, ".sidebar nav a {");
-    let sign_out = rule(&css, ".sign-out {");
-    assert!(link.contains("padding: 0 1rem"), "{link}");
-    assert!(sign_out.contains("padding: 0 1rem"), "{sign_out}");
-    assert!(
-        sign_out.contains("justify-content: flex-start"),
-        "{sign_out}"
-    );
-    assert!(
-        link.contains("min-height: 38px") && sign_out.contains("min-height: 38px"),
-        "the rows are the same height: {link} / {sign_out}"
-    );
-    // The collapsed rail's own `.shell.collapsed .sidebar-foot .theme-toggle` rule is not a second expanded rule.
-    let expanded = css
-        .lines()
-        .filter(|line| {
-            line.trim_start()
-                .starts_with(".sidebar-foot .theme-toggle {")
-        })
-        .count();
-    assert_eq!(expanded, 1, "one rule sets the theme toggle's left inset");
-    let toggle = rule(&css, "\n.sidebar-foot .theme-toggle {");
-    assert!(toggle.contains("margin-left: 0.5rem"), "{toggle}");
-}
-
 use crate::web_chromium;
 
 /// On a 360 px phone the bottom tab bar, now with Queue, holds every destination inside the screen.

@@ -111,35 +111,6 @@ fn render(kinds: &[serde_json::Value]) -> Option<serde_json::Value> {
 }
 
 #[test]
-fn each_badge_renders_its_icon_hidden_from_readers_its_text_and_its_class() {
-    let kinds: Vec<serde_json::Value> = TOKENS.iter().map(|t| serde_json::json!(t)).collect();
-    let Some(out) = render(&kinds) else { return };
-    for token in TOKENS {
-        let entry = &out["html"][token];
-        assert_eq!(entry["ok"], true, "{token}: {entry}");
-        let html = entry["html"].as_str().unwrap();
-        assert!(
-            html.contains(&format!("class=\"status-pill tone-{token}\"")),
-            "{token}: {html}"
-        );
-        assert!(
-            html.starts_with("<span")
-                && html.contains("><svg class=\"icon\"")
-                && html.contains("aria-hidden=\"true\""),
-            "{token}: the icon comes first, hidden from readers: {html}"
-        );
-        let words = html
-            .split("</svg><span>")
-            .nth(1)
-            .unwrap_or_else(|| panic!("{token}: the words follow the icon: {html}"));
-        assert!(
-            words.starts_with(|c: char| c.is_alphabetic()),
-            "{token}: the words follow the icon: {html}"
-        );
-    }
-}
-
-#[test]
 fn an_unknown_or_omitted_kind_renders_a_plain_badge_instead_of_throwing() {
     let kinds = [
         serde_json::json!("nonsense"),

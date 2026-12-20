@@ -256,17 +256,6 @@ fn every_card_has_three_equal_stat_columns_in_the_same_places_whatever_the_third
 }
 
 #[test]
-fn the_stats_are_a_fixed_three_column_grid() {
-    let css = css();
-    let stats = rule(&css, ".card-stats {");
-    assert!(
-        stats.contains("grid-template-columns: repeat(3, minmax(0, 1fr))")
-            && !stats.contains("auto-fit"),
-        "{stats}"
-    );
-}
-
-#[test]
 fn with_nothing_queued_the_third_item_is_zero_queued() {
     let Some(frame) = dashboard(
         card(0, Value::Null),
@@ -402,54 +391,6 @@ fn an_unavailable_project_shows_no_stats() {
         texts(&frame).iter().any(|t| t == "Unavailable"),
         "{:?}",
         texts(&frame)
-    );
-}
-
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
-
-fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
-    let start = css
-        .find(selector)
-        .unwrap_or_else(|| panic!("no rule for {selector}"));
-    &css[start..start + css[start..].find('}').unwrap()]
-}
-
-#[test]
-fn the_card_is_roomy_and_rounded_and_its_header_row_is_a_bold_borderless_name() {
-    let css = css();
-    let card = rule(&css, "\n.project {");
-    assert!(
-        card.contains("padding: 1rem 1.25rem")
-            && card.contains("border-radius: 0.875rem")
-            && card.contains("gap: 1rem"),
-        "{card}"
-    );
-    let head = rule(&css, ".project > button {");
-    assert!(
-        head.contains("background: transparent")
-            && head.contains("border: 0")
-            && head.contains("padding: 0"),
-        "{head}"
-    );
-    assert!(
-        head.contains("font-size: 1.0625rem") && head.contains("font-weight: 700"),
-        "{head}"
-    );
-    assert!(rule(&css, ".project > button .icon:first-child {").contains("color: var(--accent)"));
-}
-
-#[test]
-fn the_selected_card_is_ringed_and_tinted_with_the_accent() {
-    let css = css();
-    let selected = rule(&css, ".project.selected {");
-    assert!(
-        selected.contains("box-shadow: 0 0 0 2px var(--accent)")
-            && selected.contains("color-mix(in srgb, var(--accent) 8%, var(--surface))"),
-        "{selected}"
     );
 }
 

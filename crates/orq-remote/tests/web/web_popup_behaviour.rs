@@ -112,10 +112,6 @@ fn texts(frame: &Value) -> Vec<String> {
         .collect()
 }
 
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap()
-}
-
 const SENDING: [&str; 3] = [
     "[data-confirm][disabled][aria-busy=true]",
     "[data-cancel][disabled]",
@@ -181,40 +177,6 @@ fn a_questions_answer_is_disabled_while_its_request_is_out() {
         count(last(&out), SENDING[0]),
         1,
         "the switch's answer waits for the reply: {out}"
-    );
-}
-
-#[test]
-fn the_update_dialog_puts_reload_first_and_left_aligned() {
-    let selectors = [
-        ".update-buttons > button:first-child[data-update-reload]",
-        ".update-buttons > button:last-child[data-update-later]",
-    ];
-    let Some(out) = run(
-        json!({"responses": [], "steps": [], "selectors": selectors, "service_worker": {"secure": true, "waiting": true}}),
-    ) else {
-        return;
-    };
-    let frame = &out["frames"][0];
-    assert_eq!(count(frame, selectors[0]), 1, "{out}");
-    assert_eq!(count(frame, selectors[1]), 1, "{out}");
-    assert!(
-        css().contains(".update-buttons { display: flex; justify-content: flex-start;"),
-        "left-aligned as every question"
-    );
-}
-
-#[test]
-fn storage_cleanups_preview_dismisses_with_cancel() {
-    // The page's source, every file of it.
-    let source = orq_test_support::web_source();
-    assert!(
-        !source.contains("setPhase(\"idle\"); }}>Close</button>"),
-        "every dismiss reads Cancel"
-    );
-    assert!(
-        !source.contains("kept-confirm") && !source.contains("swipe-confirm"),
-        "one wrapper for every question"
     );
 }
 
@@ -401,29 +363,6 @@ fn add_feature_is_the_same_dialog_titled_add_feature() {
 }
 
 #[test]
-fn the_editor_is_a_sheet_on_a_phone_and_a_question_in_it_has_no_card() {
-    let css = css();
-    assert!(
-        css.contains(".feature-modal-box .confirm { padding: 0; border: 0; background: none; }"),
-        "no card inside the box"
-    );
-    let phone = css
-        .split("@media (max-width: 767px) {")
-        .skip(1)
-        .map(|block| &block[..block.find("\n}").unwrap()])
-        .find(|block| block.contains(".feature-modal"))
-        .expect("a phone rule for the editor");
-    assert!(
-        phone.contains(".feature-modal { padding: 0; place-items: stretch; }"),
-        "{phone}"
-    );
-    assert!(
-        !phone.contains("display: contents"),
-        "never laid in the page: {phone}"
-    );
-}
-
-#[test]
 fn chromium_at_390_the_feature_editor_is_a_sheet_inside_the_viewport_and_the_page_holds_still() {
     let Some(chromium) = web_chromium::binary() else {
         return;
@@ -488,37 +427,6 @@ const MENU: [&str; 12] = [
 
 fn menu(extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     runs_page(&[("r-fail", "failed")], extra, steps, &MENU, false)
-}
-
-#[test]
-fn the_dots_menu_is_a_menu_of_plain_rows() {
-    let Some(out) = menu(vec![], vec![json!({"click": "[data-run-more]"})]) else {
-        return;
-    };
-    let frame = last(&out);
-    assert_eq!(count(frame, MENU[0]), 1, "{out}");
-    assert!(count(frame, MENU[1]) >= 2, "{out}");
-    assert_eq!(
-        count(frame, MENU[1]),
-        count(frame, MENU[10]),
-        "every item is a plain row: {out}"
-    );
-    assert_eq!(count(frame, MENU[9]), 0, "no filled buttons inside: {out}");
-    assert_eq!(
-        count(frame, MENU[11]),
-        1,
-        "discard reads as destructive: {out}"
-    );
-    assert!(
-        focused(frame, MENU[2]),
-        "focus moves to the first item: {out}"
-    );
-    let css = css();
-    assert!(css.contains(".menu-item { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 44px;"), "a 44px full-width row");
-    assert!(
-        css.contains(".menu-item-danger { color: var(--status-failed)"),
-        "danger text colour"
-    );
 }
 
 #[test]

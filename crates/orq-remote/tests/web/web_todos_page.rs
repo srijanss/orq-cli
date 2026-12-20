@@ -289,26 +289,6 @@ fn texts(frame: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn todos_page_add_button_is_primary() {
-    let Some(out) = run("/todos", vec![todos(3)], vec![]) else {
-        return;
-    };
-    let frame = last(&out);
-    assert_eq!(count(frame, SELECTORS[8]), 1, "{out}");
-    assert_eq!(count(frame, SELECTORS[9]), 1, "a plus icon: {out}");
-    let shown = texts(frame);
-    let add = shown
-        .iter()
-        .position(|t| *t == "Add feature")
-        .unwrap_or_else(|| panic!("no Add feature: {shown:?}"));
-    let first = shown
-        .iter()
-        .position(|t| *t == "idea 3")
-        .unwrap_or_else(|| panic!("no item: {shown:?}"));
-    assert!(add < first, "above the Todo list: {shown:?}");
-}
-
-#[test]
 fn todos_page_add_opens_add_feature_popup() {
     let Some(out) = run("/todos", vec![todos(3)], vec![json!({"click": ADD})]) else {
         return;

@@ -82,34 +82,6 @@ fn add_feature_opens_a_dialog_with_its_question_inside_and_close_shuts_it() {
     );
 }
 
-#[test]
-fn the_popup_is_over_the_page_on_a_wide_screen_and_a_sheet_on_a_phone() {
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let modal = css
-        .lines()
-        .find(|line| line.starts_with(".feature-modal {"))
-        .expect("a .feature-modal rule");
-    assert!(
-        modal.contains("position: fixed") && modal.contains("inset: 0"),
-        "{modal}"
-    );
-    // On a phone every popup is a full-height sheet, never laid flat in the page (web_popup_behaviour measures
-    // it in Chromium).
-    let phone = css
-        .split("@media (max-width: 767px) {")
-        .skip(1)
-        .map(|block| &block[..block.find("\n}").unwrap()])
-        .find(|block| block.contains(".feature-modal"))
-        .expect("a phone rule for the popup");
-    assert!(
-        phone.contains(".feature-modal { padding: 0; place-items: stretch; }"),
-        "{phone}"
-    );
-    assert!(!phone.contains("display: contents"), "{phone}");
-    // In a popup the box is the only card.
-    assert!(css.contains(".feature-modal-box .feature-editor-fields { max-width: none; padding: 0; border: 0; background: none; }"), "frameless in the popup");
-}
-
 const NAME_INPUT: &str = "[data-field-name][autocapitalize=none][autocorrect=off][spellcheck=false][autocomplete=off][inputmode=text]";
 const PROBLEM: &str = ".feature-editor-fields [data-name-problem][aria-live=polite]";
 const SAVE_OFF: &str = "[data-feature-save]:disabled";

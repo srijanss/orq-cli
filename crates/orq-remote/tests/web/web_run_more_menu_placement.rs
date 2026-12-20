@@ -197,27 +197,6 @@ fn an_open_menu_too_tall_for_either_side_of_its_button_stays_inside_the_window()
 }
 
 #[test]
-fn the_menu_is_placed_against_the_window_and_scrolls_when_taller_than_it() {
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let rule = css
-        .lines()
-        .find(|line| line.starts_with(".run-more-menu {"))
-        .expect("the menu's rule");
-    assert!(
-        rule.contains("position: fixed;"),
-        "out of the run table's sideways scroll: {rule}"
-    );
-    assert!(
-        !rule.contains("top:") && !rule.contains("right:"),
-        "the page places it: {rule}"
-    );
-    assert!(
-        rule.contains("max-height: calc(100vh - 1rem);") && rule.contains("overflow-y: auto;"),
-        "{rule}"
-    );
-}
-
-#[test]
 fn an_open_menu_is_measured_where_its_width_does_not_depend_on_where_it_last_was() {
     // A fixed menu of auto width shrinks to the room on its right, so it is only its own width when measured
     // at the window's left edge; anywhere else (its place in the row, or where it was last put) it is narrower.

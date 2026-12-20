@@ -84,26 +84,3 @@ fn the_project_last_opened_is_marked_on_the_dashboard() {
         "nothing is marked before a project was opened: {fresh}"
     );
 }
-
-#[test]
-fn the_sidebar_stays_dark_in_the_light_theme() {
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase();
-    assert!(
-        css.matches("--sidebar: #0f172a").count() >= 2,
-        "the light theme gives the sidebar a dark colour"
-    );
-    let start = css.find(".sidebar {").unwrap();
-    let rule = &css[start..start + css[start..].find('}').unwrap()];
-    for token in [
-        "--text: var(--sidebar-text)",
-        "--text-muted: var(--sidebar-muted)",
-        "--border: var(--sidebar-border)",
-    ] {
-        assert!(
-            rule.contains(token),
-            "the sidebar reads its own light-on-dark {token}: {rule}"
-        );
-    }
-}

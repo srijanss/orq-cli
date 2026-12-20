@@ -428,31 +428,3 @@ fn the_pickers_are_labelled_fields_of_the_confirmation_form() {
     assert!(texts(asking).iter().any(|t| t == "Implementer"), "{out}");
     assert!(texts(asking).iter().any(|t| t == "Reviewer"), "{out}");
 }
-
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap()
-}
-
-/// The confirmation's fields form a grid, as the feature editor's do: one column on phones and two from
-/// 720px, so the implementer and reviewer pickers line up side by side above the question.
-#[test]
-fn the_confirmation_fields_are_a_grid_of_one_column_then_two_from_720px() {
-    let css = css();
-    let grid = css
-        .lines()
-        .find(|line| line.starts_with(".confirm-fields {"))
-        .expect("a .confirm-fields rule");
-    assert!(
-        grid.contains("display: grid")
-            && grid.contains("grid-template-columns: 1fr;")
-            && grid.contains("gap: 0.75rem 1rem"),
-        "{grid}"
-    );
-    let wide = css
-        .lines()
-        .find(|line| {
-            line.starts_with("@media (min-width: 720px)") && line.contains(".confirm-fields {")
-        })
-        .expect("a 720px .confirm-fields rule");
-    assert!(wide.contains("grid-template-columns: 1fr 1fr"), "{wide}");
-}

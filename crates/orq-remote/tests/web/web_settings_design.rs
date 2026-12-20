@@ -143,30 +143,3 @@ fn an_empty_cleanup_says_there_is_nothing_to_prune_once() {
         assert_eq!(count(last(&out), SELECTORS[7]), 0, "{out}");
     }
 }
-
-#[test]
-fn cleaning_up_asks_in_a_danger_confirm() {
-    let steps = vec![
-        json!({"click": "[data-storage-preview]"}),
-        json!({"click": "[data-storage-prune]"}),
-    ];
-    let Some(out) = as_token(vec![settings(true), preview(3, vec!["3 file(s)"])], steps) else {
-        return;
-    };
-    assert_eq!(count(last(&out), SELECTORS[4]), 1, "{out}");
-}
-
-#[test]
-fn signing_out_everywhere_and_removing_a_passkey_ask_in_a_danger_confirm() {
-    let session = |click: &str| {
-        run(json!({
-            "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
-            "auth_replies": {"/auth/passkeys": {"passkeys": [{"label": "phone", "id": "AAAAphoneID", "this_device": true}]}},
-            "auth_failures": {}, "responses": [settings(false)], "steps": [{"click": click}], "selectors": SELECTORS
-        }))
-    };
-    for click in ["[data-sign-out-everywhere]", "[data-passkey-remove]"] {
-        let Some(out) = session(click) else { return };
-        assert_eq!(count(last(&out), SELECTORS[4]), 1, "{click}: {out}");
-    }
-}

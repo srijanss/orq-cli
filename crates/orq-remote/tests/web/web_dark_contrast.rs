@@ -76,31 +76,6 @@ fn themes() -> [(&'static str, HashMap<String, String>); 2] {
 }
 
 #[test]
-fn the_dark_theme_uses_the_specs_tokens_whether_chosen_or_followed() {
-    let css = css();
-    let dark = tokens(block(&css, ":root {"));
-    for (name, value) in [
-        ("bg", "#0d1117"),
-        ("sidebar", "#151b23"),
-        ("surface", "#1f2937"),
-        ("text", "#f3f4f6"),
-        ("accent", "#60a5fa"),
-    ] {
-        assert_eq!(dark.get(name).map(String::as_str), Some(value), "--{name}");
-    }
-    assert_eq!(
-        tokens(block(&css, ":root[data-theme=\"dark\"]")),
-        dark,
-        "an explicit dark choice and the default must agree"
-    );
-    assert_eq!(
-        tokens(block(&css, ":root[data-theme=\"light\"]")),
-        themes()[1].1,
-        "an explicit light choice and the device's light setting must agree"
-    );
-}
-
-#[test]
 fn text_stays_readable_on_every_surface_it_is_drawn_on_in_both_themes() {
     let mut pairs: Vec<(String, String, String)> = Vec::new();
     for (theme, t) in themes() {

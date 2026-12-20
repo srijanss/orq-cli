@@ -19,3 +19,19 @@ The gate fails on these; a failed gate costs a gate-fix session and about 13 min
   `cargo fmt -- <file>` can reformat other files too: `git restore` any you did not mean to change.
   Enforced by crates/orq-orchestrator/tests/orchestrator/format_only_own_files.rs.
 - Before finishing, run the guard tests too (`-p orq-test-support`), not only the feature's own tests.
+
+# Tests: what to test
+
+- A change that only touches CSS, markup, templates, class names, icons or copy gets no new test. Run the
+  existing suite and check the page by eye or with a screenshot. Never assert CSS text, class names, pixel
+  values, template names or wording.
+- A template change that alters behaviour gets one rendered/client-level test of that behaviour, checked through
+  roles, data-* hooks or text, never style classes: who sees a control, a form's method/action/CSRF, escaping of
+  user data, a link computed from data, a JS interaction.
+- Removing code: one test that the route answers 404 (or the action now does nothing). No hasattr, find_spec,
+  file-exists or source-text "is gone" tests.
+- Never read source, template or static files as text to test behaviour. Source scans are only for security and
+  policy guards (secrets, TLS verify, eval, CSP, dependency policy).
+- Pin exact wording only when a program reads it (a parser, an agent, a script, JSON, a usage line); otherwise
+  assert the key facts (the name, the count, the link).
+- New model/form fields: no label, help-text, max-length or default tests; test the validation a user meets.

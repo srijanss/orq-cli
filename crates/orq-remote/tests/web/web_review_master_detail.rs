@@ -4,7 +4,7 @@
 use crate::web_cascade;
 use crate::web_deps;
 
-use web_cascade::{effective_at, parse};
+use web_cascade::parse;
 
 use serde_json::{json, Value};
 
@@ -160,65 +160,5 @@ fn every_layout_rule_matches_the_rendered_elements_it_is_meant_for() {
     assert!(
         page.contains("adds the thing") && page.contains("Back to the list"),
         "{page}"
-    );
-}
-
-#[test]
-fn the_stylesheet_shows_the_list_only_on_wide_screens_while_a_report_is_open() {
-    let css = css();
-    for width in [320.0, 360.0, 430.0, 899.0] {
-        assert_eq!(
-            effective_at(&css, ".master-pane", "display", width),
-            "none",
-            "the list is hidden at {width}px"
-        );
-        assert_ne!(
-            effective_at(&css, ".detail-pane", "display", width),
-            "none",
-            "the report shows at {width}px"
-        );
-    }
-    for width in [900.0, 1280.0] {
-        assert_eq!(
-            effective_at(&css, ".master-pane", "display", width),
-            "block",
-            "the list shows at {width}px"
-        );
-        assert_eq!(
-            effective_at(&css, ".master-detail", "display", width),
-            "grid",
-            "two columns at {width}px"
-        );
-        assert!(
-            effective_at(&css, ".master-detail", "grid-template-columns", width).contains(" "),
-            "two columns at {width}px"
-        );
-    }
-    assert_ne!(
-        effective_at(&css, ".back-to-list", "display", 360.0),
-        "none",
-        "phones keep Back"
-    );
-    assert_eq!(
-        effective_at(&css, ".back-to-list", "display", 1280.0),
-        "none",
-        "Back is not needed beside the list"
-    );
-}
-
-#[test]
-fn one_report_component_serves_every_report_page() {
-    // The page's source, every file of it: the one component is counted wherever it lives.
-    let src = orq_test_support::web_source();
-    assert_eq!(src.matches("function Detail(").count(), 1);
-    assert_eq!(
-        src.matches("<Detail ").count(),
-        1,
-        "one page draws the report"
-    );
-    assert_eq!(
-        src.matches("<ReviewsPage ").count(),
-        2,
-        "the project page and the global inbox share that page"
     );
 }

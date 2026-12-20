@@ -122,13 +122,3 @@ fn a_longer_log_and_a_long_feature_list_share_one_pager_with_chevrons() {
     assert_eq!(count(last(&out), SELECTORS[0]), 1, "{out}");
     assert_eq!(count(last(&out), SELECTORS[1]), 1, "{out}");
 }
-
-#[test]
-fn every_button_takes_the_page_font() {
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    let rule = css
-        .lines()
-        .find(|line| line.starts_with("button {") && line.contains("background"))
-        .expect("the base button rule");
-    assert!(rule.contains("font: inherit"), "{rule}");
-}

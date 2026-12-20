@@ -76,67 +76,6 @@ fn opened(lines: Value, next: Value) -> Value {
     json!([ok(run_page()), ok(projects()), {"status": 200, "stream": [], "end": "hold"}, ok(files()), ok(page(lines, next))])
 }
 
-const BAR: &str = ".log-filters > .search-box:first-child + select[data-log-level] + .pager + .log-filters-end > [data-log-follow] + button.secondary-button[data-log-download]";
-const ABOVE: &str = ".log-filters ~ .log-lines";
-const SEARCH_ICON: &str = ".log-filters .search-box > svg[width=\"18\"]";
-const FIRST_OPTION: &str = "select[data-log-level] > option:first-child[value=all]";
-const DOWNLOAD_ICON: &str = "[data-log-download] > svg";
-
-#[test]
-fn search_level_pager_follow_live_and_download_share_one_filter_bar_above_the_lines() {
-    let Some(out) = jsdom(
-        FILE,
-        opened(json!(["INFO start", "ERROR boom"]), json!("2")),
-        &[
-            BAR,
-            ABOVE,
-            SEARCH_ICON,
-            FIRST_OPTION,
-            DOWNLOAD_ICON,
-            ".log-filters",
-            ".log-pager",
-            ".run-logs-head [data-log-follow]",
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(count(&out, ".log-filters"), 1, "{out}");
-    assert_eq!(
-        count(&out, BAR),
-        1,
-        "search, level, pager, then Follow live and Download in one bar: {out}"
-    );
-    assert_eq!(count(&out, ABOVE), 1, "the bar sits above the lines: {out}");
-    assert_eq!(count(&out, SEARCH_ICON), 1, "an 18px search icon: {out}");
-    assert_eq!(count(&out, DOWNLOAD_ICON), 1, "{out}");
-    assert_eq!(
-        count(&out, ".log-pager"),
-        0,
-        "no download bar under the lines: {out}"
-    );
-    assert_eq!(
-        count(&out, ".run-logs-head [data-log-follow]"),
-        0,
-        "no Follow in a heading row: {out}"
-    );
-    assert_eq!(count(&out, FIRST_OPTION), 1, "{out}");
-    let t = texts(&out);
-    let at = |needle: &str| {
-        t.iter()
-            .position(|x| x == needle)
-            .unwrap_or_else(|| panic!("{needle} missing: {t:?}"))
-    };
-    assert!(
-        at("Level: All") < at("Error")
-            && at("Error") < at("Warn")
-            && at("Warn") < at("Info")
-            && at("Info") < at("Debug"),
-        "{t:?}"
-    );
-    assert!(!t.iter().any(|x| x == "All levels"), "{t:?}");
-    assert!(t.iter().any(|x| x == "Follow live"), "{t:?}");
-}
-
 #[test]
 fn each_line_shows_its_number_its_level_word_its_time_and_its_text() {
     let lines = json!([

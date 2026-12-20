@@ -413,25 +413,6 @@ fn the_status_bar_strip_paints_above_the_tab_bar() {
 }
 
 #[test]
-fn the_top_bar_itself_never_blurs() {
-    let css = css();
-    for rule in parse(&css, None)
-        .iter()
-        .filter(|r| r.selectors.iter().any(|s| can_match(s, ".topbar")))
-    {
-        if let Some((property, value)) = rule.declarations.iter().find(|(p, _)| {
-            ["backdrop-filter", "-webkit-backdrop-filter", "filter"].contains(&p.as_str())
-        }) {
-            panic!(
-                "{:?} in {:?} sets {property}: {value}",
-                rule.selectors, rule.media
-            );
-        }
-    }
-    assert_eq!(effective(&css, ".topbar", "background"), "var(--sidebar)");
-}
-
-#[test]
 fn pulling_past_the_top_does_not_bounce_or_reload_the_installed_app() {
     let css = css();
     assert_eq!(effective(&css, "html", "overscroll-behavior-y"), "none");

@@ -132,19 +132,6 @@ fn the_desktop_rail_collapses_and_expands() {
 }
 
 #[test]
-fn the_rail_is_64px_wide_when_collapsed_and_a_phone_layout_exists() {
-    let css = std::fs::read_to_string(crate_dir().join("web/app.css")).unwrap();
-    assert!(
-        css.contains(".shell.collapsed") && css.contains("64px"),
-        "{css}"
-    );
-    assert!(
-        css.contains("@media (max-width: 767px)"),
-        "a phone layout exists"
-    );
-}
-
-#[test]
 fn the_served_page_is_framed_by_the_shell_only_after_signing_in() {
     if !web_deps::ready() {
         return;

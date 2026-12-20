@@ -1,19 +1,14 @@
 //! The project Queue page's actions ask and match the rest of the app: Resume asks first, naming the
-//! feature the server starts next; Remove asks inside the entry it removes, not after the list; move up
-//! and move down are both arrows at 16px; and an entry's name is set in the page's sans family, as feature
-//! names are everywhere else.
+//! feature the server starts next; Remove asks inside the entry it removes, not after the list.
 
-use crate::web_chromium;
 use crate::web_deps;
 
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const ARROW_UP: &str = "M12 19V5m-6 6 6-6 6 6";
-const ARROW_DOWN: &str = "M12 5v14m-6-6 6 6 6-6";
 
 fn selectors() -> Vec<String> {
-    let mut all: Vec<String> = [
+    [
         "[data-queue-resume]",
         "[data-confirm]",
         "[data-cancel]",
@@ -27,14 +22,7 @@ fn selectors() -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .collect();
-    all.push(format!(
-        "[data-queue-up] svg[width=\"16\"] path[d=\"{ARROW_UP}\"]"
-    ));
-    all.push(format!(
-        "[data-queue-down] svg[width=\"16\"] path[d=\"{ARROW_DOWN}\"]"
-    ));
-    all
+    .collect()
 }
 
 fn entry(feature: &str, state: &str) -> Value {
@@ -321,73 +309,4 @@ fn remove_on_the_first_of_five_entries_asks_inside_that_entry_in_place_of_its_co
         "it replaces the entry's controls: {out}"
     );
     assert_eq!(posts(&out), vec![], "{out}");
-}
-
-#[test]
-fn move_up_and_move_down_are_both_16px_arrows_down_the_mirror_of_up() {
-    let Some(out) = run(vec![reply(five(Value::Null)), projects()], vec![]) else {
-        return;
-    };
-    let page = last(&out);
-    assert_eq!(count(page, "[data-queue-entry]"), 5, "{out}");
-    assert_eq!(
-        count(
-            page,
-            &format!("[data-queue-up] svg[width=\"16\"] path[d=\"{ARROW_UP}\"]")
-        ),
-        5,
-        "{out}"
-    );
-    assert_eq!(
-        count(
-            page,
-            &format!("[data-queue-down] svg[width=\"16\"] path[d=\"{ARROW_DOWN}\"]")
-        ),
-        5,
-        "move down uses arrowDown: {out}"
-    );
-}
-
-#[test]
-fn a_queue_entry_s_name_is_set_in_the_page_s_sans_family_at_weight_600() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    let project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 5, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    let replies = vec![
-        web_chromium::get("/api/projects", json!({"projects": [project]})),
-        web_chromium::get(
-            "/api/projects/alpha/queue",
-            json!({"queue": five(Value::Null), "remote_actions": true}),
-        ),
-    ];
-    let name = "[data-queue-entry] .queue-feature";
-    let steps = json!([{"wait": name}, {"styles": name, "props": ["font-family", "font-weight", "overflow-wrap"]}, {"styles": "body", "props": ["font-family"]}]);
-    let out = web_chromium::measure(&chromium, 1280, "/projects/alpha/queue", &replies, steps);
-    let result = out.result;
-    assert!(
-        result.get("error").is_none(),
-        "{result}\nunanswered: {:?}",
-        out.unanswered
-    );
-    let sans = result["styles"]["body"][0]["font-family"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{result}"));
-    let names = result["styles"][name]
-        .as_array()
-        .unwrap_or_else(|| panic!("{result}"));
-    assert_eq!(names.len(), 5, "{result}");
-    for each in names {
-        assert_eq!(
-            each["font-family"].as_str(),
-            Some(sans),
-            "the name uses the page's sans family: {result}"
-        );
-        assert_eq!(each["font-weight"].as_str(), Some("600"), "{result}");
-        assert_eq!(
-            each["overflow-wrap"].as_str(),
-            Some("anywhere"),
-            "it wraps inside its column: {result}"
-        );
-    }
 }
