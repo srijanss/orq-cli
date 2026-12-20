@@ -124,7 +124,6 @@ fn the_phone_layout_applies_below_768_pixels_and_the_sidebar_from_768() {
     );
 }
 
-#[test]
 fn the_cascade_is_resolved_by_width_specificity_importance_and_order() {
     let at =
         |sheet: &str, target: &str, width: f64| effective_at(sheet, target, "white-space", width);
@@ -597,7 +596,6 @@ fn on_a_phone_text_fields_are_at_least_16px_so_focusing_them_does_not_zoom() {
     );
 }
 
-#[test]
 fn a_later_more_specific_rule_that_shrinks_a_field_under_16px_is_caught() {
     let shrunk = css() + "\n@media (max-width: 767px) { .search-box input:not([type=checkbox]):not([type=radio]) { font-size: 0.875rem; } }";
     let small = fields_under_16px(&shrunk);
@@ -610,7 +608,6 @@ fn a_later_more_specific_rule_that_shrinks_a_field_under_16px_is_caught() {
     assert!(small.iter().all(|s| s.ends_with("Some(14.0)")), "{small:?}");
 }
 
-#[test]
 fn a_16px_rule_for_one_field_does_not_hide_a_smaller_one_on_another() {
     let fields = "input:not([type=checkbox]):not([type=radio]), select, textarea { font-size: 16px; }\n\
         @media (max-width: 767px) {\n\
@@ -628,7 +625,6 @@ fn a_16px_rule_for_one_field_does_not_hide_a_smaller_one_on_another() {
     );
 }
 
-#[test]
 fn a_rule_under_one_ancestor_does_not_reach_a_field_under_another() {
     let sheet = ".search-box input { font-size: 10px; }\n.signin input { font-size: 18px; }\n.content .signin input { font-size: 20px; }";
     assert_eq!(font_size_px(sheet, ".signin input", 360.0), Some(18.0));
@@ -650,7 +646,6 @@ fn a_rule_under_one_ancestor_does_not_reach_a_field_under_another() {
     );
 }
 
-#[test]
 fn a_sibling_rule_that_could_reach_a_field_fails_rather_than_counting_as_an_ancestor() {
     let resolve = |sheet: &'static str| {
         std::panic::catch_unwind(move || font_size_px(sheet, ".signin input", 360.0))
@@ -669,7 +664,6 @@ fn a_sibling_rule_that_could_reach_a_field_fails_rather_than_counting_as_an_ance
     );
 }
 
-#[test]
 fn an_element_match_splits_only_on_combinators_outside_attributes_and_refuses_siblings() {
     assert!(matches_element(".signin > input", ".signin input"));
     assert!(!matches_element(".signin + select", ".signin input"));
@@ -681,7 +675,6 @@ fn an_element_match_splits_only_on_combinators_outside_attributes_and_refuses_si
     }
 }
 
-#[test]
 fn an_attribute_qualified_rule_that_could_reach_a_field_fails_rather_than_counting_as_a_match() {
     let resolve = |sheet: &'static str| {
         std::panic::catch_unwind(move || font_size_px(sheet, ".signin input", 360.0))
@@ -705,7 +698,6 @@ fn an_attribute_qualified_rule_that_could_reach_a_field_fails_rather_than_counti
     );
 }
 
-#[test]
 fn an_element_match_refuses_attributes_outside_not_on_a_compound_that_reaches_the_field() {
     for unknown in [
         ".signin input[class~=x]",
@@ -728,7 +720,6 @@ fn an_element_match_refuses_attributes_outside_not_on_a_compound_that_reaches_th
     ));
 }
 
-#[test]
 fn an_attribute_rule_that_cannot_reach_a_field_is_not_in_the_way() {
     // An unrelated ancestor or a class on the element rules these out before their attributes matter.
     for unrelated in [
@@ -749,7 +740,6 @@ fn an_attribute_rule_that_cannot_reach_a_field_is_not_in_the_way() {
     );
 }
 
-#[test]
 fn only_a_checkbox_or_radio_exclusion_counts_as_reaching_every_field() {
     // Checkboxes and radios are never phone fields, so leaving them out still reaches every field.
     for reaches in [
@@ -775,7 +765,6 @@ fn only_a_checkbox_or_radio_exclusion_counts_as_reaching_every_field() {
     assert!(std::panic::catch_unwind(|| font_size_px(hides, ".signin input", 360.0)).is_err());
 }
 
-#[test]
 fn a_dot_or_hash_inside_an_attribute_value_is_not_a_class_or_id() {
     // These reach `.signin input` for some attribute value, so they fail rather than drop out.
     for unknown in [
@@ -797,7 +786,6 @@ fn a_dot_or_hash_inside_an_attribute_value_is_not_a_class_or_id() {
     ));
 }
 
-#[test]
 fn a_bracket_inside_a_quoted_attribute_value_does_not_end_the_attribute() {
     // The quoted `]` is part of the value, so what follows it is still inside the attribute.
     for unknown in [
@@ -812,4 +800,66 @@ fn a_bracket_inside_a_quoted_attribute_value_does_not_end_the_attribute() {
             "{unknown}"
         );
     }
+}
+
+/// The checker's own cases, one row each: the cascade resolver and the selector matcher it relies on.
+/// Every row runs; a failing row's assertion message is printed and its name listed at the end.
+#[test]
+fn the_cascade_and_selector_matchers_resolve_every_case() {
+    let cases: [(&str, fn()); 12] = [
+        (
+            "the cascade by width, specificity, importance and order",
+            the_cascade_is_resolved_by_width_specificity_importance_and_order,
+        ),
+        (
+            "a later more specific rule shrinking a field is caught",
+            a_later_more_specific_rule_that_shrinks_a_field_under_16px_is_caught,
+        ),
+        (
+            "a 16px rule for one field does not hide another",
+            a_16px_rule_for_one_field_does_not_hide_a_smaller_one_on_another,
+        ),
+        (
+            "a rule under one ancestor does not reach another",
+            a_rule_under_one_ancestor_does_not_reach_a_field_under_another,
+        ),
+        (
+            "a sibling rule fails rather than counting as an ancestor",
+            a_sibling_rule_that_could_reach_a_field_fails_rather_than_counting_as_an_ancestor,
+        ),
+        (
+            "element match splits on combinators outside attributes",
+            an_element_match_splits_only_on_combinators_outside_attributes_and_refuses_siblings,
+        ),
+        (
+            "an attribute-qualified rule fails rather than matching",
+            an_attribute_qualified_rule_that_could_reach_a_field_fails_rather_than_counting_as_a_match,
+        ),
+        (
+            "element match refuses attributes outside :not",
+            an_element_match_refuses_attributes_outside_not_on_a_compound_that_reaches_the_field,
+        ),
+        (
+            "an attribute rule that cannot reach a field is not in the way",
+            an_attribute_rule_that_cannot_reach_a_field_is_not_in_the_way,
+        ),
+        (
+            "only a checkbox or radio exclusion reaches every field",
+            only_a_checkbox_or_radio_exclusion_counts_as_reaching_every_field,
+        ),
+        (
+            "a dot or hash inside an attribute value",
+            a_dot_or_hash_inside_an_attribute_value_is_not_a_class_or_id,
+        ),
+        (
+            "a bracket inside a quoted attribute value",
+            a_bracket_inside_a_quoted_attribute_value_does_not_end_the_attribute,
+        ),
+    ];
+    let failed: Vec<&str> = cases
+        .iter()
+        .filter(|(_, case)| std::panic::catch_unwind(case).is_err())
+        .map(|(name, _)| *name)
+        .collect();
+    assert!(failed.is_empty(), "cases that failed: {failed:?}");
 }

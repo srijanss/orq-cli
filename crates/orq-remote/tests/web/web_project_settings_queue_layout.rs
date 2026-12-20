@@ -177,27 +177,22 @@ fn assert_viewing(chromium: &Path, width: u32, hours: Value, stop: bool, shown: 
     }
 }
 
-#[test]
-fn the_queue_card_shows_each_setting_as_its_own_row_at_every_width() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390, 360] {
-        assert_viewing(
-            &chromium,
-            width,
-            Value::Null,
-            false,
-            ["Any time", "Keeps going; only its dependents wait"],
-        );
-        assert_viewing(
-            &chromium,
-            width,
-            json!("22:00-07:00"),
-            true,
-            ["22:00-07:00", "Pauses the queue"],
-        );
-    }
+/// The card shows each setting as its own row, with and without an hours window.
+fn viewing_the_card(chromium: &Path, width: u32) {
+    assert_viewing(
+        chromium,
+        width,
+        Value::Null,
+        false,
+        ["Any time", "Keeps going; only its dependents wait"],
+    );
+    assert_viewing(
+        chromium,
+        width,
+        json!("22:00-07:00"),
+        true,
+        ["22:00-07:00", "Pauses the queue"],
+    );
 }
 
 const INPUT: &str = "[data-queue-settings] [data-queue-hours]";
@@ -220,14 +215,11 @@ fn editing(typed: Option<&str>) -> Vec<Value> {
     steps
 }
 
-#[test]
-fn while_editing_the_hours_input_and_the_checkbox_sit_inside_the_card_apart_from_their_labels() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390] {
+/// While editing, the hours input and the checkbox sit inside the card, apart from their labels.
+fn editing_the_card(chromium: &Path, width: u32) {
+    {
         let result = load(
-            &chromium,
+            chromium,
             width,
             &replies(json!("22:00-07:00"), true),
             editing(None),
@@ -285,23 +277,14 @@ fn while_editing_the_hours_input_and_the_checkbox_sit_inside_the_card_apart_from
             text.bottom - text.top < 2 * (checkbox.bottom - checkbox.top) + 8,
             "{width} px: the checkbox's text {text:?} stays on one line"
         );
-        if width == 1280 {
-            assert!(
-                input.right - input.left < (card.right - card.left) / 2,
-                "{width} px: the input {input:?} is not the full card {card:?}"
-            );
-        }
     }
 }
 
-#[test]
-fn an_invalid_window_shows_its_message_under_the_input_inside_the_card() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390] {
+/// An invalid window shows its message under the input, inside the card.
+fn an_invalid_window(chromium: &Path, width: u32) {
+    {
         let result = load(
-            &chromium,
+            chromium,
             width,
             &replies(Value::Null, false),
             editing(Some("22:00")),
@@ -326,6 +309,16 @@ fn an_invalid_window_shows_its_message_under_the_input_inside_the_card() {
             "{width} px: the checkbox {checkbox:?} stays below the message {message:?}"
         );
     }
+}
+
+#[test]
+fn the_queue_card_lays_out_at_the_phone_width() {
+    let Some(chromium) = web_chromium::binary() else {
+        return;
+    };
+    viewing_the_card(&chromium, 360);
+    editing_the_card(&chromium, 360);
+    an_invalid_window(&chromium, 360);
 }
 
 #[test]

@@ -89,16 +89,3 @@ fn the_list_opens_on_a_click_marks_the_chosen_project_and_closes_on_a_second_cli
     );
     assert_eq!(open(3, "[data-project-list]:not([hidden])"), 0, "{out}");
 }
-
-#[test]
-fn escape_and_an_outside_click_close_the_list() {
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/web-src/src/shell.jsx"
-    ))
-    .unwrap();
-    assert!(
-        source.contains("\"Escape\"") && source.contains("pointerdown"),
-        "the list closes on Escape and on a press outside"
-    );
-}

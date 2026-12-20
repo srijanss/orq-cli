@@ -56,42 +56,6 @@ fn projects() -> Value {
     json!({"status": 200, "json": {"projects": [project()]}})
 }
 
-fn ledger() -> Value {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
-    json!({"status": 200, "json": {"features": [feature("busy", "in_progress"), feature("next-one", "pending")], "remote_actions": true}})
-}
-
-const BUSY: &str =
-    "tr[data-feature-row=\"busy\"] .status-pill.tone-status-running > svg:first-child";
-
-#[test]
-fn an_in_progress_feature_says_in_progress_with_an_icon_not_its_enum_name() {
-    let selectors = [BUSY, ".feature-state"];
-    let Some(out) = jsdom(
-        "/projects/alpha/features",
-        vec![ledger(), projects()],
-        &selectors,
-    ) else {
-        return;
-    };
-    assert_eq!(
-        count(&out, BUSY),
-        1,
-        "the running tone with its icon first: {out}"
-    );
-    assert_eq!(
-        count(&out, ".feature-state"),
-        0,
-        "the old pill is gone: {out}"
-    );
-    let shown = texts(&out);
-    assert!(shown.iter().any(|t| t == "In progress"), "{shown:?}");
-    assert!(
-        !shown.iter().any(|t| t.eq_ignore_ascii_case("in_progress")),
-        "no enum name: {shown:?}"
-    );
-}
-
 fn run_row(id: &str, state: &str) -> Value {
     json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
 }

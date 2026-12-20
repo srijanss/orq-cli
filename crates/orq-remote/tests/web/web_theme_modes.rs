@@ -30,11 +30,21 @@ fn the_pill_holds_a_sun_a_monitor_and_a_moon_and_starts_on_system() {
         "[data-theme-toggle] .theme-option[data-active]",
         "[data-theme-toggle] .theme-option[data-active][data-mode=\"system\"]"
     ]);
-    let Some(out) =
-        run(json!({"url": "/dashboard", "responses": [], "steps": [], "selectors": sel}))
-    else {
+    let Some(out) = run(
+        json!({"url": "/dashboard", "responses": [], "steps": [{"nav": "[data-theme-toggle]"}], "selectors": sel}),
+    ) else {
         return;
     };
+    // One switch; the three options and the one marked stay the same after a click.
+    assert_eq!(out["frames"][0]["settled"]["toggles"], 1, "{out}");
+    for frame in [0, 1] {
+        let m = &out["frames"][frame]["settled"]["matches"];
+        assert_eq!(m["[data-theme-toggle] .theme-option"], 3, "{out}");
+        assert_eq!(
+            m["[data-theme-toggle] .theme-option[data-active]"], 1,
+            "{out}"
+        );
+    }
     let m = &out["frames"][0]["settled"]["matches"];
     assert_eq!(m["[data-theme-toggle] .theme-option"], 3, "{out}");
     assert_eq!(
@@ -64,6 +74,25 @@ fn each_click_moves_light_system_dark_and_system_clears_the_explicit_theme() {
         .map(|f| &f["settled"]["theme"])
         .collect();
     assert_eq!(themes, ["", "dark", "light", ""], "{out}");
+
+    // The sign-in screen has its own toggle, and signing in leaves exactly one.
+    let first = json!({"status": 200, "json": {"reviews": []}});
+    let steps = json!([{"nav": "[data-theme-toggle]"}, {"nav": "[data-theme-toggle]"}, {"submit": TOKEN}, {"nav": "[data-theme-toggle]"}]);
+    let Some(out) = run(json!({"responses": [first], "steps": steps})) else {
+        return;
+    };
+    let themes: Vec<&Value> = out["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["settled"]["theme"])
+        .collect();
+    assert_eq!(themes, ["", "dark", "light", "light", ""], "{out}");
+    assert_eq!(out["frames"][0]["settled"]["toggles"], 1, "{out}");
+    assert_eq!(
+        out["frames"][3]["settled"]["toggles"], 1,
+        "one toggle after signing in, not two: {out}"
+    );
 }
 
 #[test]
@@ -76,6 +105,27 @@ fn the_choice_is_kept_in_local_storage_and_nothing_is_sent() {
     assert!(out["frames"][0]["settled"]["localTheme"].is_null(), "{out}");
     assert_eq!(out["frames"][1]["settled"]["localTheme"], "dark", "{out}");
     assert_eq!(out["requests"].as_array().unwrap().len(), 0, "{out}");
+    for frame in out["frames"].as_array().unwrap() {
+        assert!(frame["settled"]["sessionKept"].is_null(), "{frame}");
+    }
+
+    // Signed in: a flip adds no request and leaves the session storage entries untouched.
+    let first = json!({"status": 200, "json": {"reviews": []}});
+    let Some(out) = run(
+        json!({"responses": [first], "steps": [{"submit": TOKEN}, {"nav": "[data-theme-toggle]"}]}),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        out["requests"].as_array().unwrap().len(),
+        1,
+        "only the sign-in read, none for the theme: {out}"
+    );
+    assert_eq!(out["frames"][2]["settled"]["localTheme"], "dark", "{out}");
+    // Compared by a digest of the real entries: an overwritten value would change it.
+    let digest = |i: usize| out["frames"][i]["settled"]["sessionDigest"].clone();
+    assert!(digest(1).as_str().is_some_and(|d| d.len() == 64), "{out}");
+    assert_eq!(digest(2), digest(1), "{out}");
 }
 
 #[test]
@@ -109,5 +159,4 @@ fn an_unknown_kept_value_is_ignored_and_blocked_storage_does_not_break_the_toggl
         return;
     };
     assert_eq!(out["frames"][1]["settled"]["theme"], "dark", "{out}");
-    let _ = TOKEN;
 }

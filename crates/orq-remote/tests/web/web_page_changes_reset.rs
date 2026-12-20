@@ -308,11 +308,8 @@ fn project_list() -> Value {
 fn an_unknown_address_is_not_found_and_projects_opens_the_dashboard() {
     let replies = [projects()];
     let heading = json!([{"wait": ".not-found h2"}, {"eval": "heading", "js": "return document.querySelector('.not-found h2').textContent;"}]);
-    for (path, says) in [
-        ("/projects/alpha/timeline", "Page not found"),
-        ("/projects/alpha/features/f1/more", "Page not found"),
-        ("/projects/gone/queue", "Not found"),
-    ] {
+    // The unknown addresses that say "Page not found" are listed in web_app_routes.
+    for (path, says) in [("/projects/gone/queue", "Not found")] {
         let Some(chromium) = web_chromium::binary() else {
             return;
         };

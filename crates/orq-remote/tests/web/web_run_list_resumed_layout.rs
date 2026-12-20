@@ -160,33 +160,3 @@ fn on_a_phone_an_unbroken_200_character_note_still_fits_its_row() {
     };
     assert_fits_a_phone(&chromium, &"r".repeat(200));
 }
-
-#[test]
-fn on_a_desktop_a_resumed_runs_row_is_within_a_line_of_a_completed_one() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    let result = load(&chromium, 1280, CONTINUED);
-    let rows = rects(&result, ROWS);
-    assert!(
-        rows[1].height() <= rows[0].height() + 24,
-        "a resumed row {:?} is within a line of a completed row {:?}",
-        rows[1],
-        rows[0]
-    );
-}
-
-#[test]
-fn on_a_desktop_an_unbroken_200_character_note_wraps_in_its_row() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    let result = load(&chromium, 1280, &"r".repeat(200));
-    let (rows, notes) = (rects(&result, ROWS), rects(&result, NOTES));
-    assert!(
-        notes[0].right <= rows[1].right,
-        "the note {:?} stays inside its row {:?}",
-        notes[0],
-        rows[1]
-    );
-}

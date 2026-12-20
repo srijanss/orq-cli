@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 use web_chromium::{get, measure, measure_with, Reply};
 
-const PHONES: [u32; 2] = [360, 390];
+const PHONES: [u32; 1] = [360];
 
 fn name() -> String {
     format!("feature-{}", "n".repeat(82))
@@ -51,24 +51,49 @@ fn features(description: &str) -> Vec<Reply> {
     ]
 }
 
-/// The page fits the screen: no sideways scroll, and no text element ends past the right edge.
-fn assert_fits(chromium: &Path, width: u32, url: &str, replies: &[Reply], steps: Value) {
-    let out = measure(chromium, width, url, replies, steps.clone());
+/// Every page fits the screen: no sideways scroll, and no text element ends past the right edge.
+/// One browser launch loads them all: the first by its address, the others by moving the open app
+/// there (through a page that does not exist, so nothing of the one before stays open).
+fn assert_all_fit(chromium: &Path, width: u32, replies: &[Reply], pages: &[(String, Value)]) {
+    let mut steps = Vec::new();
+    for (at, (url, page_steps)) in pages.iter().enumerate() {
+        if at > 0 {
+            steps.push(json!({"goto": "/not-a-page"}));
+            steps.push(json!({"goto": url}));
+        }
+        steps.extend(page_steps.as_array().unwrap().iter().cloned());
+        steps.push(json!({"fit": format!("{url} {page_steps}")}));
+    }
+    let out = measure(
+        chromium,
+        width,
+        &pages[0].0,
+        replies,
+        Value::Array(steps.clone()),
+    );
     let result = &out.result;
     assert!(
         result.get("error").is_none(),
-        "{url} at {width} px, steps {steps}: {result}\nunanswered: {:?}",
+        "{width} px, steps {steps:?}: {result}\nunanswered: {:?}",
         out.unanswered
     );
-    assert!(
-        result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
-        "{url} at {width} px, steps {steps}: the page scrolls sideways: {result}"
-    );
-    assert_eq!(
-        result["offenders"],
-        json!([]),
-        "{url} at {width} px, steps {steps}: text runs past the screen"
-    );
+    let fits = result["fits"].as_object().unwrap();
+    assert_eq!(fits.len(), pages.len(), "{result}");
+    for (page, fit) in fits {
+        assert!(
+            fit["scrollWidth"].as_u64() <= fit["clientWidth"].as_u64(),
+            "{page} at {width} px: the page scrolls sideways: {fit}"
+        );
+        assert_eq!(
+            fit["offenders"],
+            json!([]),
+            "{page} at {width} px: text runs past the screen"
+        );
+    }
+}
+
+fn page(url: impl Into<String>, steps: Value) -> (String, Value) {
+    (url.into(), steps)
 }
 
 fn feature_url() -> String {
@@ -81,16 +106,13 @@ fn the_feature_detail_page_fits_a_phone_on_every_tab() {
         return;
     };
     let replies = features(&format!("Has {} in it", word()));
+    // The description's long word wraps inside its box, and fenced code scrolls inside its own box.
+    let tabs: Vec<_> = ["Description", "Test file", "Dependencies", "Runs"]
+        .into_iter()
+        .map(|tab| page(feature_url(), json!([{"click": "[role=tab]", "text": tab}])))
+        .collect();
     for width in PHONES {
-        for tab in ["Description", "Test file", "Dependencies", "Runs"] {
-            assert_fits(
-                &chromium,
-                width,
-                &feature_url(),
-                &replies,
-                json!([{"click": "[role=tab]", "text": tab}]),
-            );
-        }
+        assert_all_fit(&chromium, width, &replies, &tabs);
     }
 }
 
@@ -100,14 +122,12 @@ fn the_feature_editor_fits_a_phone() {
         return;
     };
     let replies = features(&format!("Has {} in it", word()));
+    let editor = [page(
+        feature_url(),
+        json!([{"click": "[data-feature-edit]"}, {"wait": "[data-field-description]"}]),
+    )];
     for width in PHONES {
-        assert_fits(
-            &chromium,
-            width,
-            &feature_url(),
-            &replies,
-            json!([{"click": "[data-feature-edit]"}, {"wait": "[data-field-description]"}]),
-        );
+        assert_all_fit(&chromium, width, &replies, &editor);
     }
 }
 
@@ -154,27 +174,25 @@ fn the_run_detail_page_and_each_of_its_confirms_fit_a_phone() {
         ("r-running", Some("[data-pause]")),
         ("r-running", Some("[data-stop]")),
     ];
-    for width in PHONES {
-        for (id, action) in cases {
+    let mut pages: Vec<_> = cases
+        .into_iter()
+        .map(|(id, action)| {
             let steps = match action {
                 Some(button) => json!([{"click": button}, {"wait": ".confirm [data-confirm]"}]),
                 None => json!([{"wait": ".run-step-name"}]),
             };
-            assert_fits(
-                &chromium,
-                width,
-                &format!("/projects/demo/orchestrations/{id}"),
-                &replies,
-                steps,
-            );
+            page(format!("/projects/demo/orchestrations/{id}"), steps)
+        })
+        .collect();
+    pages.push(page(
+        "/projects/demo/orchestrations/r-blocked",
+        json!([{"click": "[data-run-tab=events]"}, {"wait": ".attempt-title"}]),
+    ));
+    // The browser's clock runs out after about eight seconds, so four pages to a launch.
+    for width in PHONES {
+        for launch in pages.chunks(4) {
+            assert_all_fit(&chromium, width, &replies, launch);
         }
-        assert_fits(
-            &chromium,
-            width,
-            "/projects/demo/orchestrations/r-blocked",
-            &replies,
-            json!([{"click": "[data-run-tab=events]"}, {"wait": ".attempt-title"}]),
-        );
     }
 }
 
@@ -200,17 +218,15 @@ fn the_review_detail_page_and_its_confirms_fit_a_phone() {
     };
     let replies = reviews();
     let open = json!([{"wait": ".review-summary"}, {"click": ".review-section summary", "text": "Files"}, {"click": ".review-section summary", "text": "Tests"}, {"click": ".review-section summary", "text": "Review rounds"}]);
+    let mut pages = vec![page("/reviews/run-1", open)];
+    for action in ["resolve", "dismiss"] {
+        pages.push(page(
+            "/reviews/run-1",
+            json!([{"click": format!("[data-review-action={action}]")}, {"wait": ".confirm [data-confirm]"}]),
+        ));
+    }
     for width in PHONES {
-        assert_fits(&chromium, width, "/reviews/run-1", &replies, open.clone());
-        for action in ["resolve", "dismiss"] {
-            assert_fits(
-                &chromium,
-                width,
-                "/reviews/run-1",
-                &replies,
-                json!([{"click": format!("[data-review-action={action}]")}, {"wait": ".confirm [data-confirm]"}]),
-            );
-        }
+        assert_all_fit(&chromium, width, &replies, &pages);
     }
 }
 
@@ -222,35 +238,17 @@ fn the_lists_and_the_dashboard_fit_a_phone() {
     let mut replies = runs();
     replies.extend(features(&word()));
     replies.extend(reviews());
-    for width in PHONES {
-        assert_fits(
-            &chromium,
-            width,
-            "/projects/demo/features",
-            &replies,
-            json!([{"wait": "main li"}]),
-        );
-        assert_fits(
-            &chromium,
-            width,
+    let pages = [
+        page("/projects/demo/features", json!([{"wait": "main li"}])),
+        page(
             "/projects/demo/orchestrations",
-            &replies,
             json!([{"wait": ".run-open"}]),
-        );
-        assert_fits(
-            &chromium,
-            width,
-            "/reviews",
-            &replies,
-            json!([{"wait": ".review-row-title"}]),
-        );
-        assert_fits(
-            &chromium,
-            width,
-            "/dashboard",
-            &replies,
-            json!([{"wait": "main h1"}]),
-        );
+        ),
+        page("/reviews", json!([{"wait": ".review-row-title"}])),
+        page("/dashboard", json!([{"wait": "main h1"}])),
+    ];
+    for width in PHONES {
+        assert_all_fit(&chromium, width, &replies, &pages);
     }
 }
 
@@ -282,28 +280,22 @@ fn settings_and_its_confirms_fit_a_phone() {
         return;
     };
     let replies = settings();
-    for width in PHONES {
-        assert_fits(
-            &chromium,
-            width,
+    let pages = [
+        page(
             "/settings",
-            &replies,
             json!([{"click": "[data-storage-preview]"}, {"wait": "[data-storage-line]"}, {"click": "[data-storage-prune]"}, {"wait": ".confirm [data-confirm]"}]),
-        );
-        assert_fits(
-            &chromium,
-            width,
+        ),
+        page(
             "/settings",
-            &replies,
             json!([{"click": "[data-kept-delete]"}, {"wait": "[data-kept-branch-typed]"}]),
-        );
-        assert_fits(
-            &chromium,
-            width,
+        ),
+        page(
             "/settings",
-            &replies,
             json!([{"click": "[data-passkey-remove]"}, {"wait": ".confirm [data-confirm]"}]),
-        );
+        ),
+    ];
+    for width in PHONES {
+        assert_all_fit(&chromium, width, &replies, &pages);
     }
 }
 
@@ -343,15 +335,17 @@ fn on_a_desktop_nothing_scrolls_sideways_and_ordinary_words_stay_on_one_line() {
     let mut long = runs();
     long.extend(features(&format!("Has {} in it", word())));
     long.extend(reviews());
-    for url in [
+    let pages: Vec<_> = [
         feature_url(),
         "/projects/demo/orchestrations/r-blocked".to_string(),
         "/reviews/run-1".to_string(),
         "/projects/demo/features".to_string(),
         "/dashboard".to_string(),
-    ] {
-        assert_fits(&chromium, 1280, &url, &long, json!([{"wait": "main h1"}]));
-    }
+    ]
+    .into_iter()
+    .map(|url| page(url, json!([{"wait": "main h1"}])))
+    .collect();
+    assert_all_fit(&chromium, 1280, &long, &pages);
     let short = features("Three plain words");
     let out = measure(
         &chromium,

@@ -101,18 +101,6 @@ fn an_empty_inbox_says_so() {
 }
 
 #[test]
-fn the_page_is_sized_for_a_phone() {
-    let html =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/index.html")).unwrap();
-    assert!(html.contains("name=\"viewport\"") && html.contains("width=device-width"));
-    let css = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css")).unwrap();
-    assert!(
-        css.contains("min-height: 44px"),
-        "tap targets are at least 44px"
-    );
-}
-
-#[test]
 fn a_malformed_inbox_keeps_the_token_and_offers_a_retry_instead_of_asking_to_sign_in() {
     let good = review("fine", "approved", false);
     for bad in [

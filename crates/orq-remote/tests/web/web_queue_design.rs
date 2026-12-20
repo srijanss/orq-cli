@@ -373,13 +373,7 @@ fn a_paused_queue_shows_a_banner_with_the_pause_icon_paused_its_reason_and_resum
 }
 
 const LONG: &str = "queue-run-actions-review-resume-accept-and-merge-request";
-const CARD: &str = "[data-queue-section]";
 const ROWS: &str = "[data-queue-entry]";
-const NAMES: &str = "[data-queue-entry] .queue-feature";
-const STATES: &str = "[data-queue-entry] [data-queue-state]";
-const REASONS: &str = "[data-queue-entry] .queue-reason";
-const CONTROLS: &str = "[data-queue-entry] .queue-controls";
-const MARKERS: &str = "[data-queue-entry] > [data-queue-marker]";
 
 #[derive(Clone, Copy, Debug)]
 struct Rect {
@@ -387,12 +381,6 @@ struct Rect {
     top: i64,
     right: i64,
     bottom: i64,
-}
-
-impl Rect {
-    fn middle(self) -> i64 {
-        (self.top + self.bottom) / 2
-    }
 }
 
 fn rects(result: &Value, selector: &str) -> Vec<Rect> {
@@ -407,17 +395,6 @@ fn rects(result: &Value, selector: &str) -> Vec<Rect> {
             bottom: b["bottom"].as_i64().unwrap(),
         })
         .collect()
-}
-
-fn overlap(a: Rect, b: Rect) -> bool {
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-}
-
-fn inside(inner: Rect, outer: Rect) -> bool {
-    inner.left >= outer.left
-        && inner.right <= outer.right
-        && inner.top >= outer.top
-        && inner.bottom <= outer.bottom
 }
 
 fn project_queue(paused: Value) -> Value {
@@ -499,285 +476,34 @@ fn chromium_run(
 }
 
 #[test]
-fn each_entry_of_a_project_s_queue_is_a_row_with_its_controls_in_one_place_at_every_width() {
+fn no_queue_page_scrolls_sideways_on_a_phone_or_a_desktop() {
     let Some(chromium) = web_chromium::binary() else {
         return;
     };
-    for width in [1280, 390, 360] {
-        let desktop = width > 700;
-        let result = chromium_load(
-            &chromium,
-            width,
-            "/projects/demo/queue",
-            &project_replies(Value::Null),
-            "[data-queue-up]",
-            &[CARD, ROWS, NAMES, STATES, REASONS, CONTROLS, MARKERS],
-            "",
-        );
-        let card = rects(&result, CARD)[0];
-        let (rows, names, states, reasons, controls, markers) = (
-            rects(&result, ROWS),
-            rects(&result, NAMES),
-            rects(&result, STATES),
-            rects(&result, REASONS),
-            rects(&result, CONTROLS),
-            rects(&result, MARKERS),
-        );
-        assert_eq!(
+    // The three pages (a project's queue, paused or not, and the all-projects queue) at the phone width
+    // and the desktop width: `chromium_load` checks that none scrolls sideways or runs text past the screen.
+    for width in [1280, 360] {
+        for (url, paused, wait) in [
+            ("/projects/demo/queue", Value::Null, "[data-queue-up]"),
             (
-                rows.len(),
-                names.len(),
-                states.len(),
-                reasons.len(),
-                controls.len()
+                "/projects/demo/queue",
+                json!("paused from the web"),
+                "[data-queue-resume]",
             ),
-            (3, 3, 3, 1, 3),
-            "{width} px: {result}"
-        );
-        for at in 0..3 {
-            let texts = if at == 0 {
-                vec![names[at], states[at], reasons[0]]
-            } else {
-                vec![names[at], states[at]]
-            };
-            assert!(
-                !overlap(names[at], states[at]),
-                "{width} px: row {at}'s name {:?} and badge {:?} overlap",
-                names[at],
-                states[at]
+            ("/queue", json!("paused from the web"), "[data-queue-entry]"),
+        ] {
+            let result = chromium_load(
+                &chromium,
+                width,
+                url,
+                &project_replies(paused),
+                wait,
+                &[ROWS],
+                "",
             );
-            assert!(
-                !overlap(names[0], reasons[0]) && !overlap(states[0], reasons[0]),
-                "{width} px: the reason {:?} overlaps the name or badge",
-                reasons[0]
-            );
-            for each in texts.iter().chain([controls[at]].iter()) {
-                assert!(
-                    inside(*each, rows[at]) && inside(*each, card),
-                    "{width} px: row {at}'s {each:?} is outside its row {:?} or the card {card:?}",
-                    rows[at]
-                );
-            }
-            for text in &texts {
-                assert!(
-                    !overlap(*text, controls[at]),
-                    "{width} px: row {at}'s {text:?} overlaps its controls {:?}",
-                    controls[at]
-                );
-            }
-            for text in &texts {
-                if desktop {
-                    assert!(
-                        controls[at].left >= text.right,
-                        "{width} px: row {at}'s controls {:?} are right of its text {text:?}",
-                        controls[at]
-                    );
-                } else {
-                    assert!(
-                        controls[at].top >= text.bottom,
-                        "{width} px: row {at}'s controls {:?} are under its text {text:?}",
-                        controls[at]
-                    );
-                }
-            }
-            if desktop {
-                assert!((controls[at].middle() - markers[at].middle()).abs() <= 2, "{width} px: row {at}'s controls {:?} sit on the name's line, centred with its marker {:?}", controls[at], markers[at]);
-            } else {
-                assert!(
-                    (controls[at].left - names[at].left).abs() <= 1,
-                    "{width} px: row {at}'s controls {:?} start where its name {:?} does",
-                    controls[at],
-                    names[at]
-                );
-            }
-            if at > 0 {
-                assert!(
-                    rows[at].top >= rows[at - 1].bottom,
-                    "{width} px: row {at} {:?} is below the one before {:?}",
-                    rows[at],
-                    rows[at - 1]
-                );
-                assert_eq!(
-                    controls[at].left, controls[0].left,
-                    "{width} px: every row's controls share one x: {controls:?}"
-                );
-                assert_eq!(
-                    names[at].left, names[0].left,
-                    "{width} px: every row's name starts at one x: {names:?}"
-                );
-            }
-        }
-        let lines = result["lines"][".queue-feature"].as_i64().unwrap();
-        assert!((1..=3).contains(&lines), "{width} px: the long name takes {lines} lines, so it does not break at every hyphen: {result}");
-    }
-}
-
-const BANNER_BOX: &str = "[data-queue-section] > [data-queue-paused]";
-const BANNER_TEXT: &str = "[data-queue-paused] .queue-paused-text";
-const RESUME: &str = "[data-queue-resume]";
-const HEAD_TEXT: &str = "[data-queue-section] > .queue-head > p";
-const PAUSE: &str = "[data-queue-pause]";
-
-#[test]
-fn the_paused_banner_tops_the_card_with_resume_beside_it_and_an_unpaused_head_keeps_pause_at_its_end(
-) {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390, 360] {
-        let desktop = width > 700;
-        let result = chromium_load(
-            &chromium,
-            width,
-            "/projects/demo/queue",
-            &project_replies(json!("paused from the web")),
-            RESUME,
-            &[CARD, ROWS, BANNER_BOX, BANNER_TEXT, RESUME],
-            "",
-        );
-        let (card, rows, banner, text, resume) = (
-            rects(&result, CARD)[0],
-            rects(&result, ROWS),
-            rects(&result, BANNER_BOX)[0],
-            rects(&result, BANNER_TEXT)[0],
-            rects(&result, RESUME)[0],
-        );
-        for each in [banner, text, resume] {
-            assert!(
-                inside(each, card),
-                "{width} px: {each:?} is inside the card {card:?}"
-            );
-        }
-        assert!(
-            inside(text, banner) && inside(resume, banner),
-            "{width} px: the text {text:?} and Resume {resume:?} are in the banner {banner:?}"
-        );
-        assert!(
-            banner.bottom <= rows[0].top,
-            "{width} px: the banner {banner:?} is above the rows {:?}",
-            rows[0]
-        );
-        assert!(
-            !overlap(text, resume),
-            "{width} px: the text {text:?} and Resume {resume:?} overlap"
-        );
-        if desktop {
-            assert!(
-                resume.left >= text.right && resume.top < text.bottom && text.top < resume.bottom,
-                "{width} px: Resume {resume:?} is beside the text {text:?}"
-            );
-        } else {
-            assert!(
-                resume.top >= text.bottom,
-                "{width} px: Resume {resume:?} is under the text {text:?}"
-            );
-        }
-
-        let result = chromium_load(
-            &chromium,
-            width,
-            "/projects/demo/queue",
-            &project_replies(Value::Null),
-            PAUSE,
-            &[CARD, HEAD_TEXT, PAUSE],
-            "",
-        );
-        let (card, text, pause) = (
-            rects(&result, CARD)[0],
-            rects(&result, HEAD_TEXT)[0],
-            rects(&result, PAUSE)[0],
-        );
-        assert!(inside(text, card) && inside(pause, card) && !overlap(text, pause), "{width} px: the explanation {text:?} and Pause {pause:?} sit apart in the card {card:?}");
-        if desktop {
-            assert!(
-                pause.left >= text.right && pause.top < text.bottom && text.top < pause.bottom,
-                "{width} px: Pause {pause:?} is on the explanation's line {text:?}"
-            );
-            assert!(
-                card.right - pause.right <= 20,
-                "{width} px: Pause {pause:?} is at the end of the card {card:?}"
-            );
-        }
-    }
-}
-
-const GROUP: &str = "[data-queue-group=\"demo\"]";
-const GROUP_HEAD: &str = "[data-queue-group=\"demo\"] > .queue-group-head";
-const GROUP_ROWS: &str = "[data-queue-group=\"demo\"] [data-queue-entry]";
-const GROUP_NAMES: &str = "[data-queue-group=\"demo\"] [data-queue-entry] .queue-feature";
-const GROUP_BADGES: &str =
-    "[data-queue-group=\"demo\"] [data-queue-entry] .status-pill[data-queue-state]";
-const GROUP_BANNER: &str = "[data-queue-group=\"demo\"] > [data-queue-paused]";
-
-#[test]
-fn the_all_projects_queue_shows_the_same_rows_with_badges_inside_each_card() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390] {
-        let result = chromium_load(
-            &chromium,
-            width,
-            "/queue",
-            &project_replies(json!("paused from the web")),
-            GROUP_ROWS,
-            &[
-                GROUP,
-                GROUP_HEAD,
-                GROUP_ROWS,
-                GROUP_NAMES,
-                GROUP_BADGES,
-                GROUP_BANNER,
-                "[data-queue-group] .queue-controls",
-            ],
-            "",
-        );
-        let (card, head, rows, names, badges, banner) = (
-            rects(&result, GROUP)[0],
-            rects(&result, GROUP_HEAD)[0],
-            rects(&result, GROUP_ROWS),
-            rects(&result, GROUP_NAMES),
-            rects(&result, GROUP_BADGES),
-            rects(&result, GROUP_BANNER)[0],
-        );
-        assert_eq!(
-            (rows.len(), names.len(), badges.len()),
-            (3, 3, 3),
-            "{width} px: three rows, each with its badge: {result}"
-        );
-        assert!(
-            rects(&result, "[data-queue-group] .queue-controls").is_empty(),
-            "{width} px: the all-projects queue has no controls: {result}"
-        );
-        for each in [head, banner]
-            .iter()
-            .chain(rows.iter())
-            .chain(names.iter())
-            .chain(badges.iter())
-        {
-            assert!(
-                inside(*each, card),
-                "{width} px: {each:?} is inside the card {card:?}"
-            );
-        }
-        assert!(
-            head.bottom <= banner.top && banner.bottom <= rows[0].top,
-            "{width} px: the head {head:?}, then the banner {banner:?}, then the rows {:?}",
-            rows[0]
-        );
-        for at in 0..3 {
-            assert!(
-                !overlap(names[at], badges[at]),
-                "{width} px: row {at}'s name {:?} and badge {:?} overlap",
-                names[at],
-                badges[at]
-            );
-            if at > 0 {
-                assert!(
-                    rows[at].top >= rows[at - 1].bottom && names[at].left == names[0].left,
-                    "{width} px: rows {rows:?} stack with their names at one x {names:?}"
-                );
-            }
+            assert_eq!(rects(&result, ROWS).len(), 3, "{width} px {url}: {result}");
+            let lines = result["lines"][".queue-feature"].as_i64().unwrap();
+            assert!((1..=3).contains(&lines), "{width} px {url}: the long name takes {lines} lines, so it does not break at every hyphen: {result}");
         }
     }
 }

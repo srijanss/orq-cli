@@ -232,6 +232,8 @@ pub struct Measured {
 /// each `styles` selector to every match's computed values of those properties; `tokens` maps each custom
 /// property to the colour it resolves to as a `color` (`rgb(...)`), on the page's root; `evals` maps each
 /// `eval` name to what its body returned once the steps ran (`{"thrown": message}` if it threw).
+/// `{"goto": path}` moves the open app to another address, and `{"fit": name}` records the page's
+/// `scrollWidth`, `clientWidth` and `offenders` as they stand, under `fits[name]`: several pages in one launch.
 pub fn measure(
     chromium: &Path,
     width: u32,
@@ -568,10 +570,12 @@ const PROBE: &str = r##"
   }
   var at = 0;
   var waited = 0;
+  var fits = {};
   function next() {
     if (at >= steps.length) {
       setTimeout(function () {
         var result = measure();
+        result.fits = fits;
         result.lines = {};
         result.boxes = {};
         steps.forEach(function (step) { if (step.lines) result.lines[step.lines] = linesOf(step.lines, step.text); });
@@ -586,6 +590,20 @@ const PROBE: &str = r##"
       return;
     }
     var step = steps[at];
+    if (step.goto) {
+      history.pushState(null, "", step.goto);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      at += 1; waited = 0;
+      return setTimeout(next, 300);
+    }
+    if (step.fit) {
+      return setTimeout(function () {
+        var seen = measure();
+        fits[step.fit] = {scrollWidth: seen.scrollWidth, clientWidth: seen.clientWidth, offenders: seen.offenders};
+        at += 1; waited = 0;
+        next();
+      }, 300);
+    }
     if (step.lines || step.boxes || step.styles || step.tokens || step.eval) { at += 1; waited = 0; return next(); }
     var element = find(step);
     if (element === null) {

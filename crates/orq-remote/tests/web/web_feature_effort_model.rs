@@ -60,10 +60,6 @@ fn frame(out: &Value, at: usize) -> &Value {
     &out["frames"][at]["settled"]
 }
 
-fn last(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
-}
-
 fn input_values(settled: &Value) -> Vec<String> {
     settled["inputs"]
         .as_array()
@@ -111,23 +107,4 @@ fn a_draft_s_editor_shows_and_edits_the_effort_and_model() {
         body,
         json!({"fields": {"effort": "", "model": "sonnet"}, "version": "v1"})
     );
-}
-
-#[test]
-fn a_pending_feature_s_editor_offers_the_effort_and_model() {
-    let Some(out) = edit(
-        "next-one",
-        fields("next-one", json!(null), json!(null)),
-        vec![],
-        vec![],
-    ) else {
-        return;
-    };
-    assert_eq!(
-        last(&out)["matches"]["[data-field-description]"],
-        1,
-        "the editor is open: {out}"
-    );
-    assert_eq!(last(&out)["matches"]["[data-field-effort]"], 1, "{out}");
-    assert_eq!(last(&out)["matches"]["[data-field-model]"], 1, "{out}");
 }

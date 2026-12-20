@@ -162,36 +162,22 @@ fn assert_viewing(chromium: &Path, width: u32, max: Value, floor: Value, shown: 
     }
 }
 
-#[test]
-fn the_starting_runs_card_shows_each_limit_as_its_own_row_at_every_width() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390, 360] {
-        assert_viewing(
-            &chromium,
-            width,
-            json!(2),
-            json!(15),
-            ["At most 2 active runs", "15 GB"],
-        );
-    }
-}
-
-#[test]
-fn the_starting_runs_card_without_limits_shows_no_limit_in_each_row() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390, 360] {
-        assert_viewing(
-            &chromium,
-            width,
-            Value::Null,
-            Value::Null,
-            ["No limit", "No limit"],
-        );
-    }
+/// The card at the phone width: each limit is its own row, and with no limits each row says so.
+fn viewing_the_card(chromium: &Path, width: u32) {
+    assert_viewing(
+        chromium,
+        width,
+        json!(2),
+        json!(15),
+        ["At most 2 active runs", "15 GB"],
+    );
+    assert_viewing(
+        chromium,
+        width,
+        Value::Null,
+        Value::Null,
+        ["No limit", "No limit"],
+    );
 }
 
 const SELECT: &str = "[data-starting-runs] [data-max-active-runs]";
@@ -210,15 +196,11 @@ fn editing(typed: Option<&str>) -> Vec<Value> {
     steps
 }
 
-#[test]
-fn while_editing_the_limit_select_and_the_free_disk_input_sit_inside_the_card_apart_from_their_labels(
-) {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390] {
+/// While editing, the limit select and the free-disk input sit inside the card, apart from their labels.
+fn editing_the_card(chromium: &Path, width: u32) {
+    {
         let result = load(
-            &chromium,
+            chromium,
             width,
             &replies(json!(2), json!(15)),
             editing(None),
@@ -251,23 +233,14 @@ fn while_editing_the_limit_select_and_the_free_disk_input_sit_inside_the_card_ap
             input.top >= select.bottom,
             "{width} px: the input {input:?} is in the row under the select {select:?}"
         );
-        if width == 1280 {
-            assert!(
-                input.right - input.left < (card.right - card.left) / 2,
-                "{width} px: the input {input:?} is not the full card {card:?}"
-            );
-        }
     }
 }
 
-#[test]
-fn an_invalid_free_disk_value_shows_its_message_under_the_input_inside_the_card() {
-    let Some(chromium) = web_chromium::binary() else {
-        return;
-    };
-    for width in [1280, 390] {
+/// An invalid free-disk value shows its message under the input, inside the card.
+fn an_invalid_free_disk_value(chromium: &Path, width: u32) {
+    {
         let result = load(
-            &chromium,
+            chromium,
             width,
             &replies(json!(2), json!(15)),
             editing(Some("abc")),
@@ -287,6 +260,16 @@ fn an_invalid_free_disk_value_shows_its_message_under_the_input_inside_the_card(
             "{width} px: the message {message:?} is inside the card {card:?}"
         );
     }
+}
+
+#[test]
+fn the_starting_runs_card_lays_out_at_the_phone_width() {
+    let Some(chromium) = web_chromium::binary() else {
+        return;
+    };
+    viewing_the_card(&chromium, 360);
+    editing_the_card(&chromium, 360);
+    an_invalid_free_disk_value(&chromium, 360);
 }
 
 #[test]

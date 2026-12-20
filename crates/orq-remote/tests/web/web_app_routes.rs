@@ -197,6 +197,8 @@ fn an_unknown_address_shows_page_not_found() {
         "/dashboard/",
         "/projects/app/nope",
         "/projects/app/reviews/run-1/extra",
+        "/projects/app/timeline",
+        "/projects/app/features/f1/more",
     ] {
         let Some(texts) = texts_at(url) else {
             return;

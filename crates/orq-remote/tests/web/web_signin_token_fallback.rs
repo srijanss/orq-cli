@@ -93,6 +93,35 @@ mod web_signin_token_fallback {
         );
     }
 
+    #[test]
+    fn without_passkeys_the_sign_in_card_offers_signing_in_with_a_token() {
+        let Some(out) = run_with(json!({"responses": [], "steps": []})) else {
+            return;
+        };
+        let start = &out["frames"][0]["settled"];
+        let texts: Vec<&str> = start["texts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.as_str())
+            .collect();
+        let sign_in_texts = texts.iter().filter(|t| **t == "Sign in").count();
+        let sign_in_buttons = buttons(&out["frames"][0])
+            .iter()
+            .filter(|b| b.trim() == "Sign in")
+            .count();
+        assert_eq!(
+            sign_in_texts, sign_in_buttons,
+            "no heading above the form, only the button says Sign in: {out}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("Sign in with token")),
+            "{texts:?}"
+        );
+        assert_eq!(start["cards"], 1, "the sign-in form sits in a card: {out}");
+        assert_eq!(inputs(&out["frames"][0]), 1, "{out}");
+    }
+
     const FAILED: &str = "Could not sign in with a passkey.";
 
     fn failed_passkey(steps: Value) -> Option<Value> {

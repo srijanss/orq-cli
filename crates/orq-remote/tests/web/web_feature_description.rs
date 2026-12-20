@@ -229,33 +229,6 @@ fn many_unmatched_brackets_render_in_linear_time() {
 }
 
 #[test]
-fn long_words_wrap_and_fenced_code_scrolls_inside_its_own_box() {
-    let css =
-        std::fs::read_to_string(format!("{}/web/app.css", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let rule = |selector: &str| -> String {
-        let at = css
-            .find(selector)
-            .unwrap_or_else(|| panic!("app.css has no {selector} rule"));
-        let body = &css[at..];
-        body[..body.find('}').unwrap()].to_string()
-    };
-    assert!(
-        rule(".markdown {").contains("overflow-wrap: anywhere"),
-        "a long path wraps instead of widening the page"
-    );
-    let pre = rule(".markdown pre {");
-    assert!(
-        pre.contains("overflow-x: auto"),
-        "fenced code scrolls inside its box: {pre}"
-    );
-    assert!(pre.contains("monospace"), "{pre}");
-    assert!(
-        css.contains(".markdown h3") && css.contains(".markdown h4"),
-        "headings are sized for the page"
-    );
-}
-
-#[test]
 fn a_heading_and_a_paragraph_render_as_an_h3_and_a_paragraph() {
     let Some(out) = detail("## Problem\n\nsome text", &[".markdown h3", ".markdown p"]) else {
         return;
