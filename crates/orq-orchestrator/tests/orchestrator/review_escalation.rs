@@ -144,8 +144,7 @@ fn a_review_that_escalated_at_the_round_cap_names_its_open_findings_and_the_comm
     assert_eq!(review.unreviewed_commits[0].subject, "fix by hand");
 }
 
-/// An unattended run turns each open finding into a draft follow-up, which says what the reviewer
-/// found and suggested and in which category.
+/// An escalated review's open findings say what the reviewer found and suggested and in which category.
 #[test]
 fn an_escalated_finding_carries_its_category_and_suggestion() {
     let (dir, base) = repo("category");

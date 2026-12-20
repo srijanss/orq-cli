@@ -128,7 +128,6 @@ pub fn draft_review_description(
         Err(reason) => fallback(&record, &subjects, reason),
     };
     let left = crate::implement::left_for_later(store, run_id, &store.events(run_id)?);
-    let draft = with_section(draft, "Follow-ups drafted", &left.followups_drafted);
     let draft = with_section(draft, "For you", &left.tasks_for_you);
     let payload = match &draft.source {
         DraftSource::Agent => serde_json::json!({ "source": "agent" }),

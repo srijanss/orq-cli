@@ -835,28 +835,19 @@ pub fn tasks_for_you(store: &RunStore, run_id: &str) -> Result<Vec<String>, Stor
     Ok(left_for_later(store, run_id, &store.events(run_id)?).tasks_for_you)
 }
 
-/// The draft follow-ups the run made of the findings its escalated review left open, each once, in the
-/// order its `run.followups_drafted` events name them. A run that took over a finished implement session
-/// from a run it resumed has that run's drafts too, in their place, as with [`tasks_for_you`].
-pub fn followups_drafted(store: &RunStore, run_id: &str) -> Result<Vec<String>, StoreError> {
-    Ok(left_for_later(store, run_id, &store.events(run_id)?).followups_drafted)
-}
-
-/// What a run left for later: [`tasks_for_you`] and [`followups_drafted`] at once.
+/// What a run left for later: [`tasks_for_you`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LeftForLater {
     pub tasks_for_you: Vec<String>,
-    pub followups_drafted: Vec<String>,
 }
 
 /// [`LeftForLater`] of the run `run_id` whose `events` the caller has read already: each run it resumed is
-/// read once, for both lists.
+/// read once.
 pub fn left_for_later(store: &RunStore, run_id: &str, events: &[Event]) -> LeftForLater {
     let mut found = Gathered::default();
     found.add_run(store, run_id, events);
     LeftForLater {
         tasks_for_you: found.tasks.listed,
-        followups_drafted: found.followups.listed,
     }
 }
 
@@ -864,7 +855,6 @@ pub fn left_for_later(store: &RunStore, run_id: &str, events: &[Event]) -> LeftF
 #[derive(Default)]
 struct Gathered {
     tasks: Listed,
-    followups: Listed,
     runs: std::collections::HashSet<String>,
 }
 
@@ -893,7 +883,6 @@ impl Gathered {
         for event in events {
             match event.kind.as_str() {
                 "session.tasks_for_you" => self.tasks.add(&event.payload, "tasks"),
-                "run.followups_drafted" => self.followups.add(&event.payload, "features"),
                 "stage.completed" => {
                     let Some(from) = event.payload["resumed_from"].as_str() else {
                         continue;

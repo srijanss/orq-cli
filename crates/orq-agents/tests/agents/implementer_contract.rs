@@ -210,7 +210,9 @@ fn an_attended_session_finishes_a_review_that_escalated_with_only_medium_or_low_
             .clone();
         assert!(prompt.contains("If the review loop escalates at its round limit with only medium or low findings open, do not ask and do not run another round: stop the loop there and finish"), "{harness}: {prompt}");
         assert!(
-            prompt.contains("review-followup-<feature>-<finding id>-<hash>"),
+            prompt.contains(
+                "orq leaves each open finding listed with the run's review and carries the run on"
+            ),
             "{harness}: {prompt}"
         );
         assert!(

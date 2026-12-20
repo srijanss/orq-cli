@@ -56,7 +56,6 @@ mod projects_run_accept;
 mod projects_run_control;
 mod projects_run_discard;
 mod projects_run_failure_log;
-mod projects_run_followups_drafted;
 mod projects_run_format_reverted;
 mod projects_run_gate_flaky;
 mod projects_run_logs;

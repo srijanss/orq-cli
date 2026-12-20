@@ -4732,9 +4732,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if !tasks.is_empty() {
             shown["tasks_for_you"] = serde_json::json!(tasks);
         }
-        if !left.followups_drafted.is_empty() {
-            shown["followups_drafted"] = serde_json::json!(left.followups_drafted);
-        }
         if let Some(reason) = ending_reason(&events, &summary) {
             let findings = ending_findings(&reason, &record.worktree);
             if !findings.is_empty() {

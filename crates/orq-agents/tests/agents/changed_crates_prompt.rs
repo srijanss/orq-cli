@@ -303,7 +303,7 @@ fn both_wordings_say_how_a_failing_sweep_is_fixed_rerun_and_its_non_test_fixes_r
                 at("then rerun only the failing tests' binaries in check mode");
                 at("If a fix changed non-test code, start one review round of just those fix commits");
                 at("it does not count toward the two-round limit");
-                at("medium and low ones become review-followup-* drafts");
+                at("medium and low ones stay listed with the run's review");
                 at("a high, critical or security one stops the run, as at the round limit");
             }
         }

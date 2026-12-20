@@ -83,26 +83,6 @@ function TasksForYou({ run }) {
   );
 }
 
-// "Follow-ups drafted" on a run whose review escalated with findings left for later: each became a draft
-// feature, linked to its page when the run's project is known. Entries that are not text are left out.
-function FollowupsDrafted({ run, projectId }) {
-  const drafted = Array.isArray(run.followups_drafted) ? run.followups_drafted.filter((name) => typeof name === "string" && name !== "") : [];
-  if (drafted.length === 0) return null;
-  return (
-    <div className="banner waiting-banner" role="status" data-followups-drafted>
-      <Icon name="doc" size={18} />
-      <div>
-        <strong>Follow-ups drafted</strong>
-        <ul className="tasks-for-you">
-          {drafted.map((name, at) => (
-            <li key={at} data-followup-drafted>{projectId !== null ? <FeatureLink projectId={projectId} name={name}>{name}</FeatureLink> : name}</li>
-          ))}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
 // The report an investigate run left, as its session wrote it, then each draft it suggested with a "Create draft"
 // button that adds it to the ledger as a draft, the way `orq feature add` does. The add names the run, so a passkey
 // session steps up for it. Without remote actions the drafts show without buttons.
@@ -874,7 +854,6 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <EndingReason run={run} events={events} />
           <DirtyCheckout run={run} />
           <TasksForYou run={run} />
-          <FollowupsDrafted run={run} projectId={projectId} />
           <AcceptNotes run={run} runPath={runPath} />
           <MissingReport run={run} control={control} />
           <RowActions run={run} control={control} />

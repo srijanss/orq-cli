@@ -266,114 +266,28 @@ fn ignore_review_ledgers(w: &World) {
     .unwrap();
 }
 
-/// The follow-ups the run's report says it drafted.
-fn drafted_followups(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .find_map(|l| l.split("Follow-ups drafted: ").nth(1))
-        .map(|list| list.split(", ").map(str::to_string).collect())
-        .unwrap_or_default()
-}
-
-#[test]
-fn an_attended_run_whose_review_escalated_with_only_a_medium_finding_drafts_it_and_carries_on() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let w = world_finding(
-        "attended-medium",
-        &agent,
-        Some(3),
-        "medium",
-        "PROBLEM\\nthe review escalated after 3 rounds\\n",
-    );
-    ignore_review_ledgers(&w);
-
-    let output = run(&w);
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(
-        !stdout.contains("state: needs_review"),
-        "a medium finding is left for later: {stdout}\n{stderr}"
-    );
-    let drafted = drafted_followups(&stderr);
-    assert!(
-        matches!(&drafted[..], [one] if one.starts_with("review-followup-COM-01-leak-")),
-        "{drafted:?}\n{stderr}"
-    );
-    assert_eq!(status_of(w.repo.root(), &drafted[0]), "draft");
-    assert!(
-        stderr.contains("review request"),
-        "the run went on past its session: {stdout}\n{stderr}"
-    );
-}
-
-#[test]
-fn the_merge_request_of_a_run_whose_review_escalated_lists_the_follow_ups_it_drafted() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let w = world_finding(
-        "mr-followups",
-        &agent,
-        Some(3),
-        "medium",
-        "PROBLEM\\nthe review escalated after 3 rounds\\n",
-    );
-    ignore_review_ledgers(&w);
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], "https://github.example/o/r/pull/7\n")
-        .build();
-
-    let output = orq_with(
-        &w,
-        &provider,
-        &[
-            "run",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ],
-    );
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    let drafted = drafted_followups(&stderr);
-    assert_eq!(drafted.len(), 1, "{stdout}\n{stderr}");
-    let calls = provider.calls();
-    let create = calls
+/// The feature names in the project's ledger, in order.
+fn ledger_names(repo: &Path) -> Vec<String> {
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
+    ledger
+        .as_array()
+        .unwrap()
         .iter()
-        .find(|c| {
-            c.args
-                .starts_with(&["pr".to_string(), "create".to_string()])
-        })
-        .unwrap_or_else(|| panic!("no merge request\n{stdout}\n{stderr}"));
-    let body = create
-        .args
-        .windows(2)
-        .find(|a| a[0] == "--body")
-        .map(|a| a[1].clone())
-        .unwrap_or_else(|| panic!("{:?}", create.args));
-    assert!(body.contains("## Follow-ups drafted"), "{body}");
-    assert!(body.contains(&format!("- {}", drafted[0])), "{body}");
+        .map(|e| e["featureName"].as_str().unwrap().to_string())
+        .collect()
 }
 
+/// review_escalation_keeps_ledger: the findings an escalated review leaves open stay with the run's
+/// review, the ledger gains nothing, and the run carries on to its review request.
 #[test]
-fn an_attended_run_whose_review_escalated_drafts_its_low_findings_with_its_medium_ones() {
+fn a_run_whose_review_escalated_with_open_findings_carries_on_and_leaves_the_ledger_unchanged() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
         .build();
     let w = world_findings(
-        "attended-low",
+        "keeps-ledger",
         &agent,
         Some(3),
         &[("leak", "medium", None), ("naming", "low", None)],
@@ -384,17 +298,35 @@ fn an_attended_run_whose_review_escalated_drafts_its_low_findings_with_its_mediu
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    let drafted = drafted_followups(&stderr);
     assert!(
-        matches!(&drafted[..], [a, b] if a.starts_with("review-followup-COM-01-leak-") && b.starts_with("review-followup-COM-01-naming-")),
-        "{drafted:?}\n{stdout}\n{stderr}"
+        !stdout.contains("state: needs_review"),
+        "medium and low findings do not hold the run: {stdout}\n{stderr}"
     );
-    assert_eq!(status_of(w.repo.root(), &drafted[1]), "draft");
+    assert!(
+        stderr.contains("review request"),
+        "the run went on past its session: {stdout}\n{stderr}"
+    );
+    assert_eq!(
+        ledger_names(w.repo.root()),
+        vec!["COM-01".to_string()],
+        "the ledger gains no entries: {stderr}"
+    );
+    let runs = orq_orchestrator::RunStore::new(&w.state.join("orq"));
+    let record = runs.load(&runs.run_ids().unwrap().pop().unwrap()).unwrap();
+    let review = orq_orchestrator::last_review(&record.worktree, &record.base_sha)
+        .unwrap()
+        .expect("the run's review is kept");
+    let open: Vec<&str> = review
+        .findings
+        .iter()
+        .filter(|f| f.status == "open")
+        .map(|f| f.id.as_str())
+        .collect();
+    assert_eq!(open, vec!["leak", "naming"], "{stderr}");
 }
 
 #[test]
-fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_a_decision_and_drafts_nothing(
-) {
+fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_a_decision() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -416,94 +348,10 @@ fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
     assert!(stderr.contains("header (low, security)"), "{stderr}");
-    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
-}
-
-/// The page of the run's last run, as orq serve's API gives it.
-fn run_page(w: &World) -> serde_json::Value {
-    use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-    let root = w.state.parent().unwrap();
-    let roots = orq_core::storage::StorageRoots {
-        data: root.join("data"),
-        config: w.config.join("orq"),
-        state: w.state.join("orq"),
-        cache: root.join("cache"),
-    };
-    let provider = orq_remote::projects::StoreProjects::new(
-        roots.clone(),
-        w.repo.root().parent().unwrap().to_path_buf(),
-    );
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let ask = |path: &str| {
-        let request = Request {
-            method: "GET",
-            path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let response = handle_with(
-            &roots,
-            &config,
-            "server-project",
-            "server",
-            &request,
-            &provider,
-        );
-        assert_eq!(response.status, 200, "{path}: {}", response.body);
-        response.body
-    };
-    let name = w.repo.root().file_name().unwrap().to_str().unwrap();
-    let projects = ask("/api/projects");
-    let id = projects["projects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["name"] == name)
-        .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let run = orq_orchestrator::RunStore::new(&w.state.join("orq"))
-        .run_ids()
-        .unwrap()
-        .pop()
-        .unwrap();
-    ask(&format!("/api/projects/{id}/runs/{run}"))
 }
 
 #[test]
-fn the_run_page_of_a_run_whose_review_escalated_lists_the_follow_ups_it_drafted() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let w = world_finding(
-        "page-followups",
-        &agent,
-        Some(3),
-        "medium",
-        "PROBLEM\\nthe review escalated after 3 rounds\\n",
-    );
-    ignore_review_ledgers(&w);
-
-    let output = run(&w);
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    let drafted = drafted_followups(&stderr);
-    assert_eq!(drafted.len(), 1, "{stdout}\n{stderr}");
-    let page = run_page(&w);
-    assert_eq!(
-        page["run"]["followups_drafted"],
-        serde_json::json!(drafted),
-        "{page}"
-    );
-}
-
-#[test]
-fn an_attended_run_whose_review_escalated_with_a_high_finding_waits_for_a_decision_naming_it_and_drafts_nothing(
-) {
+fn an_attended_run_whose_review_escalated_with_a_high_finding_waits_for_a_decision_naming_it() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -530,7 +378,6 @@ fn an_attended_run_whose_review_escalated_with_a_high_finding_waits_for_a_decisi
         stderr.contains("leak (high)"),
         "the finding that holds the run is named: {stderr}"
     );
-    assert_eq!(drafted_followups(&stderr), Vec::<String>::new(), "{stderr}");
 }
 
 #[test]
@@ -782,8 +629,7 @@ fn a_marker_saying_ok_with_notes_does_not_fail_the_run() {
 }
 
 #[test]
-fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open_drafts_it_and_carries_on(
-) {
+fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open_carries_on() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -800,12 +646,6 @@ fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    let drafted = drafted_followups(&stderr);
-    assert!(
-        matches!(&drafted[..], [one] if one.starts_with("review-followup-COM-01-leak-")),
-        "{drafted:?}\n{stdout}\n{stderr}"
-    );
-    assert_eq!(status_of(w.repo.root(), &drafted[0]), "draft");
     assert!(
         stderr.contains("review request"),
         "the run went on past its session: {stdout}\n{stderr}"
@@ -813,8 +653,7 @@ fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open
 }
 
 #[test]
-fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_decision_and_drafts_nothing(
-) {
+fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_decision() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -827,7 +666,6 @@ fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_dec
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
     assert!(stderr.contains("leak (high)"), "{stderr}");
-    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
     assert!(
         !stderr.contains("review request"),
         "the run stopped at its session: {stdout}\n{stderr}"
@@ -870,11 +708,10 @@ fn an_unattended_run_whose_finished_session_left_a_high_finding_open_in_its_firs
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(stderr.contains("leak (high)"), "{stderr}");
-    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
 }
 
 #[test]
-fn a_failed_session_whose_first_round_left_a_medium_finding_open_drafts_nothing_and_fails() {
+fn a_failed_session_whose_first_round_left_a_medium_finding_open_fails() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -896,11 +733,10 @@ fn a_failed_session_whose_first_round_left_a_medium_finding_open_drafts_nothing_
         stderr.contains("the implement session reported a problem"),
         "{stderr}"
     );
-    assert!(drafted_followups(&stderr).is_empty(), "{stderr}");
 }
 
 #[test]
-fn a_finished_session_whose_first_round_left_only_a_low_finding_open_drafts_nothing() {
+fn a_finished_session_whose_first_round_left_only_a_low_finding_open_carries_on() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -911,7 +747,6 @@ fn a_finished_session_whose_first_round_left_only_a_low_finding_open_drafts_noth
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(drafted_followups(&stderr).is_empty(), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("review request"),
         "the run went on past its session: {stdout}\n{stderr}"

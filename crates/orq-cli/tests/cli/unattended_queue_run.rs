@@ -1,6 +1,6 @@
 //! A run the queue starts is unattended: nobody watches it, so its session runs headless and is told
-//! never to ask, and the run never waits for an answer. What it cannot decide either becomes a draft
-//! follow-up or ends the run blocked with the reason.
+//! never to ask, and the run never waits for an answer. What it cannot decide either stays open with
+//! the run's review or ends the run blocked with the reason.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -245,97 +245,6 @@ fn escalated_review(findings: &[(&str, &str, &str)]) -> String {
     )
 }
 
-fn ledger(repo: &Path) -> Vec<serde_json::Value> {
-    serde_json::from_slice::<serde_json::Value>(
-        &std::fs::read(repo.join(".tdd-features.json")).unwrap(),
-    )
-    .unwrap()
-    .as_array()
-    .unwrap()
-    .clone()
-}
-
-#[test]
-fn an_unattended_run_whose_review_escalated_drafts_a_follow_up_per_open_finding_and_merges() {
-    let agent = feature_agent();
-    let w = world(
-        "drafts",
-        &agent,
-        &escalated_review(&[
-            ("off-by-one", "medium", "bugs"),
-            ("no-edge-test", "medium", "missing-tests"),
-        ]),
-        "PROBLEM\\nthe review escalated after 3 rounds\\n",
-    );
-
-    let output = run(&w, &["--unattended", "--delivery", "merge-local"]);
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: merged"), "{stdout}\n{stderr}");
-    let drafted = stderr
-        .lines()
-        .find_map(|l| l.split("Follow-ups drafted: ").nth(1))
-        .unwrap_or_else(|| panic!("{stdout}\n{stderr}"));
-    let drafted: Vec<&str> = drafted.split(", ").collect();
-    assert!(
-        matches!(drafted[..], [a, b] if named(a, "review-followup-COM-01-off-by-one") && named(b, "review-followup-COM-01-no-edge-test")),
-        "{stderr}"
-    );
-    let ledger = ledger(w.repo.root());
-    let draft = ledger
-        .iter()
-        .find(|e| {
-            named(
-                e["featureName"].as_str().unwrap_or_default(),
-                "review-followup-COM-01-off-by-one",
-            )
-        })
-        .unwrap_or_else(|| panic!("{ledger:?}"));
-    assert_eq!(draft["status"], "draft");
-    assert_eq!(draft["dependsOn"], serde_json::json!([]));
-    let description = draft["description"].as_str().unwrap();
-    for part in [
-        "off-by-one",
-        "src/lib.rs:1",
-        "bugs",
-        "medium",
-        "the off-by-one claim",
-        "fix off-by-one",
-    ] {
-        assert!(
-            description.contains(part),
-            "{part} missing from {description}"
-        );
-    }
-    assert!(
-        ledger.iter().any(|e| named(
-            e["featureName"].as_str().unwrap_or_default(),
-            "review-followup-COM-01-no-edge-test"
-        ) && e["status"] == "draft"),
-        "{ledger:?}"
-    );
-    // orq drafted them, not the session: they are not work the session added beside its own.
-    assert!(!stderr.contains("also added"), "{stderr}");
-}
-
-/// Whether `name` is the follow-up name `readable` with the hash every follow-up name ends in.
-fn named(name: &str, readable: &str) -> bool {
-    name.strip_prefix(readable)
-        .and_then(|rest| rest.strip_prefix('-'))
-        .is_some_and(|hash| hash.len() == 12 && hash.chars().all(|c| c.is_ascii_hexdigit()))
-}
-
-fn followups(repo: &Path) -> Vec<serde_json::Value> {
-    ledger(repo)
-        .into_iter()
-        .filter(|e| {
-            e["featureName"]
-                .as_str()
-                .is_some_and(|n| n.starts_with("review-followup-"))
-        })
-        .collect()
-}
-
 #[test]
 fn an_unattended_run_whose_review_escalated_with_a_high_or_security_finding_ends_blocked_naming_it()
 {
@@ -359,12 +268,6 @@ fn an_unattended_run_whose_review_escalated_with_a_high_or_security_finding_ends
             "{tag}: {stdout}\n{stderr}"
         );
         assert!(stderr.contains(serious.0), "{tag}: {stderr}");
-        assert!(!stderr.contains("Follow-ups drafted"), "{tag}: {stderr}");
-        assert_eq!(
-            followups(w.repo.root()),
-            Vec::<serde_json::Value>::new(),
-            "{tag}"
-        );
     }
 }
 
@@ -547,7 +450,7 @@ fn a_run_the_queue_starts_runs_unattended() {
 }
 
 /// A decision the session says it cannot make is a person's, even when its review escalated too with
-/// findings that would only be drafted: the run ends blocked on the decision, and nothing is drafted.
+/// findings that would only be left open: the run ends blocked on the decision.
 #[test]
 fn an_unattended_run_that_needs_a_decision_ends_blocked_on_it_even_when_its_review_escalated() {
     let agent = feature_agent();
@@ -566,12 +469,11 @@ fn an_unattended_run_that_needs_a_decision_ends_blocked_on_it_even_when_its_revi
         stderr.contains("needs a decision: whether to drop the v1 API"),
         "{stderr}"
     );
-    assert_eq!(followups(w.repo.root()), Vec::<serde_json::Value>::new());
 }
 
 /// What an unattended run does with an escalated review does not hang on how its session reported: one
-/// that wrote OK after its review escalated is still blocked by a security finding, and its other open
-/// findings are still drafted.
+/// that wrote OK after its review escalated is still blocked by a security finding, and one with only a
+/// medium finding open still carries on.
 #[test]
 fn an_unattended_run_whose_session_reported_ok_after_its_review_escalated_is_judged_by_the_review()
 {
@@ -597,50 +499,12 @@ fn an_unattended_run_whose_session_reported_ok_after_its_review_escalated_is_jud
     let output = run(&w, &["--unattended", "--delivery", "merge-local"]);
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: merged"), "{stdout}\n{stderr}");
-    assert!(
-        stderr
-            .lines()
-            .find_map(|l| l.split("Follow-ups drafted: ").nth(1))
-            .is_some_and(|n| named(n, "review-followup-COM-01-off-by-one")),
-        "{stderr}"
-    );
-}
-
-/// Finding ids that differ only in characters a ledger name cannot hold still get a follow-up each,
-/// under names of their own.
-#[test]
-fn findings_whose_ids_clean_to_the_same_name_each_get_a_follow_up_of_their_own() {
-    let agent = feature_agent();
-    let w = world(
-        "collide",
-        &agent,
-        &escalated_review(&[
-            ("a/b", "medium", "bugs"),
-            ("a:b", "medium", "bugs"),
-            ("a-b", "medium", "bugs"),
-        ]),
-        "PROBLEM\\nthe review escalated after 3 rounds\\n",
-    );
-
-    let output = run(&w, &["--unattended", "--delivery", "merge-local"]);
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: merged"), "{stdout}\n{stderr}");
-    let names: std::collections::BTreeSet<String> = followups(w.repo.root())
-        .iter()
-        .map(|e| e["featureName"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(names.len(), 3, "{names:?}");
-    assert!(
-        names.iter().all(|n| named(n, "review-followup-COM-01-a-b")),
-        "{names:?}"
-    );
 }
 
 /// A session that crashed, leaving no finish report, has failed whatever review it left: an escalated
-/// one does not carry the run on, and nothing is drafted from it.
+/// one does not carry the run on.
 #[test]
-fn an_unattended_run_whose_session_crashed_after_its_review_escalated_fails_and_drafts_nothing() {
+fn an_unattended_run_whose_session_crashed_after_its_review_escalated_fails() {
     let agent = feature_agent();
     let crash = format!(
         "{}
@@ -654,5 +518,4 @@ exit 7",
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: failed"), "{stdout}\n{stderr}");
     assert!(!stdout.contains("state: merged"), "{stdout}");
-    assert_eq!(followups(w.repo.root()), Vec::<serde_json::Value>::new());
 }

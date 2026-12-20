@@ -1367,9 +1367,6 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     if let Some(note) = undeclared_note(&store, &report.run_id) {
         add_note(&mut report, note);
     }
-    if let Some(note) = followups_note(&store, &report.run_id) {
-        add_note(&mut report, note);
-    }
     if let Some(note) = tasks_for_you_note(&store, &report.run_id) {
         add_note(&mut report, note);
     }
@@ -1606,24 +1603,14 @@ fn unanswered_need(store: &RunStore, run_id: &str) -> Option<String> {
     })
 }
 
-/// For a run whose review escalated, attended or not: each finding still open becomes a draft ledger
-/// entry `review-followup-<feature>-<finding id>-<hash>` that says what was found, recorded as the run's
-/// `run.followups_drafted` event. One already in the ledger is kept as it is. A finding at high
-/// severity or above, or in the security category, is not left for later: `Err` names them, and
-/// nothing is drafted.
-fn draft_followups(
-    store: &RunStore,
-    record: &RunRecord,
-    ledger: &Path,
-    review: &orq_orchestrator::EscalatedReview,
-) -> Result<(), String> {
-    let open: Vec<&orq_orchestrator::EscalatedFinding> = review
+/// For a run whose review escalated, attended or not: the findings still open stay with the run's
+/// review, and the run carries on. A finding at high severity or above, or in the security category, is
+/// not left for later: `Err` names them.
+fn findings_left_open(review: &orq_orchestrator::EscalatedReview) -> Result<(), String> {
+    let serious: Vec<String> = review
         .findings
         .iter()
         .filter(|f| f.status == "open")
-        .collect();
-    let serious: Vec<String> = open
-        .iter()
         .filter(|f| {
             matches!(f.severity.as_str(), "high" | "critical")
                 || f.category.as_deref() == Some("security")
@@ -1640,106 +1627,7 @@ fn draft_followups(
             serious.join(", ")
         ));
     }
-    let drafts: Vec<orq_features::FeatureDraft> = open
-        .iter()
-        .map(|f| orq_features::FeatureDraft {
-            description: Some(followup_description(&record.feature_id, f)),
-            depends_on: Some(Vec::new()),
-            ..orq_features::FeatureDraft::new(followup_name(&record.feature_id, &f.id))
-        })
-        .collect();
-    let names: Vec<String> = drafts.iter().map(|d| d.feature_name.clone()).collect();
-    if names.is_empty() {
-        return Ok(());
-    }
-    for _ in 0..5 {
-        let loaded = orq_features::LoadedLedger::load_or_new(ledger).map_err(|err| {
-            format!(
-                "{}, and its follow-ups cannot be drafted: the feature ledger: {err:?}",
-                escalation_reason(review)
-            )
-        })?;
-        let existing: std::collections::HashSet<&str> = loaded
-            .entries()
-            .iter()
-            .map(|e| e.feature_name.as_str())
-            .collect();
-        let new: Vec<orq_features::FeatureDraft> = drafts
-            .iter()
-            .filter(|d| !existing.contains(d.feature_name.as_str()))
-            .cloned()
-            .collect();
-        match loaded.append_many(&new) {
-            Ok(_) => {
-                record_ledger(store, record, "run.followups_drafted", &names);
-                return Ok(());
-            }
-            Err(orq_features::AppendError::Save(orq_features::SaveError::Conflict)) => continue,
-            Err(err) => {
-                return Err(format!(
-                    "{}, and its follow-ups cannot be drafted: {err}",
-                    escalation_reason(review)
-                ))
-            }
-        }
-    }
-    Err(format!(
-        "{}, and its follow-ups cannot be drafted: the feature ledger kept changing",
-        escalation_reason(review)
-    ))
-}
-
-/// The ledger name of the follow-up of `finding` in a run of `feature`: only letters, digits, `-` and
-/// `_`, whatever the reviewer named the finding. Every name ends in a stable hash of the pair, so no two
-/// pairs share one: not ids that clean to the same text (`a/b`, `a:b`, `a-b`), not a safe id that
-/// spells out another's name, and not pairs a `-` splits two ways (`A-B`/`C`, `A`/`B-C`).
-fn followup_name(feature: &str, finding: &str) -> String {
-    let allowed = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let clean = |text: &str| {
-        text.chars()
-            .map(|c| if allowed(c) { c } else { '-' })
-            .collect::<String>()
-    };
-    // FNV-1a of the pair as it was, the two kept apart by a byte neither holds, so the name is the
-    // same in every run and every build and tells apart what the readable part cannot.
-    let hash = feature
-        .bytes()
-        .chain([0])
-        .chain(finding.bytes())
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-    format!(
-        "review-followup-{}-{}-{:012x}",
-        clean(feature),
-        clean(finding),
-        hash & 0xffff_ffff_ffff
-    )
-}
-
-fn followup_description(feature: &str, f: &orq_orchestrator::EscalatedFinding) -> String {
-    let place = match (&f.file, f.line) {
-        (Some(file), Some(line)) => format!(" at {file}:{line}"),
-        (Some(file), None) => format!(" at {file}"),
-        _ => String::new(),
-    };
-    let category = f
-        .category
-        .as_deref()
-        .map(|c| format!(", {c}"))
-        .unwrap_or_default();
-    let suggestion = f
-        .suggestion
-        .as_deref()
-        .map(|s| format!(" Suggested: {s}"))
-        .unwrap_or_default();
-    format!("Review follow-up of {feature}, finding {} ({}{category}){place}, left open when its run's review escalated:{}{suggestion}", f.id, f.severity, f.claim)
-}
-
-/// The ending's note on the follow-ups the run drafted, if it drafted any.
-fn followups_note(store: &RunStore, run_id: &str) -> Option<String> {
-    let drafted = features_in_events(store, run_id, "run.followups_drafted").ok()?;
-    (!drafted.is_empty()).then(|| format!("Follow-ups drafted: {}", drafted.join(", ")))
+    Ok(())
 }
 
 /// The ending's note on the tasks the run's sessions left for a person, if they left any. It goes into
@@ -4374,26 +4262,21 @@ fn stages(
                     return stopped(Ending::Blocked, reason).map(Some);
                 }
                 // What the session could not decide waits for a person, whatever else it left: a
-                // review that escalated too is drafted only once that is decided.
+                // review that escalated too is left open only once that is decided.
                 if let Some(decision) = needed_decision(outcome.reported.as_deref()) {
                     return stopped(Ending::Blocked, decision).map(Some);
                 }
             }
             // Nobody decides what a review that escalated left open, whether or not a person watches the
-            // run and however its session reported: each open finding becomes a draft follow-up and the
+            // run and however its session reported: the open findings stay with the run's review and the
             // run carries on, unless a finding is one a person must see first. Then an unattended run is
             // blocked, and an attended one waits for the decision. A session that finished leaves no more
             // rounds, so whatever its latest round left open counts, whatever its number. A session that
-            // left no report crashed: whatever review it left, it has failed, and nothing is drafted from it.
-            let drafted = (outcome.success || outcome.reported.is_some())
+            // left no report crashed: whatever review it left, it has failed.
+            let left_open = (outcome.success || outcome.reported.is_some())
                 && match escalated(worktree, &record.base_sha, outcome.success) {
                     Some(review) => {
-                        if let Err(reason) = draft_followups(
-                            store,
-                            record,
-                            &orq_features::ledger_path(options.project),
-                            &review,
-                        ) {
+                        if let Err(reason) = findings_left_open(&review) {
                             let ending = if options.unattended {
                                 Ending::Blocked
                             } else {
@@ -4405,7 +4288,7 @@ fn stages(
                     }
                     None => false,
                 };
-            if !outcome.success && !drafted {
+            if !outcome.success && !left_open {
                 return stopped(
                     Ending::Failed,
                     match outcome.reported {
@@ -6071,36 +5954,5 @@ mod tests {
         );
         assert!(store.events(&record.run_id).map_or(true, |e| e.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Distinct (feature, finding) pairs never share a follow-up name: not when cleaning makes two ids
-    /// alike, not when a safe id spells out another's name, and not when `-` splits a pair two ways.
-    #[test]
-    fn distinct_findings_never_share_a_follow_up_name() {
-        use super::followup_name;
-        let cleaned = followup_name("COM-01", "a/b");
-        let spelled = cleaned.trim_start_matches("review-followup-COM-01-");
-        assert_ne!(
-            followup_name("COM-01", spelled),
-            cleaned,
-            "a safe id spelling out another's name"
-        );
-        assert_ne!(
-            followup_name("A-B", "C"),
-            followup_name("A", "B-C"),
-            "the `-` between feature and finding"
-        );
-        assert_ne!(
-            followup_name("COM-01", "a/b"),
-            followup_name("COM-01", "a-b")
-        );
-        assert_eq!(
-            followup_name("COM-01", "a/b"),
-            cleaned,
-            "the same pair always has the same name"
-        );
-        assert!(
-            followup_name("COM-01", "off-by-one").starts_with("review-followup-COM-01-off-by-one-")
-        );
     }
 }

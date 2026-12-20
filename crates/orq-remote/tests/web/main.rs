@@ -128,7 +128,6 @@ mod web_run_discard;
 mod web_run_ending_reason;
 mod web_run_feature_link;
 mod web_run_flaky_note;
-mod web_run_followups_drafted;
 mod web_run_implementer_choice;
 mod web_run_list;
 mod web_run_list_inline_confirm;
