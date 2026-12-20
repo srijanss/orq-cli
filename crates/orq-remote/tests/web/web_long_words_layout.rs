@@ -105,14 +105,34 @@ fn the_feature_detail_page_fits_a_phone_on_every_tab() {
     let Some(chromium) = web_chromium::binary() else {
         return;
     };
-    let replies = features(&format!("Has {} in it", word()));
-    // The description's long word wraps inside its box, and fenced code scrolls inside its own box.
+    let code = "c".repeat(300);
+    let replies = features(&format!("Has {} in it\n\n```\n{code}\n```\n", word()));
+    // On every tab the page fits the phone with a long word and a fenced code block in the description.
     let tabs: Vec<_> = ["Description", "Test file", "Dependencies", "Runs"]
         .into_iter()
         .map(|tab| page(feature_url(), json!([{"click": "[role=tab]", "text": tab}])))
         .collect();
     for width in PHONES {
         assert_all_fit(&chromium, width, &replies, &tabs);
+        // The over-long code line scrolls inside its own box instead of widening the page.
+        let out = measure(
+            &chromium,
+            width,
+            &feature_url(),
+            &replies,
+            json!([{"click": "[role=tab]", "text": "Description"}, {"wait": ".markdown pre"}, {"eval": "code", "js": "var pre = document.querySelector('.markdown pre'); return {scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth, page: document.documentElement.scrollWidth};"}]),
+        );
+        let seen = &out.result["evals"]["code"];
+        assert!(
+            seen["scrollWidth"].as_u64() > seen["clientWidth"].as_u64(),
+            "{width} px: the code box does not scroll: {}",
+            out.result
+        );
+        assert!(
+            seen["page"].as_u64() <= Some(u64::from(width)),
+            "{width} px: the page scrolls sideways: {}",
+            out.result
+        );
     }
 }
 
