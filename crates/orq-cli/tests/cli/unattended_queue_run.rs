@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
 
-struct World {
+pub(super) struct World {
     repo: GitFixture,
     _remote: PathBuf,
     state: PathBuf,
@@ -35,14 +35,14 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// A repository with a pushed `main` and a pending COM-01, and a `claude` that records its arguments,
 /// runs `agent`, then runs `then` in the worktree (a shell snippet) and writes `marker_text` into its
 /// finish marker.
-fn world(tag: &str, agent: &FakeAgent, then: &str, marker_text: &str) -> World {
+pub(super) fn world(tag: &str, agent: &FakeAgent, then: &str, marker_text: &str) -> World {
     let root = orq_test_support::process_temp_dir()
         .join(format!("orq-unattended-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -121,7 +121,7 @@ fn world(tag: &str, agent: &FakeAgent, then: &str, marker_text: &str) -> World {
     }
 }
 
-fn run(w: &World, extra: &[&str]) -> Output {
+pub(super) fn run(w: &World, extra: &[&str]) -> Output {
     let mut args = vec![
         "run",
         "--repo",
@@ -182,7 +182,7 @@ fn argv_lines(w: &World) -> Vec<String> {
         .collect()
 }
 
-fn feature_agent() -> FakeAgent {
+pub(super) fn feature_agent() -> FakeAgent {
     FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -310,7 +310,7 @@ fn an_unattended_run_whose_session_needs_a_decision_ends_blocked_with_it() {
 
 /// A shell snippet that fires the worktree's needs-input hook as Claude does when the session is about
 /// to ask `question`.
-fn ask(question: &str) -> String {
+pub(super) fn ask(question: &str) -> String {
     format!(
         concat!(
             "hook=$(jq -r '.hooks.PreToolUse[]?.hooks[]?.command' .claude/settings.local.json | grep ' run needs-input ' | head -n 1)\n",
@@ -319,72 +319,6 @@ fn ask(question: &str) -> String {
         ),
         question = question
     )
-}
-
-#[test]
-fn an_unattended_run_whose_session_asks_a_question_ends_blocked_with_it() {
-    let agent = feature_agent();
-    let w = world("asks", &agent, &ask("Which cache should I use?"), "OK");
-
-    let output = run(&w, &["--unattended"]);
-
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
-    assert!(
-        stderr.contains("asked a question in an unattended run: Which cache should I use?"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn an_unattended_run_is_listed_as_unattended_and_a_run_started_by_hand_stays_attended() {
-    let agent = feature_agent();
-    let w = world("listed", &agent, "", "OK");
-    let unattended = run(&w, &["--unattended"]);
-    let run_id = text(&unattended.stdout)
-        .lines()
-        .find_map(|l| l.strip_prefix("run: ").map(str::to_string))
-        .expect("a run id");
-
-    let listed = orq(&w, &["runs", "--repo", w.repo.root().to_str().unwrap()]);
-    let listed = text(&listed.stdout);
-    let row = listed
-        .split(&format!("{run_id}\t"))
-        .nth(1)
-        .unwrap_or_else(|| panic!("{listed}"));
-    assert!(
-        row.lines()
-            .nth(1)
-            .is_some_and(|l| l.trim() == "Unattended (queue)"),
-        "{listed}"
-    );
-    let json = orq(
-        &w,
-        &["runs", "--repo", w.repo.root().to_str().unwrap(), "--json"],
-    );
-    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["runs"][0]["unattended"], true, "{json}");
-
-    let agent = feature_agent();
-    let w = world("by-hand", &agent, "", "OK");
-    run(&w, &[]);
-    assert!(
-        argv_lines(&w).first().is_some_and(|a| a != "-p"),
-        "a run started by hand is attended: {:?}",
-        argv_lines(&w)
-    );
-    let listed = orq(&w, &["runs", "--repo", w.repo.root().to_str().unwrap()]);
-    assert!(
-        !text(&listed.stdout).contains("Unattended"),
-        "{}",
-        text(&listed.stdout)
-    );
-    let json = orq(
-        &w,
-        &["runs", "--repo", w.repo.root().to_str().unwrap(), "--json"],
-    );
-    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["runs"][0]["unattended"], false, "{json}");
 }
 
 /// An `orq serve` child, killed and reaped when dropped.
@@ -422,25 +356,23 @@ fn a_run_the_queue_starts_runs_unattended() {
 
     // The queue starts COM-01 on its first round; the run ends once its fake session has.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    let run = loop {
+    loop {
         let listed = orq(&w, &["runs", "--repo", repo, "--json"]);
         let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap_or_default();
-        let ended = listed["runs"].as_array().and_then(|runs| {
+        let ended = listed["runs"].as_array().is_some_and(|runs| {
             runs.iter()
-                .find(|r| !matches!(r["phase"].as_str(), Some("running") | None))
-                .cloned()
+                .any(|r| !matches!(r["phase"].as_str(), Some("running") | None))
         });
-        if let Some(run) = ended {
-            break run;
+        if ended {
+            break;
         }
         assert!(
             std::time::Instant::now() < deadline,
             "the queued run did not end in time: {listed}"
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
-    };
+    }
 
-    assert_eq!(run["unattended"], true, "{run}");
     assert_eq!(
         argv_lines(&w).first().map(String::as_str),
         Some("-p"),

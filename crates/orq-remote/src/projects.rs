@@ -62,8 +62,6 @@ struct LogSummary {
     resumed_as: Option<String>,
     resumed_from: Option<String>,
     dirty_files: Option<Vec<String>>,
-    /// Whether the queue started the run unattended.
-    unattended: bool,
     /// Whether the run is a planning run (Draft with Claude) rather than a feature run.
     plan: bool,
     /// For a run that needs review: whether its worktree has an escalated review to review again.
@@ -122,7 +120,6 @@ fn run_row(
             resumed_as: handed_over_to(&summary),
             resumed_from: resumed_from(&events),
             dirty_files: dirty_files(&events, summary.phase),
-            unattended: orq_orchestrator::was_unattended(&events),
             plan: planning,
             review_again_possible,
             stage: summary.stage,
@@ -193,7 +190,7 @@ fn ending_reason(
     (!reason.is_empty()).then(|| orq_core::redact::redact(reason))
 }
 
-/// What comes before the findings an escalated review left open and an unattended run would not leave for later.
+/// What comes before the findings an escalated review left open and a run would not leave for later.
 const NOT_LEFT_FOR_LATER: &str = "finding for later: ";
 
 /// The findings a review escalation's reason names, each `{id, severity, category}` as `id (severity, category)`
@@ -1274,10 +1271,6 @@ fn row_of(record: orq_orchestrator::RunRecord, log: &LogSummary) -> ListedRun {
     add_dirty_files(&mut row, log.dirty_files.as_deref());
     if let Some(reason) = &log.ending_reason {
         row["ending_reason"] = reason.as_str().into();
-    }
-    // Said only of a run the queue started unattended; any other run is attended.
-    if log.unattended {
-        row["unattended"] = true.into();
     }
     // Said only of a planning run (Draft with Claude); any other run is a feature run.
     if log.plan {
@@ -2629,6 +2622,28 @@ impl StoreProjects {
         target: Launch,
         profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
     ) -> Result<orq_core::remote_inbox::RunStart, String> {
+        self.start_run(id, target, profiles, true)
+    }
+
+    /// [`Self::launch`] of the queue's own start of `feature`: it is the queue entry already, and its
+    /// dependencies have landed, so it is neither adopted nor warned about.
+    fn launch_queued(
+        &self,
+        id: &str,
+        feature: &str,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
+        self.start_run(id, Launch::One(feature), profiles, false)
+    }
+
+    /// Starts `target` as [`Self::launch`] says; `by_hand` when a person started it, not the queue.
+    fn start_run(
+        &self,
+        id: &str,
+        target: Launch,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+        by_hand: bool,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
         use orq_core::remote_inbox::RunStart;
         let Some(project) = discover(&self.scan_root)
             .into_iter()
@@ -2644,7 +2659,7 @@ impl StoreProjects {
             &orq_git::project_id(&git),
         );
         let ordered: Vec<String> = match target {
-            Launch::One(feature) | Launch::Queued(feature) => {
+            Launch::One(feature) => {
                 match orq_features::check_run_eligibility_with_archive(&ledger, feature, &archived)
                 {
                     Ok(_) => Vec::new(),
@@ -2693,7 +2708,7 @@ impl StoreProjects {
         // A group is never a quick fix, whichever feature leads it.
         let quick = queue::QuickFixes::of(&ledger);
         let starting_quick = match target {
-            Launch::One(feature) | Launch::Queued(feature) => quick.named(feature),
+            Launch::One(feature) => quick.named(feature),
             Launch::Group(_) => false,
         };
         if let Some(why) = self.start_blocked_of(&git, Some((&quick, starting_quick)))? {
@@ -2702,7 +2717,7 @@ impl StoreProjects {
         // A person starting one feature by hand may start it before its dependency has landed, but is
         // told so, in the words the queue page uses.
         let waiting = match target {
-            Launch::One(feature) => self.dependency_wait(&git, &ledger, feature)?,
+            Launch::One(feature) if by_hand => self.dependency_wait(&git, &ledger, feature)?,
             _ => None,
         };
         let started = match (target, profiles) {
@@ -2711,19 +2726,17 @@ impl StoreProjects {
                 launcher.start_with(&project.path, feature, chosen)
             }
             (Launch::One(feature), None) => launcher.start(&project.path, feature),
-            (Launch::Queued(feature), profiles) => {
-                launcher.start_unattended(&project.path, feature, profiles)
-            }
         };
         match started {
             Ok(run) => {
                 // A start by hand of a queued feature counts as its queue entry.
-                match target {
-                    Launch::One(feature) => {
-                        self.adopt_started(id, &git, &[feature.to_string()], &run)
+                if by_hand {
+                    match target {
+                        Launch::One(feature) => {
+                            self.adopt_started(id, &git, &[feature.to_string()], &run)
+                        }
+                        Launch::Group(_) => self.adopt_started(id, &git, &ordered, &run),
                     }
-                    Launch::Group(_) => self.adopt_started(id, &git, &ordered, &run),
-                    Launch::Queued(_) => {}
                 }
                 let warnings: Vec<String> = waiting
                     .into_iter()
@@ -2866,8 +2879,6 @@ struct AgentOptions {
 #[derive(Clone, Copy)]
 enum Launch<'a> {
     One(&'a str),
-    /// A run of one feature the queue starts: nobody watches it, so it runs unattended.
-    Queued(&'a str),
     Group(&'a [String]),
 }
 
@@ -2909,21 +2920,6 @@ pub trait RunLauncher {
         Err(LaunchError::Refused(
             "this server cannot start a group run".to_string(),
         ))
-    }
-
-    /// Starts a run of `feature` as the queue does: unattended, as nobody watches it, so its session
-    /// never waits for an answer. A launcher that cannot start one so starts it as `start` or
-    /// `start_with` does.
-    fn start_unattended(
-        &self,
-        repo: &Path,
-        feature: &str,
-        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
-    ) -> Result<String, LaunchError> {
-        match profiles {
-            Some(chosen) => self.start_with(repo, feature, chosen),
-            None => self.start(repo, feature),
-        }
     }
 
     /// What whoever started a run in the project at `repo` should know about it, such as commits only the

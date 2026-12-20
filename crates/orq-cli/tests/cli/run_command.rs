@@ -1189,24 +1189,6 @@ fn manual_start_pull_is_left_out_when_the_project_turned_it_off() {
     assert_not_pulled(&w, &output, &before, &upstream);
 }
 
-/// An unattended start is the queue's, which pulls before it starts; the run does not pull again.
-#[test]
-fn manual_start_pull_is_left_out_of_an_unattended_start() {
-    let w = world("pullunattended");
-    let before = git(w.repo.root(), &["rev-parse", "main"])
-        .trim()
-        .to_string();
-    let upstream = merged_upstream(&w);
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-
-    let output = run_with(&w, &agent, &github(), &["--no-ci-check", "--unattended"]);
-
-    assert_not_pulled(&w, &output, &before, &upstream);
-}
-
 /// A target with no local branch in the project root has nothing to start from: the run is refused,
 /// naming it, before anything is recorded.
 #[test]
@@ -2719,7 +2701,7 @@ fn a_detached_run_returns_at_once_while_the_run_goes_on_and_finishes_after_the_l
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = -p ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nsleep 2\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = -p ] && [ \"$2\" != --model ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nsleep 2\nexec '{}' \"$@\"\n",
             agent.path().display()
         ),
     )
@@ -2834,7 +2816,7 @@ fn a_group_of_one_runs_the_feature_to_review_ready_like_feature_does_attached_or
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = -p ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = -p ] && [ \"$2\" != --model ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nexec '{}' \"$@\"\n",
             agent.path().display()
         ),
     )
@@ -3382,7 +3364,7 @@ fn the_detached_runner_and_its_agent_live_in_a_session_of_their_own() {
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = -p ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nawk '{{print $6}}' /proc/$$/stat > '{}'\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = -p ] && [ \"$2\" != --model ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\nawk '{{print $6}}' /proc/$$/stat > '{}'\nexec '{}' \"$@\"\n",
             note.display(),
             agent.path().display()
         ),
@@ -3936,7 +3918,7 @@ fn publish_refuses_a_checkout_it_cannot_publish_and_leaves_everything_alone() {
 }
 
 #[test]
-fn the_implement_session_is_reachable_from_the_app_and_a_failed_run_starts_an_explainer_session() {
+fn a_failed_run_starts_an_explainer_session_reachable_from_the_app() {
     let w = world("explainer");
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
@@ -3948,14 +3930,6 @@ fn the_implement_session_is_reachable_from_the_app_and_a_failed_run_starts_an_ex
 
     assert_ne!(output.status.code(), Some(0), "{}", stderr(&output));
     let first = agent.first_run().expect("the implement session ran").args;
-    let at = first
-        .iter()
-        .position(|a| a == "--remote-control")
-        .expect("remote control is on by default");
-    assert!(
-        first[at + 1].starts_with("orq/") || !first[at + 1].is_empty(),
-        "{first:?}"
-    );
     wait_until("the explainer session", || {
         agent.last_run().is_some_and(|run| run.args != first)
     });

@@ -49,9 +49,6 @@ struct RunArgs {
     detach: bool,
     /// `--check`: make every check a launch makes, then stop without starting anything.
     check: bool,
-    /// `--unattended`: nobody watches the run (the queue started it), so its sessions run headless,
-    /// are told never to ask, and the run never waits for an answer.
-    unattended: bool,
     /// Set by `orq run merge --set-aside`: a merge-local delivery blocked by uncommitted changes to the
     /// run's files sets those changes aside, merges, and puts them back.
     set_aside: bool,
@@ -99,7 +96,9 @@ fn parse_run_args(args: &[OsString]) -> Option<RunArgs> {
             "--switch-reviewer" => parsed.switch_reviewer = true,
             "--detach" => parsed.detach = true,
             "--check" => parsed.check = true,
-            "--unattended" => parsed.unattended = true,
+            // Every run is unattended now. The flag is accepted and ignored for one release, so a
+            // serve not yet restarted can still start runs.
+            "--unattended" => {}
             "--set-aside" => parsed.set_aside = true,
             "--fix-conflicts" => parsed.fix_conflicts = true,
             "--review-again" => parsed.review_again = true,
@@ -619,12 +618,6 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         min_free_disk_gb: project_limits.1,
         quick_fixes: &quick_fixes,
         machine: machine_limits,
-        // A detached runner has no terminal, so it stays headless; nobody watches an unattended one.
-        interactive: !parsed.unattended && {
-            use std::io::IsTerminal;
-            std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
-        },
-        unattended: parsed.unattended,
     };
     let busy = |active: &str| {
         let message = if features.len() > 1 {
@@ -891,9 +884,6 @@ fn reap(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// How a run the queue started unattended is shown in the runs lists.
-const UNATTENDED_LABEL: &str = "Unattended (queue)";
-
 pub(crate) fn runs(args: &[OsString]) -> ExitCode {
     if args.first().is_some_and(|a| a == "reap") {
         return reap(&args[1..]);
@@ -941,7 +931,6 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
                     "review_url": run.review_url,
                     "mcp_notes": run.mcp_notes,
                     "resumed_as": run.resumed_as,
-                    "unattended": run.unattended,
                 })
             })
             .collect();
@@ -963,10 +952,7 @@ pub(crate) fn runs(args: &[OsString]) -> ExitCode {
                 printable(&field(&run.reason)),
                 printable(&field(&run.review_url)),
             );
-            // An indented line under its run, so the tab-separated rows stay as they were.
-            if run.unattended {
-                println!("  {UNATTENDED_LABEL}");
-            }
+            // Indented lines under their run, so the tab-separated rows stay as they were.
             for note in &run.mcp_notes {
                 println!("  mcp: {}", printable(note));
             }
@@ -1115,7 +1101,7 @@ pub(crate) fn run_discard(args: &[OsString]) -> ExitCode {
 /// The variable that carries what is asked to the detached sender, out of sight of `ps`.
 const NEEDS_INPUT_TEXT: &str = "ORQ_NEEDS_INPUT_TEXT";
 
-/// `orq run needs-input <run> --repo <path>`, the hook of an attended session. It always exits 0 with
+/// `orq run needs-input <run> --repo <path>`, the hook of a run's implement session. It always exits 0 with
 /// nothing on stdout: Claude reads an exit code of 2 as refusing the tool and stdout as a decision.
 pub(crate) fn run_needs_input(args: &[OsString]) -> ExitCode {
     if let Err(why) = record_and_send_need(args) {

@@ -1,5 +1,6 @@
-//! A run whose implement session stopped because its review loop escalated has not failed: it
-//! waits for a human to review again, accept or discard, with its worktree and feature as they are.
+//! A run whose implement session stopped because its review loop escalated with a finding a person
+//! must see has not failed: it is blocked, with its worktree and feature as they are. A run an older
+//! orq left at `needs_review` still waits for a human to review again, accept or discard.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -224,7 +225,7 @@ fn worktrees(repo: &Path) -> usize {
 }
 
 #[test]
-fn a_session_whose_review_escalated_leaves_the_run_waiting_for_a_review_decision() {
+fn a_session_whose_review_escalated_blocks_the_run() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -234,7 +235,7 @@ fn a_session_whose_review_escalated_leaves_the_run_waiting_for_a_review_decision
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("the review escalated after 3 rounds with 1 finding open"),
         "{stderr}"
@@ -326,7 +327,7 @@ fn a_run_whose_review_escalated_with_open_findings_carries_on_and_leaves_the_led
 }
 
 #[test]
-fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_a_decision() {
+fn a_run_whose_review_escalated_with_a_low_security_finding_is_blocked() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -346,12 +347,12 @@ fn an_attended_run_whose_review_escalated_with_a_low_security_finding_waits_for_
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(stderr.contains("header (low, security)"), "{stderr}");
 }
 
 #[test]
-fn an_attended_run_whose_review_escalated_with_a_high_finding_waits_for_a_decision_naming_it() {
+fn a_run_whose_review_escalated_with_a_high_finding_is_blocked_naming_it() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -369,7 +370,7 @@ fn an_attended_run_whose_review_escalated_with_a_high_finding_waits_for_a_decisi
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("the review escalated after 3 rounds with 1 finding open"),
         "{stderr}"
@@ -402,7 +403,7 @@ fn a_review_escalates_at_the_round_limit_the_project_s_tdd_config_sets() {
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("the review escalated after 2 rounds with 1 finding open"),
         "{stderr}"
@@ -438,21 +439,17 @@ fn worktree_head(repo: &Path) -> String {
         .to_string()
 }
 
-#[test]
-fn resuming_a_run_waiting_for_a_review_decision_reviews_again_from_the_escalated_head() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let w = world("review-again", &agent, Some(3));
-    let first = run(&w);
+/// Bring a run to its escalated end, then make its record one an older orq wrote: that orq left an
+/// attended run whose review escalated at `needs_review`, waiting for a review decision. Such records
+/// still load and resume. Gives back the run's id.
+fn escalate_as_an_older_orq_did(w: &World) -> String {
+    let first = run(w);
     assert!(
-        text(&first.stdout).contains("state: needs_review"),
+        text(&first.stdout).contains("state: blocked"),
         "{}\n{}",
         text(&first.stdout),
         text(&first.stderr)
     );
-    let reviewed = worktree_head(w.repo.root());
     let run_id = std::fs::read_dir(w.state.join("orq/runs"))
         .unwrap()
         .next()
@@ -461,6 +458,26 @@ fn resuming_a_run_waiting_for_a_review_decision_reviews_again_from_the_escalated
         .file_name()
         .into_string()
         .unwrap();
+    let events = w.state.join("orq/runs").join(&run_id).join("events.jsonl");
+    let text = std::fs::read_to_string(&events).unwrap();
+    assert!(text.contains("\"ending\":\"blocked\""), "{text}");
+    std::fs::write(
+        &events,
+        text.replace("\"ending\":\"blocked\"", "\"ending\":\"needs_review\""),
+    )
+    .unwrap();
+    run_id
+}
+
+#[test]
+fn resuming_a_run_waiting_for_a_review_decision_reviews_again_from_the_escalated_head() {
+    let agent = FakeAgent::builder()
+        .write_file("feature.txt", "done\n")
+        .commit("feat: add the feature")
+        .build();
+    let w = world("review-again", &agent, Some(3));
+    let run_id = escalate_as_an_older_orq_did(&w);
+    let reviewed = worktree_head(w.repo.root());
 
     let resumed = orq(
         &w,
@@ -507,29 +524,16 @@ fn worktree_path(repo: &Path) -> PathBuf {
     )
 }
 
-/// Bring a run to `needs_review`, let `spoil` change its review ledger, then resume it.
+/// Bring a run to `needs_review` as an older orq did, let `spoil` change its review ledger, then
+/// resume it.
 fn resume_after(tag: &str, spoil: impl Fn(&Path)) -> (World, Output) {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
         .build();
     let w = world(tag, &agent, Some(3));
-    let first = run(&w);
-    assert!(
-        text(&first.stdout).contains("state: needs_review"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
-    );
+    let run_id = escalate_as_an_older_orq_did(&w);
     spoil(&worktree_path(w.repo.root()));
-    let run_id = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .into_string()
-        .unwrap();
     let resumed = orq(
         &w,
         &[
@@ -653,7 +657,7 @@ fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open
 }
 
 #[test]
-fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_decision() {
+fn a_finished_session_whose_first_round_left_a_high_finding_open_is_blocked() {
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
         .commit("feat: add the feature")
@@ -664,7 +668,7 @@ fn a_finished_session_whose_first_round_left_a_high_finding_open_waits_for_a_dec
     let output = run(&w);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
-    assert!(stdout.contains("state: needs_review"), "{stdout}\n{stderr}");
+    assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(stderr.contains("leak (high)"), "{stderr}");
     assert!(
         !stderr.contains("review request"),

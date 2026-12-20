@@ -18,9 +18,7 @@ use orq_features::{FeatureEntry, Ineligible};
 use orq_orchestrator::{RunPhase, RunStore};
 use serde_json::{json, Value};
 
-use super::{
-    carried_on, discover, read_ledger, start_blocked, Launch, ResumeRequest, StoreProjects,
-};
+use super::{carried_on, discover, read_ledger, start_blocked, ResumeRequest, StoreProjects};
 
 // Declared here, not in projects.rs, so the commands a merge-local run's merge sets off live in their own file.
 #[path = "after_merge.rs"]
@@ -584,7 +582,7 @@ impl StoreProjects {
                         implementer: p.implementer.clone(),
                         reviewer: p.reviewer.clone(),
                     });
-                    match self.launch(id, Launch::Queued(&entry.feature), profiles.as_ref()) {
+                    match self.launch_queued(id, &entry.feature, profiles.as_ref()) {
                         Ok(RunStart::Started(run) | RunStart::StartedWithWarning { run, .. }) => {
                             // Removed while it started, the queue no longer follows the run, which
                             // goes on; removed and added again, the new entry follows this run.

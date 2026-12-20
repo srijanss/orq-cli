@@ -120,7 +120,6 @@ export function OrchestrationList({ runs, control = null, projectId = null, show
                     <RunState state={run.state} />
                     {endingOf(run) === null ? null : <div className="run-ending muted" data-run-ending>{endingOf(run)}</div>}
                     <EndingFirst run={run} />
-                    {run.unattended === true ? <div className="run-ending muted" data-run-unattended>Unattended (queue)</div> : null}
                     {run.kind === "plan" ? <StatusPill kind="draft" label="Draft with orq" data-run-plan /> : null}
                     <DirtyCheckout run={run} />
                   </td>

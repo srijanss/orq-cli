@@ -189,8 +189,7 @@ pub use run_activity::{
     LogTail, RunActivity, TestProgress,
 };
 pub use run_list::{
-    list_runs, list_runs_report, mark_merged_runs, was_unattended, work_is_on_target, RunList,
-    RunListing, UNATTENDED_EVENT,
+    list_runs, list_runs_report, mark_merged_runs, work_is_on_target, RunList, RunListing,
 };
 pub use run_settings::{
     load_run_settings, lock_private_settings, model as checked_model, private_settings_waiters,

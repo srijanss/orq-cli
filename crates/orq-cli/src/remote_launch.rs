@@ -156,18 +156,6 @@ impl CliLauncher {
         features: &[String],
         chosen: Option<&orq_core::remote_inbox::LaunchProfiles>,
     ) -> Result<String, LaunchError> {
-        self.launch_as(repo, features, chosen, false)
-    }
-
-    /// [`Self::launch`], or, when `unattended`, a run nobody watches: the queue's, which starts
-    /// detached and unattended, so it never waits for an answer.
-    fn launch_as(
-        &self,
-        repo: &Path,
-        features: &[String],
-        chosen: Option<&orq_core::remote_inbox::LaunchProfiles>,
-        unattended: bool,
-    ) -> Result<String, LaunchError> {
         let feature = features.first().map(String::as_str).unwrap_or_default();
         let refused = |reason: String| LaunchError::Refused(without_paths(&reason));
         let project = orq_git::resolve_project(repo)
@@ -212,9 +200,6 @@ impl CliLauncher {
         }
         let mut detached = args;
         detached.push("--detach".into());
-        if unattended {
-            detached.push("--unattended".into());
-        }
         let (ok, out, err) = self.run(&detached)?;
         crate::launch_outcome(ok, &out, &err).map_err(LaunchError::Failed)
     }
@@ -241,15 +226,6 @@ impl RunLauncher for CliLauncher {
         profiles: &orq_core::remote_inbox::LaunchProfiles,
     ) -> Result<String, LaunchError> {
         self.launch(repo, &[feature.to_string()], Some(profiles))
-    }
-
-    fn start_unattended(
-        &self,
-        repo: &Path,
-        feature: &str,
-        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
-    ) -> Result<String, LaunchError> {
-        self.launch_as(repo, &[feature.to_string()], profiles, true)
     }
 
     fn start_warning(&self, repo: &Path) -> Option<String> {

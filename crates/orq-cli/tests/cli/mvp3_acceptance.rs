@@ -105,7 +105,7 @@ fn two_projects_run_the_same_feature_at_once_and_each_sees_only_its_own_run() {
     std::fs::write(
         &claude,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = -p ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\ntouch '{}'/$$\nn=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = -p ] && [ \"$2\" != --model ]; then printf 'Add the feature\\n\\nThe feature.\\n'; exit 0; fi\ntouch '{}'/$$\nn=0; while [ ! -e '{}' ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done\nexec '{}' \"$@\"\n",
             ready.display(),
             release.display(),
             agent.path().display()

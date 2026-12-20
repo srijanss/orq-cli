@@ -67,11 +67,6 @@ pub struct Options<'a> {
     /// `delivery_named` says the flag named this one.
     pub delivery: orq_core::project_settings::Delivery,
     pub delivery_named: bool,
-    /// The implement session is given orq's own terminal, so the agent runs interactively in it.
-    pub interactive: bool,
-    /// Nobody watches the run (the queue started it): its session runs headless and is told never to
-    /// ask, and the run never waits for an answer.
-    pub unattended: bool,
     /// A merge-local delivery blocked by uncommitted changes to the run's files sets them aside while
     /// it merges, then puts them back (`orq run merge --set-aside`).
     pub set_aside: bool,
@@ -1505,12 +1500,12 @@ fn escalation_reason(review: &orq_orchestrator::EscalatedReview) -> String {
 /// The event a run records when its start could not pull its target and went ahead from the local one.
 pub const TARGET_PULL_WARNING_EVENT: &str = "target.pull_warning";
 
-/// Pulls the target of a review project before a person's fresh start, when its
-/// `pull_target_before_runs` setting says to; what came of a pull that may not start a queued run,
-/// which a person's start goes ahead without. The queue pulls before its own starts.
+/// Pulls the target of a review project before a fresh start, when its `pull_target_before_runs`
+/// setting says to; what came of a pull that may not start a queued run, which the start goes ahead
+/// without. The queue pulls before its own starts too, so the run's pull then finds nothing new.
 fn pull_before_start(options: &Options<'_>, fresh: bool) -> Option<orq_git::PullOutcome> {
     let review = options.delivery == orq_core::project_settings::Delivery::Review;
-    if !fresh || options.publish || options.unattended || !review {
+    if !fresh || options.publish || !review {
         return None;
     }
     if !crate::project_settings(options.project)
@@ -1553,27 +1548,6 @@ fn record_pull_warning(
     })
 }
 
-/// Records on the run that it runs unattended, so its record and the runs lists say so; a note
-/// when the event cannot be written.
-fn record_unattended(store: &RunStore, record: &RunRecord) -> Option<String> {
-    let event = orq_orchestrator::Event {
-        schema_version: 1,
-        event_id: format!("{}-unattended", record.run_id),
-        run_id: record.run_id.clone(),
-        project_id: record.project_id.clone(),
-        feature_id: record.feature_id.clone(),
-        kind: orq_orchestrator::UNATTENDED_EVENT.to_string(),
-        stage: None,
-        attempt: 1,
-        occurred_at: crate::review::utc_now(),
-        payload: serde_json::json!({ "started_by": "queue" }),
-    };
-    store
-        .append_event(&event)
-        .err()
-        .map(|err| format!("the run's events do not record that it runs unattended: {err:?}"))
-}
-
 /// How an unattended session's reported problem says a person has to decide something.
 const NEEDS_A_DECISION: &str = "needs a decision:";
 
@@ -1603,7 +1577,7 @@ fn unanswered_need(store: &RunStore, run_id: &str) -> Option<String> {
     })
 }
 
-/// For a run whose review escalated, attended or not: the findings still open stay with the run's
+/// For a run whose review escalated: the findings still open stay with the run's
 /// review, and the run carries on. A finding at high severity or above, or in the security category, is
 /// not left for later: `Err` names them.
 fn findings_left_open(review: &orq_orchestrator::EscalatedReview) -> Result<(), String> {
@@ -3441,8 +3415,9 @@ fn investigate(
                 implementer: run.implementer.clone(),
                 report,
                 exit_marker: marker,
-                attended: options.interactive,
-                unattended: options.unattended,
+                // Nobody answers a run's session: it runs headless and is told never to ask.
+                attended: false,
+                unattended: true,
                 allowed_commands: run.allowed_commands,
                 context: options.context,
             })
@@ -3455,7 +3430,7 @@ fn investigate(
         cwd: &record.worktree,
         session_id: None,
         log: &run.logs.join("implement.log"),
-        terminal: options.interactive,
+        terminal: false,
         exit_marker: marker.map(Path::new),
     };
     let outcome = run_implement_stage(store, &record.run_id, &session)?;
@@ -3722,14 +3697,9 @@ fn gate_env(
 /// the fix session runs on what the earlier sessions changed. A rule that should be left out but that
 /// the settings still allow starts no session: the error says which.
 /// Returns the command rules the written settings allow, for the fix session's prompt.
-/// Points the worktree's needs-input hook at the attended session about to start: one that leaves
-/// `marker` when it is finished is also heard stopping without it. Returns notes.
-fn hook_needs_input(
-    worktree: &Path,
-    run_id: &str,
-    root: &Path,
-    marker: Option<&Path>,
-) -> Vec<String> {
+/// Points the worktree's needs-input hook at the session about to start, so a question or a permission
+/// it waits for is put on the run. Returns notes.
+fn hook_needs_input(worktree: &Path, run_id: &str, root: &Path) -> Vec<String> {
     let orq = match hook_orq() {
         Ok(orq) => orq,
         Err(kind) => {
@@ -3738,14 +3708,11 @@ fn hook_needs_input(
         )]
         }
     };
-    let mut command = format!(
+    let command = format!(
         "{orq} run needs-input {} --repo {}",
         crate::sh_quote(run_id),
         crate::sh_quote(&root.to_string_lossy())
     );
-    if let Some(marker) = marker {
-        command += &format!(" --marker {}", crate::sh_quote(&marker.to_string_lossy()));
-    }
     orq_orchestrator::write_needs_input_hook(worktree, &command)
 }
 
@@ -3981,28 +3948,9 @@ fn stages(
         let permissions = write_permissions(store, record, settings, logs)?;
         notes.extend(permissions.notes);
         allowed_commands = permissions.allowed_commands;
-        // Only a session with a terminal has someone to ask.
-        if options.interactive {
-            let marker = (settings.auto_exit != Some(false)).then(|| logs.join("implement.done"));
-            notes.extend(hook_needs_input(
-                worktree,
-                run_id,
-                &options.project.root,
-                marker.as_deref(),
-            ));
-        } else if options.unattended {
-            // Nobody can answer an unattended session: the hook only puts on the run that it asked, and
-            // the run ends blocked with what it asked.
-            notes.extend(hook_needs_input(
-                worktree,
-                run_id,
-                &options.project.root,
-                None,
-            ));
-            notes.extend(record_unattended(store, record));
-        } else {
-            notes.extend(orq_orchestrator::remove_needs_input_hook(worktree));
-        }
+        // Nobody can answer a run's session: the hook only puts on the run that it asked, and the run
+        // ends blocked with what it asked.
+        notes.extend(hook_needs_input(worktree, run_id, &options.project.root));
         notes.extend(orq_orchestrator::record_orq_written(worktree));
     }
     let database_env = run_vars.as_slice();
@@ -4159,8 +4107,9 @@ fn stages(
                     reviewer: spec(&options.reviewer),
                     context: options.context,
                     exit_marker: marker,
-                    attended: options.interactive,
-                    unattended: options.unattended,
+                    // Nobody answers a run's session: it runs headless and is told never to ask.
+                    attended: false,
+                    unattended: true,
                     remote_control: (settings.remote_control != Some(false))
                         .then_some(record.branch.as_str()),
                     handoff: handoff.as_deref(),
@@ -4201,7 +4150,7 @@ fn stages(
                 cwd: worktree,
                 session_id: None,
                 log,
-                terminal: options.interactive,
+                terminal: false,
                 exit_marker: marker.map(std::path::Path::new),
             };
             // The group's earlier members are `awaiting_delivery` on the run's branch, which the session's
@@ -4257,32 +4206,24 @@ fn stages(
                 settings.rebase_generated.as_deref().unwrap_or_default(),
                 "implement_and_review",
             );
-            if options.unattended {
-                if let Some(reason) = unanswered_need(store, run_id) {
-                    return stopped(Ending::Blocked, reason).map(Some);
-                }
-                // What the session could not decide waits for a person, whatever else it left: a
-                // review that escalated too is left open only once that is decided.
-                if let Some(decision) = needed_decision(outcome.reported.as_deref()) {
-                    return stopped(Ending::Blocked, decision).map(Some);
-                }
+            if let Some(reason) = unanswered_need(store, run_id) {
+                return stopped(Ending::Blocked, reason).map(Some);
             }
-            // Nobody decides what a review that escalated left open, whether or not a person watches the
-            // run and however its session reported: the open findings stay with the run's review and the
-            // run carries on, unless a finding is one a person must see first. Then an unattended run is
-            // blocked, and an attended one waits for the decision. A session that finished leaves no more
+            // What the session could not decide waits for a person, whatever else it left: a review
+            // that escalated too is left open only once that is decided.
+            if let Some(decision) = needed_decision(outcome.reported.as_deref()) {
+                return stopped(Ending::Blocked, decision).map(Some);
+            }
+            // Nobody decides what a review that escalated left open, however its session reported: the
+            // open findings stay with the run's review and the run carries on, unless a finding is one
+            // a person must see first. Then the run is blocked. A session that finished leaves no more
             // rounds, so whatever its latest round left open counts, whatever its number. A session that
             // left no report crashed: whatever review it left, it has failed.
             let left_open = (outcome.success || outcome.reported.is_some())
                 && match escalated(worktree, &record.base_sha, outcome.success) {
                     Some(review) => {
                         if let Err(reason) = findings_left_open(&review) {
-                            let ending = if options.unattended {
-                                Ending::Blocked
-                            } else {
-                                Ending::NeedsReview
-                            };
-                            return stopped(ending, reason).map(Some);
+                            return stopped(Ending::Blocked, reason).map(Some);
                         }
                         true
                     }
@@ -4346,15 +4287,9 @@ fn stages(
             );
         }
     }
-    // A resumed run whose agent session already finished goes on from the next stage.
-    if !options.publish && implement_inherited_from.is_none() {
-        if let Some(stop) = implement(options.features, &logs.join("implement.log"))? {
-            return Ok(stop);
-        }
-    }
-
-    // The agent session has the terminal while it runs; after it, short lines keep the pane alive.
-    let _progress = (options.interactive && !options.publish)
+    // A run in the foreground of a terminal prints short activity lines while its headless sessions,
+    // gate, push and CI run, so the pane does not look frozen. A detached runner has no terminal.
+    let _progress = (!options.publish && std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .then(|| {
             logs.parent().and_then(Path::parent).map(|root| {
                 crate::progress::Progress::start(
@@ -4365,6 +4300,13 @@ fn stages(
             })
         })
         .flatten();
+
+    // A resumed run whose agent session already finished goes on from the next stage.
+    if !options.publish && implement_inherited_from.is_none() {
+        if let Some(stop) = implement(options.features, &logs.join("implement.log"))? {
+            return Ok(stop);
+        }
+    }
 
     // The steps of the gate this process last ran, for the report of the head it checked.
     // The gate this process last ran: the one the run's head passed, which a later check of it runs too.
@@ -4402,9 +4344,6 @@ fn stages(
         } else {
             GATE_FIX_ATTEMPTS
         };
-        // Someone watching the run gets the session on the terminal, closed once it says it is finished.
-        let fix_marker = (options.interactive && settings.auto_exit != Some(false))
-            .then(|| logs.join("gate-fix.done"));
         // A gate that runs cargo-nextest names its failing tests the way the session re-runs them; another
         // gate's project may have neither crates nor nextest, so its session is not told to.
         let nextest_rerun = runs_nextest(&gate);
@@ -4443,23 +4382,13 @@ fn stages(
                 if nextest_rerun {
                     allowed_commands.push(orq_agents::GATE_FIX_RERUN_RULE.to_string());
                 }
-                if options.interactive {
-                    hook_needs_input(
-                        worktree,
-                        run_id,
-                        &options.project.root,
-                        fix_marker.as_deref(),
-                    )
-                    .iter()
-                    .for_each(|note| eprintln!("orq: {note}"));
-                }
                 let args = adapter_for(&options.implementer.harness)
                     .and_then(|adapter| {
                         adapter.fix_argv(&FixRequest {
                             implementer: spec(&implementer),
                             task: &task,
-                            exit_marker: fix_marker.as_deref().and_then(Path::to_str),
-                            attended: options.interactive,
+                            exit_marker: None,
+                            attended: false,
                             allowed_commands: &allowed_commands,
                         })
                     })
@@ -4471,8 +4400,8 @@ fn stages(
                     cwd: worktree.to_path_buf(),
                     session_id: None,
                     log: fix_log.clone(),
-                    terminal: options.interactive,
-                    exit_marker: fix_marker.clone(),
+                    terminal: false,
+                    exit_marker: None,
                 })
             },
             || {
@@ -4561,20 +4490,13 @@ fn stages(
             settings.rebase_rebuild.as_deref(),
         )?;
         let allowed_commands = recheck_permissions(store, record, settings, logs)?;
-        let marker = (options.interactive && settings.auto_exit != Some(false))
-            .then(|| logs.join("rebase-fix.done"));
-        if options.interactive {
-            hook_needs_input(worktree, run_id, &options.project.root, marker.as_deref())
-                .iter()
-                .for_each(|note| eprintln!("orq: {note}"));
-        }
         let args = adapter_for(&options.implementer.harness)
             .and_then(|adapter| {
                 adapter.fix_argv(&FixRequest {
                     implementer: spec(&implementer),
                     task: &task,
-                    exit_marker: marker.as_deref().and_then(Path::to_str),
-                    attended: options.interactive,
+                    exit_marker: None,
+                    attended: false,
                     allowed_commands: &allowed_commands,
                 })
             })
@@ -4586,8 +4508,8 @@ fn stages(
             cwd: worktree,
             session_id: None,
             log: &logs.join("rebase-fix.log"),
-            terminal: options.interactive,
-            exit_marker: marker.as_deref(),
+            terminal: false,
+            exit_marker: None,
         };
         let outcome = orq_orchestrator::fix_rebase_conflicts(store, run_id, &session)?;
         record_extra_features(
@@ -4939,30 +4861,17 @@ fn stages(
             session_files.display(),
             unrelated_report.display()
         );
-        // Someone watching the run gets the session on the terminal, closed once it says it is finished.
-        let fix_marker = (options.interactive && settings.auto_exit != Some(false))
-            .then(|| logs.join("ci-fix.done"));
         let session_args = || {
             fix_features.before("ci_fix");
             // A script the run has changed since is no longer allowed to the fix session, nor listed to it.
             let allowed_commands = recheck_permissions(store, record, settings, logs)?;
-            if options.interactive && !options.publish {
-                hook_needs_input(
-                    worktree,
-                    run_id,
-                    &options.project.root,
-                    fix_marker.as_deref(),
-                )
-                .iter()
-                .for_each(|note| eprintln!("orq: {note}"));
-            }
             adapter_for(&options.implementer.harness)
                 .and_then(|adapter| {
                     adapter.fix_argv(&FixRequest {
                         implementer: spec(&implementer),
                         task: &task,
-                        exit_marker: fix_marker.as_deref().and_then(Path::to_str),
-                        attended: options.interactive,
+                        exit_marker: None,
+                        attended: false,
                         allowed_commands: &allowed_commands,
                     })
                 })
@@ -5000,8 +4909,8 @@ fn stages(
                 cwd: worktree.to_path_buf(),
                 session_id: None,
                 log: logs.join("ci-fix.log"),
-                terminal: options.interactive,
-                exit_marker: fix_marker.clone(),
+                terminal: false,
+                exit_marker: None,
             },
         };
         let gate_env = gate_env(store, record, database_env)?;

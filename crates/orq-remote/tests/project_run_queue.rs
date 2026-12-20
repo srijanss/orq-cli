@@ -26,8 +26,6 @@ struct Launcher {
     refuse: Mutex<Option<LaunchError>>,
     /// Done once, while the first run starts: what a person changes meanwhile.
     meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// The features whose run was started unattended, as the queue starts them.
-    unattended: Mutex<Vec<String>>,
 }
 
 impl RunLauncher for Launcher {
@@ -44,16 +42,6 @@ impl RunLauncher for Launcher {
             change();
         }
         Ok(run)
-    }
-
-    fn start_unattended(
-        &self,
-        repo: &Path,
-        feature: &str,
-        _profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
-    ) -> Result<String, LaunchError> {
-        self.unattended.lock().unwrap().push(feature.to_string());
-        self.start(repo, feature)
     }
 }
 
@@ -78,7 +66,6 @@ fn setup(label: &str) -> Setup {
         started: Mutex::default(),
         refuse: Mutex::default(),
         meanwhile: Mutex::default(),
-        unattended: Mutex::default(),
     });
     Setup {
         scan: base.join("code"),
@@ -1185,28 +1172,5 @@ fn a_run_whose_stage_failed_while_its_process_goes_on_stays_running_and_keeps_it
         paused(&s),
         "the run run-1-COM-01 of COM-01 failed",
         "once it ends failed, the failure pauses the queue as before"
-    );
-}
-
-/// Nobody watches a run the queue starts, so it starts unattended; a run started from the web's Start
-/// has someone there, so it does not.
-#[test]
-fn the_queue_starts_its_runs_unattended_and_a_start_from_the_web_stays_attended() {
-    let s = setup("queue-unattended");
-    git_repo(
-        &s,
-        &[("COM-01", "pending", &[]), ("COM-02", "pending", &[])],
-    );
-    assert_eq!(queue_add(&s, &["COM-01"]).0, 200);
-
-    round(&s);
-    let (status, body) = send(&s, "POST", "/api/projects/alpha/features/COM-02/runs", b"");
-
-    assert_eq!(status, 202, "{body}");
-    assert_eq!(started(&s), ["COM-01", "COM-02"]);
-    assert_eq!(
-        *s.launcher.unattended.lock().unwrap(),
-        ["COM-01"],
-        "only the queued run is unattended"
     );
 }

@@ -402,15 +402,6 @@ impl orq_remote::projects::RunLauncher for Launcher {
         RunStore::new(&self.state).create(&record).unwrap();
         Ok(run)
     }
-
-    fn start_unattended(
-        &self,
-        repo: &std::path::Path,
-        feature: &str,
-        _profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
-    ) -> Result<String, orq_remote::projects::LaunchError> {
-        self.start(repo, feature)
-    }
 }
 
 /// `alpha`'s queue holding `features`, under `settings`, worked by a launcher that only records its runs.

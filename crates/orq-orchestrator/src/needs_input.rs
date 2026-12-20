@@ -1,4 +1,4 @@
-//! An attended session waiting for its person: what Claude's hook input says is needed, and the
+//! A session waiting for its person: what Claude's hook input says is needed, and the
 //! `run.needs_input` event that puts the need on the run for anything showing it.
 
 use std::path::Path;
