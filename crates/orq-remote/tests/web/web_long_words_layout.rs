@@ -120,12 +120,17 @@ fn the_feature_detail_page_fits_a_phone_on_every_tab() {
             width,
             &feature_url(),
             &replies,
-            json!([{"click": "[role=tab]", "text": "Description"}, {"wait": ".markdown pre"}, {"eval": "code", "js": "var pre = document.querySelector('.markdown pre'); return {scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth, page: document.documentElement.scrollWidth};"}]),
+            json!([{"click": "[role=tab]", "text": "Description"}, {"wait": ".markdown pre"}, {"eval": "code", "js": "var pre = document.querySelector('.markdown pre'); return {scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth, overflowX: getComputedStyle(pre).overflowX, page: document.documentElement.scrollWidth};"}]),
         );
         let seen = &out.result["evals"]["code"];
         assert!(
             seen["scrollWidth"].as_u64() > seen["clientWidth"].as_u64(),
             "{width} px: the code box does not scroll: {}",
+            out.result
+        );
+        assert!(
+            ["auto", "scroll"].contains(&seen["overflowX"].as_str().unwrap_or_default()),
+            "{width} px: the code box clips instead of scrolling: {}",
             out.result
         );
         assert!(
