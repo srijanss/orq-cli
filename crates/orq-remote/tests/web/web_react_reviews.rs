@@ -250,6 +250,56 @@ fn the_detail_says_which_commits_came_after_the_review_or_that_a_merge_changed_n
     }
 }
 
+#[test]
+fn a_reviews_row_shows_the_recommendation_and_its_report_the_summary_an_old_review_the_verdict() {
+    let mut recommended = review("run-1", "new-feature", "approved", false);
+    recommended["delivery_verdict"] = json!("check findings");
+    recommended["delivery_recommendation"] = json!("keep, fix later");
+    recommended["delivery_summary"] = json!("Adds the export screen.");
+    recommended["delivery_recommendation_reason"] = json!("The retry is still missing.");
+    let mut old = review("run-2", "old-feature", "approved", false);
+    old["delivery_verdict"] = json!("hold");
+    let selectors = [
+        "[data-open-run=\"run-1\"] [data-delivery-recommendation=\"keep, fix later\"]",
+        "[data-open-run=\"run-1\"] [data-delivery-verdict]",
+        "[data-open-run=\"run-2\"] [data-delivery-verdict=\"hold\"]",
+        "article [data-delivery-summary]",
+    ];
+    if !web_deps::ready() {
+        return;
+    }
+    let scenario = json!({
+        "url": "/reviews",
+        "responses": [
+            {"status": 200, "json": {"reviews": [recommended, old]}},
+            detail(false, Value::Null),
+        ],
+        "steps": [{"submit": TOKEN}, {"click": "[data-open-run=\"run-1\"]"}],
+        "selectors": selectors,
+    });
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let output =
+        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
+            .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let count = |selector: &str| out["frames"][2]["settled"]["matches"][selector].as_u64();
+
+    assert_eq!(count(selectors[0]), Some(1));
+    assert_eq!(count(selectors[1]), Some(0));
+    assert_eq!(count(selectors[2]), Some(1));
+    assert_eq!(count(selectors[3]), Some(1));
+    let shown = page(&out, 2);
+    assert!(
+        shown.contains("Adds the export screen.") && shown.contains("The retry is still missing."),
+        "{shown}"
+    );
+}
+
 /// The links the report offers: every link on the page but the settings cog beside the project picker.
 fn report_links(frame: &Value) -> Vec<&Value> {
     frame["settled"]["links"]

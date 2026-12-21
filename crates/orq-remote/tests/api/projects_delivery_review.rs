@@ -255,6 +255,12 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
             json!({"status": "unavailable", "reason": "the reviewer timed out"}),
         ),
         ("r-none", Value::Null),
+        (
+            "r-rec",
+            json!({"status": "reviewed", "review": {"verdict": "hold", "recommendation": "fix now",
+                "summary": "Adds the export with ghp_abcdefghijklmnopqrstuvwxyz0123.",
+                "recommendation_reason": "A user meets the 500."}}),
+        ),
     ] {
         let mut report = json!({"status": "current", "summary": {"files_changed": 1, "added": 1, "deleted": 0}, "files": [], "tests": {"status": "passed", "commands": []}, "risks": [], "rounds": [], "gaps": []});
         if !delivery.is_null() {
@@ -295,6 +301,37 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
     assert_eq!(verdict("r-hold"), "hold", "{list}");
     assert_eq!(verdict("r-out"), "unavailable", "{list}");
     assert_eq!(verdict("r-none"), Value::Null, "{list}");
+    for (run, recommendation, summary, reason) in [
+        (
+            "r-rec",
+            json!("fix now"),
+            json!(orq_core::redact::redact(
+                "Adds the export with ghp_abcdefghijklmnopqrstuvwxyz0123."
+            )),
+            json!("A user meets the 500."),
+        ),
+        ("r-hold", Value::Null, Value::Null, Value::Null),
+    ] {
+        let row = list["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["run_id"] == run)
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            row.get("delivery_recommendation"),
+            Some(&recommendation),
+            "{list}"
+        );
+        assert_eq!(row.get("delivery_summary"), Some(&summary), "{list}");
+        assert_eq!(
+            row.get("delivery_recommendation_reason"),
+            Some(&reason),
+            "{list}"
+        );
+    }
 }
 
 const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs

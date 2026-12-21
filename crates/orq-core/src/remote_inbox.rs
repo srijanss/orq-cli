@@ -5586,6 +5586,9 @@ fn list(
                 "freshness": freshness, "link_allowed": link_allowed, "merged_locally": merged_locally,
                 "change_since_review": change_since_review,
                 "delivery_verdict": row.delivery_verdict,
+                "delivery_recommendation": row.delivery_recommendation,
+                "delivery_summary": row.delivery_summary,
+                "delivery_recommendation_reason": row.delivery_recommendation_reason,
             })
         })
         .collect();

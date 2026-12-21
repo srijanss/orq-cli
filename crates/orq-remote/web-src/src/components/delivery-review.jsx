@@ -19,8 +19,15 @@ const named = (names, value) => (Object.hasOwn(names, value) ? names[value] : St
 
 const VERDICT_PILLS = { ready: ["check", "status-completed"], "check findings": ["alert", "status-waiting"], hold: ["pause", "status-failed"], unavailable: ["flag", "neutral"] };
 
-// The verdict beside a run in a list, in words and an icon; nothing for a run without a delivery review.
-export function DeliveryPill({ verdict }) {
+const RECOMMENDATION_PILLS = { keep: ["check", "status-completed"], "keep, fix later": ["alert", "status-waiting"], "fix now": ["pause", "status-failed"] };
+
+// The recommendation beside a run in a list, or for a review from before them its verdict, in words and an
+// icon; nothing for a run without a delivery review.
+export function DeliveryPill({ verdict, recommendation }) {
+  if (Object.hasOwn(RECOMMENDATION_PILLS, recommendation)) {
+    const [icon, tone] = RECOMMENDATION_PILLS[recommendation];
+    return <StatusPill label={"Delivery: " + RECOMMENDATIONS[recommendation].toLowerCase()} icon={icon} tone={tone} data-delivery-recommendation={recommendation} />;
+  }
   if (!Object.hasOwn(VERDICT_PILLS, verdict)) return null;
   const [icon, tone] = VERDICT_PILLS[verdict];
   const word = verdict === "unavailable" ? "Unavailable" : VERDICTS[verdict];
@@ -132,6 +139,19 @@ function SendBack({ runId, control, chosen, left }) {
   );
 }
 
+// The reviewer's summary, then what it recommends and why.
+export function DeliverySummary({ summary, recommendation, reason }) {
+  return (
+    <div data-delivery-summary>
+      {typeof summary === "string" ? <p>{summary}</p> : null}
+      <p data-delivery-recommendation={recommendation}>
+        <strong>{named(RECOMMENDATIONS, recommendation)}</strong>
+        {typeof reason === "string" ? <span className="muted">{reason}</span> : null}
+      </p>
+    </div>
+  );
+}
+
 export function DeliveryReview({ review, runId, control }) {
   if (review.status === "unavailable") {
     return (
@@ -174,13 +194,7 @@ function Reviewed({ review, runId, control }) {
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
       {recommended ? (
-        <div data-delivery-summary>
-          {typeof review.summary === "string" ? <p>{review.summary}</p> : null}
-          <p data-delivery-recommendation={review.recommendation}>
-            <strong>{named(RECOMMENDATIONS, review.recommendation)}</strong>
-            {typeof review.recommendation_reason === "string" ? <span className="muted">{review.recommendation_reason}</span> : null}
-          </p>
-        </div>
+        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} />
       ) : (
         <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       )}
