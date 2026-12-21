@@ -169,6 +169,43 @@ fn the_run_endpoint_includes_the_stored_delivery_review_redacted() {
 }
 
 #[test]
+fn the_run_endpoint_gives_the_summary_the_recommendation_and_the_fix_now_findings_to_preselect() {
+    let s = setup("delivery-review-recommended");
+    let finding = |action: &str, why: &str| {
+        json!({"area": "security", "severity": "high", "action": action, "why": why, "file": "src/a.rs",
+            "line": 3, "problem": "a problem", "failure_scenario": "it fails", "check": "a check"})
+    };
+    let stored = json!({
+        "status": "reviewed",
+        "review": {
+            "summary": "Adds the export. One real 500 to fix.",
+            "recommendation": "fix now",
+            "recommendation_reason": "A user meets the 500.",
+            "verdict": "hold",
+            "areas": [],
+            "findings": [finding("optional", "tidier"), finding("fix now", "a real 500")],
+            "where_to_look": [],
+        },
+    });
+    add_run(&s, "r-1", Some(&stored));
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(
+        shown["summary"], "Adds the export. One real 500 to fix.",
+        "{shown}"
+    );
+    assert_eq!(shown["recommendation"], "fix now", "{shown}");
+    assert_eq!(
+        shown["recommendation_reason"], "A user meets the 500.",
+        "{shown}"
+    );
+    assert_eq!(shown["findings"][1]["action"], "fix now", "{shown}");
+    assert_eq!(shown["findings"][1]["why"], "a real 500", "{shown}");
+    assert_eq!(shown["preselected"], json!([1]), "{shown}");
+}
+
+#[test]
 fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
     let s = setup("delivery-review-not-posted");
     add_run(

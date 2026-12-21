@@ -1,5 +1,6 @@
-// A run's delivery review: its verdict, a row per area (those with findings first and by severity, the
-// ones that do not apply collapsed) and what was found where.
+// A run's delivery review: its summary and recommendation (or, for a review from before them, its verdict),
+// a row per area (those with findings first and by severity, the ones that do not apply collapsed) and what
+// was found where, by what to do about it when the reviewer said so.
 import { useState } from "react";
 import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { StatusPill } from "../badge.jsx";
@@ -7,9 +8,12 @@ import { Icon } from "../icons.jsx";
 import { Confirm } from "./dialogs.jsx";
 
 const VERDICTS = { ready: "Ready", "check findings": "Check findings", hold: "Hold" };
+const RECOMMENDATIONS = { keep: "Keep", "keep, fix later": "Keep, fix later", "fix now": "Fix now" };
+// What a finding calls for, in the order the page lists them, each with its heading.
+const ACTIONS = [["fix now", "Fix now"], ["new feature", "New feature"], ["optional", "Optional"], ["no action", "No action"]];
 const AREA_VERDICTS = { ok: "OK", findings: "Findings", "not applicable": "Not applicable" };
-const SEVERITIES = ["critical", "high", "medium"];
-const SEVERITY_NAMES = { critical: "Critical", high: "High", medium: "Medium" };
+const SEVERITIES = ["critical", "high", "medium", "low"];
+const SEVERITY_NAMES = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 
 const named = (names, value) => (Object.hasOwn(names, value) ? names[value] : String(value));
 
@@ -70,6 +74,7 @@ function Finding({ finding, title, index, choose }) {
       </p>
       <Place place={finding} />
       <p>{finding.problem}</p>
+      {typeof finding.why === "string" ? <p className="muted" data-delivery-why>{finding.why}</p> : null}
       <dl>
         <dt>Failure scenario</dt>
         <dd>{finding.failure_scenario}</dd>
@@ -142,7 +147,8 @@ function Reviewed({ review, runId, control }) {
   const areas = Array.isArray(review.areas) ? review.areas : [];
   // Each finding keeps its place in the review, which a send back names, however the page orders them.
   const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
-  const [chosen, setChosen] = useState(() => new Set());
+  // A send back starts with the findings the reviewer says to fix now.
+  const [chosen, setChosen] = useState(() => new Set(Array.isArray(review.preselected) ? review.preselected.filter((index) => Number.isInteger(index) && index >= 0 && index < found.length) : []));
   const toggle = (index) => setChosen((was) => {
     const now = new Set(was);
     if (now.has(index)) now.delete(index);
@@ -159,10 +165,25 @@ function Reviewed({ review, runId, control }) {
   const rest = areas.filter((area) => area.verdict === "not applicable");
   const clean = (area) => (area.verdict === "findings" ? 0 : 1);
   const ordered = [...apply].sort((a, b) => clean(a) - clean(b) || rank(a.severity) - rank(b.severity));
+  // A review from before recommendations has none, and shows its verdict and its findings by severity.
+  const recommended = typeof review.recommendation === "string";
+  const shownFinding = ({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />;
+  const known = (action) => ACTIONS.some(([name]) => name === action);
+  const groups = ACTIONS.map(([action, heading]) => [action, heading, found.filter(({ finding }) => (known(finding.action) ? finding.action : "no action") === action)]).filter(([, , items]) => items.length > 0);
   return (
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
-      <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
+      {recommended ? (
+        <div data-delivery-summary>
+          {typeof review.summary === "string" ? <p>{review.summary}</p> : null}
+          <p data-delivery-recommendation={review.recommendation}>
+            <strong>{named(RECOMMENDATIONS, review.recommendation)}</strong>
+            {typeof review.recommendation_reason === "string" ? <span className="muted">{review.recommendation_reason}</span> : null}
+          </p>
+        </div>
+      ) : (
+        <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
+      )}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
       <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul>
       {rest.length > 0 ? (
@@ -174,7 +195,12 @@ function Reviewed({ review, runId, control }) {
       {found.length > 0 ? (
         <>
           <h4>Findings</h4>
-          <ul className="delivery-findings">{found.map(({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />)}</ul>
+          {recommended ? groups.map(([action, heading, items]) => (
+            <div key={action} data-delivery-action-group={action}>
+              <h5>{heading}</h5>
+              <ul className="delivery-findings">{items.map(shownFinding)}</ul>
+            </div>
+          )) : <ul className="delivery-findings">{found.map(shownFinding)}</ul>}
           {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} /> : null}
           {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>

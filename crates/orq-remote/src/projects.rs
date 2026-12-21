@@ -404,9 +404,10 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The delivery review stored with `run`, for its page: why there is none, or its verdict, areas, findings and
-/// places to look, redacted. Each finding and place carries a `link` to its line at the reviewed head (at the
-/// base for a deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
+/// The delivery review stored with `run`, for its page: why there is none, or its summary and recommendation
+/// (a review from before them has neither), verdict, areas, findings and places to look, redacted. Each
+/// finding and place carries a `link` to its line at the reviewed head (at the base for a deleted file) when
+/// the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
 /// `None` when the run has none (the setting is off, or the stage never ran).
 fn delivery_review_shown(
     roots: &orq_core::storage::StorageRoots,
@@ -459,6 +460,9 @@ fn delivery_review_shown(
     let shown = serde_json::json!({
         "status": stored["status"],
         "reason": stored["reason"],
+        "summary": review["summary"],
+        "recommendation": review["recommendation"],
+        "recommendation_reason": review["recommendation_reason"],
         "verdict": review["verdict"],
         "areas": review["areas"],
         "findings": placed(&review["findings"]),
@@ -466,6 +470,8 @@ fn delivery_review_shown(
         "fix_commits": stored["fix_commits"],
         "not_posted": stored["not_posted"],
         "send_back": send_back,
+        // The findings a send back starts with chosen.
+        "preselected": orq_orchestrator::fix_now_findings(&stored),
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()

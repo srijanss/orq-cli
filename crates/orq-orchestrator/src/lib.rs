@@ -75,9 +75,9 @@ pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitCo
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
-    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview,
-    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent, ReviewerAnswer,
-    DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+    fix_now_findings, run_delivery_review, stored_delivery_review, AgentDeliveryReviewer,
+    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent,
+    ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use delivery_review_post::post_delivery_review;
 pub use delivery_send_back::{

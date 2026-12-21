@@ -653,10 +653,15 @@ fn inert(body: &str) -> String {
         .collect()
 }
 
-/// What `finding` says, wherever it is posted.
+/// What `finding` says, wherever it is posted: with what to do about it and why, when the reviewer
+/// said so.
 fn detail(finding: &Value) -> String {
+    let action = match finding["action"].as_str() {
+        Some(action) => format!("Action: {action}. {}\n\n", text(&finding["why"])),
+        None => String::new(),
+    };
     format!(
-        "**{}** {}\n\nFailure: {}\n\nCheck: {}",
+        "**{}** {}\n\n{action}Failure: {}\n\nCheck: {}",
         text(&finding["severity"]),
         text(&finding["problem"]),
         text(&finding["failure_scenario"]),
@@ -664,11 +669,59 @@ fn detail(finding: &Value) -> String {
     )
 }
 
-/// The summary: the overall verdict, the area table, where to look and the findings `outside` the diff.
+/// What a finding of a recommended review can call for, in the order the summary lists them, each
+/// with its heading.
+const ACTIONS: [(&str, &str); 4] = [
+    ("fix now", "Fix now"),
+    ("new feature", "New feature"),
+    ("optional", "Optional"),
+    ("no action", "No action"),
+];
+
+/// Every finding of a recommended `review` under its action: in full when it is `outside` the diff,
+/// else in one line, its line comment saying the rest.
+fn findings_by_action(review: &Value, outside: &[&Value]) -> String {
+    let mut body = String::new();
+    for (action, heading) in ACTIONS {
+        let findings = list(&review["findings"])
+            .iter()
+            .filter(|finding| finding["action"] == action);
+        let mut listed = String::new();
+        for finding in findings {
+            let at = format!("`{}:{}`", text(&finding["file"]), finding["line"]);
+            if outside.iter().any(|o| std::ptr::eq(*o, finding)) {
+                listed.push_str(&format!("\n{at}\n\n{}\n", detail(finding)));
+            } else {
+                listed.push_str(&format!(
+                    "\n- {at} **{}** {} {}\n",
+                    text(&finding["severity"]),
+                    text(&finding["problem"]),
+                    text(&finding["why"])
+                ));
+            }
+        }
+        if !listed.is_empty() {
+            body.push_str(&format!("\n### {heading}\n{listed}"));
+        }
+    }
+    body
+}
+
+/// The summary: the reviewer's summary and recommendation (or, for a review from before them, the
+/// overall verdict), the area table, where to look and the findings: all of them under their
+/// action, or those `outside` the diff.
 fn summary(review: &Value, outside: &[&Value]) -> String {
+    let recommendation = review["recommendation"].as_str();
+    let opening = match recommendation {
+        Some(recommendation) => format!(
+            "{}\n\n**Recommendation:** {recommendation}. {}",
+            text(&review["summary"]),
+            text(&review["recommendation_reason"])
+        ),
+        None => format!("**Verdict:** {}", text(&review["verdict"])),
+    };
     let mut body = format!(
-        "{SUMMARY_MARKER}\n## Delivery review\n\n**Verdict:** {}\n\n| Area | Verdict | Checked |\n|---|---|---|\n",
-        text(&review["verdict"])
+        "{SUMMARY_MARKER}\n## Delivery review\n\n{opening}\n\n| Area | Verdict | Checked |\n|---|---|---|\n"
     );
     let cell = |value: &Value| text(value).replace('|', "\\|").replace('\n', " ");
     for area in list(&review["areas"]) {
@@ -688,7 +741,9 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
             text(&place["why"])
         ));
     }
-    if !outside.is_empty() {
+    if recommendation.is_some() {
+        body.push_str(&findings_by_action(review, outside));
+    } else if !outside.is_empty() {
         body.push_str("\n### Findings outside the diff\n");
         for finding in outside {
             body.push_str(&format!(

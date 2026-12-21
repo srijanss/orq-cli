@@ -362,6 +362,10 @@ fn non_empty(value: &Value) -> Option<String> {
 /// `check findings` when any finding does, else `ready`. An answer outside the schema (a finding
 /// with no file, line, problem or failure scenario included), or one whose verdict or flagged areas
 /// its findings do not bear out, is an error saying what is wrong.
+///
+/// An answer in the recommended form (a `recommendation`, or an `action` on a finding) instead keeps
+/// each finding's own severity, its action and why, the summary and the recommendation (see
+/// [`recommended_review`]); every finding then needs an action, and the verdict follows the recommendation.
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
     let given = answer["areas"]
@@ -394,6 +398,9 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let given_findings = answer["findings"]
         .as_array()
         .ok_or("the answer has no \"findings\" list")?;
+    // An answer with a recommendation, or with an action on a finding, is in the recommended form.
+    let recommended = answer.get("recommendation").is_some()
+        || given_findings.iter().any(|f| f.get("action").is_some());
     for finding in given_findings {
         if !finding.is_object() {
             return Err(format!("a finding is {finding}, not an object"));
@@ -429,7 +436,7 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
             "failure_scenario",
             non_empty(&finding["failure_scenario"]).map(Value::String),
         )?;
-        findings.push(json!({
+        let mut kept = json!({
             "area": area.id,
             "severity": area.severity,
             "file": file,
@@ -437,7 +444,30 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
             "problem": problem,
             "failure_scenario": scenario,
             "check": non_empty(&finding["check"]).unwrap_or_default(),
-        }));
+        });
+        if recommended {
+            // The reviewer's own judgement of the finding, the area's severity only a guide.
+            if let Some(severity) = finding["severity"]
+                .as_str()
+                .filter(|s| FINDING_SEVERITIES.contains(s))
+            {
+                kept["severity"] = json!(severity);
+            }
+            let action = finding["action"]
+                .as_str()
+                .filter(|a| FINDING_ACTIONS.contains(a))
+                .ok_or_else(|| {
+                    format!(
+                        "a finding in the area {} has the action {}, not one of {}",
+                        area.id,
+                        finding["action"],
+                        FINDING_ACTIONS.join(", ")
+                    )
+                })?;
+            kept["action"] = json!(action);
+            kept["why"] = json!(non_empty(&finding["why"]).unwrap_or_default());
+        }
+        findings.push(kept);
     }
     let where_to_look: Vec<Value> = answer["where_to_look"]
         .as_array()
@@ -452,6 +482,9 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
         })
         .take(5)
         .collect();
+    if recommended {
+        return recommended_review(&answer, areas, findings, where_to_look);
+    }
     let given_verdict = answer["verdict"].as_str().unwrap_or_default();
     if !["ready", "check findings", "hold"].contains(&given_verdict) {
         return Err(format!(
@@ -498,6 +531,66 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
         review["reviewer_verdict"] = json!(given_verdict);
     }
     Ok(review)
+}
+
+/// What a reviewer may say to do about a finding, most urgent first.
+pub const FINDING_ACTIONS: [&str; 4] = ["fix now", "new feature", "optional", "no action"];
+/// The severities a reviewer may judge a finding.
+pub const FINDING_SEVERITIES: [&str; 4] = ["critical", "high", "medium", "low"];
+/// What a reviewer may recommend for the whole delivery.
+pub const RECOMMENDATIONS: [&str; 3] = ["keep", "keep, fix later", "fix now"];
+
+/// The review of an answer in the recommended form: its summary and recommendation (with why) beside the
+/// areas, findings and places, and the verdict old readers know, derived from the recommendation. The
+/// recommendation follows the strictest finding action: "fix now" when a finding is "fix now", "keep, fix
+/// later" when the worst is "new feature", else "keep". A reviewer that said otherwise has its own word
+/// kept beside as `reviewer_recommendation`.
+fn recommended_review(
+    answer: &Value,
+    areas: Vec<Value>,
+    findings: Vec<Value>,
+    where_to_look: Vec<Value>,
+) -> Result<Value, String> {
+    let given = match answer.get("recommendation") {
+        None | Some(Value::Null) => None,
+        Some(said) => Some(
+            said.as_str()
+                .filter(|r| RECOMMENDATIONS.contains(r))
+                .ok_or_else(|| {
+                    format!("the recommendation is {said}, not keep, keep, fix later or fix now")
+                })?,
+        ),
+    };
+    let has = |action: &str| findings.iter().any(|f| f["action"] == action);
+    let recommendation = if has("fix now") {
+        "fix now"
+    } else if has("new feature") {
+        "keep, fix later"
+    } else {
+        "keep"
+    };
+    let mut review = json!({
+        "summary": non_empty(&answer["summary"]).unwrap_or_default(),
+        "recommendation": recommendation,
+        "recommendation_reason": non_empty(&answer["recommendation_reason"]).unwrap_or_default(),
+        "areas": areas,
+        "findings": findings,
+        "where_to_look": where_to_look,
+        "verdict": recommended_verdict(recommendation),
+    });
+    if let Some(said) = given.filter(|said| *said != recommendation) {
+        review["reviewer_recommendation"] = json!(said);
+    }
+    Ok(review)
+}
+
+/// The verdict a recommendation reads as for readers that know only verdicts.
+fn recommended_verdict(recommendation: &str) -> &'static str {
+    match recommendation {
+        "fix now" => "hold",
+        "keep, fix later" => "check findings",
+        _ => "ready",
+    }
 }
 
 fn verdict_rank(verdict: &str) -> u8 {

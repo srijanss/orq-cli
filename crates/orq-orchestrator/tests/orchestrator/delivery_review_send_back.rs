@@ -219,7 +219,7 @@ fn held(tag: &str, findings: &Value) -> World {
                 &DeliveryReviewRequest::default(),
                 &mut reviewer,
             )? {
-                detail = review.hold_detail();
+                detail = review.detail();
             }
             Ok(None)
         },
@@ -373,7 +373,7 @@ fn resumed_and_held_again(w: &World, from: &str, run_id: &str, findings: &Value)
         w,
         run_id,
         "run.completed",
-        json!({"ending": "merged", "reason": review.hold_detail().unwrap()}),
+        json!({"ending": "merged", "reason": review.detail().unwrap()}),
     );
 }
 

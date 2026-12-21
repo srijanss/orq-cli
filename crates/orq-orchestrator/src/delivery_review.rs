@@ -228,18 +228,31 @@ impl DeliveryReview {
         self.stored["review"]["verdict"].as_str().unwrap_or("")
     }
 
-    /// What the run's detail says of a `hold` verdict, which never stops the run: the hold and how
-    /// many findings it has.
-    pub fn hold_detail(&self) -> Option<String> {
-        (self.verdict() == "hold").then(|| {
-            let findings = self.stored["review"]["findings"]
-                .as_array()
-                .map_or(0, Vec::len);
-            format!(
-                "delivery review: hold, {findings} finding{}",
-                if findings == 1 { "" } else { "s" }
-            )
-        })
+    /// What the run's detail and its notification say of the review, which never stops the run: its
+    /// recommendation and how many findings carry the action behind it ("delivery review: keep, fix
+    /// later (2 new-feature findings)"). A review stored before recommendations says only a `hold`,
+    /// with how many findings it has.
+    pub fn detail(&self) -> Option<String> {
+        let review = &self.stored["review"];
+        let findings = review["findings"].as_array().map_or(&[][..], Vec::as_slice);
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let Some(recommendation) = review["recommendation"].as_str() else {
+            return (self.verdict() == "hold").then(|| {
+                let n = findings.len();
+                format!("delivery review: hold, {n} finding{}", plural(n))
+            });
+        };
+        let behind = match recommendation {
+            "fix now" => "fix now",
+            "keep, fix later" => "new feature",
+            _ => return Some(format!("delivery review: {recommendation}")),
+        };
+        let n = findings.iter().filter(|f| f["action"] == behind).count();
+        Some(format!(
+            "delivery review: {recommendation} ({n} {} finding{})",
+            behind.replace(' ', "-"),
+            plural(n)
+        ))
     }
 }
 
@@ -539,22 +552,34 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          of the checkout you are in, from the merge base with its target branch {target} to the run's \
          head. Read the code around the changes where you need to. Do not change any file.\n\
          {sections}\
-         \n# Areas\n\nJudge each area; every finding in it has its severity.\n{areas}\
+         \n# Areas\n\nJudge each area. The severity beside an area is a guide to how much its \
+         findings usually weigh, not the severity of each finding.\n{areas}\
          \n# Answer\n\n\
          Answer with one JSON object and nothing else:\n\
-         {{\"areas\": [{{\"area\": \"<id>\", \"verdict\": \"ok\" | \"findings\" | \"not applicable\", \
+         {{\"summary\": \"<2-3 plain sentences: what the change does and whether it is safe to keep>\", \
+         \"recommendation\": \"keep\" | \"keep, fix later\" | \"fix now\", \
+         \"recommendation_reason\": \"<one sentence>\", \
+         \"areas\": [{{\"area\": \"<id>\", \"verdict\": \"ok\" | \"findings\" | \"not applicable\", \
          \"checked\": \"<one line saying what you checked>\"}}], \
-         \"findings\": [{{\"area\": \"<id>\", \"severity\": \"<the area's severity>\", \"file\": \"<path>\", \
+         \"findings\": [{{\"area\": \"<id>\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \
+         \"action\": \"fix now\" | \"new feature\" | \"optional\" | \"no action\", \
+         \"why\": \"<one sentence on why that action>\", \"file\": \"<path>\", \
          \"line\": <number>, \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
          failure>\", \"check\": \"<what to check>\"}}], \
-         \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}], \
-         \"verdict\": \"ready\" | \"check findings\" | \"hold\"}}\n\
+         \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}]}}\n\
          - \"areas\" has one entry for each of: {ids}.\n\
          - Give only findings with a file, a line and a reason.\n\
+         - A finding's \"severity\" is your own judgement of that finding, with its area's severity as \
+         a guide: a small point in a critical area is not critical.\n\
+         - A finding's \"action\": \"fix now\" when it must be fixed before anyone relies on the change \
+         (a real failure users will meet), \"new feature\" when it is worth its own follow-up change but \
+         not urgent, \"optional\" when it is a nice-to-have, \"no action\" when it is only worth knowing. \
+         Its \"why\" says why that action in one sentence (e.g. \"a 500 for any user who ...\" or \"only \
+         if the template changes later\").\n\
+         - \"recommendation\" is \"fix now\" only when a finding is \"fix now\"; \"keep, fix later\" when \
+         the worst finding is \"new feature\"; else \"keep\".\n\
          - \"where_to_look\" names the 3-5 places in the diff a person should read even with no \
          findings (migrations, permissions, deletions, config).\n\
-         - \"verdict\" is \"hold\" when any finding is critical, \"check findings\" when there are \
-         findings, else \"ready\".\n\
          \n# Diff\n\n{shown}",
         base = diff.base_sha,
         head = diff.head_sha,
@@ -703,6 +728,19 @@ fn write_stored(store: &RunStore, run_id: &str, stored: &Value) -> Result<(), St
         serde_json::to_vec_pretty(stored).map_err(|e| StoreError::Corrupt(e.to_string()))?;
     store.write_run_file(run_id, DELIVERY_REVIEW_FILE, &bytes)?;
     Ok(())
+}
+
+/// Of a `stored` delivery review, the indexes of the findings the reviewer says to fix now: those a
+/// send back starts with chosen. A review from before finding actions has none.
+pub fn fix_now_findings(stored: &Value) -> Vec<usize> {
+    let findings = stored["review"]["findings"].as_array();
+    findings
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, finding)| finding["action"] == "fix now")
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The delivery review stored with `run_id`, if it has one.

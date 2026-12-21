@@ -9,9 +9,9 @@ use std::process::Command;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
-    DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent, ReviewerAnswer,
-    RunRecord, RunStore,
+    fix_now_findings, land_on_target_reviewed, review_ready_message, run_delivery_review,
+    AgentDeliveryReviewer, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event,
+    Landing, ReviewerAgent, ReviewerAnswer, RunRecord, RunStore,
 };
 use serde_json::{json, Value};
 
@@ -943,4 +943,312 @@ fn an_answer_over_the_size_limit_gives_no_answer() {
     let reason = review_error(&mut reviewer);
 
     assert!(reason.contains("bytes"), "{reason}");
+}
+
+/// A finding in `area` the reviewer judged `severity`, with what to do about it.
+fn acted_finding(area: &str, severity: &str, action: &str, why: &str) -> Value {
+    json!({
+        "area": area,
+        "severity": severity,
+        "action": action,
+        "why": why,
+        "file": "mine.txt",
+        "line": 1,
+        "problem": format!("{action}: mine.txt is off"),
+        "failure_scenario": "a reader of mine.txt sees the wrong owner",
+        "check": "compare mine.txt with the spec",
+    })
+}
+
+/// An answer in the summary-and-recommendation form, with no overall verdict of its own.
+fn recommended_answer(recommendation: &str, findings: Value) -> String {
+    let mut answer: Value = serde_json::from_str(&answer("ready", findings)).unwrap();
+    let fields = answer.as_object_mut().unwrap();
+    fields.remove("verdict");
+    fields.insert(
+        "summary".to_string(),
+        json!("Adds mine.txt. Safe to keep; one wording point for later."),
+    );
+    fields.insert("recommendation".to_string(), json!(recommendation));
+    fields.insert(
+        "recommendation_reason".to_string(),
+        json!("The only finding is worth a small follow-up."),
+    );
+    answer.to_string()
+}
+
+#[test]
+fn an_answer_with_a_summary_a_recommendation_and_finding_actions_is_stored_with_them() {
+    let w = world("recommended");
+    let findings = json!([acted_finding(
+        "functional_correctness",
+        "low",
+        "new feature",
+        "only matters if mine.txt is read by a program later"
+    )]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let review = &stored(&w)["review"];
+    assert_eq!(
+        review["summary"],
+        "Adds mine.txt. Safe to keep; one wording point for later."
+    );
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(
+        review["recommendation_reason"],
+        "The only finding is worth a small follow-up."
+    );
+    let finding = &review["findings"][0];
+    assert_eq!(finding["action"], "new feature");
+    assert_eq!(
+        finding["why"],
+        "only matters if mine.txt is read by a program later"
+    );
+    assert_eq!(
+        finding["severity"], "low",
+        "the reviewer's own judgement, not the critical area's severity"
+    );
+    assert_eq!(review["verdict"], "check findings");
+}
+
+#[test]
+fn a_keep_recommendation_beside_a_fix_now_finding_is_stored_as_fix_now() {
+    let w = world("contradicted");
+    let findings = json!([
+        acted_finding(
+            "maintainability",
+            "medium",
+            "optional",
+            "only if the file grows"
+        ),
+        acted_finding(
+            "security",
+            "high",
+            "fix now",
+            "real leak for any reader of mine.txt"
+        ),
+    ]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer("keep", findings))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let review = &stored(&w)["review"];
+    assert_eq!(review["recommendation"], "fix now");
+    assert_eq!(
+        review["verdict"], "hold",
+        "the derived verdict follows the recommendation"
+    );
+}
+
+#[test]
+fn the_runs_detail_says_the_recommendation_and_how_many_findings_drive_it() {
+    let w = world("detail");
+    let findings = json!([
+        acted_finding("testing", "medium", "new feature", "a later caller"),
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("regression", "high", "new feature", "an old route"),
+    ]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let DeliveryReviewOutcome::Reviewed(review) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let detail = review.detail().expect("a recommended review has a detail");
+    assert!(detail.contains("keep, fix later"), "{detail}");
+    assert!(detail.contains("2 new-feature findings"), "{detail}");
+}
+
+#[test]
+fn the_review_ready_notification_says_the_delivery_reviews_recommendation() {
+    let w = world("notified");
+    let findings = json!([acted_finding(
+        "testing",
+        "medium",
+        "new feature",
+        "a later caller"
+    )]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    let DeliveryReviewOutcome::Reviewed(review) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let url = "https://gitlab.example/o/r/-/merge_requests/7";
+
+    let message = review_ready_message(
+        "my-repo",
+        "gitlab",
+        true,
+        url,
+        "fix--COM-01",
+        review.detail().as_deref(),
+    );
+
+    assert!(message.contains("keep, fix later"), "{message}");
+    assert!(message.contains("1 new-feature finding"), "{message}");
+    assert!(message.contains(url), "{message}");
+}
+
+#[test]
+fn the_note_posted_to_the_request_starts_with_the_summary_and_lists_findings_under_their_action() {
+    let w = world("posted");
+    let remote = "https://github.example/o/r.git";
+    git(&w.repo, &["remote", "add", "origin", remote]);
+    let mut later = acted_finding("testing", "medium", "new feature", "a later caller");
+    later["line"] = json!(40);
+    let urgent = acted_finding("security", "high", "fix now", "a real 500");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer(
+        "fix now",
+        json!([later, urgent]),
+    ))]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    w.store
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: "evt-review".to_string(),
+            run_id: "run-1".to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            kind: "review.created".to_string(),
+            stage: Some("review".to_string()),
+            attempt: 1,
+            occurred_at: "2026-12-21T00:00:00Z".to_string(),
+            payload: json!({"url": "https://example/3", "id": "3"}),
+        })
+        .unwrap();
+    let reviews = "repos/o/r/pulls/3/reviews";
+    let graphql = |operation: &'static str| {
+        [
+            "api",
+            "--hostname",
+            "github.example",
+            "graphql",
+            "-f",
+            operation,
+        ]
+    };
+    let page = |connection: &str| {
+        json!({"data": {"repository": {"pullRequest": {connection: {"nodes": []}}}}}).to_string()
+    };
+    let provider = orq_test_support::FakeProvider::builder()
+        .reply(&graphql("operationName=OrqReviews"), &page("reviews"))
+        .reply(&graphql("operationName=OrqThreads"), &page("reviewThreads"))
+        .reply(
+            &[
+                "api",
+                "--hostname",
+                "github.example",
+                "--method",
+                "POST",
+                reviews,
+            ],
+            "{\"id\":1}",
+        )
+        .build();
+
+    let not_posted = orq_orchestrator::post_delivery_review(
+        &w.store,
+        "run-1",
+        &provider.gh(),
+        Duration::from_secs(10),
+    );
+
+    assert_eq!(not_posted, None);
+    let posted = provider
+        .calls()
+        .into_iter()
+        .find(|c| c.args[4] == "POST" && c.args[5] == reviews)
+        .expect("the review is posted");
+    let input = posted.args.iter().position(|a| a == "--input").unwrap();
+    let body: Value = serde_json::from_slice(&fs::read(&posted.args[input + 1]).unwrap()).unwrap();
+    let body = body["body"].as_str().unwrap();
+    let at = |text: &str| {
+        body.find(text)
+            .unwrap_or_else(|| panic!("{text:?} is not in {body}"))
+    };
+    let summary = at("Adds mine.txt. Safe to keep");
+    let recommendation = at("fix now");
+    let reason = at("The only finding is worth a small follow-up.");
+    let fix_now = at("fix now: mine.txt is off");
+    let new_feature = at("new feature: mine.txt is off");
+    assert!(
+        summary < recommendation && recommendation < reason,
+        "{body}"
+    );
+    assert!(
+        reason < fix_now,
+        "the findings come after the recommendation: {body}"
+    );
+    assert!(
+        fix_now < new_feature,
+        "findings are listed by action, fix now first: {body}"
+    );
+    assert!(body.contains("a real 500"), "each finding says why: {body}");
+}
+
+#[test]
+fn a_send_back_starts_with_the_fix_now_findings_chosen() {
+    let w = world("preselected");
+    let findings = json!([
+        acted_finding("testing", "medium", "new feature", "a later caller"),
+        acted_finding("security", "high", "fix now", "a real 500"),
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("regression", "critical", "fix now", "an old route breaks"),
+    ]);
+    let mut reviewer = FakeReviewer::answering(vec![
+        Ok(recommended_answer("fix now", findings)),
+        Ok(answer("hold", critical_finding())),
+    ]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert_eq!(fix_now_findings(&stored(&w)), vec![1, 3]);
+
+    // A review from before actions has none chosen for it.
+    fs::write(w.worktree.join("mine.txt"), "mine, again\n").unwrap();
+    git(&w.worktree, &["commit", "-qam", "again"]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    assert_eq!(fix_now_findings(&stored(&w)), Vec::<usize>::new());
+}
+
+#[test]
+fn the_reviewer_is_asked_for_a_summary_a_recommendation_and_an_action_per_finding() {
+    let w = world("asked");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer("keep", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let schema = section(&reviewer.prompts[0], "Answer");
+    for key in [
+        "\"summary\"",
+        "\"recommendation\"",
+        "\"recommendation_reason\"",
+        "\"action\"",
+        "\"why\"",
+    ] {
+        assert!(schema.contains(key), "the answer asks for {key}: {schema}");
+    }
+    for value in [
+        "\"keep\"",
+        "\"keep, fix later\"",
+        "\"fix now\"",
+        "\"new feature\"",
+        "\"optional\"",
+        "\"no action\"",
+        "\"low\"",
+    ] {
+        assert!(
+            schema.contains(value),
+            "the answer offers {value}: {schema}"
+        );
+    }
+    assert!(
+        !schema.contains("<the area's severity>"),
+        "a finding's severity is the reviewer's own: {schema}"
+    );
 }

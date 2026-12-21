@@ -206,6 +206,84 @@ fn the_delivery_review_is_kept_with_the_review_rounds_and_rendered() {
     assert!(md.contains("Testing: findings"), "{md}");
 }
 
+/// An answer in the summary-and-recommendation form, with `findings` and no verdict of its own.
+fn recommended(recommendation: &str, flagged: &[&str], findings: Value) -> String {
+    json!({
+        "summary": "Counts refunds. Safe to keep.",
+        "recommendation": recommendation,
+        "recommendation_reason": "Nothing blocks it.",
+        "areas": areas(flagged),
+        "findings": findings,
+        "where_to_look": [],
+    })
+    .to_string()
+}
+
+fn acted(area: &str, severity: &str, action: &str) -> Value {
+    let mut finding = finding(area);
+    finding["severity"] = json!(severity);
+    finding["action"] = json!(action);
+    finding["why"] = json!(format!("why {action}"));
+    finding
+}
+
+#[test]
+fn a_recommended_answer_keeps_the_reviewers_severity_actions_and_summary() {
+    let text = recommended(
+        "keep, fix later",
+        &["security"],
+        json!([acted("security", "medium", "new feature")]),
+    );
+
+    let review = parse_delivery_review(&text).unwrap();
+
+    assert_eq!(review["summary"], "Counts refunds. Safe to keep.");
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(review["recommendation_reason"], "Nothing blocks it.");
+    assert_eq!(review["findings"][0]["severity"], "medium");
+    assert_eq!(review["findings"][0]["action"], "new feature");
+    assert_eq!(review["findings"][0]["why"], "why new feature");
+    assert_eq!(review["verdict"], "check findings");
+}
+
+#[test]
+fn a_recommendation_its_findings_contradict_is_corrected_to_the_strictest_action() {
+    let cases = [
+        ("keep", vec!["optional", "fix now"], "fix now", "hold"),
+        (
+            "keep",
+            vec!["no action", "new feature"],
+            "keep, fix later",
+            "check findings",
+        ),
+        ("fix now", vec!["optional", "no action"], "keep", "ready"),
+        ("keep, fix later", vec![], "keep", "ready"),
+    ];
+    for (said, actions, corrected, verdict) in cases {
+        let findings: Vec<Value> = actions
+            .iter()
+            .map(|action| acted("testing", "medium", action))
+            .collect();
+        let flagged: &[&str] = if findings.is_empty() {
+            &[]
+        } else {
+            &["testing"]
+        };
+
+        let review = parse_delivery_review(&recommended(said, flagged, json!(findings))).unwrap();
+
+        assert_eq!(
+            review["recommendation"], corrected,
+            "{said} with {actions:?}"
+        );
+        assert_eq!(review["verdict"], verdict, "{said} with {actions:?}");
+        assert_eq!(
+            review["reviewer_recommendation"], said,
+            "{said} with {actions:?}"
+        );
+    }
+}
+
 #[test]
 fn an_unavailable_delivery_review_is_reported_with_its_reason() {
     let mut report = json!({});

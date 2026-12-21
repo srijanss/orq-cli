@@ -126,6 +126,112 @@ fn each_finding_shows_what_is_wrong_and_points_at_the_review_request_line_or_ope
     assert_eq!(opened, 0, "the hunk is closed until its place is clicked");
 }
 
+fn acted(severity: &str, action: &str, problem: &str, why: &str) -> Value {
+    let mut found = finding(severity, "testing", "src/a.rs", 3, problem);
+    found["action"] = json!(action);
+    found["why"] = json!(why);
+    found
+}
+
+#[test]
+fn the_summary_and_recommendation_come_first_then_the_findings_grouped_by_action() {
+    let review = json!({"status": "reviewed", "verdict": "hold",
+        "summary": "Adds the export. One real 500 to fix.",
+        "recommendation": "fix now", "recommendation_reason": "A user meets the 500.",
+        "areas": [area("Testing", "high", "findings")],
+        "findings": [
+            acted("low", "optional", "a tidier name", "only reads better"),
+            acted("medium", "new feature", "no paging", "only past 1000 rows"),
+            acted("high", "fix now", "a 500 on export", "every export fails"),
+            acted("low", "no action", "a long line", "the formatter keeps it"),
+        ],
+        "where_to_look": []});
+
+    let Some(out) = page(
+        review,
+        vec![],
+        &[
+            "[data-delivery-summary]",
+            "[data-delivery-recommendation=\"fix now\"]",
+            "[data-delivery-action-group]",
+            "[data-delivery-action-group=\"fix now\"] [data-delivery-finding]",
+            "[data-delivery-action-group=\"optional\"] [data-delivery-finding]",
+        ],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-delivery-summary]"), 1);
+    assert_eq!(count(&out, "[data-delivery-recommendation=\"fix now\"]"), 1);
+    assert_eq!(count(&out, "[data-delivery-action-group]"), 4);
+    assert_eq!(
+        count(
+            &out,
+            "[data-delivery-action-group=\"fix now\"] [data-delivery-finding]"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &out,
+            "[data-delivery-action-group=\"optional\"] [data-delivery-finding]"
+        ),
+        1
+    );
+    let shown = [
+        "Adds the export. One real 500 to fix.",
+        "A user meets the 500.",
+        "a 500 on export",
+        "every export fails",
+        "no paging",
+        "only past 1000 rows",
+        "a tidier name",
+        "only reads better",
+        "a long line",
+        "the formatter keeps it",
+    ];
+    assert_eq!(in_page_order(&out, &shown), shown);
+}
+
+#[test]
+fn send_back_starts_with_the_fix_now_findings_chosen() {
+    let review = json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": 2},
+        "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": [area("Testing", "high", "findings")],
+        "findings": [
+            acted("medium", "new feature", "no paging", "only past 1000 rows"),
+            acted("high", "fix now", "a 500 on export", "every export fails"),
+        ],
+        "preselected": [1], "where_to_look": []});
+    let steps = vec![
+        json!({"click": "[data-send-back]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+
+    let Some(out) = page(review, steps, &["[data-send-back-finding]"]) else {
+        return;
+    };
+
+    let sent: Vec<(String, Value)> = out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|request| request["method"] == "POST")
+        .map(|request| {
+            let body = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+            (request["url"].as_str().unwrap().to_string(), body)
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            "/api/projects/alpha/runs/r-rev/send-back".to_string(),
+            json!({"findings": [1], "note": ""})
+        )],
+        "{out}"
+    );
+}
+
 #[test]
 fn a_review_that_could_not_be_posted_says_so_with_why() {
     let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],

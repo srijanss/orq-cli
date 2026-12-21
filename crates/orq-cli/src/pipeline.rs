@@ -1180,6 +1180,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
                 ci_green,
                 url,
                 &record.branch,
+                report.detail.as_deref(),
             );
             deliver(&settings, repo, report.ending.name(), &message);
         }
@@ -4337,7 +4338,8 @@ fn stages(
         // changes put back (or named in their stash when they conflict with the run). A conflict
         // resolved here is checked by the gate again before the next merge attempt.
         // The final diff is reviewed before each fast-forward (again only when a catch-up changed it). The
-        // review is report-only: whatever its verdict the run lands, and a `hold` is said in its detail.
+        // review is report-only: whatever its verdict the run lands, and its recommendation is said in
+        // its detail.
         let mut reviewed = None;
         let landed = orq_orchestrator::land_on_target_reviewed(
             store,
@@ -4349,7 +4351,7 @@ fn stages(
             &mut || {
                 reviewed = match delivery_review(store, record, options, logs)? {
                     Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
-                        review.hold_detail()
+                        review.detail()
                     }
                     // A review that cannot be had never stops the run: it lands, saying why.
                     Some(orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason }) => {
@@ -4617,9 +4619,12 @@ fn stages(
     if ready {
         // The final review of what the review request holds is reported with it and never blocks it.
         if let Some(outcome) = delivery_review(store, record, options, logs)? {
-            if let orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } = outcome {
-                detail = Some(format!("delivery review unavailable: {reason}"));
-            }
+            detail = match outcome {
+                orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } => {
+                    Some(format!("delivery review unavailable: {reason}"))
+                }
+                orq_orchestrator::DeliveryReviewOutcome::Reviewed(review) => review.detail(),
+            };
             // The request's page says what to check; a post that fails never fails the run.
             if let Some(reason) = orq_orchestrator::post_delivery_review(
                 store,
@@ -4627,7 +4632,11 @@ fn stages(
                 &provider,
                 Duration::from_secs(60),
             ) {
-                detail = Some(format!("delivery review not posted to the MR: {reason}"));
+                let not_posted = format!("delivery review not posted to the MR: {reason}");
+                detail = Some(match detail {
+                    Some(said) => format!("{said}; {not_posted}"),
+                    None => not_posted,
+                });
             }
             let reviewed = orq_orchestrator::stored_delivery_review(store, run_id)?
                 .and_then(|stored| stored["head_sha"].as_str().map(str::to_string));
