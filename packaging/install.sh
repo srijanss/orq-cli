@@ -133,8 +133,12 @@ if [ "$ROLE" = node ]; then
 fi
 
 AGENT_CHOICES=(claude codex pi)
+# An agent already on the PATH is used as it is, never reinstalled; those are ticked by default.
+agent_at() { command -v "$1" 2>/dev/null || { [ "$1" = pi ] && [ -x "$HOME/.pi/agent/bin/pi" ] && echo "$HOME/.pi/agent/bin/pi"; } || true; }
+FOUND_AGENTS="claude"
+for a in codex pi; do [ -n "$(agent_at "$a")" ] && FOUND_AGENTS="$FOUND_AGENTS,$a"; done
 while :; do
-  given AGENTS || ask_multi AGENTS "Agents to install (claude is required)" "${AGENTS:-claude}" "${AGENT_CHOICES[@]}"
+  given AGENTS || ask_multi AGENTS "Agents (claude is required; ones already installed are used as they are)" "${AGENTS:-$FOUND_AGENTS}" "${AGENT_CHOICES[@]}"
   has "$AGENTS" claude && break
   echo "   claude is required."
   AGENTS="claude${AGENTS:+,$AGENTS}"
@@ -240,8 +244,13 @@ done
 echo "  MCPs        ${MCP_PLAN:-none}"
 [ -z "$MCP_LIST" ] || echo "              the new versions become active; old ones stay installed (mcpctl use <name>@<version>)"
 echo "  also        git, jq, uv, gh, glab"
-echo "  agents      $AGENTS"
-[ "$ROLE" = standalone ] && echo "  runs        implementer $IMPLEMENTER/$IMPLEMENTER_MODEL, reviewer $REVIEWER/$REVIEWER_MODEL"
+AGENT_PLAN=""
+for a in "${PICKED[@]}"; do
+  if [ -n "$(agent_at "$a")" ]; then s_="$a (installed, used as is)"; else s_="$a (to install)"; fi
+  AGENT_PLAN="${AGENT_PLAN:+$AGENT_PLAN, }$s_"
+done
+echo "  agents      $AGENT_PLAN"
+[ "$ROLE" = standalone ] && echo "  runs        implementer $IMPLEMENTER/${IMPLEMENTER_MODEL:-its default model}, reviewer $REVIEWER/${REVIEWER_MODEL:-its default model}"
 echo "  toolchains  ${TOOLCHAINS:-none}"
 echo "  projects    $PROJECTS_DIR${CLONE:+ (clone: $CLONE)}"
 echo "  at login    $AT_LOGIN${LISTEN:+ ($LISTEN)}"
@@ -277,16 +286,20 @@ fi
 
 # --- agents ----------------------------------------------------------------------------------------------------
 step "agents"
+AGENT_DIRS=""
 for a in "${PICKED[@]}"; do
   case "$a" in
     claude) have claude || curl -fsSL https://claude.ai/install.sh | bash ;;
     codex) have codex || curl -fsSL https://chatgpt.com/codex/install.sh | sh ;;
     pi)
-      [ -x "$HOME/.pi/agent/bin/pi" ] || curl -fsSL https://pi.dev/install.sh | sh
-      [ -e "$HOME/bin/pi" ] || ln -s ../.pi/agent/bin/pi "$HOME/bin/pi"
+      if [ -z "$(agent_at pi)" ]; then curl -fsSL https://pi.dev/install.sh | sh; fi
+      # pi's own installer leaves it off the PATH; link it into ~/bin only when no other pi is there.
+      have pi || { [ -x "$HOME/.pi/agent/bin/pi" ] && ln -s ../.pi/agent/bin/pi "$HOME/bin/pi"; } || true
       ;;
   esac
-  have "$a" && note "$a: $(command -v "$a")" || note "$a: not found after installing; see its output above"
+  p_="$(agent_at "$a")"
+  if [ -n "$p_" ]; then note "$a: $p_"; AGENT_DIRS="${AGENT_DIRS:+$AGENT_DIRS:}$(dirname "$p_")"; else
+    note "$a: not found after installing; see its output above"; fi
 done
 
 # --- toolchains ------------------------------------------------------------------------------------------------
@@ -369,13 +382,13 @@ if [ "$ROLE" = standalone ]; then
 # Written by the orq installer. Change it here or on the web's Settings page.
 [implementer]
 harness = "$IMPLEMENTER"
-model = "$IMPLEMENTER_MODEL"
-effort = "high"
+${IMPLEMENTER_MODEL:+model = \"$IMPLEMENTER_MODEL\"
+}effort = "high"
 
 [reviewer]
 harness = "$REVIEWER"
-model = "$REVIEWER_MODEL"
-effort = "medium"
+${REVIEWER_MODEL:+model = \"$REVIEWER_MODEL\"
+}effort = "medium"
 EOF
     note "wrote $CONFIG"
   fi
@@ -410,6 +423,13 @@ if [ "$AT_LOGIN" = yes ]; then
   if [ "$OS" = darwin ]; then
     LABEL=dev.orq.serve
     PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+    # launchd starts orq with a bare PATH: give it the agents' own folders too, wherever they are installed.
+    SERVE_PATH=""
+    IFS=: read -r -a dirs_ <<<"$HOME/bin:$HOME/.local/bin:$AGENT_DIRS:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    for d in "${dirs_[@]}"; do
+      [ -n "$d" ] || continue
+      case ":$SERVE_PATH:" in *":$d:"*) ;; *) SERVE_PATH="${SERVE_PATH:+$SERVE_PATH:}$d" ;; esac
+    done
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
     cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -420,7 +440,7 @@ if [ "$AT_LOGIN" = yes ]; then
   <key>ProgramArguments</key>
   <array><string>$HOME/bin/orq</string><string>serve</string><string>--listen</string><string>$LISTEN</string></array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>$HOME/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <dict><key>PATH</key><string>$SERVE_PATH</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>$HOME/Library/Logs/orq-serve.log</string>
