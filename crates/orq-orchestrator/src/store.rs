@@ -868,6 +868,19 @@ impl RunStore {
             .transpose()
     }
 
+    /// The settings the run wrote when it started; `started_with` when it wrote none or they cannot
+    /// be read, so a copy that is missing never changes what the run does.
+    pub fn frozen_settings_or(
+        &self,
+        run_id: &str,
+        started_with: impl FnOnce() -> FrozenSettings,
+    ) -> FrozenSettings {
+        self.frozen_settings(run_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(started_with)
+    }
+
     /// Append one event to the run's `events.jsonl` as a single line. The
     /// run must already exist.
     pub fn append_event(&self, event: &Event) -> Result<(), StoreError> {

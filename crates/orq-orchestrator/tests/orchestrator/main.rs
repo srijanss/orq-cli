@@ -95,6 +95,7 @@ mod run_pause_checkpoint;
 mod run_pause_request;
 mod run_settings;
 mod run_settings_env;
+mod run_settings_frozen;
 mod run_settings_old_design;
 mod run_settings_tables;
 mod run_status;

@@ -5010,17 +5010,17 @@ fn stages(
 const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// The delivery review of the run's final diff by the run's reviewer, stored with the run; `None` when the
-/// project had the stage off when the run started, by the settings the run wrote then. Settings that cannot
-/// be read leave it on, its default.
+/// project had the stage off when the run started, by the settings the run wrote then, or when those
+/// cannot be read, the ones it was started with.
 fn delivery_review(
     store: &RunStore,
     record: &RunRecord,
     options: &Options<'_>,
     logs: &Path,
 ) -> Result<Option<orq_orchestrator::DeliveryReviewOutcome>, StoreError> {
-    if store
-        .frozen_settings(&record.run_id)
-        .is_ok_and(|settings| settings.is_some_and(|settings| !settings.delivery_review))
+    if !store
+        .frozen_settings_or(&record.run_id, || frozen_settings(options))
+        .delivery_review
     {
         return Ok(None);
     }
