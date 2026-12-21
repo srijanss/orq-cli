@@ -315,6 +315,85 @@ fn a_recommended_answer_with_no_findings_is_refused_when_an_area_or_the_recommen
 }
 
 #[test]
+fn a_recommended_answer_with_a_bad_action_or_recommendation_is_refused() {
+    let mut no_action = acted("testing", "medium", "fix now");
+    no_action.as_object_mut().unwrap().remove("action");
+    let mut null_action = acted("testing", "medium", "fix now");
+    null_action["action"] = Value::Null;
+    let malformed = [
+        (
+            "a finding with no action beside one with an action",
+            recommended(
+                "fix now",
+                &["testing"],
+                json!([acted("testing", "medium", "fix now"), no_action]),
+            ),
+        ),
+        (
+            "a null action",
+            recommended("fix now", &["testing"], json!([null_action])),
+        ),
+        (
+            "an unknown action",
+            recommended(
+                "fix now",
+                &["testing"],
+                json!([acted("testing", "medium", "fix soon")]),
+            ),
+        ),
+        (
+            "a finding with no action under a recommendation",
+            recommended("keep", &["testing"], json!([finding("testing")])),
+        ),
+        (
+            "an unknown recommendation",
+            recommended(
+                "ship it",
+                &["testing"],
+                json!([acted("testing", "medium", "optional")]),
+            ),
+        ),
+    ];
+    for (what, text) in malformed {
+        let parsed = parse_delivery_review(&text);
+        assert!(parsed.is_err(), "{what} is refused, not read as {parsed:?}");
+    }
+
+    let mut not_text = serde_json::from_str::<Value>(&recommended(
+        "keep",
+        &["testing"],
+        json!([acted("testing", "medium", "optional")]),
+    ))
+    .unwrap();
+    not_text["recommendation"] = json!(1);
+    let parsed = parse_delivery_review(&not_text.to_string());
+    assert!(
+        parsed.is_err(),
+        "a recommendation that is not text is refused, not read as {parsed:?}"
+    );
+}
+
+#[test]
+fn an_answer_with_actions_and_no_recommendation_gets_the_recommendation_of_its_strictest_action() {
+    let mut text = serde_json::from_str::<Value>(&recommended(
+        "keep",
+        &["testing"],
+        json!([
+            acted("testing", "low", "optional"),
+            acted("testing", "medium", "new feature")
+        ]),
+    ))
+    .unwrap();
+    text.as_object_mut().unwrap().remove("recommendation");
+
+    let review = parse_delivery_review(&text.to_string()).unwrap();
+
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(review["verdict"], "check findings");
+    assert!(review.get("reviewer_recommendation").is_none());
+}
+
+#[test]
 fn an_unavailable_delivery_review_is_reported_with_its_reason() {
     let mut report = json!({});
 
