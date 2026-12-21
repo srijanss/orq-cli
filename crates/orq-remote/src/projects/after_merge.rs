@@ -906,7 +906,7 @@ const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 
 /// Where `run`'s after-merge log is, under the state root `state`.
 fn log_file(state: &Path, run: &str) -> PathBuf {
-    state.join("logs").join(run).join(LOG_FILE)
+    orq_core::storage::run_log_dir(state, run).join(LOG_FILE)
 }
 
 /// The last `LOG_LIMIT` bytes of the file at `path`.

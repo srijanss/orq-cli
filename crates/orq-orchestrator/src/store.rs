@@ -279,10 +279,11 @@ impl RunStore {
         Ok(self.root.join("runs").join(run_id))
     }
 
-    /// The folder of a run's logs (`logs/<run_id>`), where its gate and accept logs are written.
+    /// The folder of a run's logs (`runs/<run_id>/logs`, or `logs/<run_id>` for a run that wrote them
+    /// there before), where its gate and accept logs are written.
     pub(crate) fn log_dir(&self, run_id: &str) -> Result<PathBuf, StoreError> {
         self.run_dir(run_id)?;
-        Ok(self.root.join("logs").join(run_id))
+        Ok(orq_core::storage::run_log_dir(&self.root, run_id))
     }
 
     /// The ids of the directories under `runs/`, sorted; none when the store has no runs yet.
@@ -748,32 +749,54 @@ impl RunStore {
             .join(format!("{feature_id}.lock")))
     }
 
-    /// Write `run.json` for a new run, atomically; refuse to replace one.
+    /// Write `run.json` for a new run, atomically; refuse to replace one. The run's folder may be
+    /// there already, holding only its logs: a detached run's launcher writes its runner log first.
     pub fn create(&self, record: &RunRecord) -> Result<(), StoreError> {
         let dir = self.run_dir(&record.run_id)?;
         // Serialize first: a record that cannot be written must not claim the id.
         let json = serde_json::to_vec_pretty(record)
             .map_err(|err| StoreError::Corrupt(err.to_string()))?;
         fs::create_dir_all(dir.parent().expect("run dir has a parent"))?;
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(StoreError::AlreadyExists(record.run_id.clone()))
-            }
+        let made = match fs::create_dir(&dir) {
+            Ok(()) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
             Err(err) => return Err(err.into()),
-        }
+        };
+        // A record, or another create of the same id under way, claims the id.
         let temp = dir.join("run.json.tmp");
-        let written = (|| -> std::io::Result<()> {
-            let mut file = fs::File::create(&temp)?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-            fs::rename(&temp, dir.join("run.json"))
-        })();
-        if let Err(err) = written {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(err.into());
+        let taken = || StoreError::AlreadyExists(record.run_id.clone());
+        if !made && dir.join("run.json").symlink_metadata().is_ok() {
+            return Err(taken());
         }
-        Ok(())
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => return Err(taken()),
+            Err(err) => return Err(err.into()),
+        };
+        // Linked, not renamed, into place: a link never replaces a record that is there.
+        let written = file
+            .write_all(&json)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::hard_link(&temp, dir.join("run.json")));
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        match written {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                // A folder this create made holds nothing else; one that was there keeps its logs.
+                if made {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    return Err(taken());
+                }
+                Err(err.into())
+            }
+        }
     }
 
     /// Write `name` (a plain file name) in the run's directory, readable by its owner only. The bytes
@@ -941,11 +964,11 @@ impl RunStore {
         serde_json::from_str(&text).map_err(|err| StoreError::Corrupt(err.to_string()))
     }
 
-    /// Delete everything the store keeps for a run: its record and events, and its logs. Feature
-    /// locks are not touched.
+    /// Delete everything the store keeps for a run: its folder, logs included, and the logs folder a
+    /// run written before logs moved into its folder has. Feature locks are not touched.
     pub fn remove_run(&self, run_id: &str) -> Result<(), StoreError> {
         let dir = self.run_dir(run_id)?;
-        for path in [self.root.join("logs").join(run_id), dir] {
+        for path in [orq_core::storage::old_run_log_dir(&self.root, run_id), dir] {
             match fs::remove_dir_all(&path) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

@@ -369,8 +369,9 @@ fn a_refusal_being_recorded_never_reads_as_half_written() {
     let file = s
         .roots
         .state
-        .join("logs")
+        .join("runs")
         .join("run-refused")
+        .join("logs")
         .join(orq_orchestrator::LIMIT_REFUSAL_FILE);
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reader = {

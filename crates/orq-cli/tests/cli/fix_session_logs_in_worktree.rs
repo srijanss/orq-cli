@@ -250,12 +250,13 @@ fn the_report_a_gate_fix_session_leaves_in_its_worktree_is_honoured_and_the_copi
             .exists(),
         "the copies are removed after the session"
     );
-    let run_logs = std::fs::read_dir(w.state.join("orq/logs"))
+    let run_logs = std::fs::read_dir(w.state.join("orq/runs"))
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
-        .path();
+        .path()
+        .join("logs");
     assert!(
         std::fs::read_to_string(run_logs.join("gate.log"))
             .unwrap()

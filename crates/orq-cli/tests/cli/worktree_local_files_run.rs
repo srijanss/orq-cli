@@ -370,11 +370,13 @@ fn the_worktrees_session_settings_let_the_implementer_work_unattended() {
     );
     let dirs: Vec<std::path::PathBuf> =
         serde_json::from_value(permissions["additionalDirectories"].clone()).unwrap();
-    let logs = w.state.join("orq").join("logs");
+    let runs = w.state.join("orq").join("runs");
     assert!(
-        dirs.iter().any(|dir| dir.parent() == Some(logs.as_path())),
-        "the run's logs directory, under {}: {dirs:?}",
-        logs.display()
+        dirs.iter()
+            .any(|dir| dir.file_name() == Some("logs".as_ref())
+                && dir.parent().and_then(Path::parent) == Some(runs.as_path())),
+        "the run's logs directory, in its folder under {}: {dirs:?}",
+        runs.display()
     );
 }
 
@@ -696,8 +698,13 @@ fn the_run_records_each_mcp_servers_version_and_where_it_came_from_and_logs_what
         ])
     );
     assert_eq!(setup.payload["notes"], serde_json::json!([]));
-    let log = std::fs::read_to_string(w.state.join("orq/logs").join(&run_id).join("mcp-setup.log"))
-        .unwrap();
+    let log = std::fs::read_to_string(
+        w.state
+            .join("orq/runs")
+            .join(&run_id)
+            .join("logs/mcp-setup.log"),
+    )
+    .unwrap();
     assert!(log.contains("installed from the lock"), "{log}");
 }
 

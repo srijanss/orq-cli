@@ -463,3 +463,29 @@ fn starting_a_log_again_reads_it_afresh_even_when_its_size_and_time_are_unchange
     .1;
     assert_eq!(again["lines"][0], "LINE 0000", "{again}");
 }
+
+#[test]
+fn a_new_runs_logs_live_in_its_run_folder_and_an_old_runs_logs_are_still_served() {
+    let s = setup("logs-in-run-folder");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "new", &project_id(&alpha));
+    add_run(&s, "old", &project_id(&alpha));
+
+    // A new run writes its gate log where every reader looks: in the run's own folder.
+    let dir = orq_core::storage::run_log_dir(&s.roots.state, "new");
+    assert_eq!(dir, s.roots.state.join("runs").join("new").join("logs"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gate.log"), "new gate\n").unwrap();
+    // A run written before keeps its logs in the old place.
+    log(&s, "old", "gate.log", "old gate\n");
+
+    for (run, line) in [("new", "new gate"), ("old", "old gate")] {
+        let (status, files) = get(&s, &format!("/api/projects/alpha/runs/{run}/logs"));
+        assert_eq!(status, 200, "{files}");
+        assert_eq!(files["files"][0]["name"], "gate.log", "{run}: {files}");
+        let (status, page) = get(&s, &format!("/api/projects/alpha/runs/{run}/logs/gate.log"));
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["lines"][0], line, "{run}: {page}");
+    }
+    assert!(!s.roots.state.join("logs").join("new").exists());
+}

@@ -926,9 +926,9 @@ fn a_resume_records_whether_it_went_with_an_answer_and_keeps_the_answer_in_the_n
     );
     let kept = std::fs::read_to_string(
         w.state
-            .join("orq/logs")
+            .join("orq/runs")
             .join(&next)
-            .join("resume-answer.log"),
+            .join("logs/resume-answer.log"),
     )
     .unwrap();
     assert_eq!(kept, "use the v2 endpoint\nnot v1");
@@ -950,9 +950,9 @@ fn a_resume_records_whether_it_went_with_an_answer_and_keeps_the_answer_in_the_n
     );
     assert!(!w
         .state
-        .join("orq/logs")
+        .join("orq/runs")
         .join(&next)
-        .join("resume-answer.log")
+        .join("logs/resume-answer.log")
         .exists());
 }
 
@@ -970,10 +970,11 @@ fn a_resume_answer_is_never_written_through_a_symlink_planted_in_the_logs_path()
         text(&first.stdout),
         text(&first.stderr)
     );
-    let logs = w.state.join("orq/logs");
+    // A run's logs are in its folder under `runs`, so the link is planted there.
+    let runs = w.state.join("orq/runs");
     let outside = w.state.join("outside");
-    std::fs::rename(&logs, &outside).unwrap();
-    std::os::unix::fs::symlink(&outside, &logs).unwrap();
+    std::fs::rename(&runs, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &runs).unwrap();
     let run_id = std::fs::read_dir(w.state.join("orq/runs"))
         .unwrap()
         .next()
@@ -1006,7 +1007,7 @@ fn a_resume_answer_is_never_written_through_a_symlink_planted_in_the_logs_path()
         text(&resumed.stderr)
     );
     assert!(
-        !outside.join(&next).join("resume-answer.log").exists(),
+        !outside.join(&next).join("logs/resume-answer.log").exists(),
         "the answer went through the planted symlink"
     );
 }

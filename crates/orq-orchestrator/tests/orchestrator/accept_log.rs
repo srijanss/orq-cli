@@ -116,7 +116,7 @@ fn a_failing_accept_writes_its_whole_output_to_accept_1_log_and_the_event_names_
 
     accept_run_by(&store, "run-1", "web", &failing_tests).unwrap_err();
 
-    let log = root.join("logs").join("run-1").join("accept-1.log");
+    let log = root.join("runs/run-1/logs").join("accept-1.log");
     let text = std::fs::read_to_string(&log).expect("accept-1.log");
     assert!(
         text.contains("first line of the run"),
@@ -161,7 +161,7 @@ fn a_second_accept_writes_accept_2_log_and_a_passing_one_names_its_log_too() {
     })
     .unwrap();
 
-    let log = root.join("logs").join("run-1").join("accept-2.log");
+    let log = root.join("runs/run-1/logs").join("accept-2.log");
     assert!(std::fs::read_to_string(&log).unwrap().contains("all good"));
     let completed = last_event(&store);
     assert_eq!(completed.kind, "run.completed");
@@ -252,8 +252,9 @@ fn a_second_accept_is_not_refused_while_a_child_forked_during_the_first_has_not_
     assert_eq!(
         completed.payload["log"].as_str().map(Path::new),
         Some(
-            root.join("logs")
+            root.join("runs")
                 .join("run-1")
+                .join("logs")
                 .join("accept-2.log")
                 .as_path()
         )
@@ -301,8 +302,7 @@ fn secrets_in_the_command_and_its_output_are_kept_out_of_the_accept_log_and_its_
     })
     .unwrap_err();
 
-    let text =
-        std::fs::read_to_string(root.join("logs").join("run-1").join("accept-1.log")).unwrap();
+    let text = std::fs::read_to_string(root.join("runs/run-1/logs/accept-1.log")).unwrap();
     assert!(text.contains("login failed"), "{text}");
     assert!(!text.contains(TOKEN) && !text.contains(KEY_BODY), "{text}");
     let failed = last_event(&store);

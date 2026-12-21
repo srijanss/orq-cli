@@ -274,9 +274,9 @@ fn an_investigate_run_ends_completed_with_its_report_and_no_review_gate_or_deliv
 
     let report = ran
         .home()
-        .join("state/orq/logs")
+        .join("state/orq/runs")
         .join(ran.run_id())
-        .join("report.md");
+        .join("logs/report.md");
     assert_eq!(
         std::fs::read_to_string(&report).unwrap_or_default(),
         REPORT,
@@ -318,9 +318,9 @@ fn an_investigate_sessions_prompt_has_the_investigate_wording_and_no_init_featur
         "the question is in the prompt: {prompt}"
     );
     let report = format!(
-        "{}/report.md",
+        "{}/logs/report.md",
         ran.home()
-            .join("state/orq/logs")
+            .join("state/orq/runs")
             .join(ran.run_id())
             .display()
     );

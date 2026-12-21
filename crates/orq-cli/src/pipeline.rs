@@ -140,7 +140,7 @@ pub fn launch_detached(args: &[std::ffi::OsString]) -> Result<(String, PathBuf),
     let root =
         state_root().ok_or_else(|| "no state location: set XDG_STATE_HOME or HOME".to_string())?;
     let run_id = new_run_id();
-    let logs = root.join("logs").join(&run_id);
+    let logs = orq_core::storage::run_log_dir(&root, &run_id);
     // The log can hold what the agents and git printed: the user's alone, never a shared file.
     std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
         .create(&logs)
@@ -1127,7 +1127,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     let runner_log = options
         .run_id
         .is_some()
-        .then(|| root.join("logs").join(&run_id).join("runner.log"));
+        .then(|| orq_core::storage::run_log_dir(&root, &run_id).join("runner.log"));
     let recorded = match (&resumed, &runner_log) {
         (Some(_), log) => orq_orchestrator::record_resumed_launch(
             &store,
@@ -1144,12 +1144,16 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     }
     // The answer itself is kept in the run's logs, for its page to show, never through a symlink in that path.
     if let Some(answer) = answer.filter(|_| resumed.is_some()) {
-        let kept = Path::new("logs")
-            .join(&run_id)
-            .join(orq_orchestrator::RESUME_ANSWER_LOG);
-        if let Err(err) = orq_core::storage::check_run_id(&run_id)
-            .and_then(|()| orq_core::storage::write_atomic(&root, &kept, answer.as_bytes()))
-        {
+        let kept = |()| {
+            let dir = orq_core::storage::run_log_dir(&root, &run_id);
+            let rel = dir.strip_prefix(&root).map_err(std::io::Error::other)?;
+            orq_core::storage::write_atomic(
+                &root,
+                &rel.join(orq_orchestrator::RESUME_ANSWER_LOG),
+                answer.as_bytes(),
+            )
+        };
+        if let Err(err) = orq_core::storage::check_run_id(&run_id).and_then(kept) {
             eprintln!("orq: cannot keep the answer {run_id} was resumed with: {err}");
         }
     }
@@ -1332,7 +1336,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         });
     // A run that waited for a review decision is resumed as another review of what came after the escalated head.
     let review_again = resumed.as_ref().and_then(|r| r.review_again.clone());
-    let logs = root.join("logs").join(&run_id);
+    let logs = orq_core::storage::run_log_dir(&root, &run_id);
     let resumed_from = Resumed {
         from: resumed.as_ref().map(|r| &r.from),
         implement_inherited_from: inherited.map(|r| r.from.run_id.as_str()),

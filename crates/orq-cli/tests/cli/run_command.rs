@@ -866,9 +866,9 @@ fn report_log(w: &World, run_id: &str) -> String {
     std::fs::read_to_string(
         w.env
             .state
-            .join("orq/logs")
+            .join("orq/runs")
             .join(run_id)
-            .join("review-report.log"),
+            .join("logs/review-report.log"),
     )
     .unwrap_or_default()
 }
@@ -3286,13 +3286,15 @@ fn a_detached_launch_of_a_feature_that_is_already_running_fails_with_the_reason_
         stderr(&output)
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("state: launched"));
+    // A run's logs live in its own folder, so a log directory would be a ghost run's folder too.
     assert_eq!(
         store.run_ids().unwrap(),
         ["run-active"],
-        "no ghost run was recorded"
+        "no ghost run or log directory was recorded"
     );
     assert!(
-        !env.state.join("orq/logs").exists(),
+        !env.state.join("orq/runs/run-active/logs").exists()
+            && !env.state.join("orq/logs").exists(),
         "no log directory was created"
     );
 }

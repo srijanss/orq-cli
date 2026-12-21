@@ -137,8 +137,13 @@ impl Ran {
 
     fn gate_log(&self) -> String {
         let id = self.record().run_id;
-        std::fs::read_to_string(self.home.join("state/orq/logs").join(id).join("gate.log"))
-            .unwrap_or_default()
+        std::fs::read_to_string(
+            self.home
+                .join("state/orq/runs")
+                .join(id)
+                .join("logs/gate.log"),
+        )
+        .unwrap_or_default()
     }
 
     fn entry(&self) -> serde_json::Value {

@@ -477,7 +477,7 @@ fn quick_fix_shown(
     store: &orq_orchestrator::RunStore,
     record: &orq_orchestrator::RunRecord,
     events: &[orq_orchestrator::Event],
-    logs_root: &Path,
+    state: &Path,
     quick_fix: bool,
     ci_watching: bool,
 ) -> Option<serde_json::Value> {
@@ -521,7 +521,7 @@ fn quick_fix_shown(
     // One budget for the whole diff and each round's, so the rounds do not multiply what is read.
     let mut budget = MAX_QUICK_FIX_DIFF;
     let diff = diff_shown(worktree, &base, "HEAD", &mut budget);
-    let rounds = quick_fix_rounds(store, record, events, &base, logs_root, &mut budget);
+    let rounds = quick_fix_rounds(store, record, events, &base, state, &mut budget);
     let mut shown = serde_json::json!({
         "ready": true,
         "target": record.target_branch,
@@ -640,7 +640,7 @@ fn quick_fix_rounds(
     record: &orq_orchestrator::RunRecord,
     events: &[orq_orchestrator::Event],
     base: &str,
-    logs_root: &Path,
+    state: &Path,
     budget: &mut usize,
 ) -> Vec<serde_json::Value> {
     // The runs it went round in, newest first: each resumed the one before, in the same worktree.
@@ -663,7 +663,7 @@ fn quick_fix_rounds(
             let head = gate_head(events).unwrap_or_else(|| "HEAD".to_string());
             let mut shown = serde_json::json!({
                 "run": run,
-                "note": resume_answer(events, &logs_root.join(run)),
+                "note": resume_answer(events, &orq_core::storage::run_log_dir(state, run)),
             });
             diff_shown(&record.worktree, &from, &head, budget).add_to(&mut shown);
             from = head;
@@ -1797,11 +1797,7 @@ fn note_report_log(roots: &orq_core::storage::StorageRoots, run_id: &str, note: 
 }
 
 fn report_log(roots: &orq_core::storage::StorageRoots, run_id: &str) -> std::path::PathBuf {
-    roots
-        .state
-        .join("logs")
-        .join(run_id)
-        .join("review-report.log")
+    orq_core::storage::run_log_dir(&roots.state, run_id).join("review-report.log")
 }
 
 /// The report `run_id` ended without: it ended review_ready or merged, the last line its review-report log has about a
@@ -2583,7 +2579,7 @@ impl StoreProjects {
         accepting.insert(run.to_string());
         drop(accepting);
         let (in_flight, run_id) = (self.accepting.clone(), run.to_string());
-        let logs = self.roots.state.join("logs").join(run);
+        let logs = orq_core::storage::run_log_dir(&self.roots.state, run);
         std::thread::spawn(move || {
             let _release = Released(in_flight, run_id.clone());
             if let Err(why) = orq_orchestrator::push_and_watch_quick_fix_ci(
@@ -4461,14 +4457,15 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if record.project_id != key {
             return Ok(None);
         }
-        let logs_root = self.roots.state.join("logs");
-        let dir = logs_root.join(run);
-        // A link in place of either directory would lead outside the run's own logs.
+        let dir = orq_core::storage::run_log_dir(&self.roots.state, run);
+        // A link in place of either directory (the run's folder or the old logs folder, and its logs in
+        // it) would lead outside the run's own logs.
         let real_dir = |path: &std::path::Path| match path.symlink_metadata() {
             Ok(meta) => Some(meta.is_dir()),
             Err(_) => None,
         };
-        if real_dir(&logs_root) == Some(false) || real_dir(&dir) == Some(false) {
+        let parent = dir.parent().unwrap_or(&dir);
+        if real_dir(parent) == Some(false) || real_dir(&dir) == Some(false) {
             return Ok(None);
         }
         // Only plain, non-hidden `.log` files that are not links are logs.
@@ -4630,7 +4627,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .iter()
             .filter(|event| is_review(event))
             .fold(0, advance);
-        let logs_dir = self.roots.state.join("logs").join(run);
+        let logs_dir = orq_core::storage::run_log_dir(&self.roots.state, run);
         let listed: Vec<_> = page
             .iter()
             .enumerate()
@@ -4743,11 +4740,15 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             let entry = ledger
                 .iter()
                 .find(|entry| entry.feature_name == record.feature_id);
-            let logs_root = self.roots.state.join("logs");
             let quick_fix = entry.is_some_and(|entry| entry.quick_fix);
-            if let Some(quick_fix) =
-                quick_fix_shown(&store, &record, &events, &logs_root, quick_fix, ci_watching)
-            {
+            if let Some(quick_fix) = quick_fix_shown(
+                &store,
+                &record,
+                &events,
+                &self.roots.state,
+                quick_fix,
+                ci_watching,
+            ) {
                 shown["quick_fix"] = quick_fix;
             }
             // How the run's feature is done (its ledger kind), so the page says a chore is one.
@@ -5213,7 +5214,7 @@ fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<St
 }
 
 /// The run's own log at `path`, checked by `run_log_name` and then opened through handles that follow no
-/// link: the logs directory, the run's directory in it and the file itself. A path swapped for a link or
+/// link: the folder holding `logs_dir`, `logs_dir` itself and the file. A path swapped for a link or
 /// a pipe after it was checked is not opened, or not read. `between` runs between the check and the open.
 fn open_run_log_with(
     path: &std::path::Path,
