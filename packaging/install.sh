@@ -33,7 +33,8 @@ Answers as options (each skips its question):
   --role standalone|node      --hub <url>               --agents claude,codex,pi
   --implementer <agent>       --implementer-model <m>   --reviewer <agent>   --reviewer-model <m>
   --toolchains rust,node      --projects-dir <path>     --clone "<git url> <git url>"
-  --at-login yes|no           --listen <addr:port>      --yes               --no-gum
+  --at-login yes|no           --listen <addr:port>      --other-copies link|keep
+  --yes                       --no-gum
   --dry-run                   ask and show the plan, install nothing
 EOF
 }
@@ -53,6 +54,7 @@ while [ $# -gt 0 ]; do
     --clone) CLONE="$2"; shift ;;
     --at-login) AT_LOGIN="$2"; shift ;;
     --listen) LISTEN="$2"; shift ;;
+    --other-copies) OTHER_COPIES="$2"; shift ;;
     --yes | -y) ASSUME_DEFAULTS=1 ;;
     --no-gum) NO_GUM=1 ;;
     --dry-run) DRY_RUN=1 ;;
@@ -64,7 +66,7 @@ done
 # Options given on the command line are not asked; remember which.
 GIVEN=",${ROLE:+ROLE,}${HUB:+HUB,}${AGENTS+AGENTS,}${IMPLEMENTER:+IMPLEMENTER,}${IMPLEMENTER_MODEL:+IMPLEMENTER_MODEL,}\
 ${REVIEWER:+REVIEWER,}${REVIEWER_MODEL:+REVIEWER_MODEL,}${TOOLCHAINS+TOOLCHAINS,}${PROJECTS_DIR:+PROJECTS_DIR,}\
-${CLONE+CLONE,}${AT_LOGIN:+AT_LOGIN,}${LISTEN:+LISTEN,}"
+${CLONE+CLONE,}${AT_LOGIN:+AT_LOGIN,}${LISTEN:+LISTEN,}${OTHER_COPIES:+OTHER_COPIES,}"
 given() { case "$GIVEN" in *",$1,"*) return 0 ;; esac; return 1; }
 load_answers "$ANSWERS"
 
@@ -85,6 +87,9 @@ if [ -n "$PKG_PLATFORM" ] && [ "$PKG_PLATFORM" != "$OS-$ARCH" ]; then
   exit 1
 fi
 ORQ_VERSION="$(sed -n 's/^orq=//p' "$HERE/VERSIONS" 2>/dev/null || echo '?')"
+MCPCTL_VERSION="$(sed -n 's/^mcpctl=//p' "$HERE/VERSIONS" 2>/dev/null || echo '?')"
+# Copies of orq and mcpctl outside ~/bin are looked for on the PATH the user's shell had, before ours.
+USER_PATH="$PATH"
 export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.local/share/fnm:/opt/homebrew/bin:$PATH"
 
 printf '\n\033[1morq %s installer\033[0m  (%s-%s)\n' "$ORQ_VERSION" "$OS" "$ARCH"
@@ -172,11 +177,69 @@ if [ "$AT_LOGIN" = yes ]; then
   given LISTEN || ask_text LISTEN "Address orq serve listens on" "${LISTEN:-$LISTEN_DEFAULT}"
 fi
 
+# --- what is installed already ---------------------------------------------------------------------------------
+# The first x.y.z in a program's --version output.
+version_of() { "$1" --version 2>/dev/null | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true; }
+# "old → new", "new (installed)" or "new (new)".
+change() {
+  if [ -z "$1" ]; then echo "$2 (new)"; elif [ "$1" = "$2" ]; then echo "$2 (installed)"; else echo "$1 → $2"; fi
+}
+# Every copy of $1 on the user's PATH other than ~/bin/$1, once each.
+other_copies() {
+  local d seen=":"
+  local IFS=:
+  for d in $USER_PATH; do
+    d="${d/#\~/$HOME}"
+    [ -x "$d/$1" ] && [ ! -d "$d/$1" ] || continue
+    [ "$d" = "$HOME/bin" ] && continue
+    case "$seen" in *":$d:"*) continue ;; esac
+    seen="$seen$d:"
+    # One already linked to ~/bin/$1 by an earlier install is fine.
+    [ "$(readlink "$d/$1" 2>/dev/null || true)" = "$HOME/bin/$1" ] && continue
+    echo "$d/$1"
+  done
+}
+# The version that runs today: the first on the user's PATH.
+current_version() { local p; p="$(PATH="$USER_PATH" command -v "$1" || true)"; if [ -n "$p" ]; then version_of "$p"; fi; }
+ORQ_NOW="$(current_version orq)"
+MCPCTL_NOW="$(current_version mcpctl)"
+OTHERS=()
+for b in orq mcpctl; do
+  while IFS= read -r p; do [ -n "$p" ] && OTHERS+=("$p"); done < <(other_copies "$b")
+done
+if [ ${#OTHERS[@]} -gt 0 ]; then
+  echo
+  echo "   Other copies are on your PATH; whichever comes first runs:"
+  for p in ${OTHERS[@]+"${OTHERS[@]}"}; do echo "     $p ($(version_of "$p" || echo '?'))"; done
+  given OTHER_COPIES || ask_choice OTHER_COPIES \
+    "Move them aside (to <name>.old) and link them to the new one in ~/bin, or keep them?" \
+    "${OTHER_COPIES:-link}" link keep
+fi
+# Active and installed MCP versions, from mcpctl list's NAME ACTIVE VERSIONS columns.
+MCP_LIST="$(PATH="$USER_PATH" mcpctl list 2>/dev/null || true)"
+mcp_active() { awk -v n="$1" '$1 == n { print $2 }' <<<"$MCP_LIST"; }
+# VERSIONS is every field between ACTIVE and the last one, RUNTIME.
+mcp_has() { awk -v n="$1" '$1 == n { for (i = 3; i < NF; i++) print $i }' <<<"$MCP_LIST" | tr -d , | grep -qx "$2"; }
+MCP_PLAN=""
+for src in "$HERE"/mcp/*/; do
+  [ -d "$src" ] || continue
+  name="$(basename "$src")"
+  version="$(sed -n "s/^$name=//p" "$HERE/VERSIONS" 2>/dev/null || true)"
+  MCP_PLAN="${MCP_PLAN:+$MCP_PLAN, }$name $(change "$(mcp_active "$name")" "$version")"
+done
+
 # --- the plan --------------------------------------------------------------------------------------------------
 echo
 printf '\033[1mThe plan\033[0m\n'
 echo "  machine     $ROLE${HUB:+, hub $HUB}"
-echo "  install     orq $ORQ_VERSION and mcpctl to ~/bin, the MCPs, git, uv, gh, glab"
+echo "  orq         $(change "$ORQ_NOW" "$ORQ_VERSION"), to ~/bin"
+echo "  mcpctl      $(change "$MCPCTL_NOW" "$MCPCTL_VERSION"), to ~/bin"
+for p in ${OTHERS[@]+"${OTHERS[@]}"}; do
+  if [ "$OTHER_COPIES" = link ]; then echo "              $p moved to $p.old, linked to ~/bin"; else echo "              $p kept"; fi
+done
+echo "  MCPs        ${MCP_PLAN:-none}"
+[ -z "$MCP_LIST" ] || echo "              the new versions become active; old ones stay installed (mcpctl use <name>@<version>)"
+echo "  also        git, jq, uv, gh, glab"
 echo "  agents      $AGENTS"
 [ "$ROLE" = standalone ] && echo "  runs        implementer $IMPLEMENTER/$IMPLEMENTER_MODEL, reviewer $REVIEWER/$REVIEWER_MODEL"
 echo "  toolchains  ${TOOLCHAINS:-none}"
@@ -186,7 +249,7 @@ if [ "${DRY_RUN:-0}" = 1 ]; then echo "Dry run: nothing installed or saved."; ex
 ask_yes GO "Go ahead?" yes
 [ "$GO" = yes ] || { echo "Nothing installed."; exit 0; }
 save_answers "$ANSWERS" ROLE HUB AGENTS IMPLEMENTER IMPLEMENTER_MODEL REVIEWER REVIEWER_MODEL TOOLCHAINS \
-  PROJECTS_DIR CLONE AT_LOGIN LISTEN
+  PROJECTS_DIR CLONE AT_LOGIN LISTEN OTHER_COPIES
 
 mkdir -p "$HOME/bin" "$HOME/.local/bin" "$PROJECTS_DIR"
 
@@ -252,6 +315,19 @@ for b in orq mcpctl; do
     note "$b: installed to ~/bin/$b"
   fi
 done
+# Other copies on the PATH are moved aside and linked to ~/bin, so the new one runs whatever the PATH order.
+if [ "${OTHER_COPIES:-keep}" = link ]; then
+  for p in ${OTHERS[@]+"${OTHERS[@]}"}; do
+    b="$(basename "$p")"
+    sudo_if=""
+    [ -w "$(dirname "$p")" ] || sudo_if=sudo
+    if $sudo_if mv "$p" "$p.old" && $sudo_if ln -s "$HOME/bin/$b" "$p"; then
+      note "$p: moved to $p.old, now a link to ~/bin/$b"
+    else
+      note "$p: could not move it aside; it may run instead of ~/bin/$b"
+    fi
+  done
+fi
 # A binary downloaded through a browser is quarantined by macOS; this package's are not signed.
 [ "$OS" = darwin ] && xattr -d com.apple.quarantine "$HOME/bin/orq" "$HOME/bin/mcpctl" 2>/dev/null || true
 grep -qs 'HOME/bin' "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile" 2>/dev/null ||
@@ -267,7 +343,18 @@ for src in "$HERE"/mcp/*/; do
     mkdir -p "$dest"
     cp -R "$src". "$dest/"
   fi
-  if mcpctl install "$dest" >/dev/null; then note "$name $version"; else note "$name: mcpctl install failed"; fi
+  # Installed versions never change, so one already there is only made active. Old versions stay installed.
+  MCP_LIST="$(mcpctl list 2>/dev/null || true)"
+  if mcp_has "$name" "$version"; then
+    if [ "$(mcp_active "$name")" = "$version" ]; then note "$name $version: up to date"; continue; fi
+  elif ! mcpctl install "$dest" >/dev/null; then
+    note "$name: mcpctl install failed"; continue
+  fi
+  if mcpctl use "$name@$version" >/dev/null; then
+    note "$name $version: installed and active"
+  else
+    note "$name $version: installed, but mcpctl use failed"
+  fi
 done
 
 # --- settings --------------------------------------------------------------------------------------------------
