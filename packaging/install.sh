@@ -135,10 +135,17 @@ fi
 AGENT_CHOICES=(claude codex pi)
 # An agent already on the PATH is used as it is, never reinstalled; those are ticked by default.
 agent_at() { command -v "$1" 2>/dev/null || { [ "$1" = pi ] && [ -x "$HOME/.pi/agent/bin/pi" ] && echo "$HOME/.pi/agent/bin/pi"; } || true; }
-FOUND_AGENTS="claude"
-for a in codex pi; do [ -n "$(agent_at "$a")" ] && FOUND_AGENTS="$FOUND_AGENTS,$a"; done
+# Saved answers from an earlier run never untick an agent that is installed now.
+FOUND_AGENTS="claude${AGENTS:+,$AGENTS}"
+for a in "${AGENT_CHOICES[@]}"; do
+  p_="$(agent_at "$a")"
+  if [ -n "$p_" ]; then
+    echo "   found $a: $p_"
+    has "$FOUND_AGENTS" "$a" || FOUND_AGENTS="$FOUND_AGENTS,$a"
+  fi
+done
 while :; do
-  given AGENTS || ask_multi AGENTS "Agents (claude is required; ones already installed are used as they are)" "${AGENTS:-$FOUND_AGENTS}" "${AGENT_CHOICES[@]}"
+  given AGENTS || ask_multi AGENTS "Agents (claude is required; ones already installed are used as they are)" "$FOUND_AGENTS" "${AGENT_CHOICES[@]}"
   has "$AGENTS" claude && break
   echo "   claude is required."
   AGENTS="claude${AGENTS:+,$AGENTS}"

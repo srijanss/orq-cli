@@ -97,7 +97,7 @@ ask_multi() {
   _need_tty
   local answer
   if _gum; then
-    local args=(--no-limit --header "$question  (space to pick, enter to go on)")
+    local args=(--no-limit --header "$question  (x or tab to tick, enter to go on)")
     [ -n "$default" ] && args+=(--selected "$default")
     answer="$(gum choose "${args[@]}" "$@" </dev/tty)" || exit 130
     _set "$var" "$(printf '%s' "$answer" | paste -sd, -)"
