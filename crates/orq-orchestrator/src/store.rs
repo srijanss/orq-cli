@@ -765,7 +765,9 @@ impl RunStore {
         // A record, or another create of the same id under way, claims the id.
         let temp = dir.join("run.json.tmp");
         let taken = || StoreError::AlreadyExists(record.run_id.clone());
-        if !made && dir.join("run.json").symlink_metadata().is_ok() {
+        // Only a real folder is a run's: a link in its place could lead the record anywhere.
+        let real = || dir.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+        if !made && (!real() || dir.join("run.json").symlink_metadata().is_ok()) {
             return Err(taken());
         }
         let mut file = match fs::OpenOptions::new()

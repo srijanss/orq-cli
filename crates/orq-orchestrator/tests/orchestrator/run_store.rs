@@ -284,6 +284,21 @@ fn finishing_a_run_frees_the_feature_and_only_its_owner_can_free_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_link_in_place_of_a_runs_folder_is_refused_and_nothing_is_written_through_it() {
+    let root = root("linked-run-folder");
+    let outside = root.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::create_dir_all(root.join("runs")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("runs/run-1")).unwrap();
+
+    let store = RunStore::new(&root);
+    assert!(store.create(&record("run-1")).is_err());
+
+    assert_eq!(names(&outside), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_planted_symlink_at_the_old_temporary_name_is_never_written_through() {
     let root = root("symlink");
     let outside = root.join("outside.txt");
