@@ -25,8 +25,10 @@ function QueueStateBadge({ state }) {
   return <StatusPill kind={known ? state : undefined} label={known ? undefined : String(state)} className="queue-state" data-queue-state={state} />;
 }
 
-// What a queue entry shows: a feature's start by its name, a queued Resume, Review again or Accept by its label.
+// What a queue entry shows: a feature's start by its name, a group's by its members in order, a queued
+// Resume, Review again or Accept by its label.
 function queueName(entry) {
+  if (Array.isArray(entry.members) && entry.members.length > 0) return entry.members.join(" + ");
   return typeof entry.label === "string" && entry.label !== "" && entry.kind !== "start" && entry.kind !== undefined ? entry.label : entry.feature;
 }
 

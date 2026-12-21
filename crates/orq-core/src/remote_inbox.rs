@@ -917,6 +917,9 @@ pub enum RunStart {
     /// The run that began, with what its starter should know about it, such as commits only the local
     /// target branch has, which the run will not see; safe to show.
     StartedWithWarning { run: String, warning: String },
+    /// It was put first in the project's queue, where it waits for this reason (a run limit, say)
+    /// before the queue starts it; safe to show.
+    Queued(String),
     /// Why this feature may not start a run now; safe to show.
     Refused(String),
     /// There is no such project or feature.
@@ -1698,6 +1701,9 @@ fn set_agents(
     }
 }
 
+/// What a Start's reply says when the feature waits first in the queue instead of starting now.
+const QUEUED_FIRST: &str = "queued first";
+
 /// Starts a run for the web, if actions are on, and leaves an audit line for the attempt.
 fn start_run(
     roots: &StorageRoots,
@@ -1765,6 +1771,11 @@ fn start_run(
         Some(Ok(RunStart::StartedWithWarning { run, warning })) => {
             audit(Outcome::Allowed, Some(&run), named.as_deref());
             reply(202, json!({ "run": run, "warning": warning }))
+        }
+        Some(Ok(RunStart::Queued(why))) => {
+            let reason = format!("{QUEUED_FIRST}: {why}");
+            audit(Outcome::Allowed, None, Some(&reason));
+            reply(202, json!({ "queued": QUEUED_FIRST, "reason": why }))
         }
         Some(Ok(RunStart::Refused(why))) => {
             audit(Outcome::Refused, None, Some(&why));

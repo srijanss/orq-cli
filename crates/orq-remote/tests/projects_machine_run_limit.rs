@@ -1,7 +1,7 @@
 //! The machine's run limit and disk floor (`[runs]` in this machine's config) through the web: the
 //! project listing carries the machine's active runs, limits and free disk, each project's
-//! `start_blocked` gives the machine's reason, and a start or a blocked run's resume the machine
-//! refuses is a 409 that never reaches the launcher, while a paused run's resume is not counted.
+//! `start_blocked` gives the machine's reason, and a blocked run's resume the machine refuses is a
+//! 409 that never reaches the launcher, while a paused run's resume is not counted.
 //!
 //! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
 //! in the process, which is safe only while no other test in the binary touches that variable.
@@ -183,8 +183,7 @@ fn seeded_run(s: &Setup, repo: &Path, run_id: &str, feature: &str) -> (RunStore,
 const MACHINE_FULL: &str = "this machine already has 1 active run (alpha run-seed): wait for it to finish, or raise [runs] max_active";
 
 #[test]
-fn on_a_full_machine_the_listing_says_so_and_a_start_in_another_project_is_a_409_with_the_machines_reason(
-) {
+fn on_a_full_machine_the_listing_says_so_with_the_machines_reason_until_the_run_ends() {
     let s = setup("machine-full", "[runs]\nmax_active = 1\n");
     let alpha = git_repo(&s, "alpha");
     git_repo(&s, "beta");
@@ -218,16 +217,8 @@ fn on_a_full_machine_the_listing_says_so_and_a_start_in_another_project_is_a_409
         "{body}"
     );
     assert_eq!(
-        send(&s, "POST", "/api/projects/beta/features/COM-01/runs", b""),
-        (409, json!({"error": MACHINE_FULL}))
-    );
-    assert_eq!(
         send(&s, "GET", "/api/projects/beta/features", b"").1["start_blocked"],
         json!(MACHINE_FULL)
-    );
-    assert!(
-        s.launcher.started.lock().unwrap().is_empty(),
-        "a refused start never reaches the launcher"
     );
 
     event(
@@ -291,23 +282,7 @@ fn a_paused_runs_resume_is_not_counted_but_a_blocked_runs_is_refused_on_a_full_m
 }
 
 #[test]
-fn a_malformed_runs_setting_refuses_a_start_naming_the_key() {
-    let s = setup("machine-malformed", "[runs]\nmax_active = 0\n");
-    git_repo(&s, "alpha");
-    let (status, body) = send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b"");
-    assert_eq!(status, 409, "{body}");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("[runs] max_active must be empty or a whole number of at least 1"),
-        "{body}"
-    );
-    assert!(s.launcher.started.lock().unwrap().is_empty());
-}
-
-#[test]
-fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_start_is_a_409() {
+fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_resume_is_a_409() {
     let s = setup("machine-disk", "[runs]\nmin_free_disk_gb = 15\n");
     let alpha = git_repo(&s, "alpha");
     // A paused run whose worktree is on another filesystem (a tmpfs): its resume measures there.
@@ -334,7 +309,6 @@ fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_start_is_
     // SAFETY: the only test in this binary that sets it.
     unsafe { std::env::set_var("ORQ_TEST_FREE_DISK_BYTES", "9800000000") };
     let body = listing(&s);
-    let started = send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b"");
     let resumed = send(
         &s,
         "POST",
@@ -364,8 +338,6 @@ fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_start_is_
         .unwrap_or_default()
         .to_string();
     assert!(blocked.starts_with("only 9.8 GB free on ") && blocked.ends_with("(this machine needs 15 GB to start a run): free some space, or lower [runs] min_free_disk_gb"), "{body}");
-    assert_eq!(started, (409, json!({"error": blocked})));
-    assert!(s.launcher.started.lock().unwrap().is_empty());
 }
 
 #[test]

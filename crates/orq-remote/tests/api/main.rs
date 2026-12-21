@@ -94,3 +94,4 @@ mod review_stale_change;
 mod serve_repairs_missing_reviews;
 mod serve_upgrade_under_runs;
 mod server;
+mod web_start_through_queue;

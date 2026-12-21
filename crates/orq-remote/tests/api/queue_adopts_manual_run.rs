@@ -1,5 +1,5 @@
-//! A queued feature started by hand (the web's Start, a group run, or a run the queue finds in the run
-//! store, started by the CLI or an older orq) counts as its queue entry: the entry takes the run, so it
+//! A queued feature started by hand (the web's Start, or a run the queue finds in the run store,
+//! started by the CLI or an older orq) counts as its queue entry: the entry takes the run, so it
 //! leaves when the run is done, is marked failed when it fails and holds the starts below while it waits
 //! for review, as the queue's own starts do. Each round is driven here with a fake launcher.
 
@@ -603,32 +603,6 @@ fn a_run_of_the_second_its_entry_was_added_in_is_adopted_only_while_it_is_still_
     );
 }
 
-#[test]
-fn a_group_run_started_by_hand_adopts_each_member_entry() {
-    let s = setup(
-        "adopt-group",
-        &["COM-01", "COM-02", "COM-03"],
-        Delivery::Review,
-        |_| {},
-    );
-    let run = start(&s, "COM-01", json!({"group": ["COM-01", "COM-02"]}));
-    assert_eq!(
-        by_feature(&s),
-        rows(&[
-            ("COM-01", "running", Some(&run)),
-            ("COM-02", "running", Some(&run)),
-            ("COM-03", "next", None)
-        ])
-    );
-    assert_eq!(
-        adopted_events(&s, &run),
-        [
-            json!({"feature": "COM-01", "by": "web"}),
-            json!({"feature": "COM-02", "by": "web"})
-        ]
-    );
-}
-
 /// The queue's entry for `feature` itself (not a queued action on one of its runs): the run it holds.
 fn entry_run(s: &Setup, feature: &str) -> Option<String> {
     Store::open(&s.roots.database())
@@ -773,13 +747,4 @@ fn of_several_runs_started_by_hand_the_entry_takes_the_newest() {
         Vec::<String>::new(),
         "the queue started nothing"
     );
-}
-
-#[test]
-fn a_run_of_a_feature_not_in_the_queue_changes_nothing() {
-    let s = setup("adopt-not-queued", &["COM-01"], Delivery::Review, |_| {});
-    let run = start(&s, "COM-03", json!({}));
-    assert_eq!(states(&s), rows(&[("COM-01", "next", None)]));
-    assert_eq!(adopted_events(&s, &run), Vec::<Value>::new());
-    assert_eq!(adopted_audit(&s), Vec::<Value>::new());
 }

@@ -111,6 +111,9 @@ pub struct QueuedFeature {
     pub action: Option<QueueAction>,
     /// Why the entry is no longer needed, once it was skipped for that.
     pub skipped: Option<String>,
+    /// For a group's start, the features of its one group run, in the order to run them; `feature`
+    /// is the first.
+    pub members: Option<Vec<String>>,
 }
 
 /// A project's queue: its entries in order, and the reason it is paused, if it is.
@@ -126,7 +129,7 @@ impl Store {
         let key = project_key(root)?;
         let mut statement = self
             .conn
-            .prepare("SELECT feature, added_at, added_by, implementer, reviewer, run_id, failed, kind, target_run, answer, skipped FROM run_queue WHERE project_root = ?1 ORDER BY position")
+            .prepare("SELECT feature, added_at, added_by, implementer, reviewer, run_id, failed, kind, target_run, answer, skipped, members FROM run_queue WHERE project_root = ?1 ORDER BY position")
             .map_err(db)?;
         let rows = statement
             .query_map(params![key], |row| {
@@ -152,6 +155,9 @@ impl Store {
                     failed: row.get(6)?,
                     action,
                     skipped: row.get(10)?,
+                    members: row
+                        .get::<_, Option<String>>(11)?
+                        .and_then(|members| serde_json::from_str(&members).ok()),
                 })
             })
             .map_err(db)?;
@@ -245,6 +251,69 @@ impl Store {
         }
         tx.commit().map_err(db)?;
         Ok(added)
+    }
+
+    /// Puts `feature` first in the queue, to start with `profiles` (the project's own when none), as a
+    /// Start asks: moved there when it is queued already, a failed run it held forgotten so that it
+    /// waits to start again, else added. Whether it was queued already; refused with `InvalidInput`
+    /// when a new entry would make the queue hold more than [`QUEUE_LIMIT`].
+    ///
+    /// With `members`, the entry is a group's one run of those features in order (`feature` is the
+    /// first): the other members' own entries that wait to start are taken out of the queue.
+    pub fn queue_put_first(
+        &self,
+        root: &Path,
+        feature: &str,
+        members: Option<&[String]>,
+        profiles: Option<&QueueProfiles>,
+        added_by: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let key = project_key(root)?;
+        let (implementer, reviewer) = match profiles {
+            Some(p) => (Some(p.implementer.as_str()), Some(p.reviewer.as_str())),
+            None => (None, None),
+        };
+        let members_json = members
+            .map(|members| serde_json::to_string(members).map_err(|e| Error::other(e.to_string())))
+            .transpose()?;
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
+        for member in members.unwrap_or_default().iter().filter(|m| *m != feature) {
+            tx.execute(
+                "DELETE FROM run_queue WHERE project_root = ?1 AND feature = ?2 AND (run_id IS NULL OR failed = 1)",
+                params![key, member],
+            )
+            .map_err(db)?;
+        }
+        let (count, first, queued): (i64, i64, bool) = tx
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MIN(position), 1), COALESCE(MAX(feature = ?2), 0) FROM run_queue WHERE project_root = ?1",
+                params![key, feature],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(db)?;
+        if queued {
+            tx.execute(
+                "UPDATE run_queue SET position = ?3, implementer = ?4, reviewer = ?5, members = ?6, skipped = NULL, run_id = CASE WHEN failed = 1 THEN NULL ELSE run_id END, failed = 0 WHERE project_root = ?1 AND feature = ?2",
+                params![key, feature, first - 1, implementer, reviewer, members_json],
+            )
+            .map_err(db)?;
+        } else {
+            if count as usize >= QUEUE_LIMIT {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("the queue holds at most {QUEUE_LIMIT} features; {count} are queued"),
+                ));
+            }
+            tx.execute(
+                "INSERT INTO run_queue (project_root, feature, position, added_at, added_by, implementer, reviewer, members) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![key, feature, first - 1, now, added_by, implementer, reviewer, members_json],
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        Ok(queued)
     }
 
     /// Adds run `action` to the end of the queue and returns its entry name; `None` when the same

@@ -32,7 +32,7 @@ pub struct ReviewRecord {
 /// Each entry upgrades the schema by one version; entries are never edited
 /// once released, only appended. Version 3's `run_pins` belonged to run pins, which were removed:
 /// version 7 drops it in code (see [`PINS_REMOVED_VERSION`]).
-const MIGRATIONS: [&str; 19] = [
+const MIGRATIONS: [&str; 20] = [
     "
     CREATE TABLE reviews (
         run_id      TEXT    NOT NULL,
@@ -204,6 +204,9 @@ const MIGRATIONS: [&str; 19] = [
     "
     ALTER TABLE project_settings ADD COLUMN delivery_review INTEGER NOT NULL DEFAULT 1;
 ",
+    "
+    ALTER TABLE run_queue ADD COLUMN members TEXT;
+",
 ];
 
 /// Whether each migration, by version, changes or drops something an older Orq reads or writes. A migration that
@@ -211,7 +214,7 @@ const MIGRATIONS: [&str; 19] = [
 /// breaks them raises the database's `compat_from`, so they are refused instead of misreading it.
 const BREAKING: [bool; MIGRATIONS.len()] = [
     true, false, false, false, false, false, true, false, false, false, false, false, false, false,
-    false, false, false, false, false,
+    false, false, false, false, false, false,
 ];
 
 /// Whether migration `version` leaves an older Orq unable to use the database. An unknown version is taken as breaking.

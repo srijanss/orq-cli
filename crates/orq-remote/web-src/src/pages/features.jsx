@@ -153,7 +153,7 @@ function LaunchAction({ feature, control }) {
       const body = await jsonOrNull(response);
       if (response.ok) {
         const run = body !== null && typeof body.run === "string" ? body.run : "";
-        setNote(withWarning(run === "" ? "Started." : "Started run " + run + ".", body));
+        setNote(startNote(run === "" ? "Started." : "Started run " + run + ".", body));
         setRun(run);
         setPhase("done");
         control.onDone();
@@ -318,7 +318,7 @@ function StartMarked({ names, queued = [], control, onFinished, place = null }) 
       const run = reply !== null && typeof reply.run === "string" ? reply.run : "";
       if (ok) {
         const what = grouped ? "group run" : "run";
-        text = withWarning(run === "" ? "Started " + name + "." : "Started " + what + " " + run + " for " + name + ".", reply);
+        text = startNote(run === "" ? "Started " + name + "." : "Started " + what + " " + run + " for " + name + ".", reply);
         started = run;
       }
       else if (response.status === 403) text = name + ": Not allowed.";
@@ -330,7 +330,7 @@ function StartMarked({ names, queued = [], control, onFinished, place = null }) 
     onFinished([{ name, ok, text, run: started, projectId: control.projectId }]);
   };
   const asked = "Start " + featuresPhrase(names, place) + (grouped ? " as one group run" : "") + " with " + choice.phrase + "?";
-  const detail = queued.length === 0 ? null : grouped ? "In the queue: " + queued.join(", ") + "; this run will count as their queue entries." : QUEUED_START_DETAIL;
+  const detail = queued.length === 0 ? null : grouped ? "In the queue: " + queued.join(", ") + "; this group run goes first in the queue as one entry for them." : QUEUED_START_DETAIL;
   return (
     <div className="run-action">
       {phase === "idle" ? <button type="button" className="primary-button" data-start-marked disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}><Icon name="play" size={16} />{label}</button> : null}
@@ -442,7 +442,15 @@ function SwipeButton({ feature, onPress }) {
 const RESTART_START_QUESTION = "orq will restart after this run; start anyway?";
 
 // A start by hand of a feature waiting in the queue takes its queue entry; its Start question says so.
-const QUEUED_START_DETAIL = "This feature is in the queue; this run will count as its queue entry.";
+const QUEUED_START_DETAIL = "This feature is in the queue; this start goes first in it.";
+
+// What a Start's reply says: the run started, or it went first in the queue to wait there, and why.
+function startNote(text, body) {
+  if (body !== null && typeof body.queued === "string") {
+    return "Queued first" + (typeof body.reason === "string" && body.reason !== "" ? ": " + body.reason : "") + ".";
+  }
+  return withWarning(text, body);
+}
 const queuedDetail = (feature) => (feature.queued === true ? QUEUED_START_DETAIL : null);
 
 // blockedNote: whether Start shows why it is held back beside it; a feature's page shows that once under its actions instead.
@@ -450,7 +458,7 @@ function FeatureAction({ feature, control, asking = false, onCancel = null, bloc
   const name = encodeURIComponent(feature.name);
   const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
   return feature.status === "pending"
-    ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} blocked={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} detail={queuedDetail(feature)} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => withWarning(run === "" ? "Started." : "Started run " + run + ".", body)} />
+    ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} blocked={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} detail={queuedDetail(feature)} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => startNote(run === "" ? "Started." : "Started run " + run + ".", body)} />
     : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => withWarning("Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending.", reply)} />;
 }
 

@@ -1,13 +1,13 @@
-//! A start by hand of a feature that waits in the project's queue counts as its queue entry: the Start
-//! question on the feature's page says so before it starts, and says nothing of the queue for a feature
-//! that is not queued.
+//! A start by hand of a feature that waits in the project's queue moves its entry to the front: the
+//! Start question on the feature's page says so before it starts, and says nothing of the queue for a
+//! feature that is not queued.
 
 use crate::web_deps;
 
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SAID: &str = "This feature is in the queue; this run will count as its queue entry.";
+const SAID: &str = "This feature is in the queue; this start goes first in it.";
 const DETAIL: &str = ".confirm .confirm-detail";
 
 fn ledger() -> Value {
@@ -62,7 +62,7 @@ fn asked(feature: &str) -> Option<Vec<String>> {
 }
 
 #[test]
-fn starting_a_queued_feature_says_the_run_will_count_as_its_queue_entry() {
+fn starting_a_queued_feature_says_the_start_goes_first_in_the_queue() {
     let Some(texts) = asked("waiting") else {
         return;
     };

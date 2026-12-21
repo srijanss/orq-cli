@@ -420,8 +420,12 @@ fn a_project_with_no_run_limit_refuses_starting_a_second_quick_fix_by_hand() {
     );
     seed_run(&s.roots.state, &alpha, "run-quick", "Q-01");
     let (status, body) = send(&s, "POST", "/api/projects/alpha/features/Q-02/runs", b"");
-    assert_ne!(status, 202, "never two quick fixes at once: {body}");
-    assert!(body.to_string().contains("Q-01"), "{body}");
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(
+        body["queued"], "queued first",
+        "never two quick fixes at once: {body}"
+    );
+    assert!(body["reason"].to_string().contains("Q-01"), "{body}");
     assert!(started(&s).is_empty());
 
     let (status, body) = send(&s, "POST", "/api/projects/alpha/features/N-01/runs", b"");

@@ -72,6 +72,10 @@ impl StoreProjects {
         if !database.exists() {
             return;
         }
+        let _held = self
+            .queue_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         after_merge::close_interrupted(&RunStore::new(&self.roots.state), &self.roots.state);
         // A merge no round settled (the server restarted as its run ended) gets its go now.
         self.settle_unsettled();
@@ -375,7 +379,7 @@ impl StoreProjects {
             }
             let quick = quick_fixes.starts(entry);
             match &entry.action {
-                None if start_wait(&ledger, &unlanded, &entry.feature).is_err() => continue,
+                None if entry_start_wait(&ledger, &unlanded, entry).is_err() => continue,
                 None => {}
                 // An action its run no longer needs is marked so and passed over, never started.
                 Some(action) => {
@@ -582,7 +586,12 @@ impl StoreProjects {
                         implementer: p.implementer.clone(),
                         reviewer: p.reviewer.clone(),
                     });
-                    match self.launch_queued(id, &entry.feature, profiles.as_ref()) {
+                    match self.launch_queued(
+                        id,
+                        &entry.feature,
+                        entry.members.as_deref(),
+                        profiles.as_ref(),
+                    ) {
                         Ok(RunStart::Started(run) | RunStart::StartedWithWarning { run, .. }) => {
                             // Removed while it started, the queue no longer follows the run, which
                             // goes on; removed and added again, the new entry follows this run.
@@ -606,7 +615,7 @@ impl StoreProjects {
                         {
                             return Ok(started)
                         }
-                        Ok(RunStart::Refused(why)) => {
+                        Ok(RunStart::Refused(why) | RunStart::Queued(why)) => {
                             Some(format!("{} could not start: {why}", entry.feature))
                         }
                         Ok(RunStart::Unknown) => Some(format!(
@@ -740,40 +749,108 @@ impl StoreProjects {
             .unwrap_or_default()
     }
 
-    /// A run of `members` (one feature, or a group's) started from the web in project `id` (`git`): each
-    /// member's queued start that has no run and isn't skipped takes `run`, as the queue's own start does.
-    pub(super) fn adopt_started(
+    /// The web's Start of `feature` in project `id` (`git`, whose quick fixes are `quick`), with the
+    /// chosen `profiles`, checked already: it goes first in the queue, and is started at once through
+    /// `launch` when the run limits and the disk allow, as the queue starts an entry, its entry then
+    /// holding the run, recorded as started from the web. Otherwise it waits there, and the reply says
+    /// why: a run limit is waited out, anything else pauses the queue, as in a round. A paused queue
+    /// does not hold it: a Start is an explicit ask. A group's Start passes its `members` in order,
+    /// `feature` the first: one entry, started as one group run.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_first(
         &self,
         id: &str,
         git: &orq_git::Project,
-        members: &[String],
-        run: &str,
-    ) {
-        let database = self.roots.database();
-        if !database.exists() {
-            return;
-        }
+        quick: &QuickFixes,
+        feature: &str,
+        members: Option<&[String]>,
+        profiles: Option<&LaunchProfiles>,
+        launch: impl FnOnce() -> Result<RunStart, String>,
+    ) -> Result<RunStart, String> {
+        let _held = self
+            .queue_starts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let failed = |e: std::io::Error| e.to_string();
         let root = orq_git::main_checkout_root(git).unwrap_or_else(|| git.root.clone());
-        let runs = RunStore::new(&self.roots.state);
-        let adopted = Store::open(&database).and_then(|store| {
-            for entry in store.queue(&root)?.entries {
-                if adoptable(&entry) && members.contains(&entry.feature) {
-                    self.adopt(
-                        &store,
-                        &runs,
-                        id,
-                        &root,
-                        &entry.feature,
-                        run,
-                        StartedBy::Web,
-                    )?;
-                }
-            }
-            Ok(())
+        let store = Store::open(&self.roots.database()).map_err(failed)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        let chosen = profiles.map(|p| QueueProfiles {
+            implementer: p.implementer.clone(),
+            reviewer: p.reviewer.clone(),
         });
-        if let Err(error) = adopted {
-            eprintln!("orq: the queue could not take the run {run}: {error}");
+        let was_queued =
+            match store.queue_put_first(&root, feature, members, chosen.as_ref(), "web", now) {
+                Ok(was_queued) => was_queued,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                    return Ok(RunStart::Refused(error.to_string()))
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+        let runs = RunStore::new(&self.roots.state);
+        let settings = self.settings_of_git(git)?;
+        let machine = self.machine_runs_now()?;
+        let waits = LimitWaits::of(&self.roots, git);
+        let queued = |why: &str| Ok(RunStart::Queued(orq_core::redact::redact(why)));
+        // The slots are counted as a round counts them: a queued Accept running its tests holds one.
+        let mut active = quick.active_runs(&runs, &orq_git::project_id(git))?;
+        let queue = store.queue(&root).map_err(failed)?;
+        for (run_id, feature_id) in self.queued_accepts_going(&queue, &runs) {
+            if !active.iter().any(|run| run.run_id == run_id) {
+                active.push(orq_orchestrator::LaneRun {
+                    run_id,
+                    feature_id,
+                    quick_fix: false,
+                });
+            }
         }
+        let starting_quick = members.is_none() && quick.named(feature);
+        let active = match counted_for_start(quick, Some(starting_quick), active) {
+            Ok(active) => active,
+            Err(why) => return queued(&why),
+        };
+        if let Some(why) = orq_orchestrator::limit_refusal(
+            &git.name,
+            settings.max_active_runs,
+            &active,
+        )
+        .or_else(|| {
+            orq_orchestrator::machine_limit_refusal(machine.limits.max_active, &machine.active)
+        }) {
+            waits.add(feature);
+            return queued(&why);
+        }
+        if let Some(why) = start_blocked(git, &settings, &active, &machine)? {
+            store
+                .queue_pause(&root, &orq_core::redact::redact(&why))
+                .map_err(failed)?;
+            self.push_queue_news(id, "queue_paused", None);
+            return queued(&why);
+        }
+        let started = launch();
+        match &started {
+            Ok(RunStart::Started(run) | RunStart::StartedWithWarning { run, .. }) => {
+                self.adopt(&store, &runs, id, &root, feature, run, StartedBy::Web)
+                    .map_err(failed)?;
+                waits.remove(feature);
+                // Watched from its launch, so a run that merges before the next round still gets its go.
+                after_merge::watch(&self.roots.state, &root, run);
+            }
+            Ok(RunStart::Refused(_)) | Err(_)
+                if self.limit_reached(&runs, git, &settings, &machine)? =>
+            {
+                waits.add(feature);
+                return queued(LIMIT_WAIT_REASON);
+            }
+            // A start that did not happen leaves the queue as it was, but for the order.
+            _ if !was_queued => {
+                store.queue_remove(&root, feature).map_err(failed)?;
+            }
+            _ => {}
+        }
+        started
     }
 
     /// Queued `feature` of project `id`, whose main checkout is `root`, takes `run`, started by hand
@@ -1681,13 +1758,7 @@ fn unlanded_dependencies(
         .entries
         .iter()
         .filter(|entry| entry.run.is_none() && entry.action.is_none() && entry.skipped.is_none());
-    unlanded_of(
-        store,
-        runs,
-        git,
-        ledger,
-        starts.map(|entry| entry.feature.as_str()),
-    )
+    unlanded_of(store, runs, git, ledger, starts.flat_map(started_features))
 }
 
 /// Why each dependency of `features` that has a run in `runs` has not landed yet, as
@@ -1883,6 +1954,53 @@ fn start_wait(
     Err(format!("waiting for {}", named.join(", ")))
 }
 
+/// Whether queued start `entry` may go now, as [`start_wait`] says for one feature; a group's start
+/// goes by the ledger's group rule, with each dependency outside the group landed.
+fn entry_start_wait(
+    ledger: &[FeatureEntry],
+    unlanded: &std::collections::HashMap<String, String>,
+    entry: &QueuedFeature,
+) -> Result<(), String> {
+    let Some(members) = &entry.members else {
+        return start_wait(ledger, unlanded, &entry.feature);
+    };
+    orq_features::order_run_group(ledger, members).map_err(|why| why.to_string())?;
+    let mut waiting: Vec<String> = Vec::new();
+    for dep in outside_dependencies(ledger, members) {
+        if let Some(why) = unlanded.get(dep) {
+            waiting.push(format!("{dep} ({why})"));
+        }
+    }
+    match waiting.is_empty() {
+        true => Ok(()),
+        false => Err(format!("waiting for {}", waiting.join(", "))),
+    }
+}
+
+/// The features queued start `entry` runs: a group's members in order, else its own feature.
+fn started_features(entry: &QueuedFeature) -> Vec<&str> {
+    match &entry.members {
+        Some(members) => members.iter().map(String::as_str).collect(),
+        None => vec![entry.feature.as_str()],
+    }
+}
+
+/// The dependencies of `members` in `ledger` that are not members themselves, each named once.
+fn outside_dependencies<'l>(ledger: &'l [FeatureEntry], members: &[String]) -> Vec<&'l str> {
+    let mut deps: Vec<&str> = Vec::new();
+    for listed in ledger
+        .iter()
+        .filter(|listed| members.contains(&listed.feature_name))
+    {
+        for dep in &listed.depends_on {
+            if !members.contains(dep) && !deps.contains(&dep.as_str()) {
+                deps.push(dep);
+            }
+        }
+    }
+    deps
+}
+
 /// Why the last accept of run `run` failed, when the run is still where that failure left it.
 fn accept_failed(runs: &RunStore, run: &str) -> Option<String> {
     let summary = orq_orchestrator::summarize_run(&runs.events(run).ok()?);
@@ -2035,7 +2153,7 @@ fn queue_json_with(
             let quick_fix = quick.starts(entry);
             let eligible = || match &entry.action {
                 Some(_) => Ok(()),
-                None => start_wait(ledger, unlanded, &entry.feature),
+                None => entry_start_wait(ledger, unlanded, entry),
             };
             let (state, reason) = match (&entry.run, entry.failed) {
                 _ if entry.skipped.is_some() => ("skipped", entry.skipped.as_ref().map(|why| format!("No longer needed: {why}"))),
@@ -2077,6 +2195,7 @@ fn queue_json_with(
                 "kind": action.map_or("start", |action| action.kind.as_str()),
                 "quick_fix": quick_fix,
                 "label": entry_label(entry),
+                "members": entry.members,
                 "target_run": action.map(|action| &action.run),
                 "answer": action.and_then(|action| action.answer.as_ref()).map(|answer| orq_core::redact::redact(answer)),
                 "state": state,
@@ -2285,9 +2404,9 @@ impl QuickFixes {
         self.0.contains_key(&orq_orchestrator::feature_id(feature))
     }
 
-    /// Whether queued `entry` starts a quick fix.
+    /// Whether queued `entry` starts a quick fix; a group never is one.
     fn starts(&self, entry: &QueuedFeature) -> bool {
-        entry.action.is_none() && self.named(&entry.feature)
+        entry.action.is_none() && entry.members.is_none() && self.named(&entry.feature)
     }
 
     /// The quick fixes' feature ids, as the run store takes them.
@@ -2362,26 +2481,27 @@ fn ordered<'a>(
         let quick = quick_at[at];
         (!quick, if quick { entries[at].added_at } else { 0 }, at)
     };
-    let depends_on: HashMap<&str, &[String]> = ledger
-        .iter()
-        .map(|entry| (entry.feature_name.as_str(), &entry.depends_on[..]))
-        .collect();
+    // A group's entry stands for each of its members, and waits on what they depend on outside it.
     let position: HashMap<&str, usize> = entries
         .iter()
         .enumerate()
-        .map(|(at, entry)| (entry.feature.as_str(), at))
+        .flat_map(|(at, entry)| {
+            started_features(entry)
+                .into_iter()
+                .map(move |name| (name, at))
+        })
         .collect();
     // For each queued feature, how many of its dependencies are still queued before it, and which
     // queued features wait on it.
     let mut waiting_on = vec![0usize; entries.len()];
     let mut dependents = vec![Vec::new(); entries.len()];
     for (at, entry) in entries.iter().enumerate() {
-        for dep in depends_on
-            .get(entry.feature.as_str())
-            .copied()
-            .unwrap_or_default()
-        {
-            if let Some(&of) = position.get(dep.as_str()) {
+        let names: Vec<String> = started_features(entry)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        for dep in outside_dependencies(ledger, &names) {
+            if let Some(&of) = position.get(dep).filter(|&&of| of != at) {
                 waiting_on[at] += 1;
                 dependents[of].push(at);
             }
@@ -2408,12 +2528,13 @@ fn ordered<'a>(
     placed
 }
 
-/// How the page and `orq queue list` name an entry: `Start <feature>`, or the action and its run.
+/// How the page and `orq queue list` name an entry: `Start <feature>` (a group's members, joined by
+/// ` + `), or the action and its run.
 pub fn entry_label(entry: &QueuedFeature) -> String {
-    entry
-        .action
-        .as_ref()
-        .map_or_else(|| format!("Start {}", entry.feature), action_label)
+    entry.action.as_ref().map_or_else(
+        || format!("Start {}", started_features(entry).join(" + ")),
+        action_label,
+    )
 }
 
 /// `Resume <run>`, `Review again <run>` or `Accept <run>`.
@@ -2909,7 +3030,7 @@ fn oldest_waiting(
             && !entry.failed
             && entry.skipped.is_none()
             && !(lane_taken && quick.starts(entry))
-            && (entry.action.is_some() || start_wait(&ledger, &unlanded, &entry.feature).is_ok())
+            && (entry.action.is_some() || entry_start_wait(&ledger, &unlanded, entry).is_ok())
     };
     queue
         .entries
@@ -2941,6 +3062,7 @@ mod tests {
             failed: false,
             action: None,
             skipped: None,
+            members: None,
         }
     }
 

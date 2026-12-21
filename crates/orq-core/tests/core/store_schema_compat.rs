@@ -44,10 +44,20 @@ fn upgrade_as_newer_orq(db: &std::path::Path, breaking: bool) -> u32 {
 }
 
 #[test]
+fn version_20_only_adds_the_members_of_a_queued_group() {
+    let db = scratch("v20");
+    drop(Store::open(&db).unwrap());
+    assert_eq!(Store::LATEST_VERSION, 20);
+    assert!(
+        !orq_core::store::is_breaking(20),
+        "migration 20 only adds the queue's group members column"
+    );
+}
+
+#[test]
 fn version_14_is_additive_so_a_schema_10_orq_keeps_recording_reviews_in_a_schema_14_database() {
     let db = scratch("v14");
     drop(Store::open(&db).unwrap());
-    assert_eq!(Store::LATEST_VERSION, 19);
     assert!(
         !orq_core::store::is_breaking(19),
         "migration 19 only adds the delivery review column"
@@ -90,7 +100,7 @@ fn version_14_is_additive_so_a_schema_10_orq_keeps_recording_reviews_in_a_schema
     );
     assert_eq!(
         older.schema_version().unwrap(),
-        19,
+        Store::LATEST_VERSION,
         "an older Orq never downgrades the database"
     );
     drop(older);

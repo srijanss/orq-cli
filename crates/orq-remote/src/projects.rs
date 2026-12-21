@@ -1742,6 +1742,9 @@ pub struct StoreProjects {
     accept_tests: AcceptTests,
     accepting: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     before_queue_slot_count: Option<BeforeQueueSlotCount>,
+    /// Held by a round of the queues and by the web's Start, so that each counts the slots the other
+    /// took: the two never start runs at once.
+    queue_starts: std::sync::Mutex<()>,
     backfilled: std::sync::Once,
     report_builder: Option<ReportBuilder>,
     server: Option<std::sync::Arc<dyn orq_core::remote_inbox::ServerControl>>,
@@ -1877,6 +1880,7 @@ impl StoreProjects {
             }),
             accepting: Default::default(),
             before_queue_slot_count: None,
+            queue_starts: Default::default(),
             backfilled: std::sync::Once::new(),
             report_builder: None,
             server: None,
@@ -2607,15 +2611,20 @@ impl StoreProjects {
         self.start_run(id, target, profiles, true)
     }
 
-    /// [`Self::launch`] of the queue's own start of `feature`: it is the queue entry already, and its
-    /// dependencies have landed, so it is neither adopted nor warned about.
+    /// [`Self::launch`] of the queue's own start of `feature`, or of a group's `members`: it is the
+    /// queue entry already, and its dependencies have landed, so it is not warned about.
     fn launch_queued(
         &self,
         id: &str,
         feature: &str,
+        members: Option<&[String]>,
         profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
     ) -> Result<orq_core::remote_inbox::RunStart, String> {
-        self.start_run(id, Launch::One(feature), profiles, false)
+        let target = match members {
+            Some(members) => Launch::Group(members),
+            None => Launch::One(feature),
+        };
+        self.start_run(id, target, profiles, false)
     }
 
     /// Starts `target` as [`Self::launch`] says; `by_hand` when a person started it, not the queue.
@@ -2693,36 +2702,65 @@ impl StoreProjects {
             Launch::One(feature) => quick.named(feature),
             Launch::Group(_) => false,
         };
-        if let Some(why) = self.start_blocked_of(&git, Some((&quick, starting_quick)))? {
-            return Ok(RunStart::Refused(why));
-        }
         // A person starting one feature by hand may start it before its dependency has landed, but is
         // told so, in the words the queue page uses.
         let waiting = match target {
             Launch::One(feature) if by_hand => self.dependency_wait(&git, &ledger, feature)?,
             _ => None,
         };
+        let launch = || {
+            Self::launch_now(
+                launcher.as_ref(),
+                &project.path,
+                target,
+                &ordered,
+                profiles,
+                waiting.clone(),
+            )
+        };
+        // The web's Start goes through the queue: first in it, started at once when a slot is free. A
+        // group is one entry, named by its first member.
+        if by_hand {
+            return match target {
+                Launch::One(feature) => {
+                    self.start_first(id, &git, &quick, feature, None, profiles, launch)
+                }
+                Launch::Group(_) => match ordered.first() {
+                    Some(lead) => {
+                        self.start_first(id, &git, &quick, lead, Some(&ordered), profiles, launch)
+                    }
+                    None => Ok(RunStart::Refused("the group has no features".to_string())),
+                },
+            };
+        }
+        if let Some(why) = self.start_blocked_of(&git, Some((&quick, starting_quick)))? {
+            return Ok(RunStart::Refused(why));
+        }
+        launch()
+    }
+
+    /// Starts `target` (whose members, for a group, are `ordered`) in the project at `repo` through
+    /// `launcher`, with the chosen `profiles` or the launch defaults: the run, with what the starter
+    /// should know about it (`waiting`, and the launcher's own warning), or why it did not start.
+    fn launch_now(
+        launcher: &dyn RunLauncher,
+        repo: &Path,
+        target: Launch,
+        ordered: &[String],
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+        waiting: Option<String>,
+    ) -> Result<orq_core::remote_inbox::RunStart, String> {
+        use orq_core::remote_inbox::RunStart;
         let started = match (target, profiles) {
-            (Launch::Group(_), profiles) => launcher.start_group(&project.path, &ordered, profiles),
-            (Launch::One(feature), Some(chosen)) => {
-                launcher.start_with(&project.path, feature, chosen)
-            }
-            (Launch::One(feature), None) => launcher.start(&project.path, feature),
+            (Launch::Group(_), profiles) => launcher.start_group(repo, ordered, profiles),
+            (Launch::One(feature), Some(chosen)) => launcher.start_with(repo, feature, chosen),
+            (Launch::One(feature), None) => launcher.start(repo, feature),
         };
         match started {
             Ok(run) => {
-                // A start by hand of a queued feature counts as its queue entry.
-                if by_hand {
-                    match target {
-                        Launch::One(feature) => {
-                            self.adopt_started(id, &git, &[feature.to_string()], &run)
-                        }
-                        Launch::Group(_) => self.adopt_started(id, &git, &ordered, &run),
-                    }
-                }
                 let warnings: Vec<String> = waiting
                     .into_iter()
-                    .chain(launcher.start_warning(&project.path))
+                    .chain(launcher.start_warning(repo))
                     .collect();
                 Ok(if warnings.is_empty() {
                     RunStart::Started(run)
