@@ -1180,7 +1180,13 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
                 ci_green,
                 url,
                 &record.branch,
-                report.detail.as_deref(),
+                // Only the delivery review's recommendation is said; the detail's other notes
+                // (an unavailable review, files changed outside the features) stay in the record.
+                report.detail.as_deref().and_then(|detail| {
+                    detail
+                        .split("; ")
+                        .find(|said| said.starts_with("delivery review: "))
+                }),
             );
             deliver(&settings, repo, report.ending.name(), &message);
         }
