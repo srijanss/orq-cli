@@ -1,5 +1,6 @@
 //! A project's run limit and disk floor through the web: the settings API saves and checks both,
-//! and the project listing says why a start would wait (`start_blocked`).
+//! the project listing says why a start would wait (`start_blocked`), and a start under the disk
+//! floor waits first in the queue, which pauses.
 //!
 //! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
 //! in the process, which is safe only while no other test in the binary touches that variable.
@@ -293,19 +294,36 @@ fn at_the_limit_the_listing_says_why_until_the_run_ends() {
 }
 
 #[test]
-fn under_the_disk_floor_the_listing_says_what_is_free_and_needed() {
+fn under_the_disk_floor_the_listing_says_what_is_free_and_needed_and_a_start_waits_first_in_a_paused_queue(
+) {
     let s = setup("run-limit-disk");
     git_repo(&s, "alpha");
     assert_eq!(save(&s, 0, Value::Null, json!(15)).0, 200);
     // SAFETY: the only test in this binary that reads or writes the variable.
     unsafe { std::env::set_var("ORQ_TEST_FREE_DISK_BYTES", "9800000000") };
     let project = listed(&s);
+    let (status, started) = send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b"");
     unsafe { std::env::remove_var("ORQ_TEST_FREE_DISK_BYTES") };
 
     let reason = project["start_blocked"]
         .as_str()
         .unwrap_or_else(|| panic!("{project}"));
     assert!(reason.starts_with("only 9.8 GB free on ") && reason.ends_with("(alpha needs 15 GB to start a run): free some space, or lower the floor in project settings"), "{reason}");
+    assert_eq!(status, 202, "{started}");
+    assert_eq!(
+        (&started["queued"], &started["reason"]),
+        (&json!("queued first"), &json!(reason)),
+        "{started}"
+    );
+    assert!(s.launcher.started.lock().unwrap().is_empty());
+    let (status, queue) = send(&s, "GET", "/api/projects/alpha/queue", b"");
+    assert_eq!(status, 200, "{queue}");
+    assert_eq!(queue["queue"]["entries"][0]["feature"], "COM-01", "{queue}");
+    assert_eq!(
+        queue["queue"]["paused"],
+        json!(reason),
+        "paused as a round would: {queue}"
+    );
 }
 
 #[test]

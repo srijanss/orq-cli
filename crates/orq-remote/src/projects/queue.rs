@@ -781,19 +781,11 @@ impl StoreProjects {
             implementer: p.implementer.clone(),
             reviewer: p.reviewer.clone(),
         });
-        let was_queued =
-            match store.queue_put_first(&root, feature, members, chosen.as_ref(), "web", now) {
-                Ok(was_queued) => was_queued,
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
-                    return Ok(RunStart::Refused(error.to_string()))
-                }
-                Err(error) => return Err(error.to_string()),
-            };
+        // Everything that can fail is read before the queue changes, so a failed read leaves it as it was.
         let runs = RunStore::new(&self.roots.state);
         let settings = self.settings_of_git(git)?;
         let machine = self.machine_runs_now()?;
         let waits = LimitWaits::of(&self.roots, git);
-        let queued = |why: &str| Ok(RunStart::Queued(orq_core::redact::redact(why)));
         // The slots are counted as a round counts them: a queued Accept running its tests holds one.
         let mut active = quick.active_runs(&runs, &orq_git::project_id(git))?;
         let queue = store.queue(&root).map_err(failed)?;
@@ -807,31 +799,57 @@ impl StoreProjects {
             }
         }
         let starting_quick = members.is_none() && quick.named(feature);
-        let active = match counted_for_start(quick, Some(starting_quick), active) {
-            Ok(active) => active,
-            Err(why) => return queued(&why),
+        let hold = match counted_for_start(quick, Some(starting_quick), active) {
+            Err(why) => Some(Hold::Lane(why)),
+            Ok(active) => {
+                match orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
+                    .or_else(|| {
+                        orq_orchestrator::machine_limit_refusal(
+                            machine.limits.max_active,
+                            &machine.active,
+                        )
+                    }) {
+                    Some(why) => Some(Hold::Limit(why)),
+                    None => start_blocked(git, &settings, &active, &machine)?.map(Hold::Blocked),
+                }
+            }
         };
-        if let Some(why) = orq_orchestrator::limit_refusal(
-            &git.name,
-            settings.max_active_runs,
-            &active,
-        )
-        .or_else(|| {
-            orq_orchestrator::machine_limit_refusal(machine.limits.max_active, &machine.active)
-        }) {
-            waits.add(feature);
-            return queued(&why);
-        }
-        if let Some(why) = start_blocked(git, &settings, &active, &machine)? {
+        let was_queued = match store.queue_put_first(&root, feature, chosen.as_ref(), "web", now) {
+            Ok(was_queued) => was_queued,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+                return Ok(RunStart::Refused(error.to_string()))
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        // The entry takes its members once the start goes ahead or waits; a refused one leaves them.
+        let set_members = || {
             store
-                .queue_pause(&root, &orq_core::redact::redact(&why))
-                .map_err(failed)?;
-            self.push_queue_news(id, "queue_paused", None);
-            return queued(&why);
+                .queue_set_members(&root, feature, members)
+                .map_err(failed)
+        };
+        let queued = |why: &str| {
+            set_members()?;
+            Ok(RunStart::Queued(orq_core::redact::redact(why)))
+        };
+        match hold {
+            Some(Hold::Lane(why)) => return queued(&why),
+            Some(Hold::Limit(why)) => {
+                waits.add(feature);
+                return queued(&why);
+            }
+            Some(Hold::Blocked(why)) => {
+                store
+                    .queue_pause(&root, &orq_core::redact::redact(&why))
+                    .map_err(failed)?;
+                self.push_queue_news(id, "queue_paused", None);
+                return queued(&why);
+            }
+            None => {}
         }
         let started = launch();
         match &started {
             Ok(RunStart::Started(run) | RunStart::StartedWithWarning { run, .. }) => {
+                set_members()?;
                 self.adopt(&store, &runs, id, &root, feature, run, StartedBy::Web)
                     .map_err(failed)?;
                 waits.remove(feature);
@@ -2442,6 +2460,16 @@ impl QuickFixes {
             .find(|run| run.quick_fix)
             .map(|run| self.name_of(&run.feature_id))
     }
+}
+
+/// Why a Start put first in the queue waits there instead of starting now.
+enum Hold {
+    /// Another quick fix is going.
+    Lane(String),
+    /// The project or the machine is at its run limit: waited out, as a round waits.
+    Limit(String),
+    /// Too little disk, or settings that cannot be read: the queue pauses, as a round pauses.
+    Blocked(String),
 }
 
 /// The project's `active` runs, as (run, feature), that count against its run limit for a start

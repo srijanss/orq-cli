@@ -48,7 +48,11 @@ impl RunLauncher for Launcher {
         features: &[String],
         _profiles: Option<&LaunchProfiles>,
     ) -> Result<String, LaunchError> {
-        Ok(self.next(repo, &features[0], features.join("+")))
+        let what = features.join("+");
+        if self.refusing.lock().unwrap().contains(&what) {
+            return Err(LaunchError::Refused(format!("{what} is not ready")));
+        }
+        Ok(self.next(repo, &features[0], what))
     }
 }
 
@@ -300,6 +304,89 @@ fn a_start_the_run_itself_refuses_says_why_and_leaves_the_queue_as_it_was() {
     let entries = entries(&s);
     assert_eq!(entries.len(), 1, "{entries:?}");
     assert_eq!(entries[0]["feature"], "COM-02");
+}
+
+#[test]
+fn a_group_start_the_run_itself_refuses_leaves_each_members_own_entry_as_it_was() {
+    let s = setup("web-start-group-refused", &["COM-02", "COM-03", "COM-01"]);
+    s.launcher
+        .refusing
+        .lock()
+        .unwrap()
+        .push("COM-02+COM-03".into());
+
+    let (status, reply) = start(&s, "COM-03", json!({"group": ["COM-03", "COM-02"]}));
+
+    assert_eq!(status, 409, "{reply}");
+    let entries = entries(&s);
+    let features: Vec<&str> = entries
+        .iter()
+        .map(|e| e["feature"].as_str().unwrap())
+        .collect();
+    assert_eq!(features, ["COM-02", "COM-03", "COM-01"], "{entries:?}");
+    assert!(
+        entries.iter().all(|e| e["members"].is_null()),
+        "no entry became a group: {entries:?}"
+    );
+}
+
+/// This machine's own settings: `runs` is its `[runs]` table, as written in its config.
+fn machine(s: &Setup, runs: &str) {
+    std::fs::write(
+        s.roots.config_file(),
+        format!("remote_actions = true\n{runs}"),
+    )
+    .unwrap();
+}
+
+/// A start that waits first in the queue: the reason it gives, after checking nothing started and
+/// the feature heads the queue.
+fn queued_first(s: &Setup, reply: &Value) -> String {
+    assert_eq!(reply["queued"], "queued first", "{reply}");
+    assert!(started(s).is_empty(), "nothing started");
+    let entries = entries(s);
+    assert_eq!(entries[0]["feature"], "COM-01", "{entries:?}");
+    assert_eq!(entries[0]["run"], Value::Null, "{entries:?}");
+    assert_eq!(entries[1]["feature"], "COM-02", "{entries:?}");
+    reply["reason"].as_str().expect("the reason").to_string()
+}
+
+/// Why the queue is paused, if it is.
+fn paused(s: &Setup) -> Option<String> {
+    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
+    assert_eq!(status, 200, "{body}");
+    body["queue"]["paused"].as_str().map(String::from)
+}
+
+#[test]
+fn a_start_on_a_full_machine_waits_first_in_the_queue_with_the_machines_reason() {
+    let s = setup("web-start-machine-full", &["COM-02"]);
+    machine(&s, "[runs]\nmax_active = 1\n");
+    seed_run(&s.roots.state, &s.repo, "run-busy-1", "OTHER-1");
+
+    let (status, reply) = start(&s, "COM-01", json!({}));
+
+    assert_eq!(status, 202, "{reply}");
+    let why = queued_first(&s, &reply);
+    assert!(why.contains("this machine"), "{why}");
+    assert_eq!(paused(&s), None, "a full machine is waited out");
+}
+
+#[test]
+fn a_start_with_a_malformed_runs_setting_waits_first_in_a_queue_paused_naming_the_key() {
+    let s = setup("web-start-malformed-runs", &["COM-02"]);
+    machine(&s, "[runs]\nmax_active = 0\n");
+    const KEY: &str = "[runs] max_active must be empty or a whole number of at least 1";
+
+    let (status, reply) = start(&s, "COM-01", json!({}));
+
+    assert_eq!(status, 202, "{reply}");
+    let why = queued_first(&s, &reply);
+    assert!(why.contains(KEY), "{why}");
+    assert!(
+        paused(&s).is_some_and(|paused| paused.contains(KEY)),
+        "the queue pauses as a round would"
+    );
 }
 
 #[test]
