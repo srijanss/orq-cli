@@ -96,19 +96,23 @@ function cannotReviewAgain(run) {
   return run.state === "needs_review" && run.review_again_possible === false;
 }
 
+// The answer a Resume offers in one click: what Review again on a failed run did before it went.
+const REVIEW_AGAIN_ANSWER = "Review the commits after the last review again and fix what it finds.";
+
 // A run waiting for design files resumes once they are added.
 const RESUMABLE = ["paused", "failed", "blocked", "needs_review", "design_files_needed"];
 const DISCARDABLE = ["paused", "failed", "blocked", "needs_review", "merged"];
 
-// Pause and Stop on a running run, Stop on one asked to pause, Resume on a paused, failed or blocked one or one
+// Stop on a running run or one asked to pause, Resume on a paused, failed or blocked one or one
 // waiting for design files (Accept too once something was built), and
 // Review again on one that needs review, when the server allows actions. Resume asks the server where the run
-// would continue before asking. Discard on the runs Resume is on and Clear on a merged one first ask what the
+// would continue before asking, and offers asking the session to review its commits again as a one-click answer.
+// Discard on the runs Resume is on and Clear on a merged one first ask what the
 // branch would lose. Accept on a failed or needs_review run asks first; its tests then run on the server, so the
 // result shows as the run's state once they finish. Switch model on a paused run picks a role and a profile.
 // Set aside my changes and merge, on a run blocked by uncommitted changes to its files, asks first.
-// The run's row and its detail header show the same ones. In a row (menu) the first stays in sight, Pause or
-// Resume, and the rest sit behind a ⋯ button; on a phone the CSS shows them all in the row instead.
+// The run's row and its detail header show the same ones. In a row (menu) the first stays in sight, Resume or
+// Stop, and the rest sit behind a ⋯ button; on a phone the CSS shows them all in the row instead.
 // What a resume's done note says: whether an answer went with it (null for a Review again, which takes none),
 // then the run that carries on, when the server named one.
 export function resumedNote(next, answered) {
@@ -126,10 +130,9 @@ export function RowActions({ run, control, menu = false }) {
   if (control === null || !RUN_ID.test(run.run_id)) return null;
   // Its tests are running in the worktree: nothing may change the run under them, so nothing is offered.
   if (run.state === "accepting") return <span className="run-actions muted" data-accept-busy>{"Accept, Review again, Resume and Discard wait: an accept is running"}</span>;
-  const pause = run.state === "running" ? <RunAction kind="pause" label="Pause" icon="pause" question={"Pause " + run.run_id + "?"} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/pause")} token={control.token} onDone={control.onDone} done={() => "Pause requested."} /> : null;
   // A run that needs review with no escalated review cannot be reviewed again: it takes an accept or discard.
   const noReviewAgain = cannotReviewAgain(run);
-  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
+  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} choices={[REVIEW_AGAIN_ANSWER]} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
   const stop = run.state === "running" || run.state === "pause_requested" ? <RunAction kind="stop" label="Stop" tone="danger" icon="stop" question={"Stop " + run.run_id + "?" + (run.kind === "plan" ? " Claude stops drafting." : " Its process ends and it can be resumed later.")} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/stop")} token={control.token} onDone={control.onDone} done={() => "Stopped."} /> : null;
   // A Draft with orq run has no worktree or branch to pause, resume, accept or discard: it can only be stopped.
   if (run.kind === "plan") return stop === null ? null : <span className="run-actions">{stop}</span>;
@@ -142,16 +145,13 @@ export function RowActions({ run, control, menu = false }) {
   const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={acceptDone} /> : null;
   // A merge-local run accepted before an accept merged such a run: the accept route merges it now.
   const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
-  // A failed run whose commits after its last review no review saw may be reviewed again from there.
-  const reviewAgain = run.state === "failed" && run.reviewable_again === true ? <RunAction kind="review-again" label="Review again" icon="rotate" question={"Review " + run.run_id + " again? A session reviews the commits after its last review and fixes what that review finds."} path={runPath(control, run.run_id, "review-again")} token={control.token} onDone={control.onDone} done={(next) => (next === "" ? "Reviewing again." : "Reviewing again as run " + next + ".")} /> : null;
   const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
-  const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : run.state === "needs_review" ? queued("queue-run-review-again", "review_again", "Queue review again", "Review again") : queued("queue-run-resume", "resume", "Queue resume", "Resume", true);
+  const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : queued("queue-run-resume", "resume", "Queue resume", run.state === "needs_review" ? "Review again" : "Resume", run.state !== "needs_review");
   const queueAccept = acceptable(run) ? queued("queue-run-accept", "accept", "Queue accept", "Accept") : null;
   const model = run.state === "paused" ? <ModelAction run={run} control={control} /> : null;
   const setAside = dirtyFiles(run) === null ? null : <RunAction kind="merge-set-aside" label="Set aside my changes and merge" icon="check" question={SET_ASIDE_QUESTION} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/merge-set-aside")} token={control.token} onDone={control.onDone} done={(next) => (next === "" ? "Merging." : "Merging as run " + next + ".")} />;
-  if (pause === null && resume === null && stop === null && discard === null && accept === null && mergeAccepted === null && model === null && setAside === null) return null;
-  const lead = [pause, resume, reviewAgain];
-  const all = [...lead, setAside, mergeAccepted, model, stop, accept, queueResume, queueAccept, discard].filter((action) => action !== null);
+  if (resume === null && stop === null && discard === null && accept === null && mergeAccepted === null && model === null && setAside === null) return null;
+  const all = [resume, setAside, mergeAccepted, model, stop, accept, queueResume, queueAccept, discard].filter((action) => action !== null);
   if (menu && all[0].type === RunAction) all[0] = cloneElement(all[0], { float: true });
   if (!menu || all.length === 1) return <span className="run-actions">{all}</span>;
   return <span className="run-actions">{all[0]}<MoreMenu label={"More actions for " + run.run_id}>{all.slice(1)}</MoreMenu></span>;

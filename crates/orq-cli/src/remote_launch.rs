@@ -248,9 +248,6 @@ impl RunLauncher for CliLauncher {
         if let Some(answer) = request.answer {
             command.extend(["--answer", answer]);
         }
-        if request.review_again {
-            command.push("--review-again");
-        }
         self.carry_on(run, &command, repo)
     }
 

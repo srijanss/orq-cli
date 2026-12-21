@@ -416,7 +416,7 @@ pub trait ProjectsProvider {
         Ok(())
     }
 
-    /// Pauses, resumes, stops or accepts run `run` of project `id`. An accept is done once its tests have
+    /// Resumes, stops or accepts run `run` of project `id`. An accept is done once its tests have
     /// started; they finish on their own. A provider that cannot does not know the run.
     fn control_run(
         &self,
@@ -830,11 +830,7 @@ pub enum RunDiscard {
 /// What the web may ask of a run that already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunControl {
-    Pause,
     Resume,
-    /// Resume a run that needs review or failed to review the commits after its last review again,
-    /// fix what that review finds and change nothing else.
-    ReviewAgain,
     Stop,
     Accept,
     /// Merge a run blocked by uncommitted changes in the checkout, setting those changes aside meanwhile.
@@ -882,11 +878,11 @@ pub enum ArchiveOutcome {
     Unknown,
 }
 
-/// How a request to pause or resume a run ended.
+/// How a request to stop or resume a run ended.
 pub enum RunControlOutcome {
-    /// The run now concerned: the paused run, or the run that carries on after a resume.
+    /// The run now concerned: the stopped run, or the run that carries on after a resume.
     Done(String),
-    /// Why this run may not be paused or resumed now; safe to show.
+    /// Why this run may not be stopped or resumed now; safe to show.
     Refused(String),
     /// There is no such project or run.
     Unknown,
@@ -900,7 +896,7 @@ pub enum QueueChange {
         features: Vec<String>,
         profiles: Option<LaunchProfiles>,
     },
-    /// Queue a Resume, Review again or Accept of an existing run of the project.
+    /// Queue a Resume or Accept of an existing run of the project.
     AddAction(crate::store::run_queue::QueueAction),
     /// Remove the entry named so: a feature, or a run action's `<kind>:<run>`.
     Remove(String),
@@ -1218,7 +1214,7 @@ fn run_start_target(path: &str) -> Option<(&str, &str)> {
     feature_target(path, "runs")
 }
 
-/// The project, run and control of `/api/projects/{id}/runs/{run}/pause`, `.../resume`, `.../stop`, `.../accept`,
+/// The project, run and control of `/api/projects/{id}/runs/{run}/resume`, `.../stop`, `.../accept`,
 /// `.../merge-set-aside`, `.../build-report` or `.../push-ci`, when the path has that shape.
 fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
     let mut parts = path.strip_prefix("/api/projects/")?.split('/');
@@ -1227,9 +1223,7 @@ fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
         return None;
     }
     match action {
-        "pause" => Some((id, run, RunControl::Pause)),
         "resume" => Some((id, run, RunControl::Resume)),
-        "review-again" => Some((id, run, RunControl::ReviewAgain)),
         "stop" => Some((id, run, RunControl::Stop)),
         "accept" => Some((id, run, RunControl::Accept)),
         "merge-set-aside" => Some((id, run, RunControl::MergeSetAside)),
@@ -3082,7 +3076,7 @@ fn save_feature(
     }
 }
 
-/// Pauses, resumes, stops, accepts, merges (setting changes aside, or although the delivery review holds it) or builds the missing report of a run for the web, if actions are on, and leaves an audit line for the attempt.
+/// Resumes, stops, accepts, merges (setting changes aside, or although the delivery review holds it) or builds the missing report of a run for the web, if actions are on, and leaves an audit line for the attempt.
 fn control_run(
     roots: &StorageRoots,
     provider: Option<&dyn ProjectsProvider>,
@@ -3096,9 +3090,7 @@ fn control_run(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     let (action, failed) = match control {
-        RunControl::Pause => ("run.pause", "the run could not be paused"),
         RunControl::Resume => ("run.resume", "the run could not be resumed"),
-        RunControl::ReviewAgain => ("run.review_again", "the run could not be resumed"),
         RunControl::Stop => ("run.stop", "the run could not be stopped"),
         RunControl::Accept => ("run.accept", "the run could not be accepted"),
         RunControl::MergeSetAside => ("run.merge_set_aside", "the run could not be merged"),
@@ -4063,7 +4055,7 @@ fn change_queue(
     }
 }
 
-/// The run action a queue addition's body asks for: `action` (`resume`, `review_again` or `accept`)
+/// The run action a queue addition's body asks for: `action` (`resume` or `accept`)
 /// on `run`, with a Resume's optional `answer`; `None` when the body is not one of those.
 fn queued_action(fields: &Value) -> Option<crate::store::run_queue::QueueAction> {
     use crate::store::run_queue::{QueueAction, QueueKind};
@@ -5081,9 +5073,13 @@ fn route(
         return change_todo(roots, provider, target, body);
     }
     if !matches!(request.method, "GET" | "HEAD") {
-        // Merge anyway went when the delivery review became report-only: a page still offering it is
-        // told the action is not there, not that the view is read-only.
-        if run_target(path, "merge-anyway").is_some() {
+        // Merge anyway went when the delivery review became report-only, Pause and Review again when Stop
+        // and Resume (with an answer) came to do their work: a page still offering one is told the action
+        // is not there, not that the view is read-only.
+        if ["merge-anyway", "pause", "review-again"]
+            .iter()
+            .any(|action| run_target(path, action).is_some())
+        {
             return error(404, "not found");
         }
         return error(405, "this view is read-only");

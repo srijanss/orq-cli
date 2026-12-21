@@ -1,4 +1,4 @@
-//! `POST /api/projects/{id}/runs/{run}/pause` and `.../resume`: act only when remote actions are on, say why
+//! `POST /api/projects/{id}/runs/{run}/stop` and `.../resume`: act only when remote actions are on, say why
 //! when the run will not, and leave one audit line for every attempt that got past the token.
 
 use orq_core::remote_audit;
@@ -37,7 +37,7 @@ impl ProjectsProvider for Fake {
                 }))
             }
             ("p-1", "r-done") => Ok(RunControlOutcome::Refused(
-                "r-done is completed; only a running run can be paused".into(),
+                "r-done is completed; only a running run can be stopped".into(),
             )),
             ("p-1", "r-broken") => Err("/home/me/secret/path exploded".into()),
             _ => Ok(RunControlOutcome::Unknown),
@@ -80,7 +80,7 @@ fn post(
 }
 
 #[test]
-fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audited() {
+fn a_run_is_stopped_or_resumed_only_when_actions_are_on_and_every_attempt_is_audited() {
     let roots = roots("control");
     let fake = Fake {
         asked: Mutex::new(Vec::new()),
@@ -90,14 +90,14 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
 
     // Off by default: the routes do not exist, and nothing is asked.
     assert_eq!(
-        post(&roots, &fake, "POST", &url("r-ok", "pause"), bearer).0,
+        post(&roots, &fake, "POST", &url("r-ok", "stop"), bearer).0,
         404
     );
     assert!(fake.asked.lock().unwrap().is_empty());
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
 
     assert_eq!(
-        post(&roots, &fake, "POST", &url("r-ok", "pause"), None).0,
+        post(&roots, &fake, "POST", &url("r-ok", "stop"), None).0,
         401
     );
     assert_eq!(
@@ -105,7 +105,7 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
             &roots,
             &fake,
             "POST",
-            &url("r-ok", "pause"),
+            &url("r-ok", "stop"),
             Some("Bearer wrong")
         )
         .0,
@@ -113,7 +113,7 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
     );
 
     assert_eq!(
-        post(&roots, &fake, "POST", &url("r-ok", "pause"), bearer),
+        post(&roots, &fake, "POST", &url("r-ok", "stop"), bearer),
         (202, json!({"run": "r-ok"}))
     );
     assert_eq!(
@@ -121,10 +121,10 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
         (202, json!({"run": "r-new"}))
     );
     assert_eq!(
-        post(&roots, &fake, "POST", &url("r-done", "pause"), bearer),
+        post(&roots, &fake, "POST", &url("r-done", "stop"), bearer),
         (
             409,
-            json!({"error": "r-done is completed; only a running run can be paused"})
+            json!({"error": "r-done is completed; only a running run can be stopped"})
         )
     );
     assert_eq!(
@@ -132,7 +132,7 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
         (500, json!({"error": "the run could not be resumed"}))
     );
     assert_eq!(
-        post(&roots, &fake, "POST", &url("r-none", "pause"), bearer).0,
+        post(&roots, &fake, "POST", &url("r-none", "stop"), bearer).0,
         404
     );
     assert_eq!(
@@ -140,14 +140,14 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
             &roots,
             &fake,
             "POST",
-            "/api/projects/p-9/runs/r-ok/pause",
+            "/api/projects/p-9/runs/r-ok/stop",
             bearer
         )
         .0,
         404
     );
     assert_eq!(
-        post(&roots, &fake, "POST", &url("..", "pause"), bearer).0,
+        post(&roots, &fake, "POST", &url("..", "stop"), bearer).0,
         404
     );
     assert_eq!(
@@ -158,14 +158,14 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
     assert_eq!(
         *fake.asked.lock().unwrap(),
         [
-            ("p-1".to_string(), "r-ok".to_string(), RunControl::Pause),
+            ("p-1".to_string(), "r-ok".to_string(), RunControl::Stop),
             ("p-1".to_string(), "r-ok".to_string(), RunControl::Resume)
         ]
     );
 
     for method in ["PUT", "PATCH", "DELETE"] {
         assert_eq!(
-            post(&roots, &fake, method, &url("r-ok", "pause"), bearer).0,
+            post(&roots, &fake, method, &url("r-ok", "stop"), bearer).0,
             405,
             "{method}"
         );
@@ -187,18 +187,18 @@ fn a_run_is_paused_or_resumed_only_when_actions_are_on_and_every_attempt_is_audi
     assert_eq!(
         seen,
         [
-            row("run.pause", "refused", "remote actions are off"),
-            row("run.pause", "allowed", ""),
+            row("run.stop", "refused", "remote actions are off"),
+            row("run.stop", "allowed", ""),
             row("run.resume", "allowed", ""),
             row(
-                "run.pause",
+                "run.stop",
                 "refused",
-                "r-done is completed; only a running run can be paused"
+                "r-done is completed; only a running run can be stopped"
             ),
             row("run.resume", "refused", "the run could not be resumed"),
-            row("run.pause", "refused", "no such project or run"),
-            row("run.pause", "refused", "no such project or run"),
-            row("run.pause", "refused", "not a run id"),
+            row("run.stop", "refused", "no such project or run"),
+            row("run.stop", "refused", "no such project or run"),
+            row("run.stop", "refused", "not a run id"),
         ]
     );
     assert_eq!(log.iter().rev().nth(1).unwrap()["run"], "r-ok");

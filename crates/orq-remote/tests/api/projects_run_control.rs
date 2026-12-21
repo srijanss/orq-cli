@@ -1,4 +1,5 @@
-//! Pausing and resuming a run from the web: pause goes through the orchestrator's own request, resume through the launcher.
+//! Stopping and resuming a run from the web: stop goes through the orchestrator, resume through the launcher.
+//! Pause and Review again are gone: their paths answer 404.
 
 use crate::web_deps;
 
@@ -144,48 +145,32 @@ fn kinds(s: &Setup, run: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_running_run_is_asked_to_pause_and_any_other_run_is_refused_with_the_orchestrators_words() {
-    let s = setup("pause");
+fn pausing_a_run_or_reviewing_it_again_answers_404_and_changes_nothing() {
+    let s = setup("removed-run-controls");
     let alpha = git_repo(&s.scan, "alpha");
-    let beta = git_repo(&s.scan, "beta");
     add_run(&s, "r-run", &project_id(&alpha), &["run.started"]);
     add_run(
         &s,
-        "r-done",
+        "r-fail",
         &project_id(&alpha),
         &["run.started", "run.failed"],
     );
-    add_run(&s, "r-other", &project_id(&beta), &["run.started"]);
-    let pause = |run: &str| post(&s, None, &format!("/api/projects/alpha/runs/{run}/pause"));
+    let launcher = Arc::new(Launcher::default());
 
-    assert_eq!(pause("r-run"), (202, json!({"run": "r-run"})));
-    assert_eq!(kinds(&s, "r-run"), ["run.started", "run.pause_requested"]);
-    assert_eq!(
-        pause("r-run"),
-        (409, json!({"error": "r-run is already pause_requested"}))
-    );
-    assert_eq!(
-        kinds(&s, "r-run").len(),
-        2,
-        "a second request changes nothing"
-    );
-    assert_eq!(
-        pause("r-done"),
-        (
-            409,
-            json!({"error": "r-done is failed; only a running run can be paused"})
-        )
-    );
-    assert_eq!(kinds(&s, "r-done"), ["run.started", "run.failed"]);
-
-    // A run of another project, or none at all, is not found, and nothing is written.
-    assert_eq!(pause("r-other").0, 404);
-    assert_eq!(pause("r-nothing").0, 404);
-    assert_eq!(kinds(&s, "r-other"), ["run.started"]);
-    assert_eq!(
-        post(&s, None, "/api/projects/gamma/runs/r-run/pause").0,
-        404
-    );
+    for (run, action) in [("r-run", "pause"), ("r-fail", "review-again")] {
+        assert_eq!(
+            post(
+                &s,
+                Some(&launcher),
+                &format!("/api/projects/alpha/runs/{run}/{action}")
+            ),
+            (404, json!({"error": "not found"})),
+            "{action}"
+        );
+    }
+    assert_eq!(kinds(&s, "r-run"), ["run.started"]);
+    assert_eq!(kinds(&s, "r-fail"), ["run.started", "run.failed"]);
+    assert!(launcher.resumed.lock().unwrap().is_empty());
 }
 
 #[test]

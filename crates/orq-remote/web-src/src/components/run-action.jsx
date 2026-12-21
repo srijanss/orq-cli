@@ -42,10 +42,11 @@ export function blockedOf(control) {
 // FloatingQuestion) so the row keeps its size; on a phone it opens in the row as everywhere else.
 // With `answers`, its question carries a field for an answer the resumed session is given; a blank one is not sent.
 // With a `decision` the run stopped at, the question shows it above the field, and a blank answer asks once more
-// before the action is sent. detail: a sentence the question carries under it, or null.
+// before the action is sent. detail: a sentence the question carries under it, or null. choices: answers the
+// question offers as one click each, which puts that answer in the field.
 const REASK_DECISION = "Resume without answering? The session will stop at the same decision.";
 
-export function RunAction({ kind, label, question, detail = null, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, waits = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
+export function RunAction({ kind, label, question, detail = null, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, waits = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null, choices = [] }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
   const inMenu = useContext(MenuContext);
   // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
@@ -70,6 +71,9 @@ export function RunAction({ kind, label, question, detail = null, path, check, t
         <span>{decision !== null ? "Your answer to the decision" : "Answer for the session (optional)"}</span>
         <textarea data-answer rows={decision !== null ? 4 : 2} value={answer} maxLength={8000} onChange={(event) => setAnswer(event.target.value)} />
       </label>
+      {choices.map((choice) => (
+        <button type="button" key={choice} className="link-button" data-answer-choice onClick={() => setAnswer(choice)}>{choice}</button>
+      ))}
     </>
   ) : null;
   const posed = warned ? REASK_DECISION : asked;

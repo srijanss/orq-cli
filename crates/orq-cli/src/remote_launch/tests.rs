@@ -661,7 +661,7 @@ fn a_set_aside_merge_runs_orq_run_merge_detached_and_its_refusal_is_the_reason()
 }
 
 #[test]
-fn a_resume_with_an_answer_or_a_review_again_passes_them_to_orq_run_resume() {
+fn a_resume_with_an_answer_passes_it_to_orq_run_resume() {
     let dir = scratch("resume-with");
     let repo = repo(&dir);
     let exe = dir.join("orq");
@@ -671,27 +671,16 @@ fn a_resume_with_an_answer_or_a_review_again_passes_them_to_orq_run_resume() {
     std::fs::write(&exe, script).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
     let launcher = CliLauncher::new(exe, None);
-    let request = |answer, review_again| orq_remote::projects::ResumeRequest {
-        answer,
-        review_again,
-    };
+    let request = |answer| orq_remote::projects::ResumeRequest { answer };
 
     assert_eq!(
         launcher
-            .resume_with(&repo, "r-1", &request(Some("use v2 --yes"), false))
+            .resume_with(&repo, "r-1", &request(Some("use v2 --yes")))
             .unwrap(),
         "run-79"
     );
     assert_eq!(
-        launcher
-            .resume_with(&repo, "r-1", &request(None, true))
-            .unwrap(),
-        "run-79"
-    );
-    assert_eq!(
-        launcher
-            .resume_with(&repo, "r-1", &request(None, false))
-            .unwrap(),
+        launcher.resume_with(&repo, "r-1", &request(None)).unwrap(),
         "run-79"
     );
     let calls: Vec<String> = std::fs::read_to_string(&log)
@@ -704,7 +693,6 @@ fn a_resume_with_an_answer_or_a_review_again_passes_them_to_orq_run_resume() {
         calls,
         vec![
             format!("[run][resume][r-1][--yes][--answer][use v2 --yes]{tail}"),
-            format!("[run][resume][r-1][--yes][--review-again]{tail}"),
             format!("[run][resume][r-1][--yes]{tail}"),
         ]
     );

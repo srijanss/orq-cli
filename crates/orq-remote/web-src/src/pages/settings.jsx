@@ -752,7 +752,7 @@ function PushCard({ token }) {
   );
 }
 
-const ACTIONS_OFF_QUESTION = "Turn remote actions off? Start, Pause, Resume and the other actions disappear until they are turned on again.";
+const ACTIONS_OFF_QUESTION = "Turn remote actions off? Start, Stop, Resume and the other actions disappear until they are turned on again.";
 const ACTIONS_ON_QUESTION = "Turn remote actions on? Your passkey confirms it.";
 
 // The switch under the Remote actions row. Off asks first and sends; on asks first, then asks the

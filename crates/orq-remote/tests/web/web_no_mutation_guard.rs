@@ -520,7 +520,7 @@ fn the_declared_routes_are_the_servers_mutating_routes() {
     let extra: Vec<&String> = declared.difference(&server).collect();
     assert!(missing.is_empty() && extra.is_empty(), "api.js ROUTES differs from the server's mutating routes; not declared: {missing:?}; not a server route: {extra:?}");
     assert!(
-        declared.contains("POST /api/projects/{project}/runs/{run}/pause")
+        declared.contains("POST /api/projects/{project}/runs/{run}/stop")
             && declared.contains("DELETE /api/push/subscriptions/{id}"),
         "{declared:#?}"
     );
@@ -877,7 +877,7 @@ const refused = async (send) => {
 };
 const checks = {
   "an undeclared route": await refused(() => api.actionRequest("/api/projects/p/runs/r/explode", "t")),
-  "a declared route under another method": await refused(() => api.sendJson("DELETE", "/api/projects/p/runs/r/pause", {}, {})),
+  "a declared route under another method": await refused(() => api.sendJson("DELETE", "/api/projects/p/runs/r/stop", {}, {})),
   "a method with no routes": await refused(() => api.sendJson("PATCH", "/api/todo", {}, {})),
   "an undeclared push route": await refused(() => api.pushRequest("t", "PUT", "nope")),
   "a dot segment for a name": await refused(() => api.actionRequest("/api/todo/../delete", "t")),
@@ -891,8 +891,8 @@ const checks = {
   "a push route's encoded dot segment": await refused(() => api.pushRequest("t", "DELETE", "mutes/%2e%2e")),
   "a passkey change elsewhere": await refused(() => api.sendJson("post", "/auth/passkeys/k/explode", {}, {})),
 };
-await api.actionRequest("/api/projects/p/runs/r/pause?from=page", "t");
-checks["a declared route is sent once"] = sent.length === 1 && sent[0][0] === "POST" && sent[0][1] === "/api/projects/p/runs/r/pause?from=page";
+await api.actionRequest("/api/projects/p/runs/r/stop?from=page", "t");
+checks["a declared route is sent once"] = sent.length === 1 && sent[0][0] === "POST" && sent[0][1] === "/api/projects/p/runs/r/stop?from=page";
 await api.pushRequest("t", "GET", "kinds");
 checks["a push read is not checked"] = sent.length === 2;
 const filled = (route) => route.replace(/\{[a-z]+\.\.\.\}/g, "a/b").replace(/\{[a-z]+\}/g, "x1");

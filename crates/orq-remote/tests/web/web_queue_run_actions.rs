@@ -1,22 +1,21 @@
-//! A run's Resume, Review again and Accept, on the run page and behind its row's ⋯, can be done now or
-//! queued: "Queue resume" (with an optional answer for the session), "Queue review again" and "Queue
-//! accept" add them to the project's queue, where they show as "Resume X", "Review again X" and
-//! "Accept X", and as "No longer needed" once something else did them. Resume now takes an optional
-//! answer too, and a failed run whose commits after its last review no review saw offers Review again.
+//! A run's Resume and Accept, on the run page and behind its row's ⋯, can be done now or queued:
+//! "Queue resume" (with an optional answer for the session) and "Queue accept" add them to the
+//! project's queue, where they show as "Resume X" and "Accept X", and as "No longer needed" once
+//! something else did them. Resume now takes an optional answer too, and offers asking the session
+//! to review its commits again as a one-click answer.
 
 use crate::web_deps;
 
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const SELECTORS: [&str; 11] = [
+const SELECTORS: [&str; 10] = [
     "[data-resume]",
     "[data-accept]",
-    "[data-review-again]",
     "[data-queue-run-resume]",
-    "[data-queue-run-review-again]",
     "[data-queue-run-accept]",
     "[data-answer]",
+    "[data-answer-choice]",
     "[data-confirm]",
     "[data-queue-entry]",
     "[data-queue-state=\"skipped\"]",
@@ -134,13 +133,8 @@ fn each_row_offers_to_queue_what_it_can_do_now() {
     let frame = last(&out);
     assert_eq!(
         count(frame, "[data-queue-run-resume]"),
-        3,
-        "the paused, failed and blocked runs: {out}"
-    );
-    assert_eq!(
-        count(frame, "[data-queue-run-review-again]"),
-        1,
-        "the run that needs review: {out}"
+        4,
+        "the paused, failed, blocked and needs review runs: {out}"
     );
     assert_eq!(
         count(frame, "[data-queue-run-accept]"),
@@ -148,9 +142,7 @@ fn each_row_offers_to_queue_what_it_can_do_now() {
         "the failed run and the one that needs review: {out}"
     );
     assert!(
-        shows(frame, "Queue resume")
-            && shows(frame, "Queue review again")
-            && shows(frame, "Queue accept"),
+        shows(frame, "Queue resume") && shows(frame, "Queue accept"),
         "{:?}",
         texts(frame)
     );
@@ -212,24 +204,6 @@ fn a_queued_resume_carries_the_answer_typed_for_it_and_a_queued_accept_names_the
         "{:?}",
         texts(last(&out))
     );
-
-    let Some(out) = detail(
-        one("r-review", "needs_review"),
-        vec![queued()],
-        vec![
-            json!({"click": "[data-queue-run-review-again]"}),
-            json!({"click": "[data-confirm]"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(
-        posts(&out),
-        vec![(
-            "/api/projects/alpha/queue".to_string(),
-            json!({"action": "review_again", "run": "r-review"})
-        )]
-    );
 }
 
 #[test]
@@ -276,42 +250,32 @@ fn resume_now_sends_the_answer_typed_for_the_session_and_nothing_when_it_is_blan
 }
 
 #[test]
-fn a_failed_run_with_commits_no_review_saw_offers_review_again_now() {
-    let mut reviewable = one("r-fail", "failed");
-    reviewable["reviewable_again"] = json!(true);
+fn resume_offers_asking_for_the_review_again_as_one_click_answer() {
+    let check = json!({"status": 200, "json": {"next": "implement_and_review"}});
     let ok = json!({"status": 202, "json": {"run": "r-next"}});
     let Some(out) = detail(
-        reviewable,
-        vec![ok],
+        one("r-fail", "failed"),
+        vec![check, ok],
         vec![
-            json!({"click": "[data-review-again]"}),
+            json!({"click": "[data-resume]"}),
+            json!({"click": "[data-answer-choice]"}),
             json!({"click": "[data-confirm]"}),
         ],
     ) else {
         return;
     };
-    let asked = texts(&out["frames"][2]);
-    assert!(asked.iter().any(|t| t == "Review r-fail again? A session reviews the commits after its last review and fixes what that review finds."), "{asked:?}");
+    assert_eq!(count(&out["frames"][2], "[data-answer-choice]"), 1, "{out}");
     assert_eq!(
         posts(&out),
         vec![(
-            "/api/projects/alpha/runs/r-fail/review-again".to_string(),
-            json!({})
+            "/api/projects/alpha/runs/r-fail/resume".to_string(),
+            json!({"answer": "Review the commits after the last review again and fix what it finds."})
         )]
     );
     assert!(
-        shows(last(&out), "Reviewing again as run r-next."),
+        shows(last(&out), "Resumed with your answer as run r-next."),
         "{:?}",
         texts(last(&out))
-    );
-
-    let Some(out) = detail(one("r-fail", "failed"), vec![], vec![]) else {
-        return;
-    };
-    assert_eq!(
-        count(last(&out), "[data-review-again]"),
-        0,
-        "a failed run with nothing new to review: {out}"
     );
 }
 

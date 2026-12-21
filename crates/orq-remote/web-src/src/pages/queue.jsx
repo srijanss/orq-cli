@@ -26,7 +26,7 @@ function QueueStateBadge({ state }) {
 }
 
 // What a queue entry shows: a feature's start by its name, a group's by its members in order, a queued
-// Resume, Review again or Accept by its label.
+// Resume or Accept by its label.
 function queueName(entry) {
   if (Array.isArray(entry.members) && entry.members.length > 0) return entry.members.join(" + ");
   return typeof entry.label === "string" && entry.label !== "" && entry.kind !== "start" && entry.kind !== undefined ? entry.label : entry.feature;

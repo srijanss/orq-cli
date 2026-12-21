@@ -2908,9 +2908,6 @@ enum Launch<'a> {
 pub struct ResumeRequest<'a> {
     /// The person's answer, put in the resumed session's prompt.
     pub answer: Option<&'a str>,
-    /// Review the commits after the run's last review again and fix what that review finds,
-    /// changing nothing else.
-    pub review_again: bool,
 }
 
 pub trait RunLauncher {
@@ -2955,19 +2952,18 @@ pub trait RunLauncher {
         ))
     }
 
-    /// Continues run `run` as `resume` does, with what `request` adds: an answer for the resumed
-    /// session, or a review again of the commits after its last review.
+    /// Continues run `run` as `resume` does, with what `request` adds: an answer for the resumed session.
     fn resume_with(
         &self,
         repo: &Path,
         run: &str,
         request: &ResumeRequest,
     ) -> Result<String, LaunchError> {
-        if request.answer.is_none() && !request.review_again {
+        if request.answer.is_none() {
             return self.resume(repo, run);
         }
         Err(LaunchError::Refused(
-            "this server cannot resume a run with an answer or a review again".to_string(),
+            "this server cannot resume a run with an answer".to_string(),
         ))
     }
 
@@ -3356,14 +3352,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(RunControlOutcome::Refused(busy));
         }
         match control {
-            // The orchestrator words its own refusals "<run> is ..."; any other failure is for this machine's operator.
-            RunControl::Pause => match orq_orchestrator::request_pause(&store, run) {
-                Ok(()) => Ok(RunControlOutcome::Done(run.to_string())),
-                Err(why) if why.starts_with(&format!("{run} is ")) => {
-                    Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
-                }
-                Err(why) => Err(why),
-            },
             // A ready quick fix's Drop: ended unmerged, its entry back to pending, its branch kept.
             RunControl::Stop if quick_fix_ready(&store, run) => {
                 let git = orq_git::resolve_project(&project.path)
@@ -3384,6 +3372,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 }
             }
             // The popup's Stop: the owner process is ended only when its recorded start time proves it is the run's.
+            // The orchestrator words its own refusals "<run> is ..."; any other failure is for this machine's operator.
             RunControl::Stop => match orq_orchestrator::stop_run(
                 &store,
                 run,
@@ -3398,28 +3387,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 Err(why) => Err(why),
             },
             RunControl::Resume => self.resume_now(&project, &store, run, &ResumeRequest::default()),
-            RunControl::ReviewAgain => {
-                let events = store
-                    .events(run)
-                    .map_err(|error| format!("run {run} is unreadable: {error:?}"))?;
-                let phase = orq_orchestrator::summarize_run(&events).phase;
-                if !matches!(
-                    phase,
-                    orq_orchestrator::RunPhase::NeedsReview | orq_orchestrator::RunPhase::Failed
-                ) {
-                    let phase = phase.as_str().replace('_', " ");
-                    return Ok(RunControlOutcome::Refused(format!("{run} is {phase}: only a run that needs review or failed can be reviewed again")));
-                }
-                self.resume_now(
-                    &project,
-                    &store,
-                    run,
-                    &ResumeRequest {
-                        answer: None,
-                        review_again: true,
-                    },
-                )
-            }
             RunControl::Accept => self.accept(&project.path, store, run),
             RunControl::PushAndWatchCi => self.push_and_watch_ci(store, run),
             RunControl::BuildReport => self.build_report_now(&project, run),
@@ -3463,7 +3430,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             run,
             &ResumeRequest {
                 answer: Some(answer),
-                review_again: false,
             },
         )
     }
@@ -3504,7 +3470,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             run,
             &ResumeRequest {
                 answer: Some(&task),
-                review_again: false,
             },
         );
         // A resume that never started leaves the run waiting on its delivery review, not sent back.
@@ -4795,17 +4760,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             shown["kind"] = serde_json::json!("plan");
             shown["plan"] = self.plan_of(id, run)?.unwrap_or(serde_json::Value::Null);
         }
-        // A failed run with commits its last review never saw may be reviewed again (the page's Review again).
-        let reviewable_again = !planning
-            && summary.phase == orq_orchestrator::RunPhase::Failed
-            && orq_orchestrator::last_review(&record.worktree, &record.base_sha)
-                .ok()
-                .flatten()
-                .is_some_and(|review| !review.unreviewed_commits.is_empty());
-        if reviewable_again {
-            shown["reviewable_again"] = serde_json::json!(true);
-        }
-        // A run that needs review is reviewed again only from an escalated review (the page's Review again).
+        // A run that needs review resumes only as another review of an escalated one (the page's Resume of it).
         if !planning && summary.phase == orq_orchestrator::RunPhase::NeedsReview {
             shown["review_again_possible"] =
                 serde_json::json!(queue::review_again_possible(&record));

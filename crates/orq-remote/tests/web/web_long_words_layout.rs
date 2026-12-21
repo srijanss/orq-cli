@@ -196,7 +196,6 @@ fn the_run_detail_page_and_each_of_its_confirms_fit_a_phone() {
         ("r-blocked", Some("[data-discard]")),
         ("r-blocked", Some("[data-merge-set-aside]")),
         ("r-failed", Some("[data-accept]")),
-        ("r-running", Some("[data-pause]")),
         ("r-running", Some("[data-stop]")),
     ];
     let mut pages: Vec<_> = cases

@@ -371,8 +371,7 @@ fn act(s: &Setup, provider: &StoreProjects, run: &str, action: &str, body: &str)
 }
 
 #[test]
-fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_paused_switched_or_discarded()
-{
+fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_switched_or_discarded() {
     let s = setup("run-accept-excludes");
     let alpha = git_repo(&s.scan, "alpha");
     add_run(&s, &alpha, "r-fail", &["run.started", "run.failed"]);
@@ -393,7 +392,6 @@ fn while_its_tests_run_a_run_being_accepted_cannot_be_resumed_stopped_paused_swi
         json!({"error": "r-fail: an accept is running; try again when its tests have finished"});
     for (action, body) in [
         ("resume", ""),
-        ("pause", ""),
         ("stop", ""),
         ("discard", ""),
         ("model", r#"{"role":"implementer","profile":"fast"}"#),

@@ -145,14 +145,12 @@ fn seed_run(s: &Sandbox, repo: &Path, run: &str, feature: &str, ending: Option<&
 }
 
 #[test]
-fn a_resume_with_an_answer_a_review_again_and_an_accept_of_existing_runs_are_queued_from_the_terminal(
-) {
+fn a_resume_with_an_answer_and_an_accept_of_existing_runs_are_queued_from_the_terminal() {
     let s = Sandbox::new("run-actions");
     let repo = GitFixture::new();
     // Each run of its own feature: a later run of the same feature would make the earlier no longer needed.
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     seed_run(&s, repo.root(), "run-f", "COM-01", Some("failed"));
-    seed_run(&s, repo.root(), "run-n", "COM-02", Some("needs_review"));
     seed_run(&s, repo.root(), "run-b", "COM-03", Some("blocked"));
     seed_run(&s, repo.root(), "run-going", "COM-04", None);
 
@@ -170,10 +168,6 @@ fn a_resume_with_an_answer_a_review_again_and_an_accept_of_existing_runs_are_que
         "Queued Resume run-f.\n"
     );
     assert_eq!(
-        s.ok(repo.root(), &["add", "--review-again", "run-n"]),
-        "Queued Review again run-n.\n"
-    );
-    assert_eq!(
         s.ok(repo.root(), &["add", "--accept", "run-b"]),
         "Queued Accept run-b.\n"
     );
@@ -186,7 +180,7 @@ fn a_resume_with_an_answer_a_review_again_and_an_accept_of_existing_runs_are_que
     assert_eq!(listed["entries"][0]["added_by"], "cli");
     assert_eq!(
         s.ok(repo.root(), &["list"]),
-        "Resume run-f  next\nReview again run-n  queued\nAccept run-b  queued\n"
+        "Resume run-f  next\nAccept run-b  queued\n"
     );
 
     let unknown = s.queue(repo.root(), &["add", "--accept", "run-nope"]);

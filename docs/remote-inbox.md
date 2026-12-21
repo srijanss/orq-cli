@@ -2,7 +2,7 @@
 
 `orq serve` starts Orq's web for this machine: every project, its features, its runs with their logs, the Reviews page, settings and storage. Open it on the machine or, over Tailscale, from a phone.
 
-By default the web only shows. With **Remote actions** turned on (Settings, confirmed with your passkey), it can also act: Start, Pause, Resume and the other run actions, resolving, dismissing and reopening reviews, and cleaning up storage. While it runs, `orq serve` also looks at open reviews at their provider again every 30 seconds, so the Reviews page stays current.
+By default the web only shows. With **Remote actions** turned on (Settings, confirmed with your passkey), it can also act: Start, Stop, Resume and the other run actions, resolving, dismissing and reopening reviews, and cleaning up storage. While it runs, `orq serve` also looks at open reviews at their provider again every 30 seconds, so the Reviews page stays current.
 
 You sign in with a token on a plain connection, or with a passkey over HTTPS (section 7).
 

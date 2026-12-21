@@ -94,7 +94,7 @@ fn version(roots: &StorageRoots, fake: &Fake) -> String {
 }
 
 const SWITCH: &str = "/api/settings/remote-actions";
-const PAUSE: &str = "/api/projects/p-1/runs/r-1/pause";
+const STOP: &str = "/api/projects/p-1/runs/r-1/stop";
 
 fn switch_lines(roots: &StorageRoots) -> Vec<Value> {
     remote_audit::read(roots, 100)
@@ -107,7 +107,7 @@ fn switch_lines(roots: &StorageRoots) -> Vec<Value> {
 #[test]
 fn turning_actions_off_keeps_the_rest_of_the_file_and_every_action_route_then_answers_404() {
     let (roots, fake) = setup("off", "# mine\nremote_actions = true\n");
-    assert_eq!(send(&roots, &fake, "POST", PAUSE, Some("tok"), b"").0, 202);
+    assert_eq!(send(&roots, &fake, "POST", STOP, Some("tok"), b"").0, 202);
 
     let body = json!({"on": false, "version": version(&roots, &fake)}).to_string();
     let (status, reply) = send(&roots, &fake, "POST", SWITCH, Some("tok"), body.as_bytes());
@@ -121,11 +121,11 @@ fn turning_actions_off_keeps_the_rest_of_the_file_and_every_action_route_then_an
         "# mine\nremote_actions = false\n"
     );
 
-    assert_eq!(send(&roots, &fake, "POST", PAUSE, Some("tok"), b"").0, 404);
+    assert_eq!(send(&roots, &fake, "POST", STOP, Some("tok"), b"").0, 404);
     assert_eq!(
         *fake.asked.lock().unwrap(),
         1,
-        "the pause after the switch never reached the provider"
+        "the stop after the switch never reached the provider"
     );
 
     // Already off is not behind the gate: turning off again is still answered.
@@ -167,7 +167,7 @@ fn a_stale_version_is_refused_with_409_and_nothing_is_written() {
         "remote_actions = true\n# edited by hand\n"
     );
     assert_eq!(
-        send(&roots, &fake, "POST", PAUSE, Some("tok"), b"").0,
+        send(&roots, &fake, "POST", STOP, Some("tok"), b"").0,
         202,
         "actions stay on"
     );
@@ -408,7 +408,7 @@ impl Signed {
 fn a_passkey_session_with_a_fresh_passkey_check_turns_actions_on_and_they_answer_again() {
     let mut signed = Signed::new("on", "# mine\nremote_actions = false\n");
     let cookie = signed.cookie.clone();
-    assert_eq!(signed.post(PAUSE, &json!({}), Some(&cookie)).0, 404);
+    assert_eq!(signed.post(STOP, &json!({}), Some(&cookie)).0, 404);
 
     let body = json!({"on": true, "version": signed.version(), "assertion": signed.assertion()});
     let (status, reply) = signed.post(SWITCH, &body, Some(&cookie));
@@ -418,7 +418,7 @@ fn a_passkey_session_with_a_fresh_passkey_check_turns_actions_on_and_they_answer
         "{reply}"
     );
     assert_eq!(signed.file(), "# mine\nremote_actions = true\n");
-    assert_eq!(signed.post(PAUSE, &json!({}), Some(&cookie)).0, 202);
+    assert_eq!(signed.post(STOP, &json!({}), Some(&cookie)).0, 202);
 
     let lines = switch_lines(&signed.rig.roots);
     assert_eq!(lines.len(), 1, "{lines:?}");

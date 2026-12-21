@@ -69,15 +69,15 @@ fn an_empty_or_object_body_acts_and_any_other_body_is_refused_before_the_action_
     let roots = roots("body");
     let fake = Fake::default();
     let start = "/api/projects/p-1/features/next-one/runs";
-    let pause = "/api/projects/p-1/runs/r-1/pause";
+    let stop = "/api/projects/p-1/runs/r-1/stop";
 
     // With actions off a bad body still finds no route: nothing tells a caller the route exists.
-    assert_eq!(post(&roots, &fake, pause, b"[1]").0, 404);
+    assert_eq!(post(&roots, &fake, stop, b"[1]").0, 404);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
 
     assert_eq!(post(&roots, &fake, start, b"").0, 202);
     assert_eq!(post(&roots, &fake, start, b"{}").0, 202);
-    assert_eq!(post(&roots, &fake, pause, b" { } ").0, 202);
+    assert_eq!(post(&roots, &fake, stop, b" { } ").0, 202);
     assert_eq!(fake.asked.lock().unwrap().len(), 3);
 
     let refused = json!({"error": "the request body is not one this action takes"});
@@ -96,7 +96,7 @@ fn an_empty_or_object_body_acts_and_any_other_body_is_refused_before_the_action_
             String::from_utf8_lossy(body)
         );
         assert_eq!(
-            post(&roots, &fake, pause, body),
+            post(&roots, &fake, stop, body),
             (400, refused.clone()),
             "{}",
             String::from_utf8_lossy(body)
@@ -106,7 +106,7 @@ fn an_empty_or_object_body_acts_and_any_other_body_is_refused_before_the_action_
     let mut large = vec![b' '; MAX_ACTION_BODY];
     large.extend_from_slice(b"{}");
     assert_eq!(
-        post(&roots, &fake, pause, &large),
+        post(&roots, &fake, stop, &large),
         (413, json!({"error": "the request body is too large"}))
     );
     assert_eq!(
@@ -124,6 +124,6 @@ fn an_empty_or_object_body_acts_and_any_other_body_is_refused_before_the_action_
     assert!(bad.iter().all(|e| e["outcome"] == "refused"));
     assert!(
         bad.iter().any(|e| e["action"] == "run.start")
-            && bad.iter().any(|e| e["action"] == "run.pause")
+            && bad.iter().any(|e| e["action"] == "run.stop")
     );
 }

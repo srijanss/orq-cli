@@ -1,4 +1,4 @@
-//! Start, Pause and Resume in the page: shown only when the server says remote actions are on and the
+//! Start, Stop and Resume in the page: shown only when the server says remote actions are on and the
 //! feature or run allows them, confirmed by name first, and answered with the result or the reason.
 //! Nothing else (merge, approve, restart, edit) is ever offered.
 
@@ -64,7 +64,7 @@ fn frame_texts(frame: &Value) -> Vec<String> {
 
 const SELECTORS: [&str; 5] = [
     "[data-start]",
-    "[data-pause]",
+    "[data-stop]",
     "[data-resume]",
     "[data-confirm]",
     "[data-cancel]",
@@ -104,7 +104,7 @@ fn count(frame: &Value, selector: &str) -> u64 {
 }
 
 #[test]
-fn nothing_can_be_started_paused_or_resumed_unless_the_server_says_actions_are_on() {
+fn nothing_can_be_started_stopped_or_resumed_unless_the_server_says_actions_are_on() {
     for actions in [None, Some(false)] {
         let Some(out) = features_page(actions, vec![], vec![]) else {
             return;
@@ -149,7 +149,11 @@ fn with_actions_on_only_a_pending_feature_can_be_started_and_only_running_or_pau
     let Some(out) = runs_page(Some(true), vec![], vec![]) else {
         return;
     };
-    assert_eq!(count(&out["frames"][1], "[data-pause]"), 1, "{out}");
+    assert_eq!(
+        count(&out["frames"][1], "[data-stop]"),
+        2,
+        "running and asked to pause: {out}"
+    );
     assert_eq!(
         count(&out["frames"][1], "[data-resume]"),
         3,
@@ -267,26 +271,26 @@ fn a_refusal_is_shown_as_the_servers_reason_and_a_failure_as_a_generic_line() {
 }
 
 #[test]
-fn pause_and_resume_post_to_their_own_routes_after_a_confirmation_naming_the_run() {
+fn stop_and_resume_post_to_their_own_routes_after_a_confirmation_naming_the_run() {
     let ok = json!({"status": 202, "json": {"run": "r-run"}});
     let Some(out) = runs_page(
         Some(true),
         vec![ok.clone()],
-        vec![json!({"click": "[data-pause]"})],
+        vec![json!({"click": "[data-stop]"})],
     ) else {
         return;
     };
     assert!(
         frame_texts(&out["frames"][2])
             .iter()
-            .any(|t| t.contains("Pause r-run?")),
+            .any(|t| t.contains("Stop r-run?")),
         "{out}"
     );
     let Some(out) = runs_page(
         Some(true),
         vec![ok.clone()],
         vec![
-            json!({"click": "[data-pause]"}),
+            json!({"click": "[data-stop]"}),
             json!({"click": "[data-confirm]"}),
         ],
     ) else {
@@ -298,7 +302,7 @@ fn pause_and_resume_post_to_their_own_routes_after_a_confirmation_naming_the_run
         .iter()
         .find(|r| r["method"] == "POST")
         .unwrap_or_else(|| panic!("{out}"));
-    assert_eq!(post["url"], "/api/projects/alpha/runs/r-run/pause");
+    assert_eq!(post["url"], "/api/projects/alpha/runs/r-run/stop");
     let Some(out) = runs_page(
         Some(true),
         vec![checked(), ok],
@@ -342,7 +346,7 @@ fn every_action_posts_a_json_object_body_from_the_one_helper_that_takes_it() {
         Some(true),
         vec![ok],
         vec![
-            json!({"click": "[data-pause]"}),
+            json!({"click": "[data-stop]"}),
             json!({"click": "[data-confirm]"}),
         ],
     ) else {
@@ -374,7 +378,7 @@ fn each_row_asks_for_itself_and_a_confirmed_action_posts_once() {
         Some(true),
         vec![checked()],
         vec![
-            json!({"click": "[data-pause]"}),
+            json!({"click": "[data-stop]"}),
             json!({"click": "[data-resume]"}),
         ],
     ) else {
@@ -482,8 +486,8 @@ fn a_successful_action_refreshes_the_list_and_does_not_offer_itself_again() {
         "only the failed and needs_review rows still offer it: {last}"
     );
     assert_eq!(
-        count(last, "[data-pause]"),
-        1,
+        count(last, "[data-stop]"),
+        2,
         "other rows keep their controls"
     );
 

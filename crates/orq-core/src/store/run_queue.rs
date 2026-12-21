@@ -54,8 +54,6 @@ pub fn checked_answer(text: &str) -> std::result::Result<Option<&str>, String> {
 pub enum QueueKind {
     /// Resume the run, with the answer if one was given.
     Resume,
-    /// Resume the run to review its unreviewed commits again and fix what that review finds.
-    ReviewAgain,
     /// Accept the run, as the web's Accept does.
     Accept,
 }
@@ -64,18 +62,25 @@ impl QueueKind {
     pub fn as_str(self) -> &'static str {
         match self {
             QueueKind::Resume => "resume",
-            QueueKind::ReviewAgain => "review_again",
             QueueKind::Accept => "accept",
         }
     }
 
     /// The kind named `name`; a feature's start is not one.
     pub fn parse(name: &str) -> Option<QueueKind> {
-        [QueueKind::Resume, QueueKind::ReviewAgain, QueueKind::Accept]
+        [QueueKind::Resume, QueueKind::Accept]
             .into_iter()
             .find(|kind| kind.as_str() == name)
     }
 }
+
+/// The answer a Resume carries to have the run's commits reviewed again: what Review again did before it went.
+pub const REVIEW_AGAIN_ANSWER: &str =
+    "Review the commits after the last review again and fix what it finds.";
+
+/// The kind stored for a queued Review again before it went; such an entry is read as a Resume with
+/// [`REVIEW_AGAIN_ANSWER`].
+const STORED_REVIEW_AGAIN: &str = "review_again";
 
 /// A run action to queue: what to do with which run, and a resume's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,7 +142,13 @@ impl Store {
                 let reviewer: Option<String> = row.get(4)?;
                 let kind: String = row.get(7)?;
                 let target: Option<String> = row.get(8)?;
-                let answer: Option<String> = row.get(9)?;
+                let mut answer: Option<String> = row.get(9)?;
+                let kind = if kind == STORED_REVIEW_AGAIN {
+                    answer = Some(REVIEW_AGAIN_ANSWER.to_string());
+                    QueueKind::Resume.as_str().to_string()
+                } else {
+                    kind
+                };
                 let action = QueueKind::parse(&kind)
                     .zip(target)
                     .map(|(kind, run)| QueueAction { kind, run, answer });

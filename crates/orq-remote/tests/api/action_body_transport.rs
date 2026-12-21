@@ -89,7 +89,7 @@ fn send_partly(addr: SocketAddr, method: &str, extra: &str, sent: &[u8]) -> Stri
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .unwrap();
-    let head = format!("{method} /api/projects/p-1/runs/r-1/pause HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {TOKEN}\r\n{extra}\r\n");
+    let head = format!("{method} /api/projects/p-1/runs/r-1/stop HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {TOKEN}\r\n{extra}\r\n");
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(sent).unwrap();
     let mut bytes = [0u8; 64];
@@ -104,11 +104,11 @@ fn send_partly(addr: SocketAddr, method: &str, extra: &str, sent: &[u8]) -> Stri
 #[test]
 fn an_action_body_reaches_the_handler_and_a_large_one_is_refused() {
     let (server, asked) = start();
-    let pause = "/api/projects/p-1/runs/r-1/pause";
+    let stop = "/api/projects/p-1/runs/r-1/stop";
 
-    let (status, _) = post(server.addr(), pause, b"{}");
+    let (status, _) = post(server.addr(), stop, b"{}");
     assert!(status.contains(" 202 "), "{status}");
-    let (status, body) = post(server.addr(), pause, b"{\"run\":\"other\"}");
+    let (status, body) = post(server.addr(), stop, b"{\"run\":\"other\"}");
     assert!(status.contains(" 400 "), "{status}");
     assert!(
         body.contains("the request body is not one this action takes"),
@@ -118,7 +118,7 @@ fn an_action_body_reaches_the_handler_and_a_large_one_is_refused() {
     // Valid JSON with the object only after the cap: refused whole, not read up to the cap and acted on.
     let mut large = vec![b' '; MAX_ACTION_BODY];
     large.extend_from_slice(b"{}");
-    let (status, body) = post(server.addr(), pause, &large);
+    let (status, body) = post(server.addr(), stop, &large);
     assert!(status.contains(" 413 "), "{status}");
     assert!(body.contains("the request body is too large"), "{body}");
     assert_eq!(
@@ -188,16 +188,16 @@ fn only_a_post_has_its_body_read_so_other_methods_are_answered_without_waiting_f
 #[test]
 fn a_body_exactly_at_the_cap_is_read_whole_and_one_byte_over_or_chunked_over_is_too_large() {
     let (server, asked) = start();
-    let pause = "/api/projects/p-1/runs/r-1/pause";
+    let stop = "/api/projects/p-1/runs/r-1/stop";
 
     let mut at_cap = vec![b' '; MAX_ACTION_BODY - 2];
     at_cap.extend_from_slice(b"{}");
-    let (status, _) = post(server.addr(), pause, &at_cap);
+    let (status, _) = post(server.addr(), stop, &at_cap);
     assert!(status.contains(" 202 "), "{status}");
 
     let mut over = vec![b' '; MAX_ACTION_BODY - 1];
     over.extend_from_slice(b"{}");
-    let (status, _) = post(server.addr(), pause, &over);
+    let (status, _) = post(server.addr(), stop, &over);
     assert!(status.contains(" 413 "), "{status}");
 
     // Chunked carries no length up front: the cap still holds as the chunks arrive.

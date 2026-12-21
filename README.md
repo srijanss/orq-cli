@@ -74,7 +74,7 @@ A test that writes a shell script and runs it writes it with `orq_test_support::
 
 ## The web: `orq serve`
 
-`orq serve` starts Orq's web: your projects, their features, runs and logs, the Reviews page, settings and storage. It only shows until you turn **Remote actions** on in Settings (your passkey confirms it); then it can also start, pause and resume runs, resolve, dismiss and reopen reviews, and clean up storage. Sign in with the token it creates and prints the location of, or with a passkey over HTTPS. See [docs/remote-inbox.md](docs/remote-inbox.md).
+`orq serve` starts Orq's web: your projects, their features, runs and logs, the Reviews page, settings and storage. It only shows until you turn **Remote actions** on in Settings (your passkey confirms it); then it can also start, stop and resume runs, resolve, dismiss and reopen reviews, and clean up storage. Sign in with the token it creates and prints the location of, or with a passkey over HTTPS. See [docs/remote-inbox.md](docs/remote-inbox.md).
 
 ### Start the server with `tailscale serve` (HTTPS, passkey sign-in)
 

@@ -7,11 +7,10 @@ use crate::web_deps;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const ACTIONS: [&str; 6] = [
+const ACTIONS: [&str; 5] = [
     "[data-resume]",
     "[data-discard]",
     "[data-accept]",
-    "[data-pause]",
     "[data-stop]",
     "[data-run-more]",
 ];

@@ -1042,7 +1042,7 @@ impl StoreProjects {
         Ok(going)
     }
 
-    /// Starts queued `action` in project `id` the way the web's Resume, Review again and Accept do:
+    /// Starts queued `action` in project `id` the way the web's Resume and Accept do:
     /// the run that carries on (the accepted run itself, for an Accept), or why it may not.
     fn start_queued_action(
         &self,
@@ -1054,7 +1054,7 @@ impl StoreProjects {
         };
         match action.kind {
             QueueKind::Accept => self.accept(&project.path, store, &action.run),
-            kind => {
+            QueueKind::Resume => {
                 if let Some(busy) = self.being_accepted(&action.run) {
                     return Ok(RunControlOutcome::Refused(busy));
                 }
@@ -1065,7 +1065,6 @@ impl StoreProjects {
                 };
                 let request = ResumeRequest {
                     answer: action.answer.as_deref(),
-                    review_again: kind == QueueKind::ReviewAgain,
                 };
                 carried_on(
                     launcher.resume_with(&project.path, &action.run, &request),
@@ -2575,11 +2574,10 @@ pub fn entry_label(entry: &QueuedFeature) -> String {
     )
 }
 
-/// `Resume <run>`, `Review again <run>` or `Accept <run>`.
+/// `Resume <run>` or `Accept <run>`.
 pub fn action_label(action: &QueueAction) -> String {
     let verb = match action.kind {
         QueueKind::Resume => "Resume",
-        QueueKind::ReviewAgain => "Review again",
         QueueKind::Accept => "Accept",
     };
     format!("{verb} {}", action.run)
@@ -2631,7 +2629,6 @@ fn action_applies(
                 | RunPhase::NeedsReview
                 | RunPhase::DesignFilesNeeded
         ),
-        QueueKind::ReviewAgain => matches!(summary.phase, RunPhase::Failed | RunPhase::NeedsReview),
         QueueKind::Accept => matches!(
             summary.phase,
             RunPhase::NeedsReview | RunPhase::Failed | RunPhase::Blocked

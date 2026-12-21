@@ -1,4 +1,4 @@
-//! Resume, Review again and Accept can be queued for a run as well as started now: the entry waits its
+//! Resume and Accept can be queued for a run as well as started now: the entry waits its
 //! turn under the project's run limit like a feature's, is started through the same paths as the web's
 //! Resume and Accept, and counts like a feature's run once it goes. An entry whose run no longer needs it
 //! (resumed, accepted, discarded or merged meanwhile, or its feature started again) is marked "No longer
@@ -21,8 +21,8 @@ use orq_remote::projects::{
 };
 use serde_json::{json, Value};
 
-/// What the fake launcher was asked to resume: the run, the answer given, and whether it was a review again.
-type Resumed = (String, Option<String>, bool);
+/// What the fake launcher was asked to resume: the run and the answer given.
+type Resumed = (String, Option<String>);
 
 /// Starts and resumes runs the way `orq run` records them.
 struct Launcher {
@@ -47,11 +47,7 @@ impl RunLauncher for Launcher {
         request: &ResumeRequest,
     ) -> Result<String, LaunchError> {
         let mut resumed = self.resumed.lock().unwrap();
-        resumed.push((
-            run.to_string(),
-            request.answer.map(str::to_string),
-            request.review_again,
-        ));
+        resumed.push((run.to_string(), request.answer.map(str::to_string)));
         let store = RunStore::new(&self.state);
         let feature = store.load(run).unwrap().feature_id;
         let next = format!("{run}-r{}", resumed.len());
@@ -452,8 +448,7 @@ fn a_queued_resume_of_a_failed_run_starts_only_after_the_running_one_ends_with_i
         resumed(&s),
         [(
             "run-old".to_string(),
-            Some("use the v2 endpoint".to_string()),
-            false
+            Some("use the v2 endpoint".to_string())
         )]
     );
     assert_eq!(
@@ -608,27 +603,6 @@ fn a_merge_local_run_accepted_before_accepting_merged_shows_it_waits_to_merge_an
 }
 
 #[test]
-fn a_queued_review_again_resumes_the_run_to_review_it_again() {
-    let s = setup("qra-again", |_| {});
-    stopped_run(&s, "run-nr", "needs_review");
-    // Of another feature: a later run of the same feature would make it no longer needed.
-    seed_run(&s.roots.state, &s.repo, "run-f", "COM-02");
-    end_run(&s, "run-f", "failed");
-    add(&s, json!({"action": "review_again", "run": "run-nr"}));
-    round(&s);
-    assert_eq!(resumed(&s), [("run-nr".to_string(), None, true)]);
-    assert_eq!(queue(&s)["entries"][0]["label"], "Review again run-nr");
-    add(&s, json!({"action": "review_again", "run": "run-f"}));
-    end_run(&s, "run-nr-r1", "merged");
-    round(&s);
-    assert_eq!(
-        resumed(&s)[1],
-        ("run-f".to_string(), None, true),
-        "a failed run is reviewed again too"
-    );
-}
-
-#[test]
 fn an_entry_whose_run_was_resumed_by_hand_is_marked_no_longer_needed_and_skipped() {
     let s = setup("qra-skip", |_| {});
     stopped_run(&s, "run-old", "failed");
@@ -734,13 +708,9 @@ fn an_action_on_a_run_that_is_not_the_project_s_or_that_it_does_not_apply_to_is_
 }
 
 #[test]
-fn run_now_resume_takes_an_answer_and_review_again_resumes_a_needs_review_or_failed_run_to_review_it(
-) {
+fn run_now_resume_takes_an_answer() {
     let s = setup("qra-now", |settings| settings.max_active_runs = Some(3));
     stopped_run(&s, "run-old", "failed");
-    seed_run(&s.roots.state, &s.repo, "run-nr", "COM-01");
-    end_run(&s, "run-nr", "needs_review");
-    seed_run(&s.roots.state, &s.repo, "run-going", "COM-02");
     let post = |path: &str, body: Value| {
         send(
             &s,
@@ -763,73 +733,12 @@ fn run_now_resume_takes_an_answer_and_review_again_resumes_a_needs_review_or_fai
         (202, json!({"run": "run-old-r1"}))
     );
     assert_eq!(
-        post("run-nr/review-again", Value::Null),
-        (202, json!({"run": "run-nr-r2"}))
-    );
-    assert_eq!(
         resumed(&s),
-        [
-            (
-                "run-old".to_string(),
-                Some("use the v2 endpoint".to_string()),
-                false
-            ),
-            ("run-nr".to_string(), None, true)
-        ]
+        [(
+            "run-old".to_string(),
+            Some("use the v2 endpoint".to_string())
+        )]
     );
-    assert_eq!(
-        post("run-going/review-again", Value::Null),
-        (
-            409,
-            json!({"error": "run-going is running: only a run that needs review or failed can be reviewed again"})
-        )
-    );
-    assert_eq!(
-        post("run-old-r1/review-again", json!({"answer": "x"})).0,
-        400,
-        "a review again takes no answer"
-    );
-    assert_eq!(resumed(&s).len(), 2);
-}
-
-/// Writes a review ledger in `worktree` with one round from `start` that reviewed `head`.
-fn reviewed_up_to(worktree: &Path, start: &str, head: &str) {
-    let scope = format!("review:{start}");
-    let round = json!({"start": start, "head": head, "reviewer": "pi", "model": "m", "findings": [], "round": 1, "recordedAt": "2026-11-18T10:00:00+00:00"});
-    std::fs::write(
-        worktree.join(".tdd-review-rounds.json"),
-        json!({ &scope: [round] }).to_string(),
-    )
-    .unwrap();
-    std::fs::write(
-        worktree.join(".tdd-review-findings.json"),
-        json!({ &scope: [] }).to_string(),
-    )
-    .unwrap();
-}
-
-#[test]
-fn a_failed_run_s_page_says_it_can_be_reviewed_again_only_once_something_came_after_its_last_review(
-) {
-    let s = setup("qra-reviewable", |_| {});
-    worktree_run(&s, "run-f", "COM-01", "failed");
-    let worktree = s.repo.join(".claude/worktrees/run-f");
-    let base = git(&s.repo, &["rev-parse", "main"]);
-    reviewed_up_to(&worktree, &base, &git(&worktree, &["rev-parse", "HEAD"]));
-    let reviewable = |s: &Setup| {
-        send(s, "GET", "/api/projects/alpha/runs/run-f", b"").1["run"]
-            .get("reviewable_again")
-            .cloned()
-    };
-
-    assert_eq!(reviewable(&s), None, "nothing came after its review");
-    git(
-        &worktree,
-        &["commit", "-q", "--allow-empty", "-m", "after the review"],
-    );
-    assert_eq!(reviewable(&s), Some(json!(true)));
-    end_run(&s, "run-f", "blocked");
-    assert_eq!(reviewable(&s), None, "only a failed run");
 }
 
 /// Writes a review ledger in `worktree` whose third round, from `start` to `head`, left a high finding open: an escalated review.
@@ -882,7 +791,6 @@ fn a_needs_review_run_says_whether_it_can_be_reviewed_again() {
     };
     assert_eq!(listed("run-esc"), json!(true), "{list}");
     assert_eq!(listed("run-plain"), json!(false), "{list}");
-    add(&s, json!({"action": "review_again", "run": "run-esc"}));
 }
 
 #[test]
@@ -910,7 +818,7 @@ fn a_queued_resume_of_a_paused_run_starts_on_the_slot_the_paused_run_still_holds
     round(&s);
     assert_eq!(
         resumed(&s),
-        [("run-p".to_string(), None, false)],
+        [("run-p".to_string(), None)],
         "the paused run's own slot is the one its resume carries on in"
     );
 }

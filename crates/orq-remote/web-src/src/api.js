@@ -17,9 +17,7 @@ export const ROUTES = {
     "/api/projects/{project}/features/{feature}",
     "/api/projects/{project}/features/archive",
     // A run.
-    "/api/projects/{project}/runs/{run}/pause",
     "/api/projects/{project}/runs/{run}/resume",
-    "/api/projects/{project}/runs/{run}/review-again",
     "/api/projects/{project}/runs/{run}/stop",
     "/api/projects/{project}/runs/{run}/accept",
     "/api/projects/{project}/runs/{run}/push-ci",

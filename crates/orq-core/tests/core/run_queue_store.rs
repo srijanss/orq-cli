@@ -304,17 +304,17 @@ fn a_run_action_is_queued_once_per_run_and_kind_with_its_answer_and_can_be_marke
         store.queue_add_action(alpha, &accept, "web", 400).unwrap(),
         Some("accept:run-7".to_string())
     );
-    let again = QueueAction {
-        kind: QueueKind::ReviewAgain,
+    let other = QueueAction {
+        kind: QueueKind::Accept,
         run: "run-8".into(),
         answer: None,
     };
-    store.queue_add_action(alpha, &again, "web", 500).unwrap();
+    store.queue_add_action(alpha, &other, "web", 500).unwrap();
 
     let queue = store.queue(alpha).unwrap();
     assert_eq!(
         features(&store, alpha),
-        ["A", "resume:run-7", "accept:run-7", "review_again:run-8"]
+        ["A", "resume:run-7", "accept:run-7", "accept:run-8"]
     );
     assert_eq!(queue.entries[0].action, None, "a feature's entry starts it");
     assert_eq!(queue.entries[1].action.as_ref(), Some(&resume));
@@ -325,14 +325,8 @@ fn a_run_action_is_queued_once_per_run_and_kind_with_its_answer_and_can_be_marke
         ),
         (200, "cli")
     );
-    assert_eq!(
-        queue.entries[3].action.as_ref().map(|a| a.kind.as_str()),
-        Some("review_again")
-    );
-    assert_eq!(
-        QueueKind::parse("review_again"),
-        Some(QueueKind::ReviewAgain)
-    );
+    assert_eq!(queue.entries[3].action.as_ref(), Some(&other));
+    assert_eq!(QueueKind::parse("accept"), Some(QueueKind::Accept));
     assert_eq!(QueueKind::parse("start"), None);
 
     store
@@ -349,7 +343,7 @@ fn a_run_action_is_queued_once_per_run_and_kind_with_its_answer_and_can_be_marke
         .queue_reorder(
             alpha,
             &[
-                "review_again:run-8".into(),
+                "accept:run-8".into(),
                 "A".into(),
                 "resume:run-7".into(),
                 "accept:run-7".into(),
@@ -359,6 +353,41 @@ fn a_run_action_is_queued_once_per_run_and_kind_with_its_answer_and_can_be_marke
     assert!(store.queue_remove(alpha, "accept:run-7").unwrap());
     assert_eq!(
         features(&store, alpha),
-        ["review_again:run-8", "A", "resume:run-7"]
+        ["accept:run-8", "A", "resume:run-7"]
     );
+}
+
+#[test]
+fn a_review_again_queued_before_it_went_is_read_as_a_resume_asking_for_the_review_again() {
+    use orq_core::store::run_queue::{QueueAction, QueueKind, REVIEW_AGAIN_ANSWER};
+    let path = database("legacy-review-again");
+    let store = Store::open(&path).unwrap();
+    let alpha = Path::new("/work/alpha");
+    let resume = QueueAction {
+        kind: QueueKind::Resume,
+        run: "run-8".into(),
+        answer: None,
+    };
+    store.queue_add_action(alpha, &resume, "web", 100).unwrap();
+    // How an older Orq stored a queued Review again of run-8.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE run_queue SET kind = 'review_again', feature = 'review_again:run-8'",
+            [],
+        )
+        .unwrap();
+
+    let queue = store.queue(alpha).unwrap();
+
+    assert_eq!(features(&store, alpha), ["review_again:run-8"]);
+    assert_eq!(
+        queue.entries[0].action,
+        Some(QueueAction {
+            kind: QueueKind::Resume,
+            run: "run-8".into(),
+            answer: Some(REVIEW_AGAIN_ANSWER.to_string()),
+        })
+    );
+    assert!(store.queue_remove(alpha, "review_again:run-8").unwrap());
 }

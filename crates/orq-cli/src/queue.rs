@@ -1,4 +1,4 @@
-//! `orq queue list [--json]|add <feature>...|add --resume <run> [--answer <text>]|add --review-again <run>|
+//! `orq queue list [--json]|add <feature>...|add --resume <run> [--answer <text>]|
 //! add --accept <run>|remove <entry>|pause|resume --repo <path>`: the project's run queue from the
 //! terminal, the same queue `orq serve` works and the web's Queue section shows. Nothing here starts
 //! a run; the server does.
@@ -34,7 +34,6 @@ pub(crate) fn queue(args: &[OsString]) -> ExitCode {
             queued_action(QueueKind::Resume, run, Some(answer))
         }
         ("add", ["--resume", run]) => queued_action(QueueKind::Resume, run, None),
-        ("add", ["--review-again", run]) => queued_action(QueueKind::ReviewAgain, run, None),
         ("add", ["--accept", run]) => queued_action(QueueKind::Accept, run, None),
         ("add", features)
             if !features.is_empty() && features.iter().all(|f| !f.starts_with('-')) =>
@@ -63,7 +62,7 @@ pub(crate) fn queue(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// A Resume (with the person's answer), Review again or Accept of `run`; a run id never reads as an option.
+/// A Resume (with the person's answer) or Accept of `run`; a run id never reads as an option.
 fn queued_action(kind: QueueKind, run: &str, answer: Option<&str>) -> Option<Action> {
     let answer = answer
         .map(str::trim)

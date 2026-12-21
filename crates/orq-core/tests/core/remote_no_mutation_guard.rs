@@ -91,7 +91,6 @@ const READ_PATHS: &[&str] = &[
 
 const ACTION_PATHS: &[&str] = &[
     "/api/projects/p/features/f/runs",
-    "/api/projects/p/runs/r-1/pause",
     "/api/projects/p/runs/r-1/resume",
     "/api/projects/p/runs/r-1/stop",
     "/api/projects/p/runs/r-1/accept",
@@ -191,7 +190,7 @@ fn with_remote_actions_on_only_the_listed_actions_accept_a_post_and_no_other_met
 }
 
 #[test]
-fn a_read_of_an_action_route_never_starts_pauses_or_resumes_anything_whatever_the_setting() {
+fn a_read_of_an_action_route_never_starts_stops_or_resumes_anything_whatever_the_setting() {
     for actions in [false, true] {
         let roots = roots(if actions { "read-on" } else { "read-off" }, actions);
         let provider = Counting::default();
