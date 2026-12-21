@@ -789,9 +789,10 @@ impl RunStore {
         match written {
             Ok(()) => Ok(()),
             Err(err) => {
-                // A folder this create made holds nothing else; one that was there keeps its logs.
+                // Only an empty folder this create made goes: another create of the same id, or the
+                // run's logs, may have put files in it since, and those stay.
                 if made {
-                    let _ = fs::remove_dir_all(&dir);
+                    let _ = fs::remove_dir(&dir);
                 }
                 if err.kind() == std::io::ErrorKind::AlreadyExists {
                     return Err(taken());
