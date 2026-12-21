@@ -7,6 +7,7 @@
 //! it because another run took the slot meanwhile. A full disk or a start that fails otherwise pauses
 //! the queue with the reason, and nothing is retried until someone resumes it.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use orq_core::remote_inbox::{LaunchProfiles, QueueChange, RunControlOutcome, RunStart};
@@ -1984,7 +1985,8 @@ fn entry_start_wait(
     };
     orq_features::order_run_group(ledger, members).map_err(|why| why.to_string())?;
     let mut waiting: Vec<String> = Vec::new();
-    for dep in outside_dependencies(ledger, members) {
+    let names: Vec<&str> = members.iter().map(String::as_str).collect();
+    for dep in outside_dependencies(&dependencies_by_name(ledger), &names) {
         if let Some(why) = unlanded.get(dep) {
             waiting.push(format!("{dep} ({why})"));
         }
@@ -2003,15 +2005,26 @@ fn started_features(entry: &QueuedFeature) -> Vec<&str> {
     }
 }
 
-/// The dependencies of `members` in `ledger` that are not members themselves, each named once.
-fn outside_dependencies<'l>(ledger: &'l [FeatureEntry], members: &[String]) -> Vec<&'l str> {
-    let mut deps: Vec<&str> = Vec::new();
-    for listed in ledger
+/// Each ledger feature's dependencies, by its name.
+fn dependencies_by_name(ledger: &[FeatureEntry]) -> HashMap<&str, &[String]> {
+    ledger
         .iter()
-        .filter(|listed| members.contains(&listed.feature_name))
-    {
-        for dep in &listed.depends_on {
-            if !members.contains(dep) && !deps.contains(&dep.as_str()) {
+        .map(|listed| (listed.feature_name.as_str(), listed.depends_on.as_slice()))
+        .collect()
+}
+
+/// The dependencies of `members` (by [`dependencies_by_name`]) that are not members themselves, each
+/// named once, in the members' order.
+fn outside_dependencies<'l>(
+    deps_of: &HashMap<&str, &'l [String]>,
+    members: &[&str],
+) -> Vec<&'l str> {
+    let inside: HashSet<&str> = members.iter().copied().collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut deps: Vec<&str> = Vec::new();
+    for member in members {
+        for dep in deps_of.get(member).copied().unwrap_or_default() {
+            if !inside.contains(dep.as_str()) && seen.insert(dep) {
                 deps.push(dep);
             }
         }
@@ -2502,7 +2515,7 @@ fn ordered<'a>(
     ledger: &[FeatureEntry],
     quick: &QuickFixes,
 ) -> Vec<&'a QueuedFeature> {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::BTreeSet;
     let quick_at: Vec<bool> = entries.iter().map(|entry| quick.starts(entry)).collect();
     // What picks among the entries free to go: a quick fix by when it was added, then the position.
     let rank = |at: usize| {
@@ -2523,12 +2536,9 @@ fn ordered<'a>(
     // queued features wait on it.
     let mut waiting_on = vec![0usize; entries.len()];
     let mut dependents = vec![Vec::new(); entries.len()];
+    let deps_of = dependencies_by_name(ledger);
     for (at, entry) in entries.iter().enumerate() {
-        let names: Vec<String> = started_features(entry)
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        for dep in outside_dependencies(ledger, &names) {
+        for dep in outside_dependencies(&deps_of, &started_features(entry)) {
             if let Some(&of) = position.get(dep).filter(|&&of| of != at) {
                 waiting_on[at] += 1;
                 dependents[of].push(at);
