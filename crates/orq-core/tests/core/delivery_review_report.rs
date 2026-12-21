@@ -257,7 +257,6 @@ fn a_recommendation_its_findings_contradict_is_corrected_to_the_strictest_action
             "check findings",
         ),
         ("fix now", vec!["optional", "no action"], "keep", "ready"),
-        ("keep, fix later", vec![], "keep", "ready"),
     ];
     for (said, actions, corrected, verdict) in cases {
         let findings: Vec<Value> = actions
@@ -282,6 +281,37 @@ fn a_recommendation_its_findings_contradict_is_corrected_to_the_strictest_action
             "{said} with {actions:?}"
         );
     }
+}
+
+#[test]
+fn a_recommended_answer_with_no_findings_is_refused_when_an_area_or_the_recommendation_says_it_has_some(
+) {
+    let lost = [
+        (
+            "a flagged critical area",
+            recommended("keep", &["security"], json!([])),
+        ),
+        (
+            "a flagged area",
+            recommended("keep", &["maintainability"], json!([])),
+        ),
+        (
+            "keep, fix later",
+            recommended("keep, fix later", &[], json!([])),
+        ),
+        ("fix now", recommended("fix now", &[], json!([]))),
+    ];
+    for (what, text) in lost {
+        let parsed = parse_delivery_review(&text);
+        assert!(
+            parsed.is_err(),
+            "{what} with no finding is refused, not read as {parsed:?}"
+        );
+    }
+
+    let clean = parse_delivery_review(&recommended("keep", &[], json!([]))).unwrap();
+    assert_eq!(clean["recommendation"], "keep");
+    assert_eq!(clean["verdict"], "ready");
 }
 
 #[test]

@@ -561,6 +561,22 @@ fn recommended_review(
                 })?,
         ),
     };
+    // An answer saying there is something to act on, by a flagged area or its recommendation, with no
+    // finding to show for it may have lost its findings, and is refused rather than read as "keep".
+    if findings.is_empty() {
+        let flagged = areas.iter().find(|a| a["verdict"] == "findings");
+        if let Some(area) = flagged {
+            return Err(format!(
+                "the area {} has findings, but the answer has no finding with a file, a line and a reason to show for it",
+                area["area"]
+            ));
+        }
+        if let Some(said) = given.filter(|said| *said != "keep") {
+            return Err(format!(
+                "the answer recommends {said}, but it has no finding with a file, a line and a reason to show for it"
+            ));
+        }
+    }
     let has = |action: &str| findings.iter().any(|f| f["action"] == action);
     let recommendation = if has("fix now") {
         "fix now"
