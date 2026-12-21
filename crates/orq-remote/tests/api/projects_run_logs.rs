@@ -464,6 +464,24 @@ fn starting_a_log_again_reads_it_afresh_even_when_its_size_and_time_are_unchange
     assert_eq!(again["lines"][0], "LINE 0000", "{again}");
 }
 
+#[cfg(unix)]
+#[test]
+fn logs_reached_through_a_link_in_place_of_the_runs_folder_are_not_served() {
+    let s = setup("logs-linked-runs");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "r1", &project_id(&alpha));
+    let dir = orq_core::storage::run_log_dir(&s.roots.state, "r1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gate.log"), "outside secret\n").unwrap();
+    // The runs folder moved out of the state folder, a link left in its place.
+    let outside = s.scan.join("outside-runs");
+    std::fs::rename(s.roots.state.join("runs"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, s.roots.state.join("runs")).unwrap();
+
+    assert_eq!(get(&s, "/api/projects/alpha/runs/r1/logs").0, 404);
+    assert_eq!(get(&s, "/api/projects/alpha/runs/r1/logs/gate.log").0, 404);
+}
+
 #[test]
 fn a_new_runs_logs_live_in_its_run_folder_and_an_old_runs_logs_are_still_served() {
     let s = setup("logs-in-run-folder");

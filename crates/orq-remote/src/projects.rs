@@ -335,7 +335,11 @@ fn resumed_from(events: &[orq_orchestrator::Event]) -> Option<String> {
 
 /// The answer the person who resumed this run gave its session, redacted: kept in the run's logs, and shown only
 /// when its `run.launched` says it was resumed with one. `None` for a run given none, or whose answer cannot be read.
-fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path) -> Option<String> {
+fn resume_answer(
+    events: &[orq_orchestrator::Event],
+    state: &std::path::Path,
+    logs_dir: &std::path::Path,
+) -> Option<String> {
     use std::io::Read;
     // An answer is at most 8000 characters, each at most four bytes.
     const MOST: u64 = 4 * 8000;
@@ -345,6 +349,7 @@ fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path)
     }
     let (_, file) = open_run_log_with(
         &logs_dir.join(orq_orchestrator::RESUME_ANSWER_LOG),
+        state,
         logs_dir,
         || {},
     )?;
@@ -663,7 +668,7 @@ fn quick_fix_rounds(
             let head = gate_head(events).unwrap_or_else(|| "HEAD".to_string());
             let mut shown = serde_json::json!({
                 "run": run,
-                "note": resume_answer(events, &orq_core::storage::run_log_dir(state, run)),
+                "note": resume_answer(events, state, &orq_core::storage::run_log_dir(state, run)),
             });
             diff_shown(&record.worktree, &from, &head, budget).add_to(&mut shown);
             from = head;
@@ -1033,6 +1038,7 @@ fn add_accept(
     row: &mut serde_json::Value,
     events: &[orq_orchestrator::Event],
     summary: &orq_orchestrator::RunSummary,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
 ) {
     use orq_core::redact::redact;
@@ -1048,7 +1054,7 @@ fn add_accept(
         {
             let log = failed.payload.get("log").and_then(|v| v.as_str());
             if let Some(name) =
-                log.and_then(|log| run_log_name(std::path::Path::new(log), logs_dir))
+                log.and_then(|log| run_log_name(std::path::Path::new(log), state, logs_dir))
             {
                 shown["log"] = serde_json::json!(name);
             }
@@ -4458,14 +4464,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         }
         let dir = orq_core::storage::run_log_dir(&self.roots.state, run);
-        // A link in place of either directory (the run's folder or the old logs folder, and its logs in
-        // it) would lead outside the run's own logs.
-        let real_dir = |path: &std::path::Path| match path.symlink_metadata() {
-            Ok(meta) => Some(meta.is_dir()),
-            Err(_) => None,
-        };
-        let parent = dir.parent().unwrap_or(&dir);
-        if real_dir(parent) == Some(false) || real_dir(&dir) == Some(false) {
+        // A link in place of any folder on the way to the logs would lead outside the run's own logs.
+        if !no_link_below(&self.roots.state, &dir) {
             return Ok(None);
         }
         // Only plain, non-hidden `.log` files that are not links are logs.
@@ -4668,7 +4668,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     listed["pushed"] = serde_json::json!({"remote": event.payload["remote"], "target": event.payload["target"]});
                 }
                 if event.kind.ends_with(".failed") {
-                    if let Some(failure) = failure_shown(&events, start + n, &logs_dir) {
+                    if let Some(failure) =
+                        failure_shown(&events, start + n, &self.roots.state, &logs_dir)
+                    {
                         listed["failure"] = failure;
                     }
                 }
@@ -4686,7 +4688,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             handed_over_to(&summary).as_ref(),
             resumed_from(&events).as_ref(),
         );
-        if let Some(answer) = resume_answer(&events, &logs_dir) {
+        if let Some(answer) = resume_answer(&events, &self.roots.state, &logs_dir) {
             shown["answer"] = answer.into();
         }
         // The implementer the run used: its effort and model, and where each came from when the run recorded it,
@@ -4716,7 +4718,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
             shown["ending_reason"] = reason.into();
         }
-        add_accept(&mut shown, &events, &summary, &logs_dir);
+        add_accept(&mut shown, &events, &summary, &self.roots.state, &logs_dir);
         // A merge-local run accepted before an accept merged it, whose work its target lacks (the page's Merge).
         if orq_orchestrator::merge_after_accept_pending(&record, &events)
             && !orq_orchestrator::work_is_on_target(&project.path, &record)
@@ -5198,14 +5200,28 @@ fn plain_log_name(name: &str) -> bool {
     name.ends_with(".log") && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
+/// Whether every folder on the way from `state` down to `dir`, `dir` too, is a real folder and no link; one not
+/// made yet is fine. `false` for a `dir` that is not under `state`.
+fn no_link_below(state: &std::path::Path, dir: &std::path::Path) -> bool {
+    let Ok(below) = dir.strip_prefix(state) else {
+        return false;
+    };
+    let mut at = state.to_path_buf();
+    below.components().all(|part| {
+        at.push(part);
+        matches!(part, std::path::Component::Normal(_))
+            && at.symlink_metadata().map_or(true, |meta| meta.is_dir())
+    })
+}
+
 /// The name of the log at `path` when it is a plain `.log` file, not a link, directly inside `logs_dir`,
-/// itself no link either; `None` for anything else.
-fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<String> {
-    let is_dir = |path: &std::path::Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    if path.parent() != Some(logs_dir)
-        || !logs_dir.parent().is_some_and(is_dir)
-        || !is_dir(logs_dir)
-    {
+/// which is under `state` with no link on the way to it; `None` for anything else.
+fn run_log_name(
+    path: &std::path::Path,
+    state: &std::path::Path,
+    logs_dir: &std::path::Path,
+) -> Option<String> {
+    if path.parent() != Some(logs_dir) || !no_link_below(state, logs_dir) {
         return None;
     }
     let name = path.file_name()?.to_str()?;
@@ -5214,22 +5230,23 @@ fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<St
 }
 
 /// The run's own log at `path`, checked by `run_log_name` and then opened through handles that follow no
-/// link: the folder holding `logs_dir`, `logs_dir` itself and the file. A path swapped for a link or
-/// a pipe after it was checked is not opened, or not read. `between` runs between the check and the open.
+/// link: each folder from `state` down to `logs_dir`, and the file. A path swapped for a link or a pipe
+/// after it was checked is not opened, or not read. `between` runs between the check and the open.
 fn open_run_log_with(
     path: &std::path::Path,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
     between: impl FnOnce(),
 ) -> Option<(String, std::fs::File)> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
-    let name = run_log_name(path, logs_dir)?;
+    let name = run_log_name(path, state, logs_dir)?;
     between();
-    let open_dir = std::fs::OpenOptions::new()
+    let state_dir = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(logs_dir.parent()?)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(state)
         .ok()?;
     let at = |dir: &std::fs::File,
               entry: &std::ffi::OsStr,
@@ -5245,7 +5262,13 @@ fn open_run_log_with(
         };
         (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
     };
-    let run_dir = at(&open_dir, logs_dir.file_name()?, libc::O_DIRECTORY)?;
+    let mut run_dir = state_dir;
+    for part in logs_dir.strip_prefix(state).ok()?.components() {
+        let std::path::Component::Normal(part) = part else {
+            return None;
+        };
+        run_dir = at(&run_dir, part, libc::O_DIRECTORY)?;
+    }
     let file = at(&run_dir, std::ffi::OsStr::new(&name), libc::O_NONBLOCK)?;
     file.metadata()
         .is_ok_and(|meta| meta.is_file())
@@ -5258,6 +5281,7 @@ fn open_run_log_with(
 fn failure_shown(
     events: &[orq_orchestrator::Event],
     at: usize,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
 ) -> Option<serde_json::Value> {
     use orq_core::redact::redact;
@@ -5273,7 +5297,7 @@ fn failure_shown(
         return reason.map(|_| failure);
     };
     let path = std::path::Path::new(log);
-    let Some((file, opened)) = open_run_log_with(path, logs_dir, || {}) else {
+    let Some((file, opened)) = open_run_log_with(path, state, logs_dir, || {}) else {
         return Some(failure);
     };
     let starts_of_log = |event: &&orq_orchestrator::Event| {
@@ -5633,7 +5657,12 @@ mod failure_log_open_tests {
 
     fn open(dir: &Path, between: impl FnOnce()) -> Option<(String, String)> {
         let logs = dir.join("logs/r1");
-        read(open_run_log_with(&logs.join("gate.log"), &logs, between))
+        read(open_run_log_with(
+            &logs.join("gate.log"),
+            dir,
+            &logs,
+            between,
+        ))
     }
 
     /// A log that gives `good` and then fails to read.
@@ -5701,6 +5730,26 @@ mod failure_log_open_tests {
             std::os::unix::fs::symlink(dir.join("private/gate.log"), dir.join("logs/r1/gate.log"))
                 .unwrap();
         });
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn failure_log_open_never_follows_a_runs_folder_swapped_for_a_link_after_it_was_checked() {
+        let dir = root("runs-swap");
+        let logs = dir.join("runs/r1/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("gate.log"), "gate\n").unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere/r1/logs")).unwrap();
+        std::fs::write(dir.join("elsewhere/r1/logs/gate.log"), "secret\n").unwrap();
+        let got = read(open_run_log_with(
+            &logs.join("gate.log"),
+            &dir,
+            &logs,
+            || {
+                std::fs::rename(dir.join("runs"), dir.join("runs-old")).unwrap();
+                std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
+            },
+        ));
         assert_eq!(got, None);
     }
 
