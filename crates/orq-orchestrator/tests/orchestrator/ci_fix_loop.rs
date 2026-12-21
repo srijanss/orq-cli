@@ -69,6 +69,8 @@ struct Script {
     /// The heads whose failed CI was retried, and why a retry cannot start (`None`: it starts).
     retried: Vec<String>,
     retry_refused: Option<String>,
+    /// What each fix session's needs-input hook puts on the run, as the session ends.
+    asks: Option<orq_orchestrator::NeedsInput>,
 }
 
 impl Script {
@@ -88,6 +90,7 @@ impl Script {
             ended: Vec::new(),
             retried: Vec::new(),
             retry_refused: None,
+            asks: None,
         }
     }
 }
@@ -122,6 +125,10 @@ impl CiFixSteps for Script {
             self.worktree.join("fixed").exists(),
             self.worktree.join("gated").exists(),
         ));
+        if let Some(need) = &self.asks {
+            let store = RunStore::new(&self.root.join("state"));
+            orq_orchestrator::record_needs_input(&store, "run-1", need).unwrap();
+        }
     }
     fn fix_session(
         &mut self,
@@ -924,4 +931,42 @@ fn the_fix_session_ended_step_runs_once_the_session_ends_before_the_gate() {
 
     assert_eq!(outcome, CiFixOutcome::Passed { fix_attempts: 1 });
     assert_eq!(script.ended, vec![(true, false)]);
+}
+
+/// Nobody answers a CI fix session: one that asked a question stops the loop with it, before its fix
+/// is gated or pushed.
+#[test]
+fn a_fix_session_that_asks_a_question_stops_the_loop_with_it_before_the_gate_and_the_push() {
+    let w = world("asks");
+    let gate = gate_needing_fixed();
+    let mut script = Script::new(
+        &w,
+        vec![red(&["build"]), CiOutcome::Passed],
+        vec![pushed(SHA2)],
+        "touch fixed",
+    );
+    script.asks = Some(
+        orq_orchestrator::parse_needs_input(
+            r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Should I skip the flaky check?"}]}}"#,
+        )
+        .unwrap(),
+    );
+
+    let outcome =
+        run_ci_fix_loop(&w.store, "run-1", SHA1, &config(&w, &gate, 2), &mut script).unwrap();
+
+    assert_eq!(
+        outcome,
+        CiFixOutcome::NeedsInput {
+            fix_attempts: 1,
+            reason: "asked a question in an unattended run: Should I skip the flaky check?"
+                .to_string(),
+        }
+    );
+    assert_eq!(script.pushed, 0, "the fix is not pushed");
+    assert!(
+        !kinds(&w).contains(&pair("verify", "stage.started")),
+        "the gate does not run on the fix: {:?}",
+        kinds(&w)
+    );
 }

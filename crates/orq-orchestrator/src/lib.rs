@@ -136,7 +136,7 @@ pub use merge_local::{
 };
 pub use needs_input::{
     parse_needs_input, parse_waiting, prompt_was_submitted, question_was_answered,
-    record_input_given, record_needs_input, record_prompt_submitted, NeedsInput,
+    record_input_given, record_needs_input, record_prompt_submitted, unanswered_need, NeedsInput,
 };
 pub use notify::{
     notification_message, review_ready_message, send_notification, send_notification_with,

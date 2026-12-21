@@ -49,6 +49,12 @@ pub enum GateFixOutcome {
         step: usize,
         summary: String,
     },
+    /// The fix session of attempt `fix_attempts` asked for something nobody has answered: `reason`
+    /// says what. The gate has not run again on what the session left.
+    NeedsInput {
+        fix_attempts: u32,
+        reason: String,
+    },
 }
 
 /// The file, next to the gate log, in which a fix session says the failure is not this run's.
@@ -284,6 +290,12 @@ fn run_gate_with_fixes_in(
                 let ran = run_session_stage(store, run_id, &session, FIX_STAGE, fix_attempts);
                 after_session();
                 ran?;
+                if let Some(reason) = crate::needs_input::unanswered_need(store, run_id)? {
+                    return Ok(GateFixOutcome::NeedsInput {
+                        fix_attempts,
+                        reason,
+                    });
+                }
                 if let Some(summary) = read_report(&report) {
                     return Ok(GateFixOutcome::Unrelated {
                         fix_attempts,

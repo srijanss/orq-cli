@@ -645,6 +645,9 @@ pub enum CiFixOutcome {
     },
     /// A fix could not be pushed; the run has failed.
     PushFailed { fix_attempts: u32, reason: String },
+    /// The fix session of attempt `fix_attempts` asked for something nobody has answered: `reason`
+    /// says what. Its fix was neither gated nor pushed.
+    NeedsInput { fix_attempts: u32, reason: String },
     /// The fix session reported that the failure is not caused by this run's changes and left it
     /// alone; `summary` is what it wrote, for the person to decide on. CI was retried once without
     /// a change and did not pass; `rerun` says how that went. The run has not failed.
@@ -729,6 +732,12 @@ pub fn run_ci_fix_loop(
         let ran = run_session_stage(store, run_id, &session, FIX_STAGE, fix_attempts);
         steps.fix_session_ended();
         ran?;
+        if let Some(reason) = crate::needs_input::unanswered_need(store, run_id)? {
+            return Ok(CiFixOutcome::NeedsInput {
+                fix_attempts,
+                reason,
+            });
+        }
         if let Some(summary) = read_report(&report) {
             return retry_unrelated(store, run_id, &head, fix_attempts, summary, &failing, steps);
         }

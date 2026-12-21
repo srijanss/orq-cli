@@ -2157,6 +2157,7 @@ impl StoreProjects {
                 &ordered,
                 profiles,
                 waiting.clone(),
+                !by_hand,
             )
         };
         // The web's Start goes through the queue: first in it, started at once when a slot is free. A
@@ -2182,6 +2183,7 @@ impl StoreProjects {
     /// Starts `target` (whose members, for a group, are `ordered`) in the project at `repo` through
     /// `launcher`, with the chosen `profiles` or the launch defaults: the run, with what the starter
     /// should know about it (`waiting`, and the launcher's own warning), or why it did not start.
+    /// `queued` when the queue starts it, having pulled its target already.
     fn launch_now(
         launcher: &dyn RunLauncher,
         repo: &Path,
@@ -2189,9 +2191,16 @@ impl StoreProjects {
         ordered: &[String],
         profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
         waiting: Option<String>,
+        queued: bool,
     ) -> Result<orq_core::remote_inbox::RunStart, String> {
         use orq_core::remote_inbox::RunStart;
         let started = match (target, profiles) {
+            (Launch::Group(_), profiles) if queued => {
+                launcher.start_queued(repo, ordered, true, profiles)
+            }
+            (Launch::One(feature), profiles) if queued => {
+                launcher.start_queued(repo, &[feature.to_string()], false, profiles)
+            }
             (Launch::Group(_), profiles) => launcher.start_group(repo, ordered, profiles),
             (Launch::One(feature), Some(chosen)) => launcher.start_with(repo, feature, chosen),
             (Launch::One(feature), None) => launcher.start(repo, feature),
@@ -2377,6 +2386,26 @@ pub trait RunLauncher {
         Err(LaunchError::Refused(
             "this server cannot start a group run".to_string(),
         ))
+    }
+
+    /// Starts the queue's run, whose target the queue pulled just before, as `start`, `start_with` or
+    /// `start_group` would: one group run of `features` when `group`, else a run of its one feature. A
+    /// launcher that can tell the run so does, and the run does not pull its target again.
+    fn start_queued(
+        &self,
+        repo: &Path,
+        features: &[String],
+        group: bool,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
+        match (group, profiles, features) {
+            (true, profiles, _) => self.start_group(repo, features, profiles),
+            (false, Some(chosen), [feature]) => self.start_with(repo, feature, chosen),
+            (false, None, [feature]) => self.start(repo, feature),
+            (false, _, _) => Err(LaunchError::Refused(
+                "a run of one feature names exactly one".to_string(),
+            )),
+        }
     }
 
     /// What whoever started a run in the project at `repo` should know about it, such as commits only the

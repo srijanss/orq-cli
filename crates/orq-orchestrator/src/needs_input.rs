@@ -221,6 +221,19 @@ pub fn record_prompt_submitted(store: &RunStore, run_id: &str) -> Result<(), Sto
     append(store, &record, ANSWERED_EVENT, serde_json::json!({}))
 }
 
+/// Why an unattended run stops after a session that asked for something nobody can give: the need its
+/// needs-input hook put on the run last, when nothing has answered it since.
+pub fn unanswered_need(store: &RunStore, run_id: &str) -> Result<Option<String>, StoreError> {
+    let events = store.events(run_id)?;
+    Ok(open_need(&events).map(|need| {
+        let text = need.payload["text"].as_str().unwrap_or_default();
+        match need.payload["kind"].as_str() {
+            Some(PERMISSION) => format!("waited for a permission in an unattended run: {text}"),
+            _ => format!("asked a question in an unattended run: {text}"),
+        }
+    }))
+}
+
 /// The run's latest need when nothing has answered it since.
 fn open_need(events: &[Event]) -> Option<&Event> {
     events

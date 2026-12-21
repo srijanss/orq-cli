@@ -85,6 +85,8 @@ pub struct Options<'a> {
     /// record, which the run reads from then on.
     pub delivery_review: bool,
     pub pull_target_before_runs: bool,
+    /// The queue started the run and pulled its target just before, so the run does not pull it again.
+    pub target_pulled: bool,
     /// The machine's settings, `[runs]` in the user's config: at most this many runs active at
     /// once across every project, and this much free disk to start or resume a run.
     pub machine: orq_features::MachineRunLimits,
@@ -1258,10 +1260,15 @@ pub const TARGET_PULL_WARNING_EVENT: &str = "target.pull_warning";
 
 /// Pulls the target of a review project before a fresh start, when its `pull_target_before_runs`
 /// setting says to; what came of a pull that may not start a queued run, which the start goes ahead
-/// without. The queue pulls before its own starts too, so the run's pull then finds nothing new.
+/// without. A run the queue started is not pulled again: the queue's pull was its pull.
 fn pull_before_start(options: &Options<'_>, fresh: bool) -> Option<orq_git::PullOutcome> {
     let review = options.delivery == orq_core::project_settings::Delivery::Review;
-    if !fresh || options.publish || !review || !options.pull_target_before_runs {
+    if !fresh
+        || options.publish
+        || !review
+        || !options.pull_target_before_runs
+        || options.target_pulled
+    {
         return None;
     }
     let outcome = orq_git::pull_target(&options.project.root, options.remote, options.target);
@@ -1311,20 +1318,13 @@ fn needed_decision(reported: Option<&str>) -> Option<String> {
 }
 
 /// Why an unattended run stops when its session asked for something nobody can give: the last need its
-/// needs-input hook put on the run, if one did.
+/// needs-input hook put on the run that nothing has answered, if there is one.
 fn unanswered_need(store: &RunStore, run_id: &str) -> Option<String> {
-    let events = store
-        .events(run_id)
+    orq_orchestrator::unanswered_need(store, run_id)
         .inspect_err(|err| {
             eprintln!("orq: cannot tell whether {run_id}'s session asked a question: {err:?}")
         })
-        .ok()?;
-    let need = events.iter().rev().find(|e| e.kind == "run.needs_input")?;
-    let text = need.payload["text"].as_str().unwrap_or_default();
-    Some(match need.payload["kind"].as_str() {
-        Some("permission") => format!("waited for a permission in an unattended run: {text}"),
-        _ => format!("asked a question in an unattended run: {text}"),
-    })
+        .ok()?
 }
 
 /// For a run whose review escalated: the findings still open stay with the run's
@@ -3184,6 +3184,9 @@ fn investigate(
         exit_marker: marker.map(Path::new),
     };
     let outcome = run_implement_stage(store, &record.run_id, &session)?;
+    if let Some(reason) = unanswered_need(store, &record.run_id) {
+        return stopped(Ending::Blocked, reason);
+    }
     if has_commits(record) {
         return stopped(
             Ending::Failed,
@@ -4137,6 +4140,10 @@ fn stages(
             },
         )?;
         match gate_outcome {
+            // Nobody is there to answer the fix session: the run stops before anything else runs.
+            GateFixOutcome::NeedsInput { reason, .. } => {
+                return stopped_now(Ending::Blocked, reason);
+            }
             GateFixOutcome::Failed {
                 step, exit_code, ..
             } => {
@@ -4236,6 +4243,9 @@ fn stages(
             settings.rebase_generated.as_deref().unwrap_or_default(),
             "rebase_fix",
         );
+        if let Some(reason) = unanswered_need(store, run_id) {
+            return stopped(Ending::Blocked, reason).map(Some);
+        }
         match outcome {
             orq_orchestrator::ConflictFixOutcome::Resolved => Ok(None),
             orq_orchestrator::ConflictFixOutcome::StillBlocked { reason } => {
@@ -4616,6 +4626,10 @@ fn stages(
                     Ending::Blocked,
                     format!("CI fails for a reason unrelated to this run: {summary}; {rerun}. Get that fixed separately and merged into the target branch, then resume this run"),
                 );
+            }
+            // Nobody is there to answer the fix session: its fix waits, unpushed, with the question.
+            CiFixOutcome::NeedsInput { reason, .. } => {
+                return stopped(Ending::Blocked, reason);
             }
             outcome => ci_verdict(outcome),
         }
@@ -5149,8 +5163,9 @@ fn ci_verdict(outcome: CiFixOutcome) -> CiOutcome {
         CiFixOutcome::PushFailed { fix_attempts, reason } => CiOutcome::Errored {
             reason: format!("pushing CI fix attempt {fix_attempts} failed: {reason}"),
         },
-        // The pipeline stops on this before it gets here; a verdict is still never a pass.
+        // The pipeline stops on these before it gets here; a verdict is still never a pass.
         CiFixOutcome::Unrelated { summary, .. } => CiOutcome::Errored { reason: format!("CI fails for a reason unrelated to this run: {summary}") },
+        CiFixOutcome::NeedsInput { reason, .. } => CiOutcome::Errored { reason },
     }
 }
 

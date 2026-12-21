@@ -61,6 +61,9 @@ struct RunArgs {
     answer: Option<String>,
     /// Set by a detached launch for the runner it starts; not meant for people.
     run_id: Option<String>,
+    /// Set by the queue's launch, which pulled the target just before: the run does not pull it
+    /// again. Not meant for people.
+    target_pulled: bool,
 }
 
 /// The `orq run` flags that take a value; parsing and forwarding both read this list.
@@ -102,6 +105,7 @@ fn parse_run_args(args: &[OsString]) -> Option<RunArgs> {
             "--set-aside" => parsed.set_aside = true,
             "--fix-conflicts" => parsed.fix_conflicts = true,
             "--review-again" => parsed.review_again = true,
+            "--target-pulled" => parsed.target_pulled = true,
             name if RUN_VALUE_FLAGS.contains(&name) => {
                 let value = iter.next()?;
                 match name {
@@ -606,6 +610,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         min_free_disk_gb: project_limits.1,
         delivery_review,
         pull_target_before_runs,
+        target_pulled: parsed.target_pulled,
         machine: machine_limits,
     };
     let busy = |active: &str| {

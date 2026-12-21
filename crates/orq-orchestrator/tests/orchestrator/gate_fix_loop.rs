@@ -935,6 +935,45 @@ fn the_after_session_step_runs_once_each_session_ends_before_the_gate_reruns() {
     );
 }
 
+/// Nobody is there to answer a fix session's question: the loop stops with it, before the gate runs
+/// again on whatever the session left.
+#[test]
+fn a_fix_session_that_asks_a_question_stops_the_loop_with_it_before_the_gate_reruns() {
+    let w = world("asks");
+    let question = orq_orchestrator::parse_needs_input(
+        r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which cache should I use?"}]}}"#,
+    )
+    .unwrap();
+
+    let outcome = run_gate_with_fixes_then(
+        &w.store,
+        "run-1",
+        &gate_needing_fixed(),
+        true,
+        &w.gate_log,
+        2,
+        &[],
+        |_, _| Ok(spec(&w, "touch fixed")),
+        || {
+            orq_orchestrator::record_needs_input(&w.store, "run-1", &question).unwrap();
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        outcome,
+        GateFixOutcome::NeedsInput {
+            fix_attempts: 1,
+            reason: "asked a question in an unattended run: Which cache should I use?".to_string(),
+        }
+    );
+    let verify_starts = kinds(&w)
+        .into_iter()
+        .filter(|kind| *kind == pair("verify", "stage.started"))
+        .count();
+    assert_eq!(verify_starts, 1, "the gate does not run again");
+}
+
 /// After a fix session reports the failure unrelated, the gate runs once more with no change, as
 /// the next attempt: a pass is recorded as a flake, a second failure as a failed re-run.
 #[test]
