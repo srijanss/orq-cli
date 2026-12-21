@@ -8,7 +8,7 @@ use crate::web_deps;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-const OFF_QUESTION: &str = "Turn remote actions off? Start, Pause, Resume and the other actions disappear until they are turned on again.";
+const OFF_QUESTION: &str = "Turn remote actions off? Start, Stop, Resume and the other actions disappear until they are turned on again.";
 const SELECTORS: [&str; 4] = [
     "[data-actions-on]",
     "[data-actions-off]",

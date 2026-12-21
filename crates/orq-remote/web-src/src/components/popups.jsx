@@ -126,7 +126,8 @@ function useAnchored(open, anchor, floating) {
 }
 
 // A run table row's question in a panel outside the table, anchored to its action's button like a ⋯ menu,
-// so the row and its columns keep their size. Focus moves to its first button; Cancel or Escape closes it
+// so the row and its columns keep their size. Focus moves to its confirm button (past any one-click answers),
+// else its first button; Cancel or Escape closes it
 // and puts focus back on the action's button; a press anywhere else closes it. Opening it closes any other
 // open panel or ⋯ menu. It is drawn in the page's content, outside the table, so its sideways scroll cannot
 // cut it off.
@@ -139,7 +140,7 @@ export function FloatingQuestion({ anchor, busy, onClose, children }) {
   useOnlyOpen(true, () => close(false));
   useAnchored(true, anchor, panel);
   useEffect(() => {
-    const first = panel.current === null ? null : panel.current.querySelector("button:not([disabled])");
+    const first = panel.current === null ? null : panel.current.querySelector("[data-confirm]:not([disabled])") || panel.current.querySelector("button:not([disabled])");
     if (first !== null) first.focus();
   }, []);
   useEffect(() => {
