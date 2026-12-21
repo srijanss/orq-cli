@@ -17,3 +17,6 @@ target/
 
 # React build dependencies
 node_modules/
+
+# Install packages built by packaging/build-package.sh
+/dist/

@@ -1,0 +1,65 @@
+# Builds the orq install packages: orq-<version>-<os>-<arch>.tar.gz for macOS arm64, Linux arm64 and
+# Linux x86_64. Each is a workflow artifact; download one with
+#   gh run download <run id> --repo srijanss/orq-cli --name orq-darwin-arm64
+# Started by hand (Actions > package > Run workflow), or by a push to a packaging/ branch.
+name: package
+
+on:
+  workflow_dispatch:
+    inputs:
+      mcp_ref:
+        description: Branch or tag of mcp-cli, outside-in-tdd-mcp and project-mcp to package
+        default: main
+  push:
+    branches: ["packaging/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, platform: darwin-arm64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orq-cli
+      - uses: actions/checkout@v4
+        with:
+          repository: srijanss/mcp-cli
+          ref: ${{ inputs.mcp_ref || 'main' }}
+          path: mcp-cli
+      - uses: actions/checkout@v4
+        with:
+          repository: srijanss/outside-in-tdd-mcp
+          ref: ${{ inputs.mcp_ref || 'main' }}
+          path: outside-in-tdd-mcp
+      - uses: actions/checkout@v4
+        with:
+          repository: srijanss/project-mcp
+          ref: ${{ inputs.mcp_ref || 'main' }}
+          path: project-mcp
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            orq-cli
+            mcp-cli
+      - name: Build the package
+        working-directory: orq-cli
+        run: bash packaging/build-package.sh ../mcp-cli ../outside-in-tdd-mcp ../project-mcp
+      - name: Check the installer's questions parse
+        working-directory: orq-cli
+        run: bash -n packaging/install.sh && bash -n packaging/lib/prompt.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orq-${{ matrix.platform }}
+          path: orq-cli/dist/*.tar.gz
+          retention-days: 30
