@@ -1,7 +1,8 @@
 //! The machine's run limit and disk floor (`[runs]` in this machine's config) through the web: the
 //! project listing carries the machine's active runs, limits and free disk, each project's
 //! `start_blocked` gives the machine's reason, and a blocked run's resume the machine refuses is a
-//! 409 that never reaches the launcher, while a paused run's resume is not counted.
+//! 409 that never reaches the launcher, while a paused run's resume is not counted. A start under
+//! the machine's disk floor waits first in the queue, which pauses.
 //!
 //! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
 //! in the process, which is safe only while no other test in the binary touches that variable.
@@ -282,7 +283,8 @@ fn a_paused_runs_resume_is_not_counted_but_a_blocked_runs_is_refused_on_a_full_m
 }
 
 #[test]
-fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_resume_is_a_409() {
+fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_a_resume_is_a_409_and_a_start_waits_first_in_a_paused_queue(
+) {
     let s = setup("machine-disk", "[runs]\nmin_free_disk_gb = 15\n");
     let alpha = git_repo(&s, "alpha");
     // A paused run whose worktree is on another filesystem (a tmpfs): its resume measures there.
@@ -315,7 +317,27 @@ fn under_the_machines_disk_floor_the_listing_shows_the_free_disk_and_a_resume_is
         "/api/projects/alpha/runs/run-paused/resume",
         b"",
     );
+    let started = send(&s, "POST", "/api/projects/alpha/features/COM-01/runs", b"");
     unsafe { std::env::remove_var("ORQ_TEST_FREE_DISK_BYTES") };
+    assert_eq!(started.0, 202, "{started:?}");
+    assert_eq!(started.1["queued"], "queued first", "{started:?}");
+    let floor = "(this machine needs 15 GB to start a run)";
+    assert!(
+        started.1["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains(floor)),
+        "{started:?}"
+    );
+    assert!(s.launcher.started.lock().unwrap().is_empty());
+    let (status, queue) = send(&s, "GET", "/api/projects/alpha/queue", b"");
+    assert_eq!(status, 200, "{queue}");
+    assert_eq!(queue["queue"]["entries"][0]["feature"], "COM-01", "{queue}");
+    assert!(
+        queue["queue"]["paused"]
+            .as_str()
+            .is_some_and(|why| why.contains(floor)),
+        "paused as a round would: {queue}"
+    );
     assert_eq!(resumed.0, 409, "{resumed:?}");
     let why = resumed.1["error"].as_str().unwrap_or_default();
     assert!(
