@@ -22,25 +22,25 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-14, platform: darwin-arm64 }
+          - { runner: macos-15, platform: darwin-arm64 }
           - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
           - { runner: ubuntu-24.04, platform: linux-x86_64 }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: orq-cli
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: srijanss/mcp-cli
           ref: ${{ inputs.mcp_ref || 'main' }}
           path: mcp-cli
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: srijanss/outside-in-tdd-mcp
           ref: ${{ inputs.mcp_ref || 'main' }}
           path: outside-in-tdd-mcp
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: srijanss/project-mcp
           ref: ${{ inputs.mcp_ref || 'main' }}
@@ -58,7 +58,7 @@ jobs:
       - name: Check the installer's questions parse
         working-directory: orq-cli
         run: bash -n packaging/install.sh && bash -n packaging/lib/prompt.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: orq-${{ matrix.platform }}
           path: orq-cli/dist/*.tar.gz
