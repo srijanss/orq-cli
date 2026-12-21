@@ -22,8 +22,6 @@ pub struct FeatureEntry {
     pub held_by: Option<String>,
     /// How the feature's work is done (`kind`); `tdd` when the entry has none.
     pub kind: LedgerKind,
-    /// Whether the drafter judged this a quick fix (`quickFix`); false when the entry has none.
-    pub quick_fix: bool,
     /// The implementer's thinking level for this feature's runs (`effort`); `None` leaves the profile's.
     pub effort: Option<String>,
     /// The implementer's model for this feature's runs (`model`); `None` leaves the profile's.
@@ -95,9 +93,6 @@ struct RawEntry {
     held_by: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "present_value")]
     kind: Option<serde_json::Value>,
-    /// Read only when it is `true`, as `heldOn` is read only as a string.
-    #[serde(default, deserialize_with = "present_value")]
-    quick_fix: Option<serde_json::Value>,
     /// Read only when it is a string, as `heldOn` is.
     #[serde(default, deserialize_with = "present_value")]
     effort: Option<serde_json::Value>,
@@ -188,7 +183,6 @@ impl From<RawEntry> for FeatureEntry {
                 .held_by
                 .and_then(|value| value.as_str().map(str::to_string)),
             kind: LedgerKind::Tdd,
-            quick_fix: raw.quick_fix == Some(serde_json::Value::Bool(true)),
             effort: raw
                 .effort
                 .and_then(|value| value.as_str().map(str::to_string)),

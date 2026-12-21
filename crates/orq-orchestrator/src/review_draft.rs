@@ -505,10 +505,6 @@ pub const PLAN_TOOLS: &str = "Read,Grep,Glob";
 pub const PLAN_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How a planning run that left a valid marker ends.
 pub const PLAN_ENDING: &str = "planned";
-/// What counts as a quick fix, as a planning session's prompt tells the drafter.
-pub const QUICK_FIX_RULE: &str = "A quick fix is a small change with a clear expected result: it changes a few files at most (up to 5); \
-it needs no migration, no new model, URL, setting or dependency; and it touches nothing about sign-in, permissions, \
-payments, secrets or other security paths, however small the change is.";
 /// The most of a planning session's answer that is kept.
 const MAX_PLAN_BYTES: usize = 256 * 1024;
 
@@ -540,9 +536,6 @@ pub struct PlanMarker {
     pub target_files: Vec<String>,
     #[serde(default)]
     pub depends_on: Vec<String>,
-    /// Whether the drafter judged the draft a quick fix; missing means false.
-    #[serde(default)]
-    pub quick_fix: bool,
 }
 
 /// The idea a planning session drafts from.
@@ -574,14 +567,11 @@ pub fn plan_prompt(guidance: &str, idea: &PlanIdea) -> String {
         prompt.push_str(current.trim());
         prompt.push_str("\n</current-draft>\n");
     }
-    prompt.push_str("\nJudge whether the draft is a quick fix. ");
-    prompt.push_str(QUICK_FIX_RULE);
-    prompt.push_str(" When in doubt, it is not one.\n");
     prompt.push_str(
         "\nAnswer with one JSON object and nothing else: \
          {\"name\": \"a-slug-name\", \"description\": \"the Markdown description\", \
          \"test_file\": \"the test file or null\", \"target_files\": [\"files to change\"], \
-         \"depends_on\": [\"existing feature names\"], \"quick_fix\": true or false}. \
+         \"depends_on\": [\"existing feature names\"]}. \
          The name uses only letters, digits, '-', '_' or '.'.\n",
     );
     prompt

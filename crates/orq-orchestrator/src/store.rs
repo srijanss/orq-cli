@@ -130,11 +130,6 @@ pub enum StoreError {
     MachineAtLimit {
         active: Vec<(String, String)>,
     },
-    /// A quick fix's start while another quick fix of the project runs: one runs at a time.
-    QuickFixRunning {
-        run_id: String,
-        feature_id: String,
-    },
     NotFound(String),
     Io(std::io::Error),
     Corrupt(String),
@@ -154,10 +149,6 @@ impl std::fmt::Display for StoreError {
             StoreError::MachineAtLimit { active } => {
                 write!(f, "the machine already has {} active runs", active.len())
             }
-            StoreError::QuickFixRunning { run_id, feature_id } => write!(
-                f,
-                "the quick fix {feature_id} is running ({run_id}): one quick fix runs at a time"
-            ),
             StoreError::NotFound(id) => write!(f, "run {id} not found"),
             StoreError::Io(err) => write!(f, "run store I/O error: {err}"),
             StoreError::Corrupt(why) => write!(f, "run record is corrupt: {why}"),
@@ -180,65 +171,6 @@ pub fn feature_id(name: &str) -> String {
             }
         })
         .collect()
-}
-
-/// The quick fixes of a ledger whose entries are `(name, quick fix)`, as (feature id, name). An id
-/// two entries' names share is left out: a run filed under it cannot be told for either, so
-/// neither runs as a quick fix.
-pub fn quick_fix_ids<'a>(
-    entries: impl IntoIterator<Item = (&'a str, bool)>,
-) -> Vec<(String, String)> {
-    let mut named: std::collections::HashMap<String, (usize, &'a str, bool)> =
-        std::collections::HashMap::new();
-    let mut order = Vec::new();
-    for (name, quick_fix) in entries {
-        let id = feature_id(name);
-        let seen = named.entry(id.clone()).or_insert_with(|| {
-            order.push(id);
-            (0, name, quick_fix)
-        });
-        seen.0 += 1;
-    }
-    order
-        .into_iter()
-        .filter_map(|id| match named.get(&id) {
-            Some(&(1, name, true)) => Some((id, name.to_string())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Whether a run of `members` (feature ids, the first naming it) is a quick fix in a project whose
-/// quick fixes are `quick_fixes` (feature ids): a run of one quick-fix feature alone. A group is
-/// never a quick fix, whichever feature leads it.
-pub fn is_quick_fix_run(members: &[String], quick_fixes: &[String]) -> bool {
-    matches!(members, [only] if quick_fixes.contains(only))
-}
-
-/// An active run of a project, as the quick-fix lane counts it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LaneRun {
-    pub run_id: String,
-    pub feature_id: String,
-    /// A run of one quick-fix feature alone (see [`is_quick_fix_run`]).
-    pub quick_fix: bool,
-}
-
-/// The project's `active` runs a start is counted against, as (run id, feature id): every one of
-/// them, a running quick fix as well, since a quick fix counts as one active run like any other. A
-/// quick fix's start (`starting_quick`) is refused while another quick fix runs (`Err` names that
-/// run): one quick fix runs at a time.
-pub fn quick_fix_lane(
-    starting_quick: bool,
-    active: Vec<LaneRun>,
-) -> Result<Vec<(String, String)>, (String, String)> {
-    if let Some(going) = active.iter().find(|run| starting_quick && run.quick_fix) {
-        return Err((going.run_id.clone(), going.feature_id.clone()));
-    }
-    Ok(active
-        .into_iter()
-        .map(|run| (run.run_id, run.feature_id))
-        .collect())
 }
 
 /// The limits on active runs a start is held to; `None` is no limit.
@@ -389,21 +321,6 @@ impl RunStore {
         members: &[String],
         limits: RunLimits,
     ) -> Result<(), StoreError> {
-        self.start_group_run_in_lane(record, members, limits, &[])
-    }
-
-    /// [`RunStore::start_group_run_within`] in a project whose quick fixes are `quick_fixes` (feature
-    /// ids): every start counts all the project's active runs against its limit, a running quick fix
-    /// as one like any other, and a quick fix's start (one feature) is refused while another quick
-    /// fix runs, as [`quick_fix_lane`] counts them. The check and the start are made under the
-    /// project's lock, with no project limit as well.
-    pub fn start_group_run_in_lane(
-        &self,
-        record: &RunRecord,
-        members: &[String],
-        limits: RunLimits,
-        quick_fixes: &[String],
-    ) -> Result<(), StoreError> {
         let _machine = match limits.machine {
             Some(max_active) => {
                 let guard = self.machine_guard()?;
@@ -415,19 +332,12 @@ impl RunStore {
             }
             None => None,
         };
-        if limits.project.is_none() && quick_fixes.is_empty() {
+        let Some(max_active) = limits.project else {
             return self.start_group_run(record, members);
-        }
+        };
         let _project = self.project_guard(&record.project_id)?;
-        let active = quick_fix_lane(
-            is_quick_fix_run(members, quick_fixes),
-            self.active_lane_runs(&record.project_id, quick_fixes)?,
-        )
-        .map_err(|(run_id, feature_id)| StoreError::QuickFixRunning { run_id, feature_id })?;
-        if limits
-            .project
-            .is_some_and(|max_active| active.len() >= max_active)
-        {
+        let active = self.active_project_runs(&record.project_id)?;
+        if active.len() >= max_active {
             return Err(StoreError::ProjectAtLimit { active });
         }
         self.start_group_run(record, members)
@@ -492,78 +402,6 @@ impl RunStore {
     ) -> Result<Vec<(String, String)>, StoreError> {
         let runs = self.runs_where(|record| record.project_id == project_id)?;
         Ok(crate::resume::active_runs(&runs))
-    }
-
-    /// [`RunStore::active_project_runs`], each told a quick fix or not in a project whose quick fixes
-    /// are `quick_fixes` (feature ids): a run of one quick-fix feature alone, by the group it
-    /// recorded. A run that holds the lock of another feature too is a group that has not recorded
-    /// itself yet.
-    pub fn active_lane_runs(
-        &self,
-        project_id: &str,
-        quick_fixes: &[String],
-    ) -> Result<Vec<LaneRun>, StoreError> {
-        let runs = self.runs_where(|record| record.project_id == project_id)?;
-        let active = crate::resume::active_runs(&runs);
-        // With no quick fixes no run is one, and no run's group is read.
-        let by_id: std::collections::HashMap<&str, _> = if quick_fixes.is_empty() {
-            std::collections::HashMap::new()
-        } else {
-            runs.iter()
-                .map(|(id, record, events)| (id.as_str(), (record, events)))
-                .collect()
-        };
-        let mut lane = Vec::with_capacity(active.len());
-        for (run_id, feature_id) in active {
-            let quick_fix = match by_id.get(run_id.as_str()) {
-                Some((record, events)) => {
-                    is_quick_fix_run(&crate::resume::members_of(record, events), quick_fixes)
-                        && !self.holds_another_lock(project_id, &feature_id, &run_id)?
-                }
-                None => false,
-            };
-            lane.push(LaneRun {
-                run_id,
-                feature_id,
-                quick_fix,
-            });
-        }
-        Ok(lane)
-    }
-
-    /// Whether `run_id` holds the lock of a feature of the project other than `feature_id`.
-    fn holds_another_lock(
-        &self,
-        project_id: &str,
-        feature_id: &str,
-        run_id: &str,
-    ) -> Result<bool, StoreError> {
-        // A feature id no lock can be filed under holds none.
-        let Ok(own) = self.lock_path(project_id, feature_id) else {
-            return Ok(false);
-        };
-        let Some(locks) = own.parent() else {
-            return Ok(false);
-        };
-        let entries = match fs::read_dir(locks) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(err) => return Err(err.into()),
-        };
-        for entry in entries {
-            let path = entry?.path();
-            if path == own || path.extension().is_none_or(|ext| ext != "lock") {
-                continue;
-            }
-            // A lock released while it is read is gone; one that cannot be read leaves it untold.
-            match fs::read_to_string(&path) {
-                Ok(owner) if owner.trim() == run_id => return Ok(true),
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
-        }
-        Ok(false)
     }
 
     /// An exclusive advisory lock on the project's start, released when the handle is dropped.

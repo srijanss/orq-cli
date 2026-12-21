@@ -22,7 +22,6 @@ mod feature_edit;
 mod feature_effort_flags;
 mod feature_effort_model;
 mod feature_kind;
-mod feature_quick_fix;
 mod feature_set_status;
 mod features_archive;
 mod features_list;

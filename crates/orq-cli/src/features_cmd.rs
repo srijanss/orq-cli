@@ -151,8 +151,6 @@ struct FieldFlags {
     test_file: Option<String>,
     target_files: Option<Vec<String>>,
     kind: Option<orq_features::LedgerKind>,
-    /// Whether the feature is a quick fix; `no` clears it on edit.
-    quick_fix: Option<bool>,
     /// The implementer's thinking level; empty clears it on edit.
     effort: Option<String>,
     /// The implementer's model; empty clears it on edit.
@@ -192,13 +190,11 @@ fn parse_field_flags(args: &[OsString]) -> Result<FieldFlags, String> {
                     orq_features::LEDGER_KINDS
                 ))?)
             }
-            "--quick-fix" => {
-                flags.quick_fix = Some(match text()?.as_str() {
-                    "yes" => true,
-                    "no" => false,
-                    other => return Err(format!("--quick-fix must be yes or no, not {other:?}")),
-                })
-            }
+            // Still taken for one release, and ignored: a quick fix is a normal run now.
+            "--quick-fix" => match text()?.as_str() {
+                "yes" | "no" => {}
+                other => return Err(format!("--quick-fix must be yes or no, not {other:?}")),
+            },
             "--parallelizable" => {
                 flags.parallelizable = Some(match text()?.as_str() {
                     "yes" => true,
@@ -228,9 +224,6 @@ fn saved_entry_json(entry: &orq_features::FeatureEntry) -> serde_json::Value {
         map.insert("targetFiles".into(), entry.target_files.clone().into());
     }
     map.insert("kind".into(), entry.kind.as_str().into());
-    if entry.quick_fix {
-        map.insert("quickFix".into(), true.into());
-    }
     if let Some(effort) = &entry.effort {
         map.insert("effort".into(), effort.clone().into());
     }
@@ -334,7 +327,6 @@ pub(crate) fn feature_add(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
-        quick_fix: flags.quick_fix.unwrap_or(false),
         // A new draft has nothing to clear, so an empty value is left out.
         effort: flags.effort.filter(|effort| !effort.is_empty()),
         model: flags.model.filter(|model| !model.is_empty()),
@@ -385,7 +377,6 @@ pub(crate) fn feature_edit(args: &[OsString]) -> ExitCode {
         test_file: flags.test_file,
         target_files: flags.target_files,
         kind: flags.kind,
-        quick_fix: flags.quick_fix,
         effort: flags.effort,
         model: flags.model,
     };
@@ -457,30 +448,11 @@ pub(crate) fn feature_set_status(args: &[OsString]) -> ExitCode {
     };
     match promoted {
         Ok(entry) => {
-            if entry.quick_fix {
-                if let Err(why) = queue_quick_fix(&project, &entry) {
-                    eprintln!(
-                        "orq: the quick fix {id} was approved but could not be queued: {}\n\
-                         orq: queue it with `orq queue add {id} --repo <path>`",
-                        orq_core::redact::redact(&why)
-                    );
-                }
-            }
             println!("{}", entry_json(&entry));
             ExitCode::SUCCESS
         }
         Err(err) => fail(promote_error_text(&err, id)),
     }
-}
-
-/// A quick fix is approved once: it joins its project's queue as it becomes pending.
-fn queue_quick_fix(
-    project: &orq_git::Project,
-    entry: &orq_features::FeatureEntry,
-) -> Result<bool, String> {
-    let root = orq_git::main_checkout_root(project).unwrap_or_else(|| project.root.clone());
-    let (_, store, _) = crate::storage::open()?;
-    orq_remote::projects::queue_approved_quick_fix(&store, &root, entry, "cli")
 }
 
 /// `orq feature set-status ... --status completed`: allowed only for a feature a session of a run of

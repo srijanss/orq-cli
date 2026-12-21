@@ -3,7 +3,7 @@
 //! its figures used. Ask orq's chats, their stream and their page are gone the same way, and so are the
 //! design workflow's web routes: the design image, the design package upload, a person's design issues
 //! and the Frontend switch's kind action. The Audit page and its API are gone too; the action log is still
-//! written.
+//! written. The quick-fix lane's push-and-watch-CI action is gone with the lane.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -159,6 +159,15 @@ fn the_design_workflows_web_routes_answer_like_unknown_routes() {
     ] {
         assert_eq!(send(addr, "POST", path, "{}"), unknown, "POST {path}");
     }
+}
+
+#[test]
+fn the_quick_fix_push_and_watch_ci_action_answers_404() {
+    let server = start("push-ci");
+    let addr = server.addr();
+
+    let (status, body) = send(addr, "POST", "/api/projects/alpha/runs/r1/push-ci", "{}");
+    assert_eq!(status, 404, "{body}");
 }
 
 #[test]

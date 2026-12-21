@@ -6,7 +6,7 @@
 //! feature file or an agent is ever interpreted by a shell. Lint and build
 //! steps are optional and come only from [`GateOptions`].
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -130,138 +130,6 @@ pub fn choose_gate_with(
         return Ok(Gate::Skipped { reason });
     }
     Ok(Gate::Steps { steps, notes })
-}
-
-/// What a quick fix's gate says of the suite it leaves out.
-const LEFT_TO_CI: &str = "full suite left to CI";
-
-/// A quick fix's gate: only the tests for the files it `changed`, never the full suite. The project's
-/// `member_gate` is its scoped command and runs as it is; a configured gate (`gate_configured`) is the project's
-/// full one and never runs, but the scoped tests below still do. Detected, it is the tests of the Cargo packages the change is in, and of the
-/// Django apps it changed when they can be told; a Node suite or another Python one cannot be scoped. What
-/// is not run is left to CI, and the gate says so: in its notes, or as the reason it is skipped.
-pub fn choose_quick_fix_gate(
-    worktree: &Path,
-    member_gate: Option<&[String]>,
-    gate_configured: bool,
-    changed: &[String],
-    nextest: Option<bool>,
-) -> Result<Gate, GateError> {
-    if member_gate.is_some_and(|argv| !argv.is_empty()) {
-        return choose_gate_with(worktree, member_gate, &GateOptions::default());
-    }
-    let mut steps = Vec::new();
-    let mut notes = Vec::new();
-    if gate_configured {
-        notes.push(
-            "the project's gate runs its whole suite and it sets no member_gate, so a quick fix runs only the tests it can scope to the changed files".to_string(),
-        );
-    }
-    if worktree.join("uv.lock").is_file() {
-        if scoped_test_apps(worktree, None, changed).is_some() {
-            let options = GateOptions {
-                changed: Some(changed),
-                ..GateOptions::default()
-            };
-            python_steps(worktree, &options, &mut steps, &mut notes);
-        } else {
-            notes.push("the Python tests run only as a whole suite here".to_string());
-        }
-    }
-    if worktree.join("package.json").is_file() {
-        notes.push("the Node tests run only as a whole suite".to_string());
-    }
-    let workspaces = changed_packages(worktree, changed);
-    if !workspaces.is_empty() {
-        let nextest = nextest.unwrap_or_else(|| nextest_available(worktree));
-        for (manifest, packages) in &workspaces {
-            let mut step = if nextest {
-                argv(&["cargo", "nextest", "run"])
-            } else {
-                argv(&["cargo", "test"])
-            };
-            if let Some(manifest) = manifest {
-                step.extend(["--manifest-path".to_string(), manifest.clone()]);
-            }
-            for package in packages {
-                step.extend(["-p".to_string(), package.clone()]);
-            }
-            if nextest {
-                step.extend(argv(&["--no-fail-fast", "--no-tests=pass"]));
-            }
-            steps.push(step);
-        }
-    }
-    notes.push(LEFT_TO_CI.to_string());
-    if steps.is_empty() {
-        return Ok(Gate::Skipped {
-            reason: format!(
-                "no tests to run for the changed files; {}",
-                notes.join("; ")
-            ),
-        });
-    }
-    Ok(Gate::Steps { steps, notes })
-}
-
-/// The Cargo packages the `changed` paths are in, each by the nearest `Cargo.toml` above it that names a
-/// package, grouped by the workspace they are tested from: `None` for the worktree's root one (or a root
-/// package), else the manifest to pass as `--manifest-path`, relative to the worktree. A path in no package (a
-/// workspace's own files) adds none.
-fn changed_packages(
-    worktree: &Path,
-    changed: &[String],
-) -> BTreeMap<Option<String>, BTreeSet<String>> {
-    let mut workspaces: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
-    for path in changed {
-        let package = Path::new(path).ancestors().skip(1).find_map(|dir| {
-            let doc = cargo_manifest(worktree, dir)?;
-            let name = doc.get("package")?.get("name")?.as_str()?.to_string();
-            Some((dir, name))
-        });
-        let Some((dir, name)) = package else {
-            continue;
-        };
-        let root = workspace_root(worktree, dir);
-        let manifest = (!root.as_os_str().is_empty())
-            .then(|| root.join("Cargo.toml").to_string_lossy().into_owned());
-        workspaces.entry(manifest).or_default().insert(name);
-    }
-    workspaces
-}
-
-/// The `Cargo.toml` in `dir`, relative to `worktree`, when there is one that parses.
-fn cargo_manifest(worktree: &Path, dir: &Path) -> Option<toml_edit::DocumentMut> {
-    fs::read_to_string(worktree.join(dir).join("Cargo.toml"))
-        .ok()?
-        .parse()
-        .ok()
-}
-
-/// The directory, relative to the worktree, of the workspace the package in `package` belongs to: the nearest
-/// at or above it whose `[workspace]` does not exclude it, as Cargo finds it, or the package's own when none does.
-fn workspace_root<'a>(worktree: &Path, package: &'a Path) -> &'a Path {
-    package
-        .ancestors()
-        .find(|dir| {
-            let Some(doc) = cargo_manifest(worktree, dir) else {
-                return false;
-            };
-            let Some(workspace) = doc.get("workspace") else {
-                return false;
-            };
-            let excluded = workspace
-                .get("exclude")
-                .and_then(|exclude| exclude.as_array())
-                .is_some_and(|exclude| {
-                    exclude
-                        .iter()
-                        .filter_map(|entry| entry.as_str())
-                        .any(|entry| package.starts_with(dir.join(entry.trim_start_matches("./"))))
-                });
-            !excluded
-        })
-        .unwrap_or(package)
 }
 
 fn argv(words: &[&str]) -> Vec<String> {

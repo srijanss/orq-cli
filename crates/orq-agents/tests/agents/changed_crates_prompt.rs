@@ -41,7 +41,6 @@ fn request<'a>(
         changed_crates,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
     }
 }
 

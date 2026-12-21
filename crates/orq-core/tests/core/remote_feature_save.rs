@@ -147,7 +147,6 @@ fn an_add_and_an_edit_are_saved_with_the_fields_and_version_sent_and_audited() {
         test_file: Some("tests/new.rs".into()),
         target_files: Some(vec!["src/new.rs".into()]),
         kind: None,
-        quick_fix: None,
         effort: None,
         model: None,
     };
@@ -362,35 +361,4 @@ fn with_actions_off_nothing_is_saved_and_the_attempt_is_audited() {
             line("feature.edit", "refused", "f-1: remote actions are off")
         ]
     );
-}
-
-/// The editor's `quick_fix` is a switch: a boolean passes through to the save, null leaves it as it is, and
-/// anything else is not a body this action takes.
-#[test]
-fn the_quick_fix_field_is_a_boolean_and_anything_else_is_refused() {
-    let roots = roots("quick-fix", true);
-    let fake = Fake::default();
-    let send = |fields: Value| {
-        post(
-            &roots,
-            &fake,
-            "/api/projects/p-1/features/f-1",
-            json!({"fields": fields, "version": "v1"}),
-        )
-    };
-
-    assert_eq!(send(json!({"quick_fix": true})).0, 200);
-    assert_eq!(send(json!({"quick_fix": false})).0, 200);
-    assert_eq!(send(json!({"quick_fix": null})).0, 200);
-    assert_eq!(send(json!({"quick_fix": "yes"})).0, 400);
-    assert_eq!(send(json!({"quick_fix": 1})).0, 400);
-
-    let saved: Vec<Option<bool>> = fake
-        .saves
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|save| save.2.quick_fix)
-        .collect();
-    assert_eq!(saved, [Some(true), Some(false), None]);
 }

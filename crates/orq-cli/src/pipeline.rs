@@ -85,10 +85,6 @@ pub struct Options<'a> {
     /// record, which the run reads from then on.
     pub delivery_review: bool,
     pub pull_target_before_runs: bool,
-    /// The project's quick fixes (feature ids): a quick fix counts as one active run against
-    /// `max_active_runs` like any other, and runs one at a time, as
-    /// [`orq_orchestrator::quick_fix_lane`] counts.
-    pub quick_fixes: &'a [String],
     /// The machine's settings, `[runs]` in the user's config: at most this many runs active at
     /// once across every project, and this much free disk to start or resume a run.
     pub machine: orq_features::MachineRunLimits,
@@ -189,8 +185,6 @@ pub enum Ending {
     ReviewReady,
     Blocked,
     Failed,
-    /// The implement session's review loop escalated: a human reviews again, accepts or discards.
-    NeedsReview,
     /// Stopped at a stage boundary because a pause was requested; the run can be resumed.
     Paused,
     /// The run's delivery is merge-local: its base branch was fast-forwarded to it, nothing pushed.
@@ -205,7 +199,6 @@ impl Ending {
             Ending::ReviewReady => "review_ready",
             Ending::Blocked => "blocked",
             Ending::Failed => "failed",
-            Ending::NeedsReview => "needs_review",
             Ending::Paused => "paused",
             Ending::Merged => "merged",
             Ending::Completed => "completed",
@@ -335,9 +328,6 @@ fn implementer_profile(
     let model_source = match (options.resume, options.model, &settings.model) {
         (false, Some(_), _) => Some("flag".to_string()),
         (false, None, Some(_)) => Some("setting".to_string()),
-        (false, None, None) if quick_fix_model(&options.implementer, options).is_some() => {
-            Some("quick_fix".to_string())
-        }
         _ => sources.model.clone(),
     };
     RoleProfile {
@@ -365,23 +355,13 @@ fn with_run_model(
     if options.resume {
         return implementer.clone();
     }
-    match settings_or_flag_model(options, settings)
-        .or_else(|| quick_fix_model(implementer, options))
-    {
+    match settings_or_flag_model(options, settings) {
         Some(model) => ResolvedModel {
             model: model.to_string(),
             ..implementer.clone()
         },
         None => implementer.clone(),
     }
-}
-
-/// The model a quick fix runs on when nothing named one: Sonnet, for a Claude implementer whose model is the
-/// profile's own (neither the entry nor `--implementer` named one).
-fn quick_fix_model(implementer: &ResolvedModel, options: &Options<'_>) -> Option<&'static str> {
-    let profile_model = options.implementer_sources.model.as_deref() == Some("profile");
-    (starts_a_quick_fix(options) && profile_model && implementer.harness == "claude")
-        .then_some("sonnet")
 }
 
 fn spec(model: &ResolvedModel) -> ModelSpec {
@@ -631,8 +611,7 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
         }
     }
     // A blocked run holds no slot, so resuming one is a start; a paused one's resume keeps its slot.
-    let lane = !options.quick_fixes.is_empty();
-    let counted = options.max_active_runs.is_some() || machine.max_active.is_some() || lane;
+    let counted = options.max_active_runs.is_some() || machine.max_active.is_some();
     if counted && (!options.resume || resume_takes_a_slot(options, store)?) {
         if machine.max_active.is_some() {
             let active = store.active_machine_runs()?;
@@ -647,22 +626,8 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
                 ));
             }
         }
-        if options.max_active_runs.is_some() || lane {
-            let active =
-                store.active_lane_runs(&project_id(options.project), options.quick_fixes)?;
-            let active = match orq_orchestrator::quick_fix_lane(starts_a_quick_fix(options), active)
-            {
-                Ok(counted) => counted,
-                Err((run_id, feature_id)) => {
-                    let reason = StoreError::QuickFixRunning { run_id, feature_id }.to_string();
-                    return Err(run_limit_refused(
-                        options.run_id,
-                        store,
-                        reason,
-                        RunLimit::Project,
-                    ));
-                }
-            };
+        if options.max_active_runs.is_some() {
+            let active = store.active_project_runs(&project_id(options.project))?;
             if let Some(reason) =
                 orq_orchestrator::limit_refusal(name, options.max_active_runs, &active)
             {
@@ -676,241 +641,6 @@ fn project_limits(options: &Options<'_>, store: &RunStore) -> Result<(), StartEr
         }
     }
     Ok(())
-}
-
-/// Whether `options` start one feature that is one of the project's quick fixes.
-fn starts_a_quick_fix(options: &Options<'_>) -> bool {
-    matches!(options.features, [only] if options.quick_fixes.contains(&slug(only)))
-}
-
-/// When the quick fix `options` start no longer fits the lane, by what its branch changed so far, sends it
-/// back to the normal lane and returns the run's detail. `None` for a run that is no quick fix, or still fits.
-fn outgrown_quick_fix(
-    options: &Options<'_>,
-    record: &RunRecord,
-    events: &[orq_orchestrator::Event],
-    settings: &orq_orchestrator::RunSettings,
-) -> Result<Option<String>, StoreError> {
-    let [feature] = options.features else {
-        return Ok(None);
-    };
-    if !starts_a_quick_fix(options) {
-        return Ok(None);
-    }
-    let changed = changed_files(record, events).map_err(StoreError::Corrupt)?;
-    let security_paths = settings.security_paths.as_deref().unwrap_or_default();
-    let generated = generated_files(&record.worktree, &changed);
-    Ok(
-        too_big_for_quick_fix(&changed, &generated, security_paths).map(|why| {
-            let ledger = orq_features::ledger_path(options.project);
-            let detail = send_back_to_normal_lane(&ledger, &slug(feature), &why);
-            // Back in the normal lane, the worktree reviews as the project's config allows.
-            let notes = orq_orchestrator::release_review_round_limit(&record.worktree);
-            if notes.is_empty() {
-                detail
-            } else {
-                format!("{detail} ({})", notes.join("; "))
-            }
-        }),
-    )
-}
-
-/// `listed`, a path the project gives from its root, in the form git names changed files: no `.` parts,
-/// repeated, leading or trailing slashes, and `..` resolved; empty for the root itself. `None` for one
-/// that leaves the repository, which no changed file can be on.
-fn repo_relative(listed: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in listed.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
-}
-
-/// The most files a quick fix may change and stay one.
-const QUICK_FIX_MAX_FILES: usize = 5;
-
-/// The paths of `changed` the repository at `worktree` marks as generated: the git attribute
-/// `linguist-generated` set or true, or `diff` unset (`-diff`), read in one `git check-attr` call. When
-/// the attributes cannot be read, none: every file then counts. Also none when the change edits a
-/// `.gitattributes` file, since the branch could then mark its own files generated.
-fn generated_files(worktree: &Path, changed: &[String]) -> std::collections::HashSet<String> {
-    let edits_attributes = changed
-        .iter()
-        .any(|path| path.rsplit('/').next() == Some(".gitattributes"));
-    if changed.is_empty() || edits_attributes {
-        return Default::default();
-    }
-    let Ok(output) = Command::new("git")
-        .arg("-C")
-        .arg(worktree)
-        .args(["check-attr", "-z", "linguist-generated", "diff", "--"])
-        .args(changed)
-        .output()
-    else {
-        return Default::default();
-    };
-    if !output.status.success() {
-        return Default::default();
-    }
-    // `-z` prints `<path> NUL <attribute> NUL <value> NUL` for each path and attribute.
-    let fields: Vec<&[u8]> = output.stdout.split(|b| *b == 0).collect();
-    let mut generated = std::collections::HashSet::new();
-    for entry in fields.chunks_exact(3) {
-        let (path, attribute, value) = (entry[0], entry[1], entry[2]);
-        let marked = match attribute {
-            b"linguist-generated" => value == b"set" || value == b"true",
-            b"diff" => value == b"unset",
-            _ => false,
-        };
-        if marked {
-            generated.insert(String::from_utf8_lossy(path).into_owned());
-        }
-    }
-    generated
-}
-
-/// Why a quick fix that changed `changed` (paths from the worktree root) no longer fits the lane, if it does
-/// not: too many files, a migration, a dependency or lock file, or a file on one of the project's
-/// `security_paths` (a file, or a folder and all under it). The file count skips the `generated` paths; every
-/// other rule counts them.
-fn too_big_for_quick_fix(
-    changed: &[String],
-    generated: &std::collections::HashSet<String>,
-    security_paths: &[String],
-) -> Option<String> {
-    let security_paths: Vec<String> = security_paths
-        .iter()
-        .filter_map(|listed| repo_relative(listed))
-        .collect();
-    let on_security_path = |path: &&String| {
-        security_paths.iter().any(|listed| {
-            let listed = listed.as_str();
-            listed.is_empty()
-                || path.as_str() == listed
-                || path
-                    .strip_prefix(listed)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        })
-    };
-    if let Some(path) = changed.iter().find(on_security_path) {
-        return Some(format!("{path} is on a security path"));
-    }
-    let counted = changed
-        .iter()
-        .filter(|path| !generated.contains(path.as_str()))
-        .count();
-    if counted > QUICK_FIX_MAX_FILES {
-        let skipped = changed.len() - counted;
-        let skipped = if skipped == 0 {
-            String::new()
-        } else {
-            format!(" ({skipped} generated not counted)")
-        };
-        return Some(format!(
-            "it changes {counted} files{skipped}, more than {QUICK_FIX_MAX_FILES}"
-        ));
-    }
-    let is_migration = |path: &&String| {
-        path.split('/')
-            .any(|part| part == "migrations" || part == "migrate")
-    };
-    if let Some(path) = changed.iter().find(is_migration) {
-        return Some(format!("{path} is a migration"));
-    }
-    let is_dependency = |path: &&String| {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        name.ends_with(".lock")
-            || name.ends_with(".lockb")
-            || (name.starts_with("requirements") && name.ends_with(".txt"))
-            || DEPENDENCY_FILES.contains(&name)
-    };
-    if let Some(path) = changed.iter().find(is_dependency) {
-        return Some(format!("{path} is a dependency or lock file"));
-    }
-    None
-}
-
-/// What a quick fix's gate says about the suite it leaves out, in its log and the run's.
-const FULL_SUITE_LEFT_TO_CI: &str =
-    "a quick fix's gate runs only the tests for the files it changed; full suite left to CI";
-
-/// A quick fix's gate: only the tests for the files its branch changed (the `member_gate` when the project
-/// sets one), never the full suite; with no way to scope them, none. Its log and the run's say so.
-fn quick_fix_gate(
-    record: &RunRecord,
-    events: &[orq_orchestrator::Event],
-    settings: &orq_orchestrator::RunSettings,
-) -> Result<orq_orchestrator::Gate, StoreError> {
-    let changed = changed_files(record, events).map_err(StoreError::Corrupt)?;
-    let mut gate = orq_orchestrator::choose_quick_fix_gate(
-        &record.worktree,
-        settings.member_gate.as_deref(),
-        settings
-            .gate
-            .as_deref()
-            .is_some_and(|argv| !argv.is_empty()),
-        &changed,
-        None,
-    )
-    .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
-    match &mut gate {
-        orq_orchestrator::Gate::Steps { notes, .. } => {
-            eprintln!("orq: {FULL_SUITE_LEFT_TO_CI}");
-            notes.push(FULL_SUITE_LEFT_TO_CI.to_string());
-        }
-        orq_orchestrator::Gate::Skipped { reason } => eprintln!("orq: {reason}"),
-    }
-    Ok(gate)
-}
-
-/// The manifests and lock files whose change adds, drops or moves a dependency (any `*.lock` counts too).
-const DEPENDENCY_FILES: &[&str] = &[
-    "Cargo.toml",
-    "package.json",
-    "package-lock.json",
-    "npm-shrinkwrap.json",
-    "pnpm-lock.yaml",
-    "pyproject.toml",
-    "Pipfile",
-    "setup.py",
-    "setup.cfg",
-    "go.mod",
-    "go.sum",
-    "Gemfile",
-    "composer.json",
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-];
-
-/// Sends the quick fix `feature` back to the normal lane: pending, without `quickFix`. Returns the run's
-/// detail, saying what could not be changed in the ledger.
-fn send_back_to_normal_lane(ledger: &Path, feature: &str, why: &str) -> String {
-    let mut detail = format!(
-        "too big for a quick fix: {why}; it goes back to pending in the normal lane, its branch kept"
-    );
-    let names = [feature.to_string()];
-    let cleared = orq_features::reopen_discarded_features(ledger, &names, &names).and_then(|_| {
-        let loaded = orq_features::LoadedLedger::load(ledger).map_err(|e| format!("{e:?}"))?;
-        let clear = orq_features::FieldEdits {
-            quick_fix: Some(false),
-            ..Default::default()
-        };
-        loaded
-            .edit_fields(feature, &clear)
-            .map(|_| ())
-            .map_err(|e| format!("{e:?}"))
-    });
-    if let Err(err) = cleared {
-        detail.push_str(&format!(" (the ledger still has it as a quick fix: {err})"));
-    }
-    detail
 }
 
 /// The refusal of a start for the run `limit`, recorded under the run's id when it was launched
@@ -955,7 +685,6 @@ fn admission_limit_refusal(
                 .unwrap_or_else(|| format!("{project} is at its limit of active runs"));
             (reason, RunLimit::Project)
         }
-        StoreError::QuickFixRunning { .. } => (err.to_string(), RunLimit::Project),
         _ => return None,
     };
     Some(run_limit_refused(run_id, store, reason, limit))
@@ -1089,13 +818,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         project: max_active.map(usize::from),
         machine: options.machine.max_active.filter(|_| takes_a_slot),
     };
-    // One quick fix at a time is checked again under the project's lock, as the limits are.
-    let quick_fixes = if takes_a_slot {
-        options.quick_fixes
-    } else {
-        &[]
-    };
-    match store.start_group_run_in_lane(&record, &members, limits, quick_fixes) {
+    match store.start_group_run_within(&record, &members, limits) {
         Ok(()) => {}
         Err(StoreError::FeatureBusy { active_run_id }) => {
             return Err(StartError::Busy(active_run_id))
@@ -3676,25 +3399,6 @@ fn group_draft(
     draft
 }
 
-/// A quick fix's review request says, at the end of its description, that its gate ran only the related tests and
-/// left the full suite to CI.
-fn quick_fix_draft(
-    mut draft: orq_orchestrator::ReviewDraft,
-    quick_fix: bool,
-) -> orq_orchestrator::ReviewDraft {
-    if !quick_fix {
-        return draft;
-    }
-    let note = format!("This is a quick fix: {FULL_SUITE_LEFT_TO_CI}.");
-    let body = draft.body.trim_end();
-    draft.body = if body.is_empty() {
-        note
-    } else {
-        format!("{body}\n\n{note}")
-    };
-    draft
-}
-
 /// What a gate runs with: the run's variables, and `GATE_BASE`, the commit the branch was last
 /// rebased onto, or the one it started from when it was not rebased. A pause or a resume cannot lose
 /// it: it is read from the run's events, and a resumed run carries it over.
@@ -3915,17 +3619,6 @@ fn stages(
         );
         run_vars.extend(carried.env);
         notes.extend(carried.notes);
-        // A quick fix has one review round: its worktree's config says so, and the session reads that copy.
-        if starts_a_quick_fix(options) {
-            match orq_orchestrator::limit_review_rounds(worktree, 1) {
-                Ok(config) => {
-                    let path = config.display().to_string();
-                    run_vars.retain(|(name, _)| name != "TDD_CONFIG_PATH");
-                    run_vars.push(("TDD_CONFIG_PATH".to_string(), path));
-                }
-                Err(err) => notes.push(format!("a quick fix keeps the usual review rounds: {err}")),
-            }
-        }
         notes.extend(orq_orchestrator::exclude_worktrees_dir(
             &options.project.root,
         ));
@@ -4153,7 +3846,6 @@ fn stages(
                     changed_crates,
                     refactor_features: &refactor_refs,
                     chore_features: &chore_refs,
-                    quick_fix: starts_a_quick_fix(options),
                 })
                 .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
             // Only this session is guarded: the hook lets every edit through without the variable, so
@@ -4271,12 +3963,6 @@ fn stages(
                 orq_orchestrator::record_implement_unfinished(store, run_id, &reason)?;
                 return stopped(Ending::Failed, reason).map(Some);
             }
-            // A quick fix that outgrew the lane goes back to the normal one before its gate runs.
-            if let Some(detail) =
-                outgrown_quick_fix(options, record, &store.events(run_id)?, &settings)?
-            {
-                return stopped(Ending::Blocked, detail).map(Some);
-            }
         }
         Ok(None)
     };
@@ -4336,12 +4022,8 @@ fn stages(
     // stops when the branch does not pass.
     let check = || -> Result<Option<Report>, StoreError> {
         let stopped_now = |ending: Ending, detail: String| stopped(ending, detail).map(Some);
-        let gate = if starts_a_quick_fix(options) {
-            quick_fix_gate(record, &store.events(run_id)?, settings)?
-        } else {
-            choose_gate(worktree, settings.gate.as_deref())
-                .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?
-        };
+        let gate = choose_gate(worktree, settings.gate.as_deref())
+            .map_err(|e| StoreError::Corrupt(format!("{e:?}")))?;
         *ran_gate.borrow_mut() = Some(gate.clone());
         let scope = orq_orchestrator::GateScope::Full;
         let gate_log = logs.join("gate.log");
@@ -4584,26 +4266,6 @@ fn stages(
             return Ok(stop);
         }
     }
-    if starts_a_quick_fix(options) && !options.publish {
-        // A rebase or gate fix since the session may have grown it past the lane.
-        let events = store.events(run_id)?;
-        if let Some(detail) = outgrown_quick_fix(options, record, &events, &settings)? {
-            return stopped(Ending::Blocked, detail);
-        }
-        // In a merge-local project a quick fix that passed waits for the person to merge it: it is neither
-        // merged nor pushed, and keeps its branch and worktree. In a review project it goes on to the review
-        // delivery below: its PR/MR is where the person looks.
-        if record.delivery == orq_core::project_settings::Delivery::MergeLocal {
-            return stopped(
-                Ending::NeedsReview,
-                format!(
-                    "{}; {FULL_SUITE_LEFT_TO_CI}",
-                    orq_orchestrator::QUICK_FIX_READY
-                ),
-            );
-        }
-    }
-
     // The worktree of a run whose work is delivered goes, and its test databases with it; a kept
     // worktree may still need them.
     let clean_up = |ready: bool, ci: &CiOutcome| -> Result<(), StoreError> {
@@ -4770,7 +4432,6 @@ fn stages(
                     }
                 })?;
             let draft = group_draft(draft, options.features);
-            let draft = quick_fix_draft(draft, starts_a_quick_fix(options));
             let draft = match options.issue {
                 Some(number) => orq_orchestrator::link_issue(draft, number),
                 None => draft,
@@ -4952,24 +4613,10 @@ fn stages(
         }
     };
     let ready = matches!(ci, CiOutcome::Passed | CiOutcome::Skipped);
-    // A CI fix may have grown a quick fix past the lane since its gate checked it: it then stops as too big,
-    // and never ends ready without the delivery review the lane skips.
-    if ready {
-        if let Some(detail) = outgrown_quick_fix(options, record, &store.events(run_id)?, settings)?
-        {
-            return stopped(Ending::Blocked, detail);
-        }
-    }
     let mut detail = None;
     if ready {
-        // The final review of what the review request holds is reported with it and never blocks it. The
-        // quick-fix lane skips it: the change is small and its PR/MR is where the person looks.
-        let reviewed = if starts_a_quick_fix(options) {
-            None
-        } else {
-            delivery_review(store, record, options, logs)?
-        };
-        if let Some(outcome) = reviewed {
+        // The final review of what the review request holds is reported with it and never blocks it.
+        if let Some(outcome) = delivery_review(store, record, options, logs)? {
             if let orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } = outcome {
                 detail = Some(format!("delivery review unavailable: {reason}"));
             }
@@ -5736,42 +5383,6 @@ mod tests {
                 .is_none()
         );
         assert_eq!(recorded_limit_refusal(&store, "run-busy"), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// A quick fix's runner the locked admission turns down because another quick fix started since
-    /// its own checks is refused as at the project's limit, recorded under its run id, and says why.
-    #[test]
-    fn a_locked_admission_refused_for_a_running_quick_fix_is_a_recorded_project_limit_refusal() {
-        use orq_orchestrator::{recorded_limit_refusal, RunLimit, RunLimits, RunStore, StoreError};
-        let dir = orq_test_support::process_temp_dir()
-            .join(format!("orq-locked-quick-admission-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = RunStore::new(&dir);
-        let running = StoreError::QuickFixRunning {
-            run_id: "run-q".to_string(),
-            feature_id: "Q-01".to_string(),
-        };
-        match super::admission_limit_refusal(
-            Some("run-quick"),
-            "alpha",
-            &store,
-            &running,
-            RunLimits::default(),
-        ) {
-            Some(super::StartError::Limit(reason)) => assert_eq!(
-                reason,
-                "the quick fix Q-01 is running (run-q): one quick fix runs at a time"
-            ),
-            other => panic!(
-                "not a limit refusal: {}",
-                other.map_or("none", |_| "another refusal")
-            ),
-        }
-        assert_eq!(
-            recorded_limit_refusal(&store, "run-quick").map(|r| r.limit),
-            Some(RunLimit::Project)
-        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

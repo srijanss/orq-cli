@@ -59,11 +59,9 @@ mod test_failures;
 mod worktree_databases;
 
 pub use accept::{
-    accept_check, accept_run, accept_run_by, accept_run_delivering, drop_quick_fix,
-    fail_interrupted_accept, merge_accepted_check, merge_accepted_run, merge_after_accept_pending,
-    merge_quick_fix_check, merge_quick_fix_run, quick_fix_merge_refusal, quick_fix_ready,
-    review_url, run_steps, run_steps_with_env, run_worktree_tests, CompleteFeatures,
-    ReopenFeatures, ACCEPT_INTERRUPTED, QUICK_FIX_READY,
+    accept_check, accept_run, accept_run_by, accept_run_delivering, fail_interrupted_accept,
+    merge_accepted_check, merge_accepted_run, merge_after_accept_pending, review_url, run_steps,
+    run_steps_with_env, run_worktree_tests, CompleteFeatures, ACCEPT_INTERRUPTED,
 };
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,
@@ -73,12 +71,7 @@ pub use child_groups::end_children_with_this_process;
 pub use ci_fix::{
     failing_job_logs, run_ci_fix_loop, CiFixConfig, CiFixOutcome, CiFixSteps, FailingJobLogs,
 };
-pub use ci_wait::{
-    check_ci_syntax, ci_files_changed, push_and_watch_quick_fix_ci, quick_fix_changed_files,
-    quick_fix_ci_check, quick_fix_ci_merge_refusal, quick_fix_ci_pushed_other_head,
-    quick_fix_ci_state, retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitConfig,
-    QuickFixCi, QUICK_FIX_CI_FINISHED, QUICK_FIX_CI_STARTED,
-};
+pub use ci_wait::{retry_ci, wait_for_ci, wait_for_ci_logged, CiOutcome, CiWaitConfig};
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
@@ -98,8 +91,8 @@ pub use discard::{
 pub use fix_features::{carry_fix_features, fix_features, record_fix_features_added};
 pub use format_revert::{undo_formatting_outside, FORMAT_REVERTED, FORMAT_REVERT_MESSAGE};
 pub use gate::{
-    choose_gate, choose_gate_scoped, choose_gate_with, choose_quick_fix_gate, scoped_test_apps,
-    Gate, GateError, GateOptions,
+    choose_gate, choose_gate_scoped, choose_gate_with, scoped_test_apps, Gate, GateError,
+    GateOptions,
 };
 pub use gate_fix::{
     rerun_gate, rerun_gate_scoped, run_gate_with_fixes, run_gate_with_fixes_env,
@@ -172,7 +165,6 @@ pub use review_draft::{
     draft_review_description, issue_number, link_issue, plan_agent_args, plan_marker, plan_prompt,
     record_plan_event, run_plan, DraftSession, DraftSource, PlanIdea, PlanMarker, ReviewDraft,
     DEFAULT_DRAFT_PROMPT, PLAN_ENDING, PLAN_MARKER, PLAN_STAGE, PLAN_TIMEOUT, PLAN_TOOLS,
-    QUICK_FIX_RULE,
 };
 pub use review_escalation::{
     escalated_review, last_review, review_left_open, EscalatedFinding, EscalatedReview,
@@ -224,8 +216,8 @@ pub use stop::{
     owner_state, owner_state_in, run_ending_lock, stop_run, terminate_process, OwnerState,
 };
 pub use store::{
-    feature_id, is_quick_fix_run, quick_fix_ids, quick_fix_lane, Claim, Event, FrozenSettings,
-    LaneRun, RoleProfile, RunLimits, RunRecord, RunStore, StoreError,
+    feature_id, Claim, Event, FrozenSettings, RoleProfile, RunLimits, RunRecord, RunStore,
+    StoreError,
 };
 pub use target_push::{
     push_target, target_push_state, PushCommit, TargetPush, TargetPushOutcome, TargetPushState,

@@ -32,7 +32,6 @@ fn request<'a>(implementer: &str, feature_specs: &'a [(&'a str, &'a str)]) -> Im
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs,
     }
 }

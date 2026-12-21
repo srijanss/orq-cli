@@ -51,8 +51,8 @@ pub struct RunSettings {
     /// The git-ignored files of the main checkout a run's worktree gets. `None` leaves the default
     /// (the dotenv file, `.mcp.json`, `.mcpctl.toml`).
     pub local_files: Option<Vec<String>>,
-    /// The files and folders (paths from the repository root) a quick fix may not touch: one that does is too big
-    /// for the lane. `None` lists none.
+    /// The files and folders (paths from the repository root) the removed quick-fix lane kept quick fixes out
+    /// of. Nothing reads it now; it still parses so settings that set it keep loading.
     pub security_paths: Option<Vec<String>>,
     /// The MCP servers of `.mcp.json` a run's session approves and `mcpctl setup` is run for. `None`
     /// approves every declared server and sets none up.

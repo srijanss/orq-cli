@@ -1,6 +1,6 @@
 //! Sending a run back from its delivery review: the owner chooses some of its findings, and the
-//! run is resumed with exactly those (and the owner's note) as its session's task, as a quick fix is
-//! sent back. The send back is recorded with the run the review belongs to.
+//! run is resumed with exactly those (and the owner's note) as its session's task. The send back is
+//! recorded with the run the review belongs to.
 
 use std::path::Path;
 
