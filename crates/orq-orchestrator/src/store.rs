@@ -47,6 +47,27 @@ pub struct RunRecord {
     pub delivery: Delivery,
 }
 
+/// The project's and the machine's settings a run goes by, written once beside its record when it
+/// starts (`settings.json`): the rest of the run reads this copy, never the settings as they are
+/// later. A resumed run is a run of its own, and writes the settings as they are when it resumes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrozenSettings {
+    /// Whether the run's work gets a delivery review before it is delivered.
+    pub delivery_review: bool,
+    /// Whether a fresh start of a review project pulls its target first.
+    pub pull_target_before_runs: bool,
+    /// The project's limits: at most this many of its runs active at once, and this much free
+    /// disk, in GB, to start or resume one.
+    pub max_active_runs: Option<u8>,
+    pub min_free_disk_gb: Option<u32>,
+    /// The machine's limits, across every project.
+    pub machine_max_active: Option<usize>,
+    pub machine_min_free_disk_gb: Option<u32>,
+}
+
+/// The file in a run's directory that holds its [`FrozenSettings`].
+const FROZEN_SETTINGS_FILE: &str = "settings.json";
+
 /// A delivery is stored as the text the project's settings use for it, so an unknown one is an
 /// error rather than read as another.
 mod delivery_text {
@@ -823,6 +844,28 @@ impl RunStore {
             )));
         }
         Ok(Some(bytes))
+    }
+
+    /// Write the settings the run goes by beside its record. The run must already exist.
+    pub fn write_frozen_settings(
+        &self,
+        run_id: &str,
+        settings: &FrozenSettings,
+    ) -> Result<(), StoreError> {
+        let json = serde_json::to_vec_pretty(settings)
+            .map_err(|err| StoreError::Corrupt(err.to_string()))?;
+        self.write_run_file(run_id, FROZEN_SETTINGS_FILE, &json)
+            .map(|_| ())
+    }
+
+    /// The settings the run wrote when it started; none for a run that wrote none.
+    pub fn frozen_settings(&self, run_id: &str) -> Result<Option<FrozenSettings>, StoreError> {
+        self.read_run_file(run_id, FROZEN_SETTINGS_FILE, 64 * 1024)?
+            .map(|bytes| {
+                serde_json::from_slice(&bytes)
+                    .map_err(|err| StoreError::Corrupt(format!("{FROZEN_SETTINGS_FILE}: {err}")))
+            })
+            .transpose()
     }
 
     /// Append one event to the run's `events.jsonl` as a single line. The

@@ -80,6 +80,11 @@ pub struct Options<'a> {
     /// count against it), and this much free disk, in GB, to start or resume a run.
     pub max_active_runs: Option<u8>,
     pub min_free_disk_gb: Option<u32>,
+    /// The project's settings: whether its runs get a delivery review, and whether a fresh start of
+    /// a review project pulls its target first. Read once when the run starts and written with its
+    /// record, which the run reads from then on.
+    pub delivery_review: bool,
+    pub pull_target_before_runs: bool,
     /// The project's quick fixes (feature ids): a quick fix counts as one active run against
     /// `max_active_runs` like any other, and runs one at a time, as
     /// [`orq_orchestrator::quick_fix_lane`] counts.
@@ -1107,6 +1112,11 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         }
     }
     orq_orchestrator::end_children_with_this_process();
+    // The settings the run goes by from here on, as they were when it started: a change made later
+    // applies to the next run or resume. Without them the run keeps each setting's default.
+    if let Err(err) = store.write_frozen_settings(&run_id, &frozen_settings(options)) {
+        eprintln!("orq: cannot record the settings {run_id} started with: {err}");
+    }
     // Every run names its owner process (detached or not), so a killed one can be told from a live
     // one. Only a detached run has a runner log to name.
     // A resumed run's launch says whether the resume went with an answer for its session (never the text).
@@ -1497,6 +1507,18 @@ fn escalation_reason(review: &orq_orchestrator::EscalatedReview) -> String {
     )
 }
 
+/// The project's and the machine's settings the run was started with, to be written with its record.
+fn frozen_settings(options: &Options<'_>) -> orq_orchestrator::FrozenSettings {
+    orq_orchestrator::FrozenSettings {
+        delivery_review: options.delivery_review,
+        pull_target_before_runs: options.pull_target_before_runs,
+        max_active_runs: options.max_active_runs,
+        min_free_disk_gb: options.min_free_disk_gb,
+        machine_max_active: options.machine.max_active,
+        machine_min_free_disk_gb: options.machine.min_free_disk_gb,
+    }
+}
+
 /// The event a run records when its start could not pull its target and went ahead from the local one.
 pub const TARGET_PULL_WARNING_EVENT: &str = "target.pull_warning";
 
@@ -1505,13 +1527,7 @@ pub const TARGET_PULL_WARNING_EVENT: &str = "target.pull_warning";
 /// without. The queue pulls before its own starts too, so the run's pull then finds nothing new.
 fn pull_before_start(options: &Options<'_>, fresh: bool) -> Option<orq_git::PullOutcome> {
     let review = options.delivery == orq_core::project_settings::Delivery::Review;
-    if !fresh || options.publish || !review {
-        return None;
-    }
-    if !crate::project_settings(options.project)
-        .ok()?
-        .pull_target_before_runs
-    {
+    if !fresh || options.publish || !review || !options.pull_target_before_runs {
         return None;
     }
     let outcome = orq_git::pull_target(&options.project.root, options.remote, options.target);
@@ -4994,14 +5010,18 @@ fn stages(
 const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// The delivery review of the run's final diff by the run's reviewer, stored with the run; `None` when the
-/// project turned the stage off. Settings that cannot be read leave it on, its default.
+/// project had the stage off when the run started, by the settings the run wrote then. Settings that cannot
+/// be read leave it on, its default.
 fn delivery_review(
     store: &RunStore,
     record: &RunRecord,
     options: &Options<'_>,
     logs: &Path,
 ) -> Result<Option<orq_orchestrator::DeliveryReviewOutcome>, StoreError> {
-    if crate::project_settings(options.project).is_ok_and(|settings| !settings.delivery_review) {
+    if store
+        .frozen_settings(&record.run_id)
+        .is_ok_and(|settings| settings.is_some_and(|settings| !settings.delivery_review))
+    {
         return Ok(None);
     }
     let ledger = orq_features::ledger_path(options.project);

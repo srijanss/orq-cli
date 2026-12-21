@@ -474,6 +474,8 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         project_settings.max_active_runs,
         project_settings.min_free_disk_gb,
     );
+    let delivery_review = project_settings.delivery_review;
+    let pull_target_before_runs = project_settings.pull_target_before_runs;
     let machine_limits = match load_machine_run_limits() {
         Ok(limits) => limits,
         Err(message) => return fail(message),
@@ -616,6 +618,8 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         answer: parsed.answer.as_deref(),
         max_active_runs: project_limits.0,
         min_free_disk_gb: project_limits.1,
+        delivery_review,
+        pull_target_before_runs,
         quick_fixes: &quick_fixes,
         machine: machine_limits,
     };

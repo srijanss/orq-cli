@@ -160,8 +160,9 @@ fn answer(verdict: &str, findings: Value) -> String {
     .to_string()
 }
 
-fn orq(w: &World, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+fn orq_command(w: &World, args: &[&str]) -> Command {
+    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    command
         .args(args)
         .env("XDG_CONFIG_HOME", w.home.join("config"))
         .env("XDG_DATA_HOME", w.home.join("data"))
@@ -169,9 +170,8 @@ fn orq(w: &World, args: &[&str]) -> Output {
         .env("XDG_CACHE_HOME", w.home.join("cache"))
         .env("ORQ_FORGE", "gh")
         .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", &w.path)
-        .output()
-        .unwrap()
+        .env("PATH", &w.path);
+    command
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -179,6 +179,10 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn run(w: &World, extra: &[&str]) -> Output {
+    run_command(w, extra).output().unwrap()
+}
+
+fn run_command(w: &World, extra: &[&str]) -> Command {
     let repo = w.repo.root().to_str().unwrap().to_string();
     let mut args = vec![
         "run",
@@ -193,7 +197,7 @@ fn run(w: &World, extra: &[&str]) -> Output {
         "--no-ci-check",
     ];
     args.extend_from_slice(extra);
-    orq(w, &args)
+    orq_command(w, &args)
 }
 
 fn store(w: &World) -> RunStore {
@@ -500,6 +504,57 @@ fn a_project_with_its_delivery_review_off_delivers_with_no_delivery_review_stage
         );
         assert!(!w.bin.join("heads").exists(), "{delivery}: no reviewer ran");
     }
+}
+
+/// The run's gate makes the file `at-gate` in the world's home, then waits for the file `go` there
+/// (a minute at most) and passes.
+fn gate_waits_for_go(w: &World) {
+    std::fs::write(
+        w.repo.root().join(".git/orchestrate.env"),
+        format!(
+            "GATE_CMD='touch {dir}/at-gate; i=0; while [ ! -f {dir}/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done'\n",
+            dir = w.home.display()
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_run_goes_by_the_delivery_review_setting_it_started_with_when_it_is_turned_off_at_its_gate() {
+    let w = world("frozen");
+    reviewer_answers(&w, &answer("ready", json!([])));
+    gate_waits_for_go(&w);
+    let command = run_command(&w, &["--delivery", "merge-local"]);
+    let running = std::thread::spawn(move || {
+        let mut command = command;
+        command.output().unwrap()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !w.home.join("at-gate").exists() {
+        assert!(
+            !running.is_finished() && std::time::Instant::now() < deadline,
+            "the run never reached its gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    turn_delivery_review_off(&w);
+    std::fs::write(w.home.join("go"), "").unwrap();
+    let out = running.join().unwrap();
+
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let kinds = events(&w, &only_run(&w));
+    assert!(
+        kinds.iter().any(|k| k == "delivery_review:stage.started"),
+        "the delivery review the run started with still ran: {kinds:#?}"
+    );
+    assert!(w.bin.join("heads").exists(), "the reviewer ran");
 }
 
 fn medium_finding() -> Value {
