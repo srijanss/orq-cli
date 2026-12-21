@@ -1,7 +1,8 @@
 //! A project's run limit and disk floor on the page: its Settings offer "At most N active runs" and
 //! "Free disk needed to start (GB)", each empty for no limit, and Save sends both; while the project
-//! may not start a run, each Start (the feature page's Start and Start with…, the Features list's
-//! Start N, across every project too) is disabled with the reason beside it; a stale page's Start
+//! may not start a run now, each Start (the feature page's Start and Start with…, the Features list's
+//! Start N, across every project too) stays open with the reason beside it and its start goes first
+//! in the queue to wait there; a stale page's Start
 //! shows the server's 409 reason; and the dashboard card says "1 of 1" Active runs under a limit.
 
 use crate::web_deps;
@@ -92,7 +93,7 @@ fn posts(out: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn on_a_blocked_projects_feature_page_start_and_start_with_are_disabled_with_the_reason() {
+fn on_a_projects_feature_page_at_its_limit_start_shows_the_reason_and_goes_first_in_the_queue() {
     let Some(out) = run(
         "/projects/alpha/features/COM-01",
         vec![
@@ -100,7 +101,7 @@ fn on_a_blocked_projects_feature_page_start_and_start_with_are_disabled_with_the
             no_runs(),
             projects(vec![project("alpha", 1, json!(1), json!(REASON))]),
         ],
-        vec![json!({"click": "[data-start]"})],
+        vec![],
     ) else {
         return;
     };
@@ -108,30 +109,42 @@ fn on_a_blocked_projects_feature_page_start_and_start_with_are_disabled_with_the
     assert_eq!(
         (
             count(frame, "[data-start]"),
-            count(frame, "[data-start][disabled]")
-        ),
-        (1, 1),
-        "{out}"
-    );
-    assert_eq!(
-        (
+            count(frame, "[data-start][disabled]"),
             count(frame, "[data-start-with]"),
             count(frame, "[data-start-with][disabled]")
         ),
-        (1, 1),
-        "{out}"
+        (1, 0, 1, 0),
+        "Start and Start with stay open at the limit: {out}"
     );
     assert!(
         texts(frame).iter().any(|t| t == REASON),
         "the reason is shown: {:?}",
         texts(frame)
     );
-    assert_eq!(
-        count(frame, "[data-confirm]"),
-        0,
-        "a disabled Start asks nothing: {out}"
+
+    let queued = json!({"status": 202, "json": {"queued": "queued first", "reason": REASON}});
+    let Some(out) = run(
+        "/projects/alpha/features/COM-01",
+        vec![
+            ledger(json!(REASON)),
+            no_runs(),
+            projects(vec![project("alpha", 1, json!(1), json!(REASON))]),
+            queued,
+        ],
+        vec![
+            json!({"click": "[data-start]"}),
+            json!({"click": "[data-confirm]"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(posts(&out).len(), 1, "{out}");
+    let expected = format!("Queued first: {REASON}.");
+    assert!(
+        texts(last(&out)).contains(&expected),
+        "{:?}",
+        texts(last(&out))
     );
-    assert!(posts(&out).is_empty(), "{out}");
 
     let Some(out) = run(
         "/projects/alpha/features/COM-01",
@@ -184,7 +197,7 @@ fn a_stale_pages_start_shows_the_servers_409_reason() {
 }
 
 #[test]
-fn the_features_lists_start_n_is_disabled_with_the_reason_in_the_project_and_across_projects() {
+fn the_features_lists_start_n_stays_open_with_the_reason_in_the_project_and_across_projects() {
     let mark = json!({"click": "[data-mark=\"COM-01\"]"});
     let Some(out) = run(
         "/projects/alpha/features",
@@ -202,7 +215,7 @@ fn the_features_lists_start_n_is_disabled_with_the_reason_in_the_project_and_acr
             count(frame, "[data-start-marked]"),
             count(frame, "[data-start-marked][disabled]")
         ),
-        (1, 1),
+        (1, 0),
         "{out}"
     );
     assert!(
@@ -226,10 +239,14 @@ fn the_features_lists_start_n_is_disabled_with_the_reason_in_the_project_and_acr
             count(frame, "[data-start-marked]"),
             count(frame, "[data-start-marked][disabled]")
         ),
-        (2, 1),
-        "only alpha's is held back, by the listing's reason: {out}"
+        (2, 0),
+        "both stay open: {out}"
     );
-    assert_eq!(count(frame, "[data-start-blocked]"), 1, "{out}");
+    assert_eq!(
+        count(frame, "[data-start-blocked]"),
+        1,
+        "only alpha's says why it would wait, by the listing's reason: {out}"
+    );
 }
 
 #[test]

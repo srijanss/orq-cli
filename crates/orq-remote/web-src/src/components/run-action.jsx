@@ -25,7 +25,7 @@ export function OpenRun({ projectId, run }) {
   return <a data-open-run={run} href={href} onClick={(event) => { if (isPlainLeftClick(event)) { event.preventDefault(); navigate(href); } }}>Open run</a>;
 }
 
-// Why a start is held back, beside its disabled button; nothing when it is not.
+// Why a start would wait in the queue now rather than start, beside its button; nothing when it would start.
 export function BlockedNote({ reason }) {
   return reason === null ? null : <span role="status" className="run-action-note muted" data-start-blocked>{reason}</span>;
 }
@@ -36,7 +36,8 @@ export function blockedOf(control) {
 }
 
 // opensIn: the project whose orchestration page the run the action started is linked to, or null for an
-// action that starts no run. blocked: why the button is disabled now, shown beside it, or null.
+// action that starts no run. blocked: why the button is disabled now, shown beside it, or null. waits: why
+// the action would wait in the queue now, shown beside the button, which stays open; or null.
 // float: in a run table's row on a wide screen, the question floats in a panel anchored to the button (see
 // FloatingQuestion) so the row keeps its size; on a phone it opens in the row as everywhere else.
 // With `answers`, its question carries a field for an answer the resumed session is given; a blank one is not sent.
@@ -44,7 +45,7 @@ export function blockedOf(control) {
 // before the action is sent. detail: a sentence the question carries under it, or null.
 const REASK_DECISION = "Resume without answering? The session will stop at the same decision.";
 
-export function RunAction({ kind, label, question, detail = null, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
+export function RunAction({ kind, label, question, detail = null, path, check, token, onDone, done, tone, icon, asking = false, onCancel = null, opensIn = null, blocked = null, waits = null, blockedNote = true, float = false, body: sent = {}, answers = false, decision = null }) {
   const [phase, setPhase] = useState(asking && blocked === null ? "asking" : "idle");
   const inMenu = useContext(MenuContext);
   // Read on every render: MoreMenu drops its context on a phone, so a hook behind that test would come and go.
@@ -137,8 +138,8 @@ export function RunAction({ kind, label, question, detail = null, path, check, t
     const open = phase === "asking" || phase === "sending";
     return (
       <div className="run-action">
-        {phase !== "done" ? <button type="button" ref={button} {...itemProps(inMenu, tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null || phase === "checking" || phase === "sending"} aria-expanded={open ? "true" : "false"} title={blocked ?? undefined} onClick={open ? cancel : ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
-        {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
+        {phase !== "done" ? <button type="button" ref={button} {...itemProps(inMenu, tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null || phase === "checking" || phase === "sending"} aria-expanded={open ? "true" : "false"} title={blocked ?? waits ?? undefined} onClick={open ? cancel : ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
+        {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked ?? waits} /> : null}
         {phase === "checking" ? <span role="status" className="sr-only">Checking…</span> : null}
         {phase === "sending" ? <span role="status" className="sr-only">Sending…</span> : null}
         {open && !hidden ? (
@@ -153,8 +154,8 @@ export function RunAction({ kind, label, question, detail = null, path, check, t
   }
   return (
     <div className="run-action">
-      {phase === "idle" ? <button type="button" className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
-      {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked} /> : null}
+      {phase === "idle" ? <button type="button" className={toneClass(tone)} {...{ ["data-" + kind]: "" }} disabled={blocked !== null} title={blocked ?? waits ?? undefined} onClick={ask}>{icon ? <Icon name={icon} size={16} /> : null}{label}</button> : null}
+      {phase === "idle" && note === "" && blockedNote ? <BlockedNote reason={blocked ?? waits} /> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
       {phase === "asking" || phase === "sending" ? <Confirm question={posed} detail={detail} answer={"Yes, " + label.toLowerCase()} tone={tone} busy={phase === "sending"} onConfirm={confirm} onCancel={cancel}>{field}</Confirm> : null}
       {phase === "sending" ? <span role="status">Sending…</span> : null}

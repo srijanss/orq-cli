@@ -130,7 +130,8 @@ function LaunchAction({ feature, control }) {
   const [run, setRun] = useState("");
   const choice = useLaunchChoice();
   const startPath = controlPath(control, "features/" + encodeURIComponent(feature.name) + "/runs");
-  const blocked = blockedOf(control);
+  // Why a start would wait first in the queue now; the button stays open, as Start is an explicit ask.
+  const waits = blockedOf(control);
   const ask = async () => {
     setNote("");
     setPhase("checking");
@@ -169,7 +170,7 @@ function LaunchAction({ feature, control }) {
   const asked = "Start " + feature.name + " with " + choice.phrase + "?";
   return (
     <div className="run-action">
-      {phase === "idle" ? <button type="button" className="secondary-button" data-start-with="" disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}><Icon name="sliders" size={16} />Start with…</button> : null}
+      {phase === "idle" ? <button type="button" className="secondary-button" data-start-with="" title={waits ?? undefined} onClick={ask}><Icon name="sliders" size={16} />Start with…</button> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
       {phase === "asking" || phase === "sending" ? (
         <Confirm question={asked} detail={queuedDetail(feature)} answer="Yes, start" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
@@ -289,7 +290,7 @@ function StartMarked({ names, queued = [], control, onFinished, place = null }) 
   const choice = useLaunchChoice();
   const label = "Start " + names.length + placeSuffix(place);
   const grouped = names.length > 1;
-  const blocked = blockedOf(control);
+  const waits = blockedOf(control);
   const ask = async () => {
     setNote("");
     setPhase("checking");
@@ -333,7 +334,7 @@ function StartMarked({ names, queued = [], control, onFinished, place = null }) 
   const detail = queued.length === 0 ? null : grouped ? "In the queue: " + queued.join(", ") + "; this group run goes first in the queue as one entry for them." : QUEUED_START_DETAIL;
   return (
     <div className="run-action">
-      {phase === "idle" ? <button type="button" className="primary-button" data-start-marked disabled={blocked !== null} title={blocked ?? undefined} onClick={ask}><Icon name="play" size={16} />{label}</button> : null}
+      {phase === "idle" ? <button type="button" className="primary-button" data-start-marked title={waits ?? undefined} onClick={ask}><Icon name="play" size={16} />{label}</button> : null}
       {phase === "checking" ? <span role="status">Checking…</span> : null}
       {phase === "asking" || phase === "sending" ? (
         <Confirm question={asked} detail={detail} answer="Yes, start" tone="primary" busy={phase === "sending"} onConfirm={send} onCancel={() => setPhase("idle")}>
@@ -458,7 +459,7 @@ function FeatureAction({ feature, control, asking = false, onCancel = null, bloc
   const name = encodeURIComponent(feature.name);
   const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
   return feature.status === "pending"
-    ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} blocked={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} detail={queuedDetail(feature)} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => startNote(run === "" ? "Started." : "Started run " + run + ".", body)} />
+    ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} waits={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} detail={queuedDetail(feature)} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => startNote(run === "" ? "Started." : "Started run " + run + ".", body)} />
     : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => withWarning("Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending.", reply)} />;
 }
 

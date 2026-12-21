@@ -1,6 +1,6 @@
 //! This machine's run limits on the page: the dashboard says "Runs: N of M on this machine" and the
 //! free disk while either `[runs]` limit is set, read-only and nothing at all without one; a project
-//! the machine refuses a start has its Start disabled with the machine's reason beside it.
+//! the machine would hold a start for has its Start open with the machine's reason beside it.
 
 use crate::web_deps;
 
@@ -110,7 +110,7 @@ fn the_dashboard_says_how_many_runs_of_the_machines_limit_are_active_and_its_fre
 }
 
 #[test]
-fn a_start_the_machine_refuses_is_disabled_with_its_reason() {
+fn a_start_the_machine_would_hold_stays_open_with_its_reason() {
     let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
     let ledger = json!({"status": 200, "json": {"features": [feature("COM-01")], "remote_actions": true, "start_blocked": REASON}});
     let no_runs = json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}});
@@ -126,7 +126,7 @@ fn a_start_the_machine_refuses_is_disabled_with_its_reason() {
             count(frame, "[data-start]"),
             count(frame, "[data-start][disabled]")
         ),
-        (1, 1),
+        (1, 0),
         "{out}"
     );
     assert!(
