@@ -188,18 +188,6 @@ pub fn merge_accepted_run(
     accept_or_merge(store, run_id, by, tests, complete, Landing::MergeAccepted)
 }
 
-/// Merge the merge-local run `run_id` although the delivery review holds it, landing it as
-/// [`merge_accepted_run`] does: the tests its gate passed are not run again on the same head.
-pub fn merge_held_run(
-    store: &RunStore,
-    run_id: &str,
-    by: &str,
-    tests: &dyn Fn(&Path) -> Result<(), String>,
-    complete: &CompleteFeatures<'_>,
-) -> Result<String, String> {
-    accept_or_merge(store, run_id, by, tests, complete, Landing::MergeHeld)
-}
-
 /// How a quick fix's run that is ready to merge begins its ending reason: it waits for the person to merge it.
 pub const QUICK_FIX_READY: &str = "ready to merge: the quick fix waits for you to merge it";
 
@@ -338,23 +326,6 @@ pub fn drop_quick_fix(
     Ok(format!("Dropped {run_id}: {reason}"))
 }
 
-/// Whether [`merge_held_run`] may merge `run_id`, checked as it checks before landing anything: the reason if not.
-pub fn merge_held_check(store: &RunStore, run_id: &str) -> Result<(), String> {
-    check_held(store, run_id).map(drop)
-}
-
-/// [`merge_held_run`]'s check: the delivery review holds the run, and its own clean worktree is there.
-fn check_held(store: &RunStore, run_id: &str) -> Result<crate::store::RunRecord, String> {
-    let record = store.load(run_id).map_err(|e| e.to_string())?;
-    crate::discard::refuse_taken_over(store, run_id)?;
-    let events = store.events(run_id).map_err(|e| e.to_string())?;
-    if !crate::delivery_review::held_by_delivery_review(&record, &events) {
-        return Err(format!("{run_id} is not held by the delivery review"));
-    }
-    verify_clean_worktree(run_id, &record)?;
-    Ok(record)
-}
-
 /// The run's own worktree is there to merge, with nothing left uncommitted.
 fn verify_clean_worktree(run_id: &str, record: &crate::store::RunRecord) -> Result<(), String> {
     if !record.worktree.is_dir() {
@@ -429,12 +400,11 @@ fn accepted_head(store: &RunStore, run_id: &str) -> Option<String> {
 enum Landing {
     Accept,
     MergeAccepted,
-    MergeHeld,
     QuickFix,
 }
 
-/// An accept, or the merge of a run accepted before or held by the delivery review: the tests of an accept run
-/// first, and those of a merge when the head is not the one already tested.
+/// An accept, or the merge of a run accepted before or of a quick fix: the tests of an accept run first, and
+/// those of a merge when the head is not the one already tested.
 fn accept_or_merge(
     store: &RunStore,
     run_id: &str,
@@ -455,7 +425,6 @@ fn accept_or_merge(
     let record = match landing {
         Landing::Accept => check(store, run_id)?,
         Landing::MergeAccepted => check_accepted(store, run_id)?,
-        Landing::MergeHeld => check_held(store, run_id)?,
         Landing::QuickFix => check_quick_fix(store, run_id)?,
     };
     let head_before = git(&record.worktree, &["rev-parse", "HEAD"])?;
@@ -475,10 +444,6 @@ fn accept_or_merge(
             Landing::MergeAccepted => {
                 Ok(accepted_head(store, run_id).as_deref() == Some(head_before.trim()))
             }
-            // A held run is merged untested only at the head the delivery review read.
-            Landing::MergeHeld => crate::delivery_review::stored_delivery_review(store, run_id)
-                .map(|stored| stored.is_some_and(|review| review["head_sha"] == head_before.trim()))
-                .map_err(|e| e.to_string()),
             // A quick fix's related tests passed at its gate; the full suite is left to CI.
             Landing::QuickFix => Ok(true),
         };
@@ -494,14 +459,10 @@ fn accept_or_merge(
                 }
                 _ => Ok(Delivered::ReviewReady),
             })
-            // A held run, or a quick fix, its target cannot take is recorded as a failure, so it stays held
-            // or ready to merge, and can be merged once the target can take it.
+            // A quick fix its target cannot take is recorded as a failure, so it stays ready to merge, and can
+            // be merged once the target can take it.
             .and_then(|delivered| match delivered {
-                Delivered::Blocked { reason }
-                    if matches!(landing, Landing::MergeHeld | Landing::QuickFix) =>
-                {
-                    Err(reason)
-                }
+                Delivered::Blocked { reason } if landing == Landing::QuickFix => Err(reason),
                 delivered => Ok(delivered),
             })
     };
@@ -526,9 +487,7 @@ fn accept_or_merge(
             if let Some(kept) = finish_merged(store, &record, complete) {
                 said.push_str(&format!("; {kept}"));
             }
-            let note = if landing == Landing::MergeHeld {
-                format!("merged into {target} although the delivery review held it")
-            } else if landing == Landing::QuickFix {
+            let note = if landing == Landing::QuickFix {
                 format!("quick fix merged into {target}; full suite left to CI")
             } else {
                 format!("accepted: tests passed, merged into {target}")

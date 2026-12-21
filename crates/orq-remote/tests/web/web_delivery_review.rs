@@ -81,7 +81,7 @@ fn each_finding_shows_what_is_wrong_and_points_at_the_review_request_line_or_ope
     local["hunk"] = json!("@@ -8 +8 @@\n+trait Unused {}");
     let review = json!({"status": "reviewed", "verdict": "hold",
         "areas": [area("Security", "critical", "findings"), area("Complexity", "medium", "findings")],
-        "findings": [local, linked], "where_to_look": [], "held": false});
+        "findings": [local, linked], "where_to_look": []});
 
     let Some(out) = page(
         review,
@@ -147,8 +147,7 @@ fn where_to_look_names_each_place_with_why_and_marks_the_commits_made_after_the_
         "where_to_look": [{"file": "migrations/1.sql", "line": 1, "why": "a new table", "link": link},
             {"file": "src/a.rs", "line": 9, "why": "permissions"}],
         "fix_commits": [{"sha": "c".repeat(40), "stage": "gate_fix", "subject": "fix the gate"},
-            {"sha": "d".repeat(40), "stage": "ci_fix", "subject": "fix the pipeline"}],
-        "held": false});
+            {"sha": "d".repeat(40), "stage": "ci_fix", "subject": "fix the pipeline"}]});
 
     let Some(out) = page(
         review,
@@ -186,55 +185,6 @@ fn where_to_look_names_each_place_with_why_and_marks_the_commits_made_after_the_
     assert_eq!(in_page_order(&out, &shown), shown);
 }
 
-fn posts(out: &Value) -> Vec<&Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| &r["url"])
-        .collect()
-}
-
-#[test]
-fn a_held_run_is_merged_anyway_after_asking_or_kept_held() {
-    let review = |held: bool| json!({"status": "reviewed", "verdict": "hold", "areas": [], "findings": [], "where_to_look": [], "held": held});
-    let buttons = [
-        "[data-merge-anyway]",
-        "[data-keep-held]",
-        "[data-delivery-kept]",
-    ];
-
-    let merge = vec![
-        json!({"click": "[data-merge-anyway]"}),
-        json!({"click": "[data-confirm]"}),
-    ];
-    let Some(merged) = page(review(true), merge, &buttons) else {
-        return;
-    };
-    let kept = page(
-        review(true),
-        vec![json!({"click": "[data-keep-held]"})],
-        &buttons,
-    )
-    .unwrap();
-    let not_held = page(review(false), vec![], &buttons).unwrap();
-
-    let offered = &merged["frames"][1]["settled"]["matches"];
-    assert_eq!(offered["[data-merge-anyway]"], 1);
-    assert_eq!(offered["[data-keep-held]"], 1);
-    assert_eq!(
-        posts(&merged),
-        ["/api/projects/alpha/runs/r-rev/merge-anyway"]
-    );
-    assert_eq!(count(&kept, "[data-merge-anyway]"), 0);
-    assert_eq!(count(&kept, "[data-keep-held]"), 0);
-    assert_eq!(count(&kept, "[data-delivery-kept]"), 1);
-    assert!(posts(&kept).is_empty());
-    assert_eq!(count(&not_held, "[data-merge-anyway]"), 0);
-    assert_eq!(count(&not_held, "[data-keep-held]"), 0);
-}
-
 #[test]
 fn an_unavailable_review_says_why_and_a_run_without_one_shows_nothing_of_it() {
     let selectors = [
@@ -242,8 +192,7 @@ fn an_unavailable_review_says_why_and_a_run_without_one_shows_nothing_of_it() {
         "[data-delivery-unavailable]",
         "[data-delivery-verdict]",
     ];
-    let unavailable =
-        json!({"status": "unavailable", "reason": "the reviewer timed out", "held": false});
+    let unavailable = json!({"status": "unavailable", "reason": "the reviewer timed out"});
 
     let Some(failed) = page(unavailable, vec![], &selectors) else {
         return;
@@ -319,7 +268,7 @@ fn the_delivery_review_fits_a_phone_with_a_hunk_open() {
     let mut wide = area("Security", "critical", "findings");
     wide["checked"] = json!(word);
     let review = json!({"status": "reviewed", "verdict": "hold", "areas": [wide], "findings": [found],
-        "where_to_look": [place], "fix_commits": [{"sha": "c".repeat(40), "stage": "gate_fix", "subject": word}], "held": true});
+        "where_to_look": [place], "fix_commits": [{"sha": "c".repeat(40), "stage": "gate_fix", "subject": word}]});
     let run = json!({"run_id": "r-rev", "feature": "f-r-rev", "state": "blocked", "stage": null, "started_at": null, "updated_at": null, "target_branch": "main", "delivery_review": review});
     let replies = [
         web_chromium::get(
@@ -333,28 +282,24 @@ fn the_delivery_review_fits_a_phone_with_a_hunk_open() {
     ];
 
     for width in [360, 390] {
-        for steps in [
-            json!([{"click": "[data-delivery-hunk-toggle]"}]),
-            json!([{"click": "[data-merge-anyway]"}]),
-        ] {
-            let out = web_chromium::measure(
-                &chromium,
-                width,
-                "/projects/alpha/orchestrations/r-rev",
-                &replies,
-                steps.clone(),
-            );
-            let result = &out.result;
-            assert!(
-                result.get("error").is_none(),
-                "{width} px, {steps}: {result}"
-            );
-            assert!(
-                result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
-                "{width} px, {steps}: the page scrolls sideways: {result}"
-            );
-            assert_eq!(result["offenders"], json!([]), "{width} px, {steps}");
-        }
+        let steps = json!([{"click": "[data-delivery-hunk-toggle]"}]);
+        let out = web_chromium::measure(
+            &chromium,
+            width,
+            "/projects/alpha/orchestrations/r-rev",
+            &replies,
+            steps.clone(),
+        );
+        let result = &out.result;
+        assert!(
+            result.get("error").is_none(),
+            "{width} px, {steps}: {result}"
+        );
+        assert!(
+            result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
+            "{width} px, {steps}: the page scrolls sideways: {result}"
+        );
+        assert_eq!(result["offenders"], json!([]), "{width} px, {steps}");
     }
 }
 
@@ -369,7 +314,7 @@ fn the_verdict_and_the_areas_show_with_findings_first_by_severity_and_the_rest_c
         area("Architecture", "high", "ok"),
     ];
     let review = json!({"status": "reviewed", "verdict": "check findings", "areas": areas,
-        "findings": [], "where_to_look": [], "fix_commits": null, "held": false});
+        "findings": [], "where_to_look": [], "fix_commits": null});
 
     let Some(out) = page(
         review,

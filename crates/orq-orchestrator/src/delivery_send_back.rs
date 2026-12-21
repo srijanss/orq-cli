@@ -8,7 +8,7 @@ use orq_core::project_settings::Delivery;
 use orq_core::store::run_queue::MAX_ANSWER_CHARS;
 use serde_json::{json, Value};
 
-use crate::delivery_review::{held_by_delivery_review, record_event, stored_delivery_review};
+use crate::delivery_review::{record_event, stored_delivery_review};
 use crate::outcome::git_raw;
 use crate::store::{Event, RunRecord, RunStore};
 
@@ -61,7 +61,7 @@ pub fn send_back_delivery_review(
     let events = store
         .events(run_id)
         .map_err(|e| format!("cannot read the events of {run_id}: {e:?}"))?;
-    if !held_by_delivery_review(&record, &events) && !ready_for_review(&record, &events) {
+    if !merged_with_review(&record, &events) && !ready_for_review(&record, &events) {
         return Err(format!("{run_id} is not waiting on its delivery review"));
     }
     if sent_back_before(store, run_id)? >= SEND_BACK_LIMIT {
@@ -116,12 +116,22 @@ pub fn send_back_delivery_review(
 /// Whether the review-delivery run ended with its review ready and was not resumed since: its
 /// merge request waits on the owner, who may send it back instead.
 pub fn ready_for_review(record: &RunRecord, events: &[Event]) -> bool {
-    record.delivery == Delivery::Review
-        && events
-            .iter()
-            .rev()
-            .find(|e| e.kind == "run.completed" || e.kind == "run.resumed")
-            .is_some_and(|e| e.kind == "run.completed" && e.payload["ending"] == "review_ready")
+    record.delivery == Delivery::Review && last_ending_is(events, "review_ready")
+}
+
+/// Whether the merge-local run ended merged and was not resumed since: its delivery review, which
+/// never stops the landing, may send it back for a fix on top of the merged change.
+pub fn merged_with_review(record: &RunRecord, events: &[Event]) -> bool {
+    record.delivery == Delivery::MergeLocal && last_ending_is(events, "merged")
+}
+
+/// Whether the run's last ending, with no resume since, is `ending`.
+fn last_ending_is(events: &[Event], ending: &str) -> bool {
+    events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "run.completed" || e.kind == "run.resumed")
+        .is_some_and(|e| e.kind == "run.completed" && e.payload["ending"] == ending)
 }
 
 /// Whether the run was sent back from its delivery review since it last ended (and was not resumed

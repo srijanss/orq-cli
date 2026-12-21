@@ -1,8 +1,8 @@
 //! A run sent back from its delivery review: the owner picks some of its findings (and may add a
 //! note), and the run is resumed with them as its session's task, as a quick fix is sent back. The
 //! session fixes them on the run's branch, the gate runs, and the delivery review runs again on the
-//! new diff: a merge-local run lands when that review lets it, and a review delivery pushes its
-//! branch, which updates its MR.
+//! new diff: a merge-local run, already merged, lands the fix on top of its merged change, and a
+//! review delivery pushes its branch, which updates its MR.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -181,7 +181,7 @@ fn answer(verdict: &str, findings: Value) -> String {
     .to_string()
 }
 
-/// Two findings: a critical one that holds the run, and a medium one.
+/// Two findings: a critical one, and a medium one.
 fn two_findings() -> Value {
     json!([
         {
@@ -308,15 +308,11 @@ fn fix_session(w: &World, n: usize, out: &Output) -> String {
 }
 
 #[test]
-fn a_held_merge_local_run_sent_back_fixes_the_chosen_findings_then_lands_after_its_review_again() {
+fn a_merged_merge_local_run_sent_back_fixes_the_chosen_findings_on_top_of_the_merged_change() {
     let w = world("merge-local");
     reviewer_answers(&w, &answer("hold", two_findings()));
-    let held = run(&w, "merge-local");
-    assert!(
-        said(&held).contains("held by delivery review"),
-        "{}",
-        said(&held)
-    );
+    let merged = run(&w, "merge-local");
+    assert_eq!(merged.status.code(), Some(0), "{}", said(&merged));
     let run_id = run_ids(&w)[0].clone();
     let main_before = git(w.repo.root(), &["rev-parse", "main"]);
     reviewer_answers(&w, &answer("ready", json!([])));
@@ -349,10 +345,13 @@ fn a_held_merge_local_run_sent_back_fixes_the_chosen_findings_then_lands_after_i
     let heads = std::fs::read_to_string(w.bin.join("heads")).unwrap();
     let heads: Vec<&str> = heads.lines().collect();
     assert_eq!(heads.len(), 2, "the delivery review ran again: {heads:?}");
-    assert_ne!(heads[0], heads[1], "on the new diff");
     let main = git(w.repo.root(), &["rev-parse", "main"]);
-    assert_ne!(main, main_before);
     assert_eq!(main, heads[1], "the reviewed fix landed");
+    assert_eq!(
+        git(w.repo.root(), &["rev-parse", "main~1"]),
+        main_before,
+        "on top of the merged change"
+    );
     assert_eq!(
         git(w.repo.root(), &["log", "-1", "--format=%s", "main"]),
         "fix: delivery review findings 1"

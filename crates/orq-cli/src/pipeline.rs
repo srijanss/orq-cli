@@ -4654,9 +4654,9 @@ fn stages(
         // Asked to set aside uncommitted changes in the way: they are stashed, the run merged, and the
         // changes put back (or named in their stash when they conflict with the run). A conflict
         // resolved here is checked by the gate again before the next merge attempt.
-        // The final diff is reviewed before each fast-forward (again only when a catch-up changed it): a
-        // `hold` keeps the base branch as it is and the run waits with its branch and worktree.
-        let mut unavailable = None;
+        // The final diff is reviewed before each fast-forward (again only when a catch-up changed it). The
+        // review is report-only: whatever its verdict the run lands, and a `hold` is said in its detail.
+        let mut reviewed = None;
         let landed = orq_orchestrator::land_on_target_reviewed(
             store,
             run_id,
@@ -4664,28 +4664,26 @@ fn stages(
             options.rebase,
             &mut |reason| resolve_conflict(reason),
             &mut || check(),
-            &mut || match delivery_review(store, record, options, logs)? {
-                Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
-                    unavailable = None;
-                    match review.hold_reason() {
-                        Some(reason) => stopped(Ending::Blocked, reason).map(Some),
-                        None => Ok(None),
+            &mut || {
+                reviewed = match delivery_review(store, record, options, logs)? {
+                    Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
+                        review.hold_detail()
                     }
-                }
-                // A review that cannot be had never stops the run: it lands, saying why.
-                Some(orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason }) => {
-                    unavailable = Some(format!("delivery review unavailable: {reason}"));
-                    Ok(None)
-                }
-                None => Ok(None),
+                    // A review that cannot be had never stops the run: it lands, saying why.
+                    Some(orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason }) => {
+                        Some(format!("delivery review unavailable: {reason}"))
+                    }
+                    None => None,
+                };
+                Ok(None)
             },
         )?;
         return match landed {
             orq_orchestrator::Landing::Merged { head_sha, note } => {
                 let mut report = delivered(&head_sha, Ending::Merged)?;
-                report.detail = match (note, unavailable) {
-                    (Some(note), Some(unavailable)) => Some(format!("{note}; {unavailable}")),
-                    (note, unavailable) => note.or(unavailable),
+                report.detail = match (note, reviewed) {
+                    (Some(note), Some(reviewed)) => Some(format!("{note}; {reviewed}")),
+                    (note, reviewed) => note.or(reviewed),
                 };
                 Ok(report)
             }

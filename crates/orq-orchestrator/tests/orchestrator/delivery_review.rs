@@ -1,6 +1,6 @@
 //! A delivery review reads exactly what a run delivers, the diff from the merge base of its target
-//! branch to the run's head, once, before the run is delivered. A `hold` verdict keeps a merge-local
-//! run from fast-forwarding its base branch; a failure of the review itself never fails the run.
+//! branch to the run's head, once, before the run is delivered. It only reports: whatever its verdict, a
+//! merge-local run lands, and a failure of the review itself never fails the run.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,11 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    held_by_delivery_review, land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer,
-    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent,
-    ReviewerAnswer, RunRecord, RunStore,
+    land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
+    DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent, ReviewerAnswer,
+    RunRecord, RunStore,
 };
 use serde_json::{json, Value};
 
@@ -188,7 +187,7 @@ fn request() -> DeliveryReviewRequest {
     }
 }
 
-/// The review hook a merge-local landing runs before each fast-forward: a `hold` stops it.
+/// The review hook a merge-local landing runs before each fast-forward; it only reports.
 fn land(w: &World, reviewer: &mut FakeReviewer) -> Landing<String> {
     land_on_target_reviewed(
         &w.store,
@@ -198,39 +197,11 @@ fn land(w: &World, reviewer: &mut FakeReviewer) -> Landing<String> {
         &mut |reason| Ok(Some(reason)),
         &mut || Ok(None),
         &mut || {
-            Ok(
-                match run_delivery_review(&w.store, "run-1", &request(), reviewer)? {
-                    DeliveryReviewOutcome::Reviewed(review) => review.hold_reason(),
-                    DeliveryReviewOutcome::Unavailable { .. } => None,
-                },
-            )
+            run_delivery_review(&w.store, "run-1", &request(), reviewer)?;
+            Ok(None)
         },
     )
     .unwrap()
-}
-
-#[test]
-fn merge_local_hold_keeps_the_base_branch_unchanged_and_the_run_held() {
-    let w = world("hold");
-    let mut reviewer = FakeReviewer::answering(vec![Ok(answer("hold", critical_finding()))]);
-
-    let landed = land(&w, &mut reviewer);
-
-    match landed {
-        Landing::Stopped(reason) => assert!(
-            reason.starts_with("held by delivery review"),
-            "the run is held: {reason}"
-        ),
-        _ => panic!("a hold must not land"),
-    }
-    assert_eq!(git(&w.repo, &["rev-parse", "main"]), w.base);
-    assert!(w.worktree.is_dir(), "the worktree is kept");
-    assert_eq!(reviewer.prompts.len(), 1);
-    assert!(
-        reviewer.prompts[0].contains("+mine"),
-        "the reviewer reads the diff: {}",
-        reviewer.prompts[0]
-    );
 }
 
 fn stored(w: &World) -> Value {
@@ -596,17 +567,14 @@ fn land_while_base_moves(
             Ok(None)
         },
         &mut || {
-            let outcome = run_delivery_review(&w.store, "run-1", &request(), reviewer)?;
+            run_delivery_review(&w.store, "run-1", &request(), reviewer)?;
             reviews += 1;
             if reviews == 1 {
                 fs::write(w.repo.join("other.txt"), "other\n").unwrap();
                 git(&w.repo, &["add", "."]);
                 git(&w.repo, &["commit", "-q", "-m", "someone else"]);
             }
-            Ok(match outcome {
-                DeliveryReviewOutcome::Reviewed(review) => review.hold_reason(),
-                DeliveryReviewOutcome::Unavailable { .. } => None,
-            })
+            Ok(None)
         },
     )
     .unwrap()
@@ -632,7 +600,7 @@ fn a_catch_up_rebase_that_leaves_the_diff_unchanged_is_not_reviewed_again() {
 }
 
 #[test]
-fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again_and_a_hold_stops_the_landing() {
+fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again() {
     let w = world("rebase-changed");
     let mut reviewer = FakeReviewer::answering(vec![
         Ok(answer("ready", json!([]))),
@@ -645,49 +613,10 @@ fn a_catch_up_rebase_that_changed_the_diff_is_reviewed_again_and_a_hold_stops_th
         git(worktree, &["commit", "-q", "-m", "rebase fix"]);
     });
 
-    assert!(
-        matches!(landed, Landing::Stopped(_)),
-        "the second review holds"
-    );
+    assert!(matches!(landed, Landing::Merged { .. }), "the run lands");
     assert_eq!(reviewer.prompts.len(), 2);
     assert!(reviewer.prompts[1].contains("+fixed"));
-    assert_ne!(
-        git(&w.repo, &["rev-parse", "main"]),
-        git(&w.worktree, &["rev-parse", "HEAD"]),
-        "main is not fast-forwarded"
-    );
-}
-
-#[test]
-fn only_a_merge_local_run_the_hold_stopped_is_held_by_the_delivery_review() {
-    let w = world("held-by");
-    let mut record = w.store.load("run-1").unwrap();
-    record.delivery = Delivery::MergeLocal;
-    let hold = "held by delivery review: 1 critical finding; the branch and worktree are kept";
-    let ended = |ending: &str, reason: &str| Event {
-        schema_version: 1,
-        event_id: format!("evt-{ending}"),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: "run.completed".to_string(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-01-01T00:00:00Z".to_string(),
-        payload: json!({"ending": ending, "reason": reason}),
-    };
-
-    assert!(held_by_delivery_review(&record, &[ended("blocked", hold)]));
-    assert!(!held_by_delivery_review(
-        &record,
-        &[ended("blocked", "the gate failed")]
-    ));
-    assert!(!held_by_delivery_review(
-        &record,
-        &[ended("blocked", hold), ended("merged", "merged anyway")]
-    ));
-    record.delivery = Delivery::Review;
-    assert!(!held_by_delivery_review(&record, &[ended("blocked", hold)]));
+    assert_eq!(stored(&w)["review"]["verdict"], "hold");
 }
 
 #[test]

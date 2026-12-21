@@ -199,10 +199,12 @@ fn event_of(w: &World, run_id: &str, kind: &str, payload: Value) {
         .unwrap();
 }
 
-/// The merge-local run's delivery review holds it with `findings`, and the run ends held.
+/// The merge-local run's delivery review holds it with `findings`, and the run, which the hold does not
+/// stop, ends merged.
 fn held(tag: &str, findings: &Value) -> World {
     let w = world(tag, Delivery::MergeLocal);
     let mut reviewer = Answers(vec![answer("hold", findings)]);
+    let mut detail = None;
     let landed = land_on_target_reviewed(
         &w.store,
         "run-1",
@@ -211,27 +213,23 @@ fn held(tag: &str, findings: &Value) -> World {
         &mut |reason| Ok(Some(reason)),
         &mut || Ok(None),
         &mut || {
-            Ok(
-                match run_delivery_review(
-                    &w.store,
-                    "run-1",
-                    &DeliveryReviewRequest::default(),
-                    &mut reviewer,
-                )? {
-                    DeliveryReviewOutcome::Reviewed(review) => review.hold_reason(),
-                    DeliveryReviewOutcome::Unavailable { .. } => None,
-                },
-            )
+            if let DeliveryReviewOutcome::Reviewed(review) = run_delivery_review(
+                &w.store,
+                "run-1",
+                &DeliveryReviewRequest::default(),
+                &mut reviewer,
+            )? {
+                detail = review.hold_detail();
+            }
+            Ok(None)
         },
     )
     .unwrap();
-    let Landing::Stopped(reason) = landed else {
-        panic!("a hold must not land");
-    };
+    assert!(matches!(landed, Landing::Merged { .. }), "a hold lands");
     event(
         &w,
         "run.completed",
-        json!({"ending": "blocked", "reason": reason}),
+        json!({"ending": "merged", "reason": detail}),
     );
     w
 }
@@ -337,7 +335,7 @@ fn a_control_character_in_a_finding_does_not_reach_the_task_a_resume_answer_refu
 }
 
 /// `from` was sent back and resumed as `run_id`, on its branch and worktree, whose delivery review
-/// holds it again with `findings`.
+/// holds it again with `findings`; it lands all the same.
 fn resumed_and_held_again(w: &World, from: &str, run_id: &str, findings: &Value) {
     let mut record = w.store.load(from).unwrap();
     record.run_id = run_id.to_string();
@@ -375,7 +373,7 @@ fn resumed_and_held_again(w: &World, from: &str, run_id: &str, findings: &Value)
         w,
         run_id,
         "run.completed",
-        json!({"ending": "blocked", "reason": review.hold_reason().unwrap()}),
+        json!({"ending": "merged", "reason": review.hold_detail().unwrap()}),
     );
 }
 

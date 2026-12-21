@@ -5,7 +5,6 @@ import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { StatusPill } from "../badge.jsx";
 import { Icon } from "../icons.jsx";
 import { Confirm } from "./dialogs.jsx";
-import { RunAction } from "./run-action.jsx";
 
 const VERDICTS = { ready: "Ready", "check findings": "Check findings", hold: "Hold" };
 const AREA_VERDICTS = { ok: "OK", findings: "Findings", "not applicable": "Not applicable" };
@@ -78,19 +77,6 @@ function Finding({ finding, title, index, choose }) {
         <dd>{finding.check}</dd>
       </dl>
     </li>
-  );
-}
-
-// What the owner does about a merge-local run the review holds. Keeping it held changes nothing: the
-// buttons go and the page says where the work stays.
-function Held({ runId, control }) {
-  const [kept, setKept] = useState(false);
-  if (kept) return <p className="muted" role="status" data-delivery-kept>Kept held: its branch and worktree stay as they are.</p>;
-  return (
-    <div className="delivery-held">
-      <RunAction kind="merge-anyway" label="Merge anyway" icon="check" question="Merge this run although the delivery review held it?" path={controlPath(control, "runs/" + encodeURIComponent(runId) + "/merge-anyway")} token={control.token} onDone={control.onDone} done={() => "Merging."} />
-      <button type="button" data-keep-held onClick={() => setKept(true)}>Keep held</button>
-    </div>
   );
 }
 
@@ -178,7 +164,6 @@ function Reviewed({ review, runId, control }) {
       <h3>Delivery review</h3>
       <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
-      {review.held === true && control !== null ? <Held runId={runId} control={control} /> : null}
       <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul>
       {rest.length > 0 ? (
         <details data-delivery-not-applicable>
@@ -191,7 +176,7 @@ function Reviewed({ review, runId, control }) {
           <h4>Findings</h4>
           <ul className="delivery-findings">{found.map(({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />)}</ul>
           {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} /> : null}
-          {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: merge or stop this run.</p> : null}
+          {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>
       ) : null}
       {look.length > 0 ? (

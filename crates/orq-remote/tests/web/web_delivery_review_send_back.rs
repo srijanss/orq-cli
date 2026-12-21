@@ -1,6 +1,6 @@
 //! The run page's Send back of a delivery review: a checkbox per finding, an optional note, and the chosen
 //! findings (by their place in the review, whatever order the page shows them in) sent back; once a run was
-//! sent back twice the page offers only merge or stop.
+//! sent back twice the page offers no more send back.
 
 use crate::web_deps;
 
@@ -69,7 +69,7 @@ fn held(left: u64) -> Value {
         json!({"area": "correctness", "severity": severity, "file": "src/a.rs", "line": 3, "problem": problem,
             "failure_scenario": "f", "check": "c"})
     };
-    json!({"status": "reviewed", "verdict": "hold", "held": true, "send_back": {"left": left},
+    json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": left},
         "areas": [{"area": "correctness", "title": "Correctness", "severity": "critical", "verdict": "findings", "checked": "c"}],
         "findings": [finding("medium", "a name"), finding("critical", "drops the tax"), finding("high", "rounds down")],
         "where_to_look": []})
@@ -111,7 +111,7 @@ fn the_chosen_findings_and_the_note_are_sent_back_by_their_place_in_the_review()
 }
 
 #[test]
-fn a_run_sent_back_twice_offers_only_merge_or_stop() {
+fn a_run_sent_back_twice_offers_no_more_send_back() {
     let Some(out) = page(
         held(0),
         vec![],
@@ -119,7 +119,6 @@ fn a_run_sent_back_twice_offers_only_merge_or_stop() {
             "[data-send-back-finding]",
             "[data-send-back]",
             "[data-send-back-spent]",
-            "[data-merge-anyway]",
         ],
     ) else {
         return;
@@ -128,5 +127,4 @@ fn a_run_sent_back_twice_offers_only_merge_or_stop() {
     assert_eq!(count(&out, "[data-send-back-finding]"), 0, "{out}");
     assert_eq!(count(&out, "[data-send-back]"), 0, "{out}");
     assert_eq!(count(&out, "[data-send-back-spent]"), 1, "{out}");
-    assert_eq!(count(&out, "[data-merge-anyway]"), 1, "{out}");
 }

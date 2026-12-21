@@ -61,9 +61,9 @@ mod worktree_databases;
 pub use accept::{
     accept_check, accept_run, accept_run_by, accept_run_delivering, drop_quick_fix,
     fail_interrupted_accept, merge_accepted_check, merge_accepted_run, merge_after_accept_pending,
-    merge_held_check, merge_held_run, merge_quick_fix_check, merge_quick_fix_run,
-    quick_fix_merge_refusal, quick_fix_ready, review_url, run_steps, run_steps_with_env,
-    run_worktree_tests, CompleteFeatures, ReopenFeatures, ACCEPT_INTERRUPTED, QUICK_FIX_READY,
+    merge_quick_fix_check, merge_quick_fix_run, quick_fix_merge_refusal, quick_fix_ready,
+    review_url, run_steps, run_steps_with_env, run_worktree_tests, CompleteFeatures,
+    ReopenFeatures, ACCEPT_INTERRUPTED, QUICK_FIX_READY,
 };
 pub use checkpoint::{
     carry_conflict, latest_checkpoint, pause_at_boundary, record_checkpoint,
@@ -82,14 +82,14 @@ pub use ci_wait::{
 pub use cleanup::{cleanup_worktree, CleanupOutcome};
 pub use conflict_fix::{conflict_fix_task, fix_rebase_conflicts, ConflictFixOutcome};
 pub use delivery_review::{
-    held_by_delivery_review, run_delivery_review, stored_delivery_review, AgentDeliveryReviewer,
-    DeliveryReview, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent,
-    ReviewerAnswer, DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
+    run_delivery_review, stored_delivery_review, AgentDeliveryReviewer, DeliveryReview,
+    DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, ReviewerAgent, ReviewerAnswer,
+    DELIVERY_REVIEW_FILE, DELIVERY_REVIEW_STAGE,
 };
 pub use delivery_review_post::post_delivery_review;
 pub use delivery_send_back::{
-    cancel_send_back, ready_for_review, send_back_delivery_review, sent_back_before,
-    sent_back_since_ending, SEND_BACK_LIMIT,
+    cancel_send_back, merged_with_review, ready_for_review, send_back_delivery_review,
+    sent_back_before, sent_back_since_ending, SEND_BACK_LIMIT,
 };
 pub use discard::{
     discard_preview, discard_run, discard_run_before_remove, discard_run_then,

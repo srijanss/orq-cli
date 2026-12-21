@@ -485,10 +485,11 @@ fn plan(
         phase = RunPhase::Merged;
     }
     // A run the owner sent back from its delivery review goes round again from its session with the
-    // chosen findings, also one that ended with its review ready.
+    // chosen findings, also one that ended with its review ready, or merged: its fix lands on top of
+    // the merged change.
     let delivery_sent_back = crate::delivery_send_back::sent_back_since_ending(&events);
     match phase {
-        RunPhase::Completed if delivery_sent_back => {}
+        RunPhase::Completed | RunPhase::Merged if delivery_sent_back => {}
         // An old run waiting for design files resumes as a standard run.
         RunPhase::Failed
         | RunPhase::Blocked

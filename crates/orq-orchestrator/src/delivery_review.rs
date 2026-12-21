@@ -228,15 +228,16 @@ impl DeliveryReview {
         self.stored["review"]["verdict"].as_str().unwrap_or("")
     }
 
-    /// Why the run is held, for a `hold` verdict.
-    pub fn hold_reason(&self) -> Option<String> {
+    /// What the run's detail says of a `hold` verdict, which never stops the run: the hold and how
+    /// many findings it has.
+    pub fn hold_detail(&self) -> Option<String> {
         (self.verdict() == "hold").then(|| {
-            let critical = self.stored["review"]["findings"].as_array().map_or(0, |f| {
-                f.iter().filter(|f| f["severity"] == "critical").count()
-            });
+            let findings = self.stored["review"]["findings"]
+                .as_array()
+                .map_or(0, Vec::len);
             format!(
-                "{HELD_REASON}: {critical} critical finding{}; the branch and worktree are kept",
-                if critical == 1 { "" } else { "s" }
+                "delivery review: hold, {findings} finding{}",
+                if findings == 1 { "" } else { "s" }
             )
         })
     }
@@ -561,19 +562,6 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
         ids = ids.join(", "),
     )
 }
-
-/// Whether `run` waits on the owner because the delivery review's hold stopped its merge-local landing.
-pub fn held_by_delivery_review(record: &RunRecord, events: &[Event]) -> bool {
-    let summary = crate::run_status::summarize_run(events);
-    record.delivery == Delivery::MergeLocal
-        && summary.phase == crate::run_status::RunPhase::Blocked
-        && summary
-            .reason
-            .is_some_and(|reason| reason.starts_with(HELD_REASON))
-}
-
-/// How the reason of a run the delivery review holds starts.
-const HELD_REASON: &str = "held by delivery review";
 
 /// Run the delivery review of `run_id` with `reviewer` and store it with the run.
 pub fn run_delivery_review(

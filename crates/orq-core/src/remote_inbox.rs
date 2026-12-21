@@ -841,8 +841,6 @@ pub enum RunControl {
     MergeSetAside,
     /// Build the review report an ended run could not build itself.
     BuildReport,
-    /// Merge a merge-local run although the delivery review holds it.
-    MergeAnyway,
     /// Push the branch of a ready quick fix that changed CI files (never its target branch) and watch the
     /// pipeline of the pushed head.
     PushAndWatchCi,
@@ -1067,7 +1065,6 @@ pub fn step_up_action(
     }
     match run_control_target(path) {
         Some((_, _, RunControl::Accept)) => return Some("run.accept"),
-        Some((_, _, RunControl::MergeAnyway)) => return Some("run.merge_anyway"),
         Some((_, _, RunControl::PushAndWatchCi)) => return Some("run.push_ci"),
         _ => {}
     }
@@ -1219,7 +1216,7 @@ fn run_start_target(path: &str) -> Option<(&str, &str)> {
 }
 
 /// The project, run and control of `/api/projects/{id}/runs/{run}/pause`, `.../resume`, `.../stop`, `.../accept`,
-/// `.../merge-set-aside`, `.../merge-anyway` or `.../build-report`, when the path has that shape.
+/// `.../merge-set-aside`, `.../build-report` or `.../push-ci`, when the path has that shape.
 fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
     let mut parts = path.strip_prefix("/api/projects/")?.split('/');
     let (id, runs, run, action) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -1234,7 +1231,6 @@ fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
         "accept" => Some((id, run, RunControl::Accept)),
         "merge-set-aside" => Some((id, run, RunControl::MergeSetAside)),
         "build-report" => Some((id, run, RunControl::BuildReport)),
-        "merge-anyway" => Some((id, run, RunControl::MergeAnyway)),
         "push-ci" => Some((id, run, RunControl::PushAndWatchCi)),
         _ => None,
     }
@@ -3096,7 +3092,6 @@ fn control_run(
         RunControl::Accept => ("run.accept", "the run could not be accepted"),
         RunControl::MergeSetAside => ("run.merge_set_aside", "the run could not be merged"),
         RunControl::BuildReport => ("run.build_report", "the review report could not be built"),
-        RunControl::MergeAnyway => ("run.merge_anyway", "the run could not be merged"),
         RunControl::PushAndWatchCi => ("run.push_ci", "the run's CI files could not be pushed"),
     };
     let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
@@ -5075,6 +5070,11 @@ fn route(
         return change_todo(roots, provider, target, body);
     }
     if !matches!(request.method, "GET" | "HEAD") {
+        // Merge anyway went when the delivery review became report-only: a page still offering it is
+        // told the action is not there, not that the view is read-only.
+        if run_target(path, "merge-anyway").is_some() {
+            return error(404, "not found");
+        }
         return error(405, "this view is read-only");
     }
     if let Some((id, run)) = run_target(path, "plan") {

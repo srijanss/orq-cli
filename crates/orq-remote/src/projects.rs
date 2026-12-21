@@ -440,13 +440,13 @@ fn delivery_review_shown(
         places
     };
     let ended = store.load(run).ok().zip(store.events(run).ok());
-    let held = ended
-        .as_ref()
-        .is_some_and(|(record, events)| orq_orchestrator::held_by_delivery_review(record, events));
-    // A run waiting on its review may be sent back with some of its findings, up to the limit.
+    // A run waiting on its review, or merged with it, may be sent back with some of its findings, up to the limit.
     let send_back = ended
         .as_ref()
-        .filter(|(record, events)| held || orq_orchestrator::ready_for_review(record, events))
+        .filter(|(record, events)| {
+            orq_orchestrator::merged_with_review(record, events)
+                || orq_orchestrator::ready_for_review(record, events)
+        })
         .and_then(|_| orq_orchestrator::sent_back_before(store, run).ok())
         .map(|sent| {
             serde_json::json!({"left": orq_orchestrator::SEND_BACK_LIMIT.saturating_sub(sent)})
@@ -460,7 +460,6 @@ fn delivery_review_shown(
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
         "not_posted": stored["not_posted"],
-        "held": held,
         "send_back": send_back,
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
@@ -2468,18 +2467,6 @@ impl StoreProjects {
         store: orq_orchestrator::RunStore,
         run: &str,
     ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
-        self.accept_in_background(repo, store, run, false)
-    }
-
-    /// [`Self::accept`], or with `held` the merge of a run the delivery review holds although it holds it,
-    /// checked now and carried out in the background the same way.
-    fn accept_in_background(
-        &self,
-        repo: &Path,
-        store: orq_orchestrator::RunStore,
-        run: &str,
-        held: bool,
-    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
         use orq_core::remote_inbox::RunControlOutcome;
         let mut accepting = self
             .accepting
@@ -2495,12 +2482,7 @@ impl StoreProjects {
                 "nothing has been built yet: add the files and resume".into(),
             ));
         }
-        let (check, land): (RunCheck, RunLanding) = if held {
-            (
-                orq_orchestrator::merge_held_check,
-                orq_orchestrator::merge_held_run,
-            )
-        } else if merge_after_accept_pending(&store, run) {
+        let (check, land): (RunCheck, RunLanding) = if merge_after_accept_pending(&store, run) {
             (
                 orq_orchestrator::merge_accepted_check,
                 orq_orchestrator::merge_accepted_run,
@@ -2519,7 +2501,7 @@ impl StoreProjects {
             )
         };
         // A quick fix that changed CI files is merged once its pipeline passed, whatever a client asks.
-        if !held && quick_fix_ready(&store, run) {
+        if quick_fix_ready(&store, run) {
             if let Some(why) = quick_fix_ci_unmerged(&store, run) {
                 return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
             }
@@ -3401,7 +3383,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                 )
             }
             RunControl::Accept => self.accept(&project.path, store, run),
-            RunControl::MergeAnyway => self.accept_in_background(&project.path, store, run, true),
             RunControl::PushAndWatchCi => self.push_and_watch_ci(store, run),
             RunControl::BuildReport => self.build_report_now(&project, run),
             RunControl::MergeSetAside => {

@@ -15,7 +15,9 @@ use orq_orchestrator::{Event, RunRecord, RunStore, DELIVERY_REVIEW_FILE};
 use orq_remote::projects::{LaunchError, ResumeRequest, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
-const HELD: &str = "held by delivery review: 1 critical finding; the branch and worktree are kept";
+/// How a merge-local run its delivery review held ends: merged, the hold in its detail.
+const HELD: (&str, &str) = ("merged", "delivery review: hold, 2 findings");
+const GATE_FAILED: (&str, &str) = ("blocked", "the gate failed");
 
 /// Records the resumes it is asked for and starts nothing; the resume of `r-refused` is refused and that
 /// of `r-failed` fails.
@@ -109,8 +111,8 @@ fn event(s: &Setup, run: &str, n: usize, kind: &str, payload: Value) -> Event {
 }
 
 /// A merge-local run of alpha with one commit in its worktree, its delivery review with two findings, ended
-/// blocked with `reason`, after `before` (kind and payload) events.
-fn ended(s: &Setup, run: &str, reason: &str, before: &[(&str, Value)]) {
+/// with `(ending, reason)`, after `before` (kind and payload) events.
+fn ended(s: &Setup, run: &str, (ending, reason): (&str, &str), before: &[(&str, Value)]) {
     let worktree = s.alpha.join(".claude").join("worktrees").join(run);
     let branch = format!("orq/{run}");
     git(
@@ -169,7 +171,7 @@ fn ended(s: &Setup, run: &str, reason: &str, before: &[(&str, Value)]) {
             run,
             n,
             "run.completed",
-            json!({"ending": "blocked", "reason": reason}),
+            json!({"ending": ending, "reason": reason}),
         ))
         .unwrap();
 }
@@ -226,10 +228,10 @@ fn shown_send_back(s: &Setup, run: &str) -> Value {
 }
 
 #[test]
-fn a_held_run_is_resumed_with_exactly_the_chosen_findings_at_most_twice_and_its_page_says_how_many_are_left(
+fn a_merged_held_run_is_resumed_with_exactly_the_chosen_findings_at_most_twice_and_its_page_says_how_many_are_left(
 ) {
     let s = setup("delivery-review-send-back-api");
-    ended(&s, "r-gate", "the gate failed", &[]);
+    ended(&s, "r-gate", GATE_FAILED, &[]);
     ended(&s, "r-held", HELD, &[]);
     let sent = |n: usize| {
         (

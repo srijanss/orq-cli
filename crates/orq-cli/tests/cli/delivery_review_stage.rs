@@ -1,7 +1,7 @@
 //! A run's delivery review: once its work is ready to be delivered, the project's reviewer reads
 //! the final diff (the merge base of the target branch .. the run's head). A review delivery runs
 //! it after the review request is created and reports it with the request; a merge-local delivery
-//! runs it before the base branch is fast-forwarded, and a `hold` keeps the base branch as it was.
+//! runs it before the base branch is fast-forwarded and lands whatever its verdict, saying a `hold`.
 //! A review that cannot be had never fails the run, and a project can turn the stage off.
 
 use std::path::{Path, PathBuf};
@@ -297,32 +297,45 @@ fn critical_finding() -> Value {
 }
 
 #[test]
-fn a_merge_local_run_its_delivery_review_holds_keeps_the_base_branch_and_waits_with_its_branch() {
+fn a_merge_local_run_its_delivery_review_holds_lands_with_the_hold_in_its_detail() {
     let w = world("hold");
     reviewer_answers(&w, &answer("hold", critical_finding()));
-    let main_before = git(w.repo.root(), &["rev-parse", "main"]);
 
     let out = run(&w, &["--delivery", "merge-local"]);
 
-    assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("held by delivery review"),
-        "{}",
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}\n{}",
+        text(&out.stdout),
         text(&out.stderr)
     );
-    assert_eq!(
-        git(w.repo.root(), &["rev-parse", "main"]),
-        main_before,
-        "the base branch is not fast-forwarded"
-    );
-    let run_id = only_run(&w);
-    let record = store(&w).load(&run_id).unwrap();
-    assert!(record.worktree.exists(), "the worktree is kept");
     let reviewed = std::fs::read_to_string(w.bin.join("heads")).unwrap();
     assert_eq!(
-        git(w.repo.root(), &["rev-parse", &record.branch]),
+        git(w.repo.root(), &["rev-parse", "main"]),
         reviewed.trim(),
-        "the branch is kept at the reviewed head"
+        "the held head landed"
+    );
+    let run_id = only_run(&w);
+    let ended = store(&w)
+        .events(&run_id)
+        .unwrap()
+        .into_iter()
+        .rfind(|e| e.kind == "run.completed")
+        .expect("the run ended");
+    assert_eq!(ended.payload["ending"], "merged", "{:?}", ended.payload);
+    let reason = ended.payload["reason"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("delivery review: hold, 1 finding"),
+        "the run's detail says the review held: {reason}"
+    );
+    let stored = orq_orchestrator::stored_delivery_review(&store(&w), &run_id)
+        .unwrap()
+        .expect("the delivery review is stored with the run");
+    assert_eq!(stored["review"]["verdict"], "hold", "{stored}");
+    assert_eq!(
+        stored["review"]["findings"][0]["problem"], "the file grants every user admin",
+        "{stored}"
     );
 }
 
@@ -346,6 +359,60 @@ fn a_merge_local_run_its_delivery_review_finds_ready_lands_on_the_base_branch() 
         reviewed.trim(),
         "the reviewed head landed"
     );
+}
+
+#[test]
+fn a_merge_local_run_merged_with_its_delivery_review_may_be_sent_back_from_its_findings() {
+    let w = world("merged-send-back");
+    reviewer_answers(&w, &answer("hold", critical_finding()));
+    let out = run(&w, &["--delivery", "merge-local"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let run_id = only_run(&w);
+
+    let task = orq_orchestrator::send_back_delivery_review(&store(&w), &run_id, &[0], "");
+
+    let task = task.unwrap_or_else(|why| panic!("the send back is refused: {why}"));
+    assert!(task.contains("the file grants every user admin"), "{task}");
+}
+
+#[test]
+fn merging_a_run_anyway_answers_404() {
+    let w = world("merge-anyway");
+    reviewer_answers(&w, &answer("hold", critical_finding()));
+    let out = run(&w, &["--delivery", "merge-local"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let run_id = only_run(&w);
+    let base = w.home.clone();
+    let roots = orq_core::storage::StorageRoots::resolve(&|name| match name {
+        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
+        "XDG_CONFIG_HOME" => Some(base.join("config").display().to_string()),
+        "XDG_STATE_HOME" => Some(base.join("state").display().to_string()),
+        "XDG_CACHE_HOME" => Some(base.join("cache").display().to_string()),
+        _ => None,
+    })
+    .unwrap();
+    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let scan = w.repo.root().parent().unwrap().to_path_buf();
+    let provider = orq_remote::projects::StoreProjects::new(roots.clone(), scan);
+    let path = format!("/api/projects/repo/runs/{run_id}/merge-anyway");
+
+    let answer = orq_core::remote_inbox::handle_with(
+        &roots,
+        &orq_core::remote_inbox::RemoteConfig {
+            token: "tok".into(),
+        },
+        "server-project",
+        "server",
+        &orq_core::remote_inbox::Request {
+            method: "POST",
+            path: &path,
+            peer: "127.0.0.1".parse().unwrap(),
+            authorization: Some("Bearer tok"),
+        },
+        &provider,
+    );
+
+    assert_eq!(answer.status, 404, "{}", answer.body);
 }
 
 /// The project's reviewer fails: it says why and exits non-zero.
