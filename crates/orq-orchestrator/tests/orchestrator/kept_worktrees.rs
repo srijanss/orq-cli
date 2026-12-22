@@ -1,36 +1,17 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    delete_kept_worktree, list_kept_worktrees, ChangeKind, DeleteRefusal, Event, RunIndex,
-    RunRecord, RunStore,
+    delete_kept_worktree, list_kept_worktrees, ChangeKind, DeleteRefusal, RunIndex, RunRecord,
+    RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{
+    add_run_worktree, append_stage_event, branch_exists, commit_file, git, head, run_record,
+    scratch,
+};
 
 struct World {
     root: PathBuf,
@@ -40,20 +21,13 @@ struct World {
 
 /// A repository on `main` that ignores `.claude/settings.local.json` and its worktrees folder.
 fn world(tag: &str) -> World {
-    let root =
-        orq_test_support::process_temp_dir().join(format!("orq-kept-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-kept", tag);
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    fs::write(
-        repo.join(".gitignore"),
-        ".claude/settings.local.json\n.claude/worktrees/\n",
-    )
-    .unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
+    let ignored = ".claude/settings.local.json\n.claude/worktrees/\n";
+    fs::write(repo.join(".gitignore"), ignored).unwrap();
+    commit_file(&repo, "a.txt", "a\n", "base");
     let store = RunStore::new(&root.join("state"));
     World { root, store, repo }
 }
@@ -61,59 +35,24 @@ fn world(tag: &str) -> World {
 impl World {
     /// A worktree on `branch` under the repository's worktrees folder, recorded as run `run_id`.
     fn worktree(&self, run_id: &str, branch: &str) -> PathBuf {
-        let path = self.repo.join(".claude/worktrees").join(branch);
-        git(
-            &self.repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                branch,
-                path.to_str().unwrap(),
-            ],
-        );
+        let path = add_run_worktree(&self.repo, branch);
         self.record(run_id, branch, &path);
         path
     }
 
     fn record(&self, run_id: &str, branch: &str, path: &Path) {
-        let base = git(&self.repo, &["rev-parse", "main"]);
         self.store
             .create(&RunRecord {
-                delivery: Default::default(),
                 run_id: run_id.to_string(),
-                project_id: "repo-1".to_string(),
-                feature_id: branch.trim_start_matches("fix--").to_string(),
-                remote: "origin".to_string(),
-                provider: "github".to_string(),
-                target_branch: "main".to_string(),
-                base_sha: base,
+                base_sha: git(&self.repo, &["rev-parse", "main"]),
                 branch: branch.to_string(),
-                worktree: path.to_path_buf(),
-                repository: String::new(),
-                profiles: BTreeMap::new(),
+                ..run_record(branch.trim_start_matches("fix--"), path)
             })
             .unwrap();
     }
 
     fn event(&self, run_id: &str, kind: &str, payload: serde_json::Value) {
-        let record = self.store.load(run_id).unwrap();
-        let n = self.store.events(run_id).unwrap().len();
-        self.store
-            .append_event(&Event {
-                schema_version: 1,
-                event_id: format!("{run_id}-{n}"),
-                run_id: run_id.to_string(),
-                project_id: record.project_id,
-                feature_id: record.feature_id,
-                kind: kind.to_string(),
-                stage: Some("cleanup".to_string()),
-                attempt: 1,
-                occurred_at: "2026-11-16T00:00:00Z".to_string(),
-                payload,
-            })
-            .unwrap();
+        append_stage_event(&self.store, run_id, "cleanup", kind, payload);
     }
 
     /// The run ended and cleanup kept its worktree for `reason`.
@@ -376,22 +315,6 @@ fn a_run_that_stops_being_resumable_after_the_listing_makes_its_version_stale() 
     assert!(path.exists() && branch_exists(&w.repo, "fix--A"));
 }
 
-fn branch_exists(repo: &Path, branch: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ])
-        .output()
-        .unwrap()
-        .status
-        .success()
-}
-
 #[test]
 fn deleting_a_merged_worktree_removes_it_and_its_branch_and_records_the_sha() {
     let w = world("delete");
@@ -515,35 +438,16 @@ fn a_run_of_another_repository_on_the_same_branch_says_nothing_about_this_worktr
     let other = w.root.join("other");
     fs::create_dir_all(&other).unwrap();
     git(&other, &["init", "-q", "-b", "release"]);
-    fs::write(other.join("a.txt"), "a\n").unwrap();
-    git(&other, &["add", "."]);
-    git(&other, &["commit", "-q", "-m", "base"]);
-    let elsewhere = other.join(".claude/worktrees/fix--A");
-    git(
-        &other,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--A",
-            elsewhere.to_str().unwrap(),
-        ],
-    );
+    commit_file(&other, "a.txt", "a\n", "base");
+    let elsewhere = add_run_worktree(&other, "fix--A");
     w.store
         .create(&RunRecord {
-            delivery: Default::default(),
             run_id: "run-2".to_string(),
             project_id: "repo-2".to_string(),
-            feature_id: "B".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
             target_branch: "release".to_string(),
-            base_sha: git(&other, &["rev-parse", "release"]),
+            base_sha: head(&other),
             branch: "fix--A".to_string(),
-            worktree: elsewhere,
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("B", elsewhere)
         })
         .unwrap();
     // run-2 is still running in the other repository.

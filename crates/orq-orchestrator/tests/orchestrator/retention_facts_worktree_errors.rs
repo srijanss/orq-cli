@@ -1,12 +1,11 @@
 #![cfg(unix)]
 
-use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{collect_run_facts, RunRecord, RunStore};
+use orq_orchestrator::{collect_run_facts, RunRecord};
+
+use crate::support::{bare_record, facts_world, FactsWorld};
 
 struct Restore<'a>(&'a Path);
 impl Drop for Restore<'_> {
@@ -17,33 +16,12 @@ impl Drop for Restore<'_> {
 
 #[test]
 fn a_worktree_that_cannot_be_inspected_is_treated_as_in_use() {
-    let base =
-        orq_test_support::process_temp_dir().join(format!("orq-wt-err-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let store = Store::open(&roots.database()).unwrap();
-    let runs = RunStore::new(&base.join("runs-state"));
+    let FactsWorld { base, store, runs } = facts_world("orq-wt-err", "locked");
     let locked = base.join("locked");
     std::fs::create_dir_all(locked.join("worktree")).unwrap();
     runs.create(&RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "abc".into(),
-        branch: "b".into(),
         worktree: locked.join("worktree"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..bare_record("run-1")
     })
     .unwrap();
     // No search permission on the parent: the worktree can be neither seen nor ruled out.

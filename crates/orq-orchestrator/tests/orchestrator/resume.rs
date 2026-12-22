@@ -1,42 +1,11 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::{
     carry_rebase, plan_resume, rebased_onto, record_run_completed, RunRecord, RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn init_repo(dir: &Path) {
-    fs::create_dir_all(dir).unwrap();
-    git(dir, &["init", "-q", "-b", "main"]);
-    fs::write(dir.join("a.txt"), "a\n").unwrap();
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", "base"]);
-}
+use crate::support::{add_worktree, git, init_repo, run_record, scratch, store_failed_run};
 
 /// What happened to the worktree of the stopped run since it stopped.
 #[derive(Clone, Copy, PartialEq)]
@@ -58,28 +27,15 @@ struct World {
 }
 
 fn world(tag: &str, tamper: Tamper) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-resume-orch-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-resume-orch", tag);
     let repo = root.join("repo");
-    init_repo(&repo);
+    let base_sha = init_repo(&repo);
     let worktree = if tamper == Tamper::Elsewhere {
         root.join("elsewhere")
     } else {
         repo.join(".claude/worktrees/fix--COM-02")
     };
-    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&repo, "fix--COM-02", &worktree);
     match tamper {
         Tamper::None | Tamper::Elsewhere => {}
         Tamper::Detached => {
@@ -92,30 +48,10 @@ fn world(tag: &str, tamper: Tamper) -> World {
             );
             let other = root.join("other");
             init_repo(&other);
-            git(
-                &other,
-                &[
-                    "worktree",
-                    "add",
-                    "-q",
-                    "-b",
-                    "fix--COM-02",
-                    worktree.to_str().unwrap(),
-                ],
-            );
+            add_worktree(&other, "fix--COM-02", &worktree);
         }
         Tamper::Symlinked => {
-            git(
-                &repo,
-                &[
-                    "worktree",
-                    "add",
-                    "-q",
-                    "-b",
-                    "someone-else",
-                    root.join("someone-else").to_str().unwrap(),
-                ],
-            );
+            add_worktree(&repo, "someone-else", &root.join("someone-else"));
             git(
                 &repo,
                 &["worktree", "remove", "--force", worktree.to_str().unwrap()],
@@ -125,18 +61,9 @@ fn world(tag: &str, tamper: Tamper) -> World {
     }
     let store = RunStore::new(&root.join("state"));
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: git(&repo, &["rev-parse", "main"]),
-        branch: "fix--COM-02".to_string(),
-        worktree,
+        base_sha,
         repository: "https://github.example/o/r".to_string(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", worktree)
     };
     store.create(&record).unwrap();
     record_run_completed(&store, &record, "failed", Some("the gate failed")).unwrap();
@@ -169,36 +96,12 @@ fn only_the_stopped_runs_own_checkout_of_its_branch_can_be_resumed() {
 
 fn stopped_run(store: &RunStore, repo: &Path, run_id: &str, at: &str) {
     let record = RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
         base_sha: git(repo, &["rev-parse", "main"]),
-        branch: "fix--COM-02".to_string(),
-        worktree: repo.join(".claude/worktrees/fix--COM-02"),
         repository: "https://github.example/o/r".to_string(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", repo.join(".claude/worktrees/fix--COM-02"))
     };
-    store.create(&record).unwrap();
-    for kind in ["run.started", "run.failed"] {
-        store
-            .append_event(&orq_orchestrator::Event {
-                schema_version: 1,
-                event_id: format!("{run_id}-{kind}"),
-                run_id: run_id.to_string(),
-                project_id: "repo-1".to_string(),
-                feature_id: "COM-02".to_string(),
-                kind: kind.to_string(),
-                stage: None,
-                attempt: 1,
-                occurred_at: at.to_string(),
-                payload: serde_json::json!({}),
-            })
-            .unwrap();
-    }
+    store_failed_run(store, &record, at);
 }
 
 #[test]

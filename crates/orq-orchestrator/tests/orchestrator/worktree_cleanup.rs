@@ -1,98 +1,14 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use orq_orchestrator::{cleanup_worktree, CiOutcome, CleanupOutcome, RunRecord, RunStore};
+use orq_orchestrator::{cleanup_worktree, CiOutcome, CleanupOutcome};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-struct World {
-    store: RunStore,
-    repo: PathBuf,
-    worktree: PathBuf,
-}
+use crate::support::{git, kinds, repo_world, RepoWorld as World};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-cleanup-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let worktree = root.join("worktree");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        repo,
-        worktree,
-    }
-}
-
-fn kinds(w: &World) -> Vec<String> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| e.kind)
-        .collect()
+    repo_world("orq-cleanup", tag, Default::default())
 }
 
 #[test]
@@ -112,7 +28,7 @@ fn a_review_ready_run_with_ci_disabled_has_its_worktree_removed_and_its_branch_k
         &w.repo,
         &["rev-parse", "--verify", "refs/heads/fix--COM-02"],
     );
-    assert_eq!(kinds(&w), ["worktree.removed"]);
+    assert_eq!(kinds(&w.store), ["worktree.removed"]);
 }
 
 #[test]
@@ -154,7 +70,7 @@ fn a_run_whose_ci_did_not_pass_keeps_its_worktree() {
             w.worktree.join("mine.txt").exists(),
             "{tag}: the worktree is untouched"
         );
-        assert_eq!(kinds(&w), ["worktree.kept"], "{tag}");
+        assert_eq!(kinds(&w.store), ["worktree.kept"], "{tag}");
     }
 }
 
@@ -189,7 +105,7 @@ fn a_worktree_holding_an_ignored_file_is_kept_with_it_intact() {
         fs::read_to_string(w.worktree.join("local.env")).unwrap(),
         "SECRET=1\n"
     );
-    assert_eq!(kinds(&w), ["worktree.kept"]);
+    assert_eq!(kinds(&w.store), ["worktree.kept"]);
 }
 
 #[test]
@@ -212,7 +128,7 @@ fn a_worktree_holding_only_an_ignored_build_cache_has_it_removed_with_the_worktr
 
     assert_eq!(outcome, CleanupOutcome::Removed);
     assert!(!w.worktree.exists(), "the worktree directory is gone");
-    assert_eq!(kinds(&w), ["worktree.removed"]);
+    assert_eq!(kinds(&w.store), ["worktree.removed"]);
 }
 
 const CACHE_SIGNATURE: &str =
@@ -242,7 +158,7 @@ fn a_nested_repository_inside_a_build_cache_is_removed_with_the_worktree() {
 
     assert_eq!(outcome, CleanupOutcome::Removed);
     assert!(!w.worktree.exists(), "the worktree directory is gone");
-    assert_eq!(kinds(&w), ["worktree.removed"]);
+    assert_eq!(kinds(&w.store), ["worktree.removed"]);
 }
 
 #[test]
@@ -286,7 +202,7 @@ fn a_nested_repository_without_a_proven_cache_around_it_keeps_the_worktree_and_i
             w.worktree.join("target/tmp/holder/.git").exists(),
             "{tag}: the repository is intact"
         );
-        assert_eq!(kinds(&w), ["worktree.kept"], "{tag}");
+        assert_eq!(kinds(&w.store), ["worktree.kept"], "{tag}");
     }
 }
 
@@ -462,7 +378,7 @@ fn a_worktree_is_kept_with_everything_intact_unless_its_ignored_files_are_all_in
                 "{tag}"
             );
         }
-        assert_eq!(kinds(&w), ["worktree.kept"], "{tag}");
+        assert_eq!(kinds(&w.store), ["worktree.kept"], "{tag}");
     }
 }
 
@@ -496,7 +412,7 @@ fn a_locked_worktree_is_kept_registered_with_its_branch() {
         &w.repo,
         &["rev-parse", "--verify", "refs/heads/fix--COM-02"],
     );
-    assert_eq!(kinds(&w), ["worktree.kept"]);
+    assert_eq!(kinds(&w.store), ["worktree.kept"]);
 }
 
 #[test]
@@ -510,7 +426,7 @@ fn a_worktree_directory_that_is_already_gone_is_kept_with_a_recorded_reason() {
         matches!(outcome, Ok(CleanupOutcome::Kept { .. })),
         "{outcome:?}"
     );
-    assert_eq!(kinds(&w), ["worktree.kept"]);
+    assert_eq!(kinds(&w.store), ["worktree.kept"]);
     git(
         &w.repo,
         &["rev-parse", "--verify", "refs/heads/fix--COM-02"],
@@ -534,7 +450,7 @@ fn a_worktree_with_uncommitted_changes_is_kept_with_them_intact() {
             "unsaved work\n",
             "{tag}"
         );
-        assert_eq!(kinds(&w), ["worktree.kept"], "{tag}");
+        assert_eq!(kinds(&w.store), ["worktree.kept"], "{tag}");
     }
 }
 
@@ -639,7 +555,7 @@ fn a_worktree_holding_only_the_tdd_tooling_state_files_has_them_removed_with_the
 
     assert_eq!(outcome, CleanupOutcome::Removed);
     assert!(!w.worktree.exists(), "the worktree directory is gone");
-    assert_eq!(kinds(&w), ["worktree.removed"]);
+    assert_eq!(kinds(&w.store), ["worktree.removed"]);
 }
 
 #[test]
@@ -660,7 +576,7 @@ fn an_ignored_file_of_the_agent_keeps_the_worktree_and_the_reason_names_it_not_t
         fs::read_to_string(w.worktree.join("local.cfg")).unwrap(),
         "SECRET=1\n"
     );
-    assert_eq!(kinds(&w), ["worktree.kept"]);
+    assert_eq!(kinds(&w.store), ["worktree.kept"]);
 }
 
 #[test]
@@ -1228,5 +1144,8 @@ fn a_local_file_the_worktree_already_had_is_not_claimed_as_orqs() {
 
     let outcome = cleanup_worktree(&w.store, "run-1", true, &CiOutcome::Passed).unwrap();
 
-    assert!(matches!(outcome, CleanupOutcome::Kept { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, CleanupOutcome::Kept { .. }),
+        "{outcome:?}"
+    );
 }

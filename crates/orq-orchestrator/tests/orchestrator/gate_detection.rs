@@ -7,11 +7,7 @@ use orq_orchestrator::{
 };
 
 fn worktree(tag: &str) -> PathBuf {
-    let dir =
-        orq_test_support::process_temp_dir().join(format!("orq-gate-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::support::scratch("orq-gate", tag)
 }
 
 fn touch(dir: &Path, name: &str, text: &str) {

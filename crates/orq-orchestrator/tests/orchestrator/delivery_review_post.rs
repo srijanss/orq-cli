@@ -1,17 +1,18 @@
 //! Posting the stored delivery review to the run's review request, through a fake provider CLI.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use orq_core::review_report::DELIVERY_REVIEW_AREAS;
 use orq_orchestrator::{
     post_delivery_review, run_delivery_review, stored_delivery_review, DeliveryReviewRequest,
-    DeliveryReviewer, Event, ReviewerAnswer, RunRecord, RunStore,
+    DeliveryReviewer, ReviewerAnswer, RunRecord, RunStore,
 };
 use orq_test_support::{FakeProvider, ProviderCall};
 use serde_json::{json, Value};
+
+use crate::support::{append_stage_event, git, run_record, scratch};
 
 const RUN: &str = "run-1";
 const WAIT: Duration = Duration::from_secs(10);
@@ -19,18 +20,6 @@ const WAIT: Duration = Duration::from_secs(10);
 struct World {
     store: RunStore,
     head: String,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 struct Answers(String);
@@ -80,9 +69,7 @@ fn answer(findings: &[Value]) -> String {
 /// A run whose branch changes line 3 of `src/lib.rs` and adds line 6, with `findings` reviewed and
 /// its review request number 3 recorded.
 fn world(tag: &str, provider: &str, findings: &[Value]) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-review-post-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-review-post", tag);
     let worktree = root.join("worktree");
     fs::create_dir_all(worktree.join("src")).unwrap();
     git(&worktree, &["init", "-q", "-b", "main"]);
@@ -101,35 +88,14 @@ fn world(tag: &str, provider: &str, findings: &[Value]) -> World {
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: RUN.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
             provider: provider.to_string(),
-            target_branch: "main".to_string(),
             base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", worktree)
         })
         .unwrap();
     review(&store, findings);
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "evt-review".to_string(),
-            run_id: RUN.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            kind: "review.created".to_string(),
-            stage: Some("review".to_string()),
-            attempt: 1,
-            occurred_at: "2026-12-11T00:00:00Z".to_string(),
-            payload: json!({"url": "https://example/3", "id": "3"}),
-        })
-        .unwrap();
+    let created = json!({"url": "https://example/3", "id": "3"});
+    append_stage_event(&store, RUN, "review", "review.created", created);
     World { store, head }
 }
 

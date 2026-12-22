@@ -3,12 +3,13 @@
 //! line again (the pane's "press Enter to close" prompt works), and the agent's screen does not stay
 //! in the pane under orq's own progress lines.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orq_orchestrator::{run_implement_stage, ImplementSession, RoleProfile, RunRecord, RunStore};
+use orq_orchestrator::{run_implement_stage, ImplementSession, RunRecord, RunStore};
+
+use crate::support::{opus_implementer, run_record, scratch};
 
 /// Set in the copy of this test binary that runs on the pseudo-terminal: the folder it works in.
 const CHILD: &str = "ORQ_HANDBACK_CHILD";
@@ -82,31 +83,10 @@ else:
 fn store_with_run(root: &Path) -> RunStore {
     fs::create_dir_all(root.join("worktree")).unwrap();
     let store = RunStore::new(&root.join("state"));
-    let mut profiles = BTreeMap::new();
-    profiles.insert(
-        "implementer".to_string(),
-        RoleProfile {
-            harness: "claude".to_string(),
-            model: "opus".to_string(),
-            thinking: None,
-            thinking_source: None,
-            model_source: None,
-        },
-    );
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-            branch: "fix--COM-02".to_string(),
-            worktree: PathBuf::from("worktree"),
-            repository: String::new(),
-            profiles,
+            profiles: opus_implementer(),
+            ..run_record("COM-02", "worktree")
         })
         .unwrap();
     store
@@ -171,11 +151,7 @@ const LAST_WORDS: &str = "AGENT-GAVE-UP";
 const RESET_PARTS: [&str; 2] = ["\x1b[?1049l", "\x1b[2J"];
 
 fn fresh_root(tag: &str) -> PathBuf {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-handback-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+    scratch("orq-handback", tag)
 }
 
 #[test]

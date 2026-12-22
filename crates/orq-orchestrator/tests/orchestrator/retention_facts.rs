@@ -1,68 +1,31 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use orq_core::retention::RunFacts;
 use orq_core::review_lifecycle::{Gate, ProviderState, ReviewLifecycle};
 use orq_core::run::RunState;
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{collect_run_facts, Event, RunRecord, RunStore};
+use orq_orchestrator::{collect_run_facts, Event, RunRecord};
+
+use crate::support::{self, bare_record, facts_world, FactsWorld as Fixture};
 
 const ENDED: u64 = 1_793_613_600; // 2026-11-02T10:00:00Z
 
-struct Fixture {
-    runs: RunStore,
-    store: Store,
-    base: PathBuf,
-}
-
 fn fixture(tag: &str) -> Fixture {
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-facts-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Fixture {
-        runs: RunStore::new(&base.join("runs-state")),
-        store: Store::open(&roots.database()).unwrap(),
-        base,
-    }
+    facts_world("orq-facts", tag)
 }
 
 fn record(run_id: &str, worktree: &Path) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "abc".into(),
-        branch: "b".into(),
         worktree: worktree.to_path_buf(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..bare_record(run_id)
     }
 }
 
 fn event(r: &RunRecord, kind: &str, at: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
         event_id: format!("e-{}-{kind}-{at}", r.run_id),
-        run_id: r.run_id.clone(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
         occurred_at: at.into(),
-        payload,
+        ..support::event(r, kind, payload)
     }
 }
 

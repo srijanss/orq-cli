@@ -1,29 +1,13 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use orq_orchestrator::{latest_checkpoint, record_checkpoint, Checkpoint, RunRecord, RunStore};
 
+use crate::support::stored_run;
+
+const WORKTREE: &str = "/repo/.claude/worktrees/fix--COM-02";
+
 fn store(tag: &str) -> (RunStore, RunRecord) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-pause-cp-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "repo-1".into(),
-        feature_id: "COM-02".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: "fix--COM-02".into(),
-        worktree: PathBuf::from("/repo/.claude/worktrees/fix--COM-02"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    };
-    store.create(&record).unwrap();
-    (store, record)
+    stored_run("orq-pause-cp", tag, WORKTREE)
 }
 
 fn checkpoint(head: &str) -> Checkpoint {
@@ -31,7 +15,7 @@ fn checkpoint(head: &str) -> Checkpoint {
         completed_stages: vec!["implement".into(), "gate".into()],
         next_stage: Some("rebase".into()),
         branch: "fix--COM-02".into(),
-        worktree: PathBuf::from("/repo/.claude/worktrees/fix--COM-02"),
+        worktree: PathBuf::from(WORKTREE),
         head_sha: head.into(),
         push_ref: None,
         review_request_ref: None,

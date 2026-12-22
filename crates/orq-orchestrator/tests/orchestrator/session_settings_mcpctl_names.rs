@@ -1,12 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use orq_orchestrator::write_session_settings;
 use orq_test_support::GitFixture;
 
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
-}
+use crate::support::read_json;
 
 /// The `mcpctl` orq found and sets servers up with, outside the worktree.
 fn trusted_mcpctl(repo: &GitFixture, tag: &str) -> PathBuf {

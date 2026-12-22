@@ -3,42 +3,13 @@
 //! reading of an escalated review stops at that one round too.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::limit_review_rounds;
 use orq_test_support::GitFixture;
-use serde_json::Value;
+
+use crate::support::{git, read_json as config};
 
 const TDD_CONFIG: &str = ".tdd-config.json";
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn config(path: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
 
 /// What `git status` lists in `dir`, ignored files left out.
 fn status(dir: &Path) -> String {

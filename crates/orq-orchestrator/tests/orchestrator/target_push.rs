@@ -3,9 +3,8 @@
 //! has a project checkout whose `origin` is a github.com address that git rewrites to a bare
 //! repository next to it, and a fake `gh` that answers the branch lookup.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use orq_orchestrator::{
@@ -18,35 +17,7 @@ const ORIGIN: &str = "https://github.com/acme/widgets.git";
 const REPOSITORY: &str = "https://github.com/acme/widgets";
 const LOOKUP: [&str; 2] = ["api", "repos/acme/widgets/branches/main"];
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn commit(dir: &Path, name: &str, subject: &str) -> String {
-    fs::write(dir.join(name), format!("{subject}\n")).unwrap();
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", subject]);
-    git(dir, &["rev-parse", "HEAD"])
-}
+use crate::support::{append_stage_event, commit, git, project_run, scratch};
 
 struct World {
     root: PathBuf,
@@ -58,9 +29,7 @@ struct World {
 
 /// A checkout on `main` level with its origin, then `ahead` commits of its own on `main`.
 fn world(tag: &str, ahead: usize) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-target-push-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-target-push", tag);
     let origin = root.join("origin.git");
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -290,34 +259,15 @@ fn a_gitlab_project_is_refused_with_deliver_by_mr_review_and_glab_is_never_run()
 fn merged_run(w: &World, id: &str, repository: &str, base: &str, head: &str) {
     w.store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: id.to_string(),
-            project_id: "widgets".to_string(),
-            feature_id: format!("F-{id}"),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
             base_sha: base.to_string(),
             branch: format!("fix--{id}"),
             worktree: w.root.join(id),
             repository: repository.to_string(),
-            profiles: BTreeMap::new(),
+            ..project_run("widgets", id, &format!("F-{id}"))
         })
         .unwrap();
-    w.store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{id}-merged"),
-            run_id: id.to_string(),
-            project_id: "widgets".to_string(),
-            feature_id: format!("F-{id}"),
-            kind: "merge.completed".to_string(),
-            stage: Some("merge".to_string()),
-            attempt: 1,
-            occurred_at: "2026-11-20T10:00:00Z".to_string(),
-            payload: serde_json::json!({ "head_sha": head }),
-        })
-        .unwrap();
+    let payload = serde_json::json!({ "head_sha": head });
+    append_stage_event(&w.store, id, "merge", "merge.completed", payload);
 }
 
 #[test]

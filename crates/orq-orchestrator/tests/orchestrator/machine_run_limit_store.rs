@@ -2,55 +2,19 @@
 //! the count and the start are taken under one machine lock, so two starts at once in different
 //! projects cannot both pass.
 
-use std::collections::BTreeMap;
-
 use orq_orchestrator::{
-    machine_disk_refusal, machine_limit_refusal, Event, FreeDisk, RunLimits, RunRecord, RunStore,
+    machine_disk_refusal, machine_limit_refusal, FreeDisk, RunLimits, RunRecord, RunStore,
     StoreError,
 };
 
-fn store(tag: &str) -> RunStore {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-machine-run-limit-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    RunStore::new(&root)
-}
+use crate::support::{append_stage_event, pair, project_run as record, scratch};
 
-fn record(project: &str, run_id: &str, feature: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: project.into(),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run_id}"),
-        worktree: format!("/w/{run_id}").into(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
+fn store(tag: &str) -> RunStore {
+    RunStore::new(&scratch("orq-machine-run-limit", tag))
 }
 
 fn event(store: &RunStore, record: &RunRecord, kind: &str, payload: serde_json::Value) {
-    let n = store.events(&record.run_id).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{}-{n}", record.run_id),
-            run_id: record.run_id.clone(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    append_stage_event(store, &record.run_id, "implement", kind, payload);
 }
 
 fn started(store: &RunStore, project: &str, run_id: &str, feature: &str) -> RunRecord {
@@ -58,10 +22,6 @@ fn started(store: &RunStore, project: &str, run_id: &str, feature: &str) -> RunR
     store.start_run(&record).unwrap();
     event(store, &record, "stage.started", serde_json::json!({}));
     record
-}
-
-fn pair(project: &str, run_id: &str) -> (String, String) {
-    (project.into(), run_id.into())
 }
 
 #[test]

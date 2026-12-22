@@ -1,42 +1,16 @@
 //! A failed verify gate records the tests its failing step failed, by name with the end of each one's output, the
 //! same way a failed Accept does, so the run page can list them.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use orq_orchestrator::{run_gate_stage, Event, Gate, RunRecord, RunStore};
+use orq_orchestrator::{run_gate_stage, Event, Gate, RunStore};
+
+use crate::support::{folder_world, sh};
 
 fn world(tag: &str) -> (RunStore, PathBuf) {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-gate-failed-tests-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "repo-1".into(),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: "main".into(),
-            base_sha: "0".repeat(40),
-            branch: "fix--F".into(),
-            worktree,
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    (store, root.join("gate.log"))
-}
-
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".into(), "-c".into(), script.into()]
+    let w = folder_world("orq-gate-failed-tests", tag);
+    (w.store, w.gate_log)
 }
 
 fn failed(store: &RunStore) -> Event {

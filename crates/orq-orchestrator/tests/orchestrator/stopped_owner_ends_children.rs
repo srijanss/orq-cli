@@ -2,7 +2,6 @@
 //! child and whichever ending signal arrives. Each `#[ignore]`d test is not a test of its own: it is
 //! the owner a real test starts as a separate process, because the owner has to die of the signal.
 
-use std::collections::BTreeMap;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -13,15 +12,13 @@ use orq_orchestrator::{
     run_in_terminal, run_setup, DraftSession, RunRecord, RunStore,
 };
 
+use crate::support::{self, git, run_record};
+
 const PID_FILE_VARIABLE: &str = "ORQ_TEST_CHILD_PID_FILE";
 const LONG: Duration = Duration::from_secs(30);
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-stopped-owner-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    support::scratch("orq-stopped-owner", tag)
 }
 
 /// A script that notes the signals it was started ignoring (a background job would change its own),
@@ -101,18 +98,9 @@ fn owner_running_a_review_draft() {
     let store = RunStore::new(&dir.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
             base_sha: base,
             branch: "main".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", &worktree)
         })
         .unwrap();
     let _ = draft_review_description(&store, "run-1", LONG, |_prompt| DraftSession {
@@ -121,24 +109,6 @@ fn owner_running_a_review_draft() {
         env: Vec::new(),
         cwd: worktree,
     });
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
 /// Executing: there is such a process and it is not a zombie nothing has reaped yet.

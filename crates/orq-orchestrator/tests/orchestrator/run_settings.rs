@@ -4,18 +4,11 @@ use std::time::Duration;
 
 use orq_orchestrator::{load_run_settings, SettingsError};
 
+use crate::support::{git, scratch};
+
 fn repo(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-settings-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&dir)
-        .args(["init", "-q", "-b", "main"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
+    let dir = scratch("orq-run-settings", tag);
+    git(&dir, &["init", "-q", "-b", "main"]);
     dir
 }
 
@@ -623,9 +616,7 @@ fn a_malformed_private_file_is_left_untouched_when_saving_mcp_servers() {
 
 #[test]
 fn saving_mcp_servers_outside_a_repository_fails() {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-settings-{}-nogit", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch("orq-run-settings", "nogit");
 
     assert!(orq_orchestrator::save_mcp_servers_setting(&dir, &["a".to_string()]).is_err());
 }

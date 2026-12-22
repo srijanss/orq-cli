@@ -1,48 +1,18 @@
 //! A person's action on a run's review is recorded in the run's events, and the runs already merged
 //! into their base locally are found from theirs, so their reviews can be resolved after the fact.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use orq_orchestrator::{local_merges, record_review_action, Event, RunRecord, RunStore};
 
-fn store(tag: &str) -> RunStore {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-review-events-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    RunStore::new(&dir)
-}
+use crate::support::{self, feat_record as record, scratch};
 
-fn record(run_id: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "feat".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-        branch: "fix--feat".to_string(),
-        worktree: PathBuf::from(".claude/worktrees/fix--feat"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
+fn store(tag: &str) -> RunStore {
+    RunStore::new(&scratch("orq-review-events", tag))
 }
 
 fn event(run_id: &str, kind: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
         event_id: format!("{run_id}-{kind}"),
-        run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "feat".to_string(),
-        kind: kind.to_string(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-16T10:00:00Z".to_string(),
-        payload,
+        ..support::event(&record(run_id), kind, payload)
     }
 }
 

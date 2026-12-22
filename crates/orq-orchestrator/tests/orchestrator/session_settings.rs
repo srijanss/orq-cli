@@ -1,29 +1,12 @@
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use orq_orchestrator::{
     exclude_worktrees_dir, prepare_mcp_servers, setup_mcp_servers, write_session_settings,
 };
 use orq_test_support::{write_executable, GitFixture};
 
-fn git_out(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn checkout(tag: &str) -> (GitFixture, std::path::PathBuf) {
-    let repo = GitFixture::new();
-    let worktree = repo.add_linked_worktree(tag);
-    (repo, worktree)
-}
+use crate::support::{checkout, git_out, read_json, string_list as strings};
 
 fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
@@ -45,10 +28,6 @@ fn read_mcpctl_log(seen: &Path, notes: &[String]) -> String {
     );
     fs::read_to_string(seen)
         .unwrap_or_else(|err| panic!("read the fake mcpctl's log {}: {err}", seen.display()))
-}
-
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[test]
@@ -761,10 +740,6 @@ fn run_permissions(tag: &str) -> (serde_json::Value, Vec<String>) {
         .allowed_commands;
     let settings = read_json(&worktree.join(".claude/settings.local.json"));
     (settings["permissions"].clone(), commands)
-}
-
-fn strings(value: &serde_json::Value) -> Vec<String> {
-    serde_json::from_value(value.clone()).unwrap()
 }
 
 /// A session explores freely: grep, find, tail and the other read-only commands run without asking,

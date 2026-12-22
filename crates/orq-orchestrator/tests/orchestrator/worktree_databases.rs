@@ -3,17 +3,12 @@ use std::path::PathBuf;
 
 use orq_orchestrator::{derive_worktree_databases, derive_worktree_databases_with};
 
+use crate::support::{scratch, strings as names};
+
 fn main_checkout(tag: &str, dotenv: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-worktree-db-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch("orq-worktree-db", tag);
     fs::write(dir.join(".env"), dotenv).unwrap();
     dir
-}
-
-fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|name| name.to_string()).collect()
 }
 
 fn pairs(found: &orq_orchestrator::WorktreeDatabases) -> Vec<(&str, &str)> {
@@ -78,10 +73,7 @@ fn a_variable_without_a_value_is_skipped_quietly_unless_the_repo_named_it() {
 
 #[test]
 fn a_main_checkout_without_a_dotenv_file_isolates_nothing() {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-worktree-db-{}-nofile", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch("orq-worktree-db", "nofile");
 
     let found = derive_worktree_databases(&dir, &names(&["DB_NAME"]), "b", false);
 
@@ -127,9 +119,7 @@ fn a_main_name_with_no_room_for_a_suffix_is_skipped_with_a_note_that_leaves_out_
 #[test]
 fn a_dotenv_file_that_exists_but_cannot_be_read_is_reported_instead_of_silently_isolating_nothing()
 {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-worktree-db-{}-unreadable", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = scratch("orq-worktree-db", "unreadable");
     fs::create_dir_all(dir.join(".env")).unwrap();
 
     let found = derive_worktree_databases(&dir, &names(&["DB_NAME"]), "b", false);

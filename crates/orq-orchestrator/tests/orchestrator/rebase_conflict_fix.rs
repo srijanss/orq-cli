@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,28 +7,9 @@ use orq_orchestrator::{
     ImplementSession, RebaseOutcome, RunRecord, RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{
+    clone, commit_file, git, kinds, pair, remote_and_clone, run_record, scratch, stage_kinds,
+};
 
 struct World {
     store: RunStore,
@@ -45,79 +25,24 @@ fn world(tag: &str, conflicted: bool) -> World {
 
 /// The run branch and the target both change `file`; the target also gets an unrelated commit.
 fn world_on(tag: &str, conflicted: bool, file: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-conflict-fix-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    let remote = root.join("remote.git");
-    git(
-        &root,
-        &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "main",
-            remote.to_str().unwrap(),
-        ],
-    );
-    let worktree = root.join("worktree");
-    git(
-        &root,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().unwrap(),
-            worktree.to_str().unwrap(),
-        ],
-    );
-    for (key, value) in [
-        ("user.name", "t"),
-        ("user.email", "t@example.com"),
-        ("commit.gpgsign", "false"),
-    ] {
-        git(&worktree, &["config", key, value]);
-    }
-    fs::write(worktree.join(file), "a\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "base"]);
+    let root = scratch("orq-conflict-fix", tag);
+    let (remote, worktree) = remote_and_clone(&root, "worktree");
+    let base = commit_file(&worktree, file, "a\n", "base");
     git(&worktree, &["push", "-q", "origin", "HEAD:main"]);
-    let base = git(&worktree, &["rev-parse", "HEAD"]);
     git(&worktree, &["checkout", "-q", "-b", "fix--COM-02"]);
-    fs::write(worktree.join(file), "mine\n").unwrap();
-    git(&worktree, &["commit", "-q", "-am", "edit a"]);
+    commit_file(&worktree, file, "mine\n", "edit a");
     let other = root.join("other");
-    git(
-        &root,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().unwrap(),
-            other.to_str().unwrap(),
-        ],
-    );
-    fs::write(other.join(file), "theirs\n").unwrap();
-    git(&other, &["commit", "-q", "-am", "target a"]);
-    fs::write(other.join("1.txt"), "decoy\n").unwrap();
-    git(&other, &["add", "1.txt"]);
-    git(&other, &["commit", "-q", "-m", "target decoy"]);
+    clone(&remote, &other);
+    commit_file(&other, file, "theirs\n", "target a");
+    commit_file(&other, "1.txt", "decoy\n", "target decoy");
     git(&other, &["push", "-q", "origin", "HEAD:main"]);
 
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
             remote: remote.to_str().unwrap().to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
             base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", &worktree)
         })
         .unwrap();
     if conflicted {
@@ -147,15 +72,6 @@ fn run_agent(w: &World, script: &str) -> Result<ConflictFixOutcome, orq_orchestr
     fix_rebase_conflicts(&w.store, "run-1", &session)
 }
 
-fn kinds(w: &World) -> Vec<(String, Option<String>)> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| (e.kind, e.stage))
-        .collect()
-}
-
 #[test]
 fn a_session_that_finishes_the_rebase_unblocks_the_run() {
     let w = world("resolved", true);
@@ -175,12 +91,9 @@ fn a_session_that_finishes_the_rebase_unblocks_the_run() {
         fs::read_to_string(w.worktree.join("a.txt")).unwrap(),
         "merged\n"
     );
-    let events = kinds(&w);
-    assert_eq!(
-        events.last().unwrap(),
-        &("rebase.completed".to_string(), Some("rebase".to_string()))
-    );
-    assert!(events.contains(&("stage.started".to_string(), Some("rebase_fix".to_string()))));
+    let events = stage_kinds(&w.store);
+    assert_eq!(events.last().unwrap(), &pair("rebase", "rebase.completed"));
+    assert!(events.contains(&pair("rebase_fix", "stage.started")));
     let target = git(&w.root.join("remote.git"), &["rev-parse", "main"]);
     let completed = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(
@@ -226,12 +139,12 @@ fn a_session_that_aborts_or_quits_the_rebase_does_not_count_as_resolved() {
             reason.contains(w.worktree.to_str().unwrap()),
             "{tag}: {reason}"
         );
-        let events = kinds(&w);
+        let events = kinds(&w.store);
         assert!(
-            !events.iter().any(|(kind, _)| kind == "rebase.completed"),
+            !events.contains(&"rebase.completed".to_string()),
             "{tag}: {events:?}"
         );
-        assert_eq!(events.last().unwrap().0, "run.blocked", "{tag}");
+        assert_eq!(events.last().unwrap(), "run.blocked", "{tag}");
     }
 }
 
@@ -249,11 +162,7 @@ fn a_session_that_resets_the_run_branch_to_the_target_has_lost_the_work_and_is_n
         panic!("expected blocked, got {outcome:?}")
     };
     assert!(reason.contains(w.worktree.to_str().unwrap()), "{reason}");
-    assert!(!event_kinds(&w).contains(&"rebase.completed".to_string()));
-}
-
-fn event_kinds(w: &World) -> Vec<String> {
-    kinds(w).into_iter().map(|(kind, _)| kind).collect()
+    assert!(!kinds(&w.store).contains(&"rebase.completed".to_string()));
 }
 
 #[test]
@@ -267,7 +176,7 @@ fn a_failing_session_with_the_conflict_left_keeps_the_run_blocked_and_records_th
     };
     assert!(reason.contains("git rebase --continue"), "{reason}");
     assert_eq!(
-        event_kinds(&w),
+        kinds(&w.store),
         [
             "stage.started",
             "rebase.conflict",
@@ -302,7 +211,7 @@ fn a_session_that_cannot_start_keeps_the_run_blocked_and_records_the_failure() {
     };
     assert!(reason.contains("git rebase --continue"), "{reason}");
     assert_eq!(
-        event_kinds(&w),
+        kinds(&w.store),
         [
             "stage.started",
             "rebase.conflict",
@@ -327,7 +236,7 @@ fn a_session_that_finishes_the_rebase_and_then_exits_nonzero_is_still_resolved()
 
     assert_eq!(outcome, ConflictFixOutcome::Resolved);
     assert_eq!(
-        event_kinds(&w),
+        kinds(&w.store),
         [
             "stage.started",
             "rebase.conflict",

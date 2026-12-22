@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::{
     discard_run_then, list_runs_report, mark_merged_runs, plan_resume, Event, RunPhase, RunRecord,
@@ -8,40 +6,16 @@ use orq_orchestrator::{
 };
 use orq_test_support::GitFixture;
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{self, bare_record, git, head, scratch};
 
 fn commit(dir: &Path, file: &str) {
-    std::fs::write(dir.join(file), file).unwrap();
-    git(dir, &["add", file]);
-    git(dir, &["commit", "--quiet", "-m", file]);
+    support::commit(dir, file, file);
 }
 
 fn event(run_id: &str, kind: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
         event_id: format!("e-{run_id}-{kind}"),
-        run_id: run_id.into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload,
+        ..support::event(&bare_record(run_id), kind, payload)
     }
 }
 
@@ -58,11 +32,9 @@ struct Setup {
 fn setup(tag: &str) -> Setup {
     let repo = GitFixture::new();
     let target = git(repo.root(), &["symbolic-ref", "--short", "HEAD"]);
-    let base = git(repo.root(), &["rev-parse", "HEAD"]);
+    let base = head(repo.root());
     let worktree = repo.add_linked_worktree("orq-run-1");
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-merged-by-hand-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-merged-by-hand", tag);
     let store = RunStore::new(&root);
     Setup {
         repo,
@@ -77,18 +49,11 @@ fn setup(tag: &str) -> Setup {
 impl Setup {
     fn record(&self, run_id: &str) -> RunRecord {
         RunRecord {
-            delivery: Default::default(),
-            run_id: run_id.into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
             target_branch: self.target.clone(),
             base_sha: self.base.clone(),
             branch: "orq-run-1".into(),
             worktree: self.worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..bare_record(run_id)
         }
     }
 

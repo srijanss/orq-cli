@@ -2,103 +2,29 @@
 //! session is given exactly those (and the owner's note) as its task. A run is sent back at most
 //! twice; after that it is merged or stopped.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
     check_answer_reaches_session, land_on_target_reviewed, plan_resume, run_delivery_review,
     send_back_delivery_review, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer,
-    Event, Landing, ReviewerAnswer, RunRecord, RunStore,
+    Landing, ReviewerAnswer,
 };
 use serde_json::{json, Value};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{
+    self, add_worktree, commit_file, git, init_repo, payloads, scratch, stored_repo_world,
+    RepoWorld as World,
+};
 
-struct World {
-    store: RunStore,
-    repo: PathBuf,
-    worktree: PathBuf,
-}
-
-/// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own,
-/// and run `run-1` of it, delivered `delivery`.
+/// A repository on `main` with a linked worktree on `fix--COM-02`, where orq puts one, holding one
+/// commit of its own, and run `run-1` of it, delivered `delivery`.
 fn world(tag: &str, delivery: Delivery) -> World {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-delivery-send-back-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-delivery-send-back", tag);
     let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let base = init_repo(&repo);
     let worktree = repo.join(".claude").join("worktrees").join("fix--COM-02");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery,
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        repo,
-        worktree,
-    }
+    add_worktree(&repo, "fix--COM-02", &worktree);
+    commit_file(&worktree, "mine.txt", "mine\n", "mine");
+    stored_repo_world(&root, repo, worktree, base, delivery)
 }
 
 struct Answers(Vec<String>);
@@ -182,21 +108,7 @@ fn event(w: &World, kind: &str, payload: Value) {
 }
 
 fn event_of(w: &World, run_id: &str, kind: &str, payload: Value) {
-    let n = w.store.events(run_id).unwrap().len();
-    w.store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("evt-test-{run_id}-{n}"),
-            run_id: run_id.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            kind: kind.to_string(),
-            stage: None,
-            attempt: 1,
-            occurred_at: format!("2026-12-19T10:00:{n:02}Z"),
-            payload,
-        })
-        .unwrap();
+    support::append_event(&w.store, run_id, kind, payload);
 }
 
 /// The merge-local run's delivery review holds it with `findings`, and the run, which the hold does not
@@ -235,13 +147,7 @@ fn held(tag: &str, findings: &Value) -> World {
 }
 
 fn sent_back_events(w: &World) -> Vec<Value> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == "delivery_review.sent_back")
-        .map(|e| e.payload)
-        .collect()
+    payloads(&w.store, "delivery_review.sent_back")
 }
 
 #[test]

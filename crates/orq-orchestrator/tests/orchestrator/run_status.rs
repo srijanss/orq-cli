@@ -1,17 +1,12 @@
 use orq_orchestrator::{holds_run_slot, summarize_run, summarize_run_with, Event, RunPhase};
 
+use crate::support::{self, run_record};
+
 fn event(kind: &str, stage: Option<&str>, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
         event_id: format!("e-{kind}-{}", stage.unwrap_or("none")),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: kind.to_string(),
         stage: stage.map(str::to_string),
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".to_string(),
-        payload,
+        ..support::event(&run_record("COM-02", "/w"), kind, payload)
     }
 }
 

@@ -1,41 +1,17 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use orq_orchestrator::{
-    accept_check, accept_run, summarize_run, Event, RunPhase, RunRecord, RunStore,
-};
+use orq_orchestrator::{accept_check, accept_run, Event, RunPhase, RunRecord, RunStore};
 use orq_test_support::GitFixture;
 
+use crate::support::{self, bare_record, git, linked_run, phase, scratch};
+
+/// An event of `run-1`, an hour before the later runs of these tests start.
 fn event(kind: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
         occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload,
+        ..support::event(&bare_record("run-1"), kind, payload)
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 /// A failed run whose worktree has `commits` commits on its branch beyond the base.
@@ -49,55 +25,17 @@ fn failed_run_recorded_as(
     commits: usize,
     recorded: impl Fn(&Path) -> PathBuf,
 ) -> (GitFixture, PathBuf, RunStore) {
-    let repo = GitFixture::new();
-    let base = git(repo.root(), &["rev-parse", "HEAD"]);
-    let worktree = repo.add_linked_worktree("orq-run-1");
-    for n in 0..commits {
-        std::fs::write(worktree.join(format!("work{n}.txt")), "work").unwrap();
-        git(&worktree, &["add", "."]);
-        git(
-            &worktree,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "work",
-            ],
-        );
-    }
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-accept-run-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
+    let (repo, run) = linked_run(commits);
+    let store = RunStore::new(&scratch("orq-accept-run", tag));
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: base,
-        branch: "orq-run-1".into(),
-        worktree: recorded(&worktree),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        worktree: recorded(&run.worktree),
+        ..run.clone()
     };
     store.start_run(&record).unwrap();
-    store
-        .append_event(&event(
-            "run.failed",
-            serde_json::json!({ "reason": "the implement session reported a problem" }),
-        ))
-        .unwrap();
-    (repo, worktree, store)
-}
-
-fn phase(store: &RunStore) -> RunPhase {
-    summarize_run(&store.events("run-1").unwrap()).phase
+    let payload = serde_json::json!({ "reason": "the implement session reported a problem" });
+    let failed = event("run.failed", payload);
+    store.append_event(&failed).unwrap();
+    (repo, run.worktree, store)
 }
 
 #[test]

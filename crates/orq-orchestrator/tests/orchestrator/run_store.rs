@@ -4,12 +4,10 @@ use std::path::{Path, PathBuf};
 
 use orq_orchestrator::{Event, RoleProfile, RunRecord, RunStore, StoreError};
 
+use crate::support::{self, run_record, scratch};
+
 fn root(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-store-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-store", tag)
 }
 
 fn record(run_id: &str) -> RunRecord {
@@ -35,33 +33,20 @@ fn record(run_id: &str) -> RunRecord {
         },
     );
     RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
         remote: "git@github.com:acme/app.git".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-        branch: "fix--COM-02".to_string(),
-        worktree: PathBuf::from(".claude/worktrees/fix--COM-02"),
-        repository: String::new(),
         profiles,
+        ..run_record("COM-02", ".claude/worktrees/fix--COM-02")
     }
 }
 
 fn event(run_id: &str, id: &str, kind: &str, attempt: u32) -> Event {
+    let payload = serde_json::json!({ "note": "line one\nline two" });
     Event {
-        schema_version: 1,
         event_id: id.to_string(),
-        run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: kind.to_string(),
         stage: Some("implement".to_string()),
         attempt,
-        occurred_at: "2026-11-01T09:00:00Z".to_string(),
-        payload: serde_json::json!({ "note": "line one\nline two" }),
+        ..support::event(&record(run_id), kind, payload)
     }
 }
 

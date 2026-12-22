@@ -1,38 +1,15 @@
 //! Which run a resume of a feature continues, and why an earlier run whose feature a later run took
 //! is not resumed.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use orq_orchestrator::{
     check_group_resume, later_run_of, newest_run_of, record_group, resumable_members, RunRecord,
     RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{add_run_worktree, git, init_repo, run_record, scratch, store_failed_run};
 
 struct World {
     store: RunStore,
@@ -40,15 +17,9 @@ struct World {
 }
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-resume-later-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-resume-later", tag);
     let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
+    init_repo(&repo);
     World {
         store: RunStore::new(&root.join("state")),
         repo,
@@ -58,49 +29,15 @@ fn world(tag: &str) -> World {
 /// A failed run of `feature` (its own branch and worktree) that started at `at`.
 fn failed_run(w: &World, run_id: &str, feature: &str, at: &str) -> RunRecord {
     let branch = format!("fix--{run_id}");
-    let worktree = w.repo.join(".claude/worktrees").join(&branch);
-    git(
-        &w.repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            &branch,
-            worktree.to_str().unwrap(),
-        ],
-    );
+    let worktree = add_run_worktree(&w.repo, &branch);
     let record = RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: feature.to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
         base_sha: git(&w.repo, &["rev-parse", "main"]),
         branch,
-        worktree,
         repository: "https://github.example/o/r".to_string(),
-        profiles: BTreeMap::new(),
+        ..run_record(feature, worktree)
     };
-    w.store.create(&record).unwrap();
-    for kind in ["run.started", "run.failed"] {
-        w.store
-            .append_event(&orq_orchestrator::Event {
-                schema_version: 1,
-                event_id: format!("{run_id}-{kind}"),
-                run_id: run_id.to_string(),
-                project_id: "repo-1".to_string(),
-                feature_id: feature.to_string(),
-                kind: kind.to_string(),
-                stage: None,
-                attempt: 1,
-                occurred_at: at.to_string(),
-                payload: serde_json::json!({}),
-            })
-            .unwrap();
-    }
+    store_failed_run(&w.store, &record, at);
     record
 }
 

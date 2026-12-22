@@ -1,30 +1,15 @@
 //! The evidence a run's events hold for a head is that head's: its own gate and its own CI, even when the run
 //! pushed again after it.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use orq_orchestrator::{recorded_evidence, run_gate_stage, Gate, RunRecord, RunStore};
+use orq_orchestrator::{recorded_evidence, run_gate_stage, Gate, RunStore};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::support::{self, git, head, run_record, scratch, sh};
 
 fn commit(dir: &Path, message: &str) -> String {
     git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-    git(dir, &["rev-parse", "HEAD"])
+    head(dir)
 }
 
 fn world() -> (RunStore, PathBuf, PathBuf) {
@@ -32,37 +17,17 @@ fn world() -> (RunStore, PathBuf, PathBuf) {
 }
 
 fn world_at(tag: &str) -> (RunStore, PathBuf, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-report-evidence-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-report-evidence", tag);
     let worktree = root.join("worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     git(&worktree, &["init", "-q", "-b", "fix--f"]);
     let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "repo-1".into(),
-            feature_id: "f".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: "main".into(),
-            base_sha: "0".repeat(40),
-            branch: "fix--f".into(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
+    store.create(&run_record("f", &worktree)).unwrap();
     (store, worktree, root.join("gate.log"))
 }
 
 fn gate(script: &str) -> Gate {
-    Gate::Steps {
-        steps: vec![vec!["sh".into(), "-c".into(), script.into()]],
-        notes: Vec::new(),
-    }
+    support::gate(vec![sh(script)])
 }
 
 #[test]

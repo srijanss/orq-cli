@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
 
-use orq_orchestrator::{retry_ci, wait_for_ci, CiOutcome, CiWaitConfig, RunRecord, RunStore};
+use orq_orchestrator::{retry_ci, wait_for_ci, CiOutcome, CiWaitConfig, RunStore};
 use orq_test_support::{FakeProvider, FakeProviderBuilder};
+
+use crate::support::{forge_run, kinds};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -17,41 +18,9 @@ fn world(tag: &str, provider: &str, remote_url: &str) -> World {
 
 /// A world whose run was started against `repository` (empty: not pinned).
 fn world_pinned(tag: &str, provider: &str, remote_url: &str, repository: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-ci-wait-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["remote", "add", "origin", remote_url],
-    ] {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&worktree)
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
+    World {
+        store: forge_run("orq-ci-wait", tag, provider, remote_url, repository),
     }
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: provider.to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: repository.to_string(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World { store }
 }
 
 fn config() -> CiWaitConfig {
@@ -62,15 +31,6 @@ fn config() -> CiWaitConfig {
         command_timeout: Duration::from_secs(10),
         no_ci_grace: Duration::from_secs(60),
     }
-}
-
-fn kinds(w: &World) -> Vec<String> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| e.kind)
-        .collect()
 }
 
 #[test]
@@ -100,7 +60,7 @@ fn all_check_runs_green_for_the_pushed_sha_passes_the_stage() {
         "the pushed sha is asked about: {args}"
     );
     assert!(args.contains("--hostname\u{1}github.example"), "{args}");
-    assert_eq!(kinds(&w), ["stage.started", "stage.completed"]);
+    assert_eq!(kinds(&w.store), ["stage.started", "stage.completed"]);
     let done = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(done.stage.as_deref(), Some("ci"));
     assert_eq!(done.payload["result"], "passed");
@@ -153,7 +113,7 @@ fn a_disabled_stage_asks_the_provider_nothing_and_is_recorded_as_skipped() {
 
     assert_eq!(outcome, CiOutcome::Skipped);
     assert!(provider.calls().is_empty());
-    assert_eq!(kinds(&w), ["stage.skipped"]);
+    assert_eq!(kinds(&w.store), ["stage.skipped"]);
 }
 
 #[test]
@@ -171,7 +131,7 @@ fn a_red_check_fails_the_stage_naming_the_check_without_control_characters() {
             failing: vec!["test".to_string()]
         }
     );
-    assert_eq!(kinds(&w), ["stage.started", "stage.failed"]);
+    assert_eq!(kinds(&w.store), ["stage.started", "stage.failed"]);
     let failed = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(failed.payload["result"], "failed");
 }
@@ -487,7 +447,7 @@ fn transient_provider_errors_are_forgiven_once_a_poll_succeeds() {
 
     assert_eq!(outcome, CiOutcome::Passed);
     assert_eq!(provider.calls().len(), 4);
-    assert_eq!(kinds(&w), ["stage.started", "stage.completed"]);
+    assert_eq!(kinds(&w.store), ["stage.started", "stage.completed"]);
 }
 
 #[test]

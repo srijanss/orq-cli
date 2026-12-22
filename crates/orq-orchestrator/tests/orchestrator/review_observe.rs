@@ -1,10 +1,13 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
 
 use orq_core::review_lifecycle::{ObservationError, ProviderState};
-use orq_orchestrator::{observe_review, Event, RunRecord, RunStore, StoreError};
+use orq_orchestrator::{observe_review, RunRecord, RunStore, StoreError};
 use orq_test_support::FakeProvider;
+
+use crate::support::{
+    forge_run, git, record_review_created as record_created, run_record, scratch,
+};
 
 const WAIT: Duration = Duration::from_secs(10);
 const OLD: &str = "1111111111111111111111111111111111111111";
@@ -16,63 +19,7 @@ fn world(tag: &str, provider: &str, repository: &str) -> RunStore {
 }
 
 fn world_at(tag: &str, provider: &str, repository: &str, remote_url: &str) -> RunStore {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-review-obs-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&worktree)
-        .args(["init", "-q", "-b", "main"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&worktree)
-        .args(["remote", "add", "origin", remote_url])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: provider.to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: repository.to_string(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    store
-}
-
-fn record_created(store: &RunStore, id: &str) {
-    let record = store.load("run-1").unwrap();
-    store
-        .append_event(
-            &Event {
-                schema_version: 1,
-                event_id: "e-created".to_string(),
-                run_id: record.run_id,
-                project_id: record.project_id,
-                feature_id: record.feature_id,
-                kind: "review.created".to_string(),
-                stage: Some("review_request".to_string()),
-                attempt: 1,
-                occurred_at: "2026-01-01T00:00:00Z".to_string(),
-                payload: serde_json::json!({ "url": format!("https://github.example/o/r/pull/{id}"), "id": id, "provider": "github" }),
-            },
-        )
-        .unwrap();
+    forge_run("orq-review-obs", tag, provider, remote_url, repository)
 }
 
 fn row(number: u32, state: &str, head: &str) -> String {
@@ -311,41 +258,19 @@ fn a_listing_beyond_the_observation_budget_is_unavailable_not_truncated() {
 /// A run whose worktree sat under `<main>/.claude/worktrees` and has been removed; the main
 /// repository's `origin` is `main_remote`, or the main repository is gone too when `None`.
 fn world_without_worktree(tag: &str, main_remote: Option<&str>) -> (RunStore, std::path::PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-review-obs-gone-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-review-obs-gone", tag);
     let main = root.join("main");
     let worktree = main.join(".claude").join("worktrees").join("fix--COM-02");
     if let Some(remote) = main_remote {
         fs::create_dir_all(&main).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &["remote", "add", "origin", remote][..],
-        ] {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&main)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-        }
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["remote", "add", "origin", remote]);
     }
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree,
             repository: REPO.to_string(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", worktree)
         })
         .unwrap();
     (store, main)

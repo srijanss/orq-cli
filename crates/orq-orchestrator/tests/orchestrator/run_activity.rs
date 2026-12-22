@@ -2,18 +2,12 @@ use std::time::Duration;
 
 use orq_orchestrator::{activity_line, newest_log_tail, run_activity, Event, LogTail, RunPhase};
 
+use crate::support::{self, run_record, scratch};
+
 fn event(kind: &str, stage: Option<&str>) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: kind.to_string(),
         stage: stage.map(str::to_string),
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".to_string(),
-        payload: serde_json::json!({}),
+        ..support::event(&run_record("COM-02", "/w"), kind, serde_json::json!({}))
     }
 }
 
@@ -100,10 +94,7 @@ fn secrets_in_the_last_line_are_redacted() {
 
 #[test]
 fn the_newest_log_of_a_run_is_read_for_its_last_nonblank_line() {
-    let dir =
-        orq_test_support::process_temp_dir().join(format!("orq-activity-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = log_dir("newest");
     std::fs::write(dir.join("old.log"), "ancient\n").unwrap();
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(dir.join("stage.log"), "first\nsecond line\n\n  \n").unwrap();
@@ -117,11 +108,7 @@ fn the_newest_log_of_a_run_is_read_for_its_last_nonblank_line() {
 }
 
 fn log_dir(tag: &str) -> std::path::PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-activity-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-activity", tag)
 }
 
 #[test]
@@ -476,11 +463,7 @@ fn gate_with_cargo(
     Vec<(String, String)>,
 ) {
     use std::os::unix::fs::PermissionsExt;
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-run-activity-gate-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-run-activity-gate", tag);
     let (bin, logs, worktree) = (root.join("bin"), root.join("logs"), root.join("worktree"));
     for dir in [&bin, &logs, &worktree] {
         std::fs::create_dir_all(dir).unwrap();
@@ -489,22 +472,7 @@ fn gate_with_cargo(
     std::fs::write(&cargo, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let store = orq_orchestrator::RunStore::new(&root.join("state"));
-    store
-        .create(&orq_orchestrator::RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: String::new(),
-            profiles: Default::default(),
-        })
-        .unwrap();
+    store.create(&run_record("COM-02", worktree)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     (store, logs, vec![("PATH".to_string(), path)])
 }

@@ -1,33 +1,18 @@
 //! The settings a run goes by: the copy it wrote beside its record when it started, and when that
 //! copy is missing or cannot be read, the settings it started with, never each setting's default.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use orq_orchestrator::{FrozenSettings, RunRecord, RunStore};
 
+use crate::support::{run_record, scratch};
+
 fn store(tag: &str) -> RunStore {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-frozen-settings-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    RunStore::new(&dir)
+    RunStore::new(&scratch("orq-frozen-settings", tag))
 }
 
 fn record(run_id: &str) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-        branch: "fix--COM-02".to_string(),
-        worktree: PathBuf::from(".claude/worktrees/fix--COM-02"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", ".claude/worktrees/fix--COM-02")
     }
 }
 

@@ -2,99 +2,28 @@
 //! failed, so every device sees the run accepting and what came of it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::{
-    accept_run_by, fail_interrupted_accept, summarize_run, Event, RunPhase, RunRecord, RunStore,
+    accept_run_by, fail_interrupted_accept, summarize_run, Event, RunPhase, RunStore,
 };
 use orq_test_support::GitFixture;
 
-fn event(kind: &str, payload: serde_json::Value) -> Event {
-    Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload,
-    }
-}
+use crate::support::{self, bare_record, git, kinds, linked_run, scratch};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
+fn event(kind: &str, payload: serde_json::Value) -> Event {
+    support::event(&bare_record("run-1"), kind, payload)
 }
 
 /// A run with one commit beyond its base, ended by `ending` (`failed` or `needs_review`).
 fn ended_run(tag: &str, ending: &str) -> (GitFixture, PathBuf, RunStore) {
-    let repo = GitFixture::new();
-    let base = git(repo.root(), &["rev-parse", "HEAD"]);
-    let worktree = repo.add_linked_worktree("orq-run-1");
-    std::fs::write(worktree.join("work.txt"), "work").unwrap();
-    git(&worktree, &["add", "."]);
-    git(
-        &worktree,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "work",
-        ],
-    );
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-accept-events-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: base,
-        branch: "orq-run-1".into(),
-        worktree: worktree.clone(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    };
+    let (repo, record) = linked_run(1);
+    let store = RunStore::new(&scratch("orq-accept-events", tag));
     store.start_run(&record).unwrap();
-    store
-        .append_event(&event(
-            "run.completed",
-            serde_json::json!({ "ending": ending, "reason": "the review escalated" }),
-        ))
-        .unwrap();
-    (repo, worktree, store)
-}
-
-fn kinds(store: &RunStore) -> Vec<String> {
-    store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| e.kind)
-        .collect()
+    let payload = serde_json::json!({ "ending": ending, "reason": "the review escalated" });
+    let ended = event("run.completed", payload);
+    store.append_event(&ended).unwrap();
+    (repo, record.worktree, store)
 }
 
 #[test]

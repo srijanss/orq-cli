@@ -4,25 +4,16 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use orq_orchestrator::{
     carry_local_files, run_mcp_setup, test_time_limit_seconds, McpSetupRequest, McpTimeouts,
 };
 use orq_test_support::GitFixture;
 
+use crate::support::git_out as git;
+
 const CARGO_CONFIG: &str = "{\n  \"adapter\": \"cargo-adapter\",\n  \"defaultTestDir\": \"crates\",\n  \"testCommand\": \"cargo test\"\n}\n";
 const PYTEST_CONFIG: &str = "{\n  \"adapter\": \"pytest-adapter\",\n  \"defaultTestDir\": \"tests\",\n  \"testCommand\": \"cargo test\"\n}\n";
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
 
 fn env_value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
     env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())

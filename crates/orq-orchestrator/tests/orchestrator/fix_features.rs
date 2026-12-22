@@ -1,41 +1,24 @@
 //! The ledger features a run's fix sessions started are recorded in the run's events, so the run
 //! can close them when it ends and a resumed run can carry them on.
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use orq_orchestrator::{
     carry_fix_features, carry_session_references, features_no_later_run_took, fix_features,
     record_fix_features_added, Event, RunRecord, RunStore,
 };
 
+use crate::support::{event, feat_record as record, scratch, strings as names};
+
 fn store(tag: &str) -> RunStore {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-fix-features-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    RunStore::new(&dir)
+    RunStore::new(&scratch("orq-fix-features", tag))
 }
 
-fn record(run_id: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "feat".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-        branch: "fix--feat".to_string(),
-        worktree: PathBuf::from(".claude/worktrees/fix--feat"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
-}
-
-fn names(list: &[&str]) -> Vec<String> {
-    list.iter().map(|name| name.to_string()).collect()
+/// Records the launch of the run `record` at a fixed time in the past.
+fn launched_long_ago(store: &RunStore, record: &RunRecord) {
+    let launched = Event {
+        occurred_at: "2026-01-01T00:00:00Z".to_string(),
+        ..event(record, "run.launched", serde_json::json!({}))
+    };
+    store.append_event(&launched).unwrap();
 }
 
 #[test]
@@ -106,20 +89,7 @@ fn the_run_a_run_resumed_never_counts_as_a_later_run_that_took_its_carried_featu
         ..record("run-2")
     };
     store.start_run(&resuming).unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "run-2-launched".to_string(),
-            run_id: "run-2".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "feat-2".to_string(),
-            kind: "run.launched".to_string(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-01-01T00:00:00Z".to_string(),
-            payload: serde_json::json!({}),
-        })
-        .unwrap();
+    launched_long_ago(&store, &resuming);
     store.start_run(&record("run-1")).unwrap();
     record_fix_features_added(&store, &record("run-1"), "gate_fix", &names(&["a"])).unwrap();
     store.finish_run("repo-1", "feat", "run-1").unwrap();
@@ -156,20 +126,7 @@ fn the_run_a_run_resumed_never_counts_as_a_later_run_that_took_its_feature() {
     store.start_run(&record("run-1")).unwrap();
     store.finish_run("repo-1", "feat", "run-1").unwrap();
     store.start_run(&record("run-2")).unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "run-2-launched".to_string(),
-            run_id: "run-2".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "feat".to_string(),
-            kind: "run.launched".to_string(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-01-01T00:00:00Z".to_string(),
-            payload: serde_json::json!({}),
-        })
-        .unwrap();
+    launched_long_ago(&store, &record("run-2"));
     carry_session_references(&store, &record("run-2"), "run-1").unwrap();
 
     let free = features_no_later_run_took(&store, "run-2", &names(&["feat"])).unwrap();

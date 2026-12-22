@@ -1,57 +1,16 @@
 //! A project's active runs, and a start that a project-wide limit refuses: the count and the start
 //! are taken under one project lock, so two starts at once cannot both pass.
 
-use std::collections::BTreeMap;
-
 use orq_orchestrator::{Event, RunRecord, RunStore, StoreError};
 
-fn store(tag: &str) -> RunStore {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-project-run-limit-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    RunStore::new(&root)
-}
+use crate::support::{append_stage_event, pair as active, project_run as record, scratch};
 
-fn record(project: &str, run_id: &str, feature: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: project.into(),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run_id}"),
-        worktree: format!("/w/{run_id}").into(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
+fn store(tag: &str) -> RunStore {
+    RunStore::new(&scratch("orq-project-run-limit", tag))
 }
 
 fn event(store: &RunStore, record: &RunRecord, kind: &str, payload: serde_json::Value) {
-    let n = store.events(&record.run_id).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{}-{n}", record.run_id),
-            run_id: record.run_id.clone(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
-}
-
-/// An active run as the store names it: its id and its feature.
-fn active(run_id: &str, feature: &str) -> (String, String) {
-    (run_id.into(), feature.into())
+    append_stage_event(store, &record.run_id, "implement", kind, payload);
 }
 
 #[test]

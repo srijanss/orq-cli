@@ -1,72 +1,16 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 
 use orq_orchestrator::{
-    latest_checkpoint, pause_at_boundary, request_pause, summarize_run, Event, RunPhase, RunRecord,
-    RunStore,
+    latest_checkpoint, pause_at_boundary, request_pause, summarize_run, RunPhase, RunStore,
 };
 
+use crate::support::{implementing_run, init_repo, scratch};
+
 fn setup(tag: &str) -> (RunStore, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-pause-bnd-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-pause-bnd", tag);
     let repo = root.join("wt");
-    std::fs::create_dir_all(&repo).unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "x",
-        ],
-    ] {
-        assert!(Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(args)
-            .status()
-            .unwrap()
-            .success());
-    }
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: "orq/run-1".into(),
-            worktree: repo.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "e0".into(),
-            run_id: "run-1".into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            kind: "stage.started".into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-02T10:00:00Z".into(),
-            payload: serde_json::json!({}),
-        })
-        .unwrap();
-    (store, repo)
+    init_repo(&repo);
+    (implementing_run(&root, &repo), repo)
 }
 
 #[test]
