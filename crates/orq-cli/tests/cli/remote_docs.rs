@@ -352,6 +352,17 @@ fn every_documented_serve_flag_and_passkey_command_is_one_the_cli_accepts() {
             && passkey.iter().any(|c| c.contains("remove ")),
         "list and remove are both shown"
     );
+    assert!(!serve.is_empty(), "the guide shows the serve command");
+    assert!(
+        !usage.contains("orq remote serve"),
+        "the usage no longer lists the removed `orq remote serve`: {usage}"
+    );
+    for command in &serve {
+        assert!(
+            command.split_whitespace().any(|word| word == "--repo"),
+            "{command}"
+        );
+    }
     for command in serve.into_iter().chain(passkey) {
         assert!(
             command_is_accepted(command, &usage),
