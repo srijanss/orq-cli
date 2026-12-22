@@ -517,10 +517,13 @@ The description is Markdown with these sections:
 What is wrong or missing today, with evidence: the code, files or behaviour that show it.
 ## Behaviour
 What the person sees once it is done, as short numbered points.
-## Changes
-Which files and functions change, and how.
+## Limits
+What must hold or stay unchanged.
+## Files
+The files likely involved. Leave how to change them to the implementer.
 ## Tests
-The test file and what each test checks.
+The behaviours to prove. If no behaviour changes, say no new test is needed and how to check the change.
+Never propose testing styling, class names, wording or source text, except as a security or policy guard.
 
 Keep it short and concrete. Do not invent features, files or run data you have not seen.";
 
