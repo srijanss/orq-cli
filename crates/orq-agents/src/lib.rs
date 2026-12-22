@@ -790,7 +790,8 @@ const FINISH_RULE: &str = "\n\nFinish rule: finish with OK, listing what was ski
 const LEAVE_FULL_SUITE_TO_GATE: &str = "Testing: run only the tests for what you changed, through run_tests; don't run the full suite or workspace-wide test commands (including a full-suite regression sweep), because orq's gate runs the full suite after review and a gate-fix session repairs what it finds.";
 
 /// The refusal rule; `{report}` is where the session names a file it changed outside the features.
-const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in {report}. Never edit around a refusal silently.";
+/// The TDD phase guard's refusals (orq-orchestrator) give the same advice: change both together.
+const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, go by what the change is. New code, or new behaviour in an existing file: drill_down into it, with its own failing test first. A cleanup, a docs or config edit, or updating an existing test for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in {report}. Never edit around a refusal silently.";
 
 /// The paragraph right after the refusal rule: a refused edit or command is never got around by
 /// changing the TDD ledger's state, and the run's feature is never completed with work left to do.

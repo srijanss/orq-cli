@@ -207,7 +207,10 @@ fn a_write_of_more_than_a_mebibyte_is_still_checked() {
 fn red_allows_an_edit_to_the_test_file() {
     let w = world("red-test");
     w.phase("red");
-    assert_eq!(refusal(&guard(&w, &edit_input(&w, "Write", TEST_FILE))), None);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Write", TEST_FILE))),
+        None
+    );
 }
 
 #[test]
@@ -258,6 +261,7 @@ fn a_test_file_not_yet_created_is_still_the_only_file_red_allows() {
     let reason = refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE)))
         .expect("a target is refused in RED when the test target is a file");
     assert!(reason.contains(new_test), "{reason}");
+    assert!(reason.contains(BOTH_WAYS_FORWARD), "{reason}");
 }
 
 #[test]
@@ -279,7 +283,10 @@ fn a_selector_test_target_leaves_implement_and_verify_checked() {
 #[test]
 fn verify_phases_refuse_every_edit() {
     let w = world("verify");
-    for (phase, shown) in [("verify_red", "VERIFY_RED"), ("verify_green", "VERIFY_GREEN")] {
+    for (phase, shown) in [
+        ("verify_red", "VERIFY_RED"),
+        ("verify_green", "VERIFY_GREEN"),
+    ] {
         w.phase(phase);
         for path in [TEST_FILE, TARGET_FILE] {
             let reason = refusal(&guard(&w, &edit_input(&w, "Edit", path)))
@@ -294,14 +301,24 @@ fn verify_phases_refuse_every_edit() {
 fn implement_allows_the_levels_files_and_refuses_an_unrelated_tracked_file() {
     let w = world("implement");
     w.phase("implement");
-    assert_eq!(refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))), None);
-    assert_eq!(refusal(&guard(&w, &edit_input(&w, "Edit", TEST_FILE))), None);
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))),
+        None
+    );
+    assert_eq!(
+        refusal(&guard(&w, &edit_input(&w, "Edit", TEST_FILE))),
+        None
+    );
     let reason = refusal(&guard(&w, &edit_input(&w, "MultiEdit", UNRELATED_FILE)))
         .expect("an unrelated tracked file is refused in IMPLEMENT");
     assert!(reason.contains("IMPLEMENT"), "{reason}");
     assert!(reason.contains(UNRELATED_FILE), "{reason}");
-    assert!(reason.contains("drill_down"), "{reason}");
+    assert!(reason.contains(BOTH_WAYS_FORWARD), "{reason}");
 }
+
+/// The advice the prompt's refusal rule gives too: drill_down for new behaviour, REFACTOR for the
+/// rest.
+const BOTH_WAYS_FORWARD: &str = "New code, or new behaviour in an existing file: drill_down into it, with its own failing test first. A cleanup, a docs or config edit, or updating an existing test for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in your report.";
 
 #[test]
 fn ignored_tdd_and_outside_files_are_allowed_whatever_the_phase() {
@@ -365,20 +382,35 @@ fn a_levels_files_declared_through_a_link_are_its_files() {
     // An existing test file, declared and edited through the link.
     w.level("red", "linked/tests/feature.rs", &[]);
     assert_eq!(
-        refusal(&guard(&w, &edit_input(&w, "Edit", "linked/tests/feature.rs"))),
+        refusal(&guard(
+            &w,
+            &edit_input(&w, "Edit", "linked/tests/feature.rs")
+        )),
         None,
         "RED refuses its own test declared through a link"
     );
     // A new test file under the linked folder, edited by its real path.
     w.level("red", "linked/tests/new.rs", &[]);
     assert_eq!(
-        refusal(&guard(&w, &edit_input(&w, "Write", "crates/app/tests/new.rs"))),
+        refusal(&guard(
+            &w,
+            &edit_input(&w, "Write", "crates/app/tests/new.rs")
+        )),
         None,
         "RED refuses its own new test declared through a link"
     );
     // Existing and new targets declared through the link.
-    w.level("implement", TEST_FILE, &["linked/src/lib.rs", "linked/src/new.rs"]);
-    for path in ["linked/src/lib.rs", TARGET_FILE, "linked/src/new.rs", "crates/app/src/new.rs"] {
+    w.level(
+        "implement",
+        TEST_FILE,
+        &["linked/src/lib.rs", "linked/src/new.rs"],
+    );
+    for path in [
+        "linked/src/lib.rs",
+        TARGET_FILE,
+        "linked/src/new.rs",
+        "crates/app/src/new.rs",
+    ] {
         assert_eq!(
             refusal(&guard(&w, &edit_input(&w, "Write", path))),
             None,
@@ -578,7 +610,10 @@ fn a_worktree_with_the_tdd_server_gets_the_guard_hook_beside_its_own_hooks() {
         vec![GUARD_COMMAND.to_string()],
         "{written}"
     );
-    assert_eq!(pre_tool_commands(&written, "Bash"), vec!["mine".to_string()]);
+    assert_eq!(
+        pre_tool_commands(&written, "Bash"),
+        vec!["mine".to_string()]
+    );
 }
 
 #[test]
@@ -619,8 +654,10 @@ fn git(dir: &Path, args: &[&str]) {
 /// of README.md, as Claude would, then finishes. Returns the run's output and the test's root.
 fn guarded_run(tag: &str) -> (Output, PathBuf, GitFixture) {
     use orq_test_support::{write_ledger, FakeAgent, FakeProvider, LedgerEntry};
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-tdd-edit-guard-run-{}-{tag}", std::process::id()));
+    let root = orq_test_support::process_temp_dir().join(format!(
+        "orq-tdd-edit-guard-run-{}-{tag}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     for dir in ["config/orq", "state", "bin"] {
         std::fs::create_dir_all(root.join(dir)).unwrap();
