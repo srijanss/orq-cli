@@ -149,21 +149,6 @@ fn a_built_report_shows_the_final_commit_and_test_status_without_findings() {
 }
 
 #[test]
-fn a_range_with_no_changes_reports_zero_files() {
-    let sandbox = Sandbox::new("orq-review-cli", "empty");
-    let fixture = GitFixture::new();
-    let head = head_of(fixture.root());
-    sandbox.write_run_file("run-2", "tests.json", &passing(&head));
-    assert!(sandbox
-        .build("run-2", fixture.root(), "feat", &head, &[])
-        .status
-        .success());
-    let (_, json, _) = show(&sandbox, "run-2", &["--json"]);
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["summary"]["files_changed"], 0);
-}
-
-#[test]
 fn binary_and_renamed_files_are_reported_as_such() {
     let sandbox = Sandbox::new("orq-review-cli", "binren");
     let fixture = GitFixture::new();

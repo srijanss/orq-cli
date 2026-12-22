@@ -130,11 +130,13 @@ impl World {
         self.serve(&["install", "--repo", &repo, "--listen", listen])
     }
 
-    /// `orq serve install` run from a shell whose PATH is the stand-in tools, then `entries`, then the system's.
+    /// `orq serve install` run from a shell in the world's folder whose PATH is the stand-in tools, then
+    /// `entries`, then the system's.
     fn install_with_path(&self, entries: &[&str], env: &[(&str, &str)]) -> Output {
         let repo = self.repo.display().to_string();
         let mut command = self.command();
         command
+            .current_dir(&self.root)
             .env("PATH", self.shell_path(entries))
             .envs(env.iter().copied());
         command
@@ -205,23 +207,6 @@ fn install_writes_a_unit_that_restarts_the_installed_orq_and_enables_it() {
         assert!(unit.contains(line), "{line:?} missing:\n{unit}");
     }
     assert_eq!(world.calls(), "systemctl --user daemon-reload\nsystemctl --user enable --now orq-serve.service\nloginctl show-user tester -p Linger\n");
-}
-
-#[test]
-fn the_unit_keeps_the_path_install_was_run_with_so_runs_find_their_tools() {
-    let world = World::new("path");
-    let out = ok(&world.install_with_path(&["/home/me/.local/bin", "/home/me/.cargo/bin"], &[]));
-    let path = world.shell_path(&["/home/me/.local/bin", "/home/me/.cargo/bin"]);
-    assert_eq!(
-        world.unit_path_line().as_deref(),
-        Some(path.as_str()),
-        "{}",
-        world.unit()
-    );
-    assert!(
-        out.contains(&format!("PATH: {path}\n")),
-        "install prints the PATH it wrote: {out}"
-    );
 }
 
 #[test]
@@ -321,64 +306,33 @@ fn relative_path_entries_are_left_out_since_they_would_mean_the_services_folder_
 }
 
 #[test]
-fn a_relative_fnm_dir_never_puts_a_relative_folder_on_the_services_path() {
-    let world = World::new("relfnm");
-    fs::create_dir_all(world.root.join("fnm/aliases/default/bin")).unwrap();
-    let run = world.root.join("run");
-    let shell = run
-        .join("fnm_multishells/123_456/bin")
-        .display()
-        .to_string();
-    let repo = world.repo.display().to_string();
-    let mut command = world.command();
-    command
-        .current_dir(&world.root)
-        .env("PATH", world.shell_path(&[&shell]))
-        .env("XDG_RUNTIME_DIR", &run)
-        .env("FNM_DIR", "fnm");
-    ok(&command
-        .args([
-            "serve",
-            "install",
-            "--repo",
-            &repo,
-            "--listen",
-            "127.0.0.1:7999",
-        ])
-        .output()
-        .unwrap());
-    assert_eq!(
-        world.unit_path_line().as_deref(),
-        Some(world.shell_path(&[]).as_str()),
-        "{}",
-        world.unit()
-    );
-}
-
-#[test]
-fn without_an_fnm_default_alias_the_shell_folder_is_dropped_too() {
-    let world = World::new("nofnm");
-    let run = world.root.join("run");
-    let shell = run
-        .join("fnm_multishells/123_456/bin")
-        .display()
-        .to_string();
-    let env = [
-        ("XDG_RUNTIME_DIR", run.to_str().unwrap()),
-        ("FNM_DIR", "/nonexistent/fnm"),
-    ];
-    let out = ok(&world.install_with_path(&[&shell, "/home/me/.local/bin"], &env));
-    let expected = world.shell_path(&["/home/me/.local/bin"]);
-    assert_eq!(
-        world.unit_path_line().as_deref(),
-        Some(expected.as_str()),
-        "{}",
-        world.unit()
-    );
-    assert!(
-        out.contains(&shell),
-        "install names the entry it dropped: {out}"
-    );
+fn without_an_absolute_fnm_default_alias_the_shell_folder_is_dropped_too() {
+    // The relative one is there, but in the service it would name a folder under wherever a run is.
+    for (tag, fnm_dir) in [("nofnm", "/nonexistent/fnm"), ("relfnm", "fnm")] {
+        let world = World::new(tag);
+        fs::create_dir_all(world.root.join("fnm/aliases/default/bin")).unwrap();
+        let run = world.root.join("run");
+        let shell = run
+            .join("fnm_multishells/123_456/bin")
+            .display()
+            .to_string();
+        let env = [
+            ("XDG_RUNTIME_DIR", run.to_str().unwrap()),
+            ("FNM_DIR", fnm_dir),
+        ];
+        let out = ok(&world.install_with_path(&[&shell, "/home/me/.local/bin"], &env));
+        let expected = world.shell_path(&["/home/me/.local/bin"]);
+        assert_eq!(
+            world.unit_path_line().as_deref(),
+            Some(expected.as_str()),
+            "{fnm_dir}: {}",
+            world.unit()
+        );
+        assert!(
+            out.contains(&shell),
+            "{fnm_dir}: install names the entry it dropped: {out}"
+        );
+    }
 }
 
 #[test]
@@ -676,9 +630,11 @@ fn settings_says_the_server_is_managed_only_when_the_installed_unit_started_it()
 }
 
 #[test]
-fn settings_warns_of_a_missing_harness_only_when_the_unit_runs_the_server() {
+fn settings_warns_of_a_missing_harness_only_when_the_unit_runs_the_server_and_until_it_is_there() {
     let world = World::new("settingswarn");
-    let path = world.shell_path(&[]);
+    let tools = world.root.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let path = world.shell_path(&[tools.to_str().unwrap()]);
     let (_by_hand, addr) = world.serve_with(&[("PATH", &path)]);
     let server = &settings(&addr)["server"];
     assert_eq!(
@@ -686,30 +642,6 @@ fn settings_warns_of_a_missing_harness_only_when_the_unit_runs_the_server() {
         serde_json::json!([]),
         "a server started by hand has its shell's PATH: {server}"
     );
-    let (_managed, addr) = world.serve_with(&[
-        ("PATH", &path),
-        ("INVOCATION_ID", "0123abcd"),
-        ("ORQ_SYSTEMD_UNIT", "orq-serve.service"),
-    ]);
-    let server = &settings(&addr)["server"];
-    let warnings = server["harness_warnings"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{server}"));
-    let claude = format!("runs will fail: claude is not on the PATH the service gets ({path})");
-    assert!(
-        warnings
-            .iter()
-            .any(|warning| warning == &serde_json::json!(claude)),
-        "{server}"
-    );
-}
-
-#[test]
-fn settings_stops_warning_once_the_missing_harness_is_put_on_the_servers_path() {
-    let world = World::new("settingsfresh");
-    let tools = world.root.join("tools");
-    fs::create_dir_all(&tools).unwrap();
-    let path = world.shell_path(&[tools.to_str().unwrap()]);
     let (_managed, addr) = world.serve_with(&[
         ("PATH", &path),
         ("INVOCATION_ID", "0123abcd"),

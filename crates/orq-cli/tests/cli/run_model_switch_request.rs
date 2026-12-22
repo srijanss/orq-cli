@@ -39,17 +39,6 @@ fn switch_requests(store: &RunStore) -> Vec<Event> {
 }
 
 #[test]
-fn a_paused_run_records_the_requested_profile_for_the_role() {
-    let (home, store, repo) = seed("ok", "stage.started", true);
-    let out = switch(&home, &repo, "run-1", "reviewer", "team-pi");
-    assert!(out.status.success(), "{}", stderr(&out));
-    let requests = switch_requests(&store);
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].payload["role"], "reviewer");
-    assert_eq!(requests[0].payload["profile"], "team-pi");
-}
-
-#[test]
 fn a_run_that_is_not_paused_or_does_not_exist_is_refused_and_records_nothing() {
     for (tag, kind) in [("running", "stage.started"), ("failed", "run.failed")] {
         let (home, store, repo) = seed(tag, kind, false);

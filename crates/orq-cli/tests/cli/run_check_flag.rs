@@ -205,30 +205,15 @@ fn a_check_warns_when_the_local_target_has_commits_its_remote_does_not() {
     assert_eq!(stderr(&even), "", "nothing to warn about");
 
     commit(repo.root(), "one");
+    let ahead = run(repo.root(), &home, &["--feature", "COM-01", "--check"]);
+    assert_eq!(stderr(&ahead), "orq: warning: main has 1 commit origin/main does not; the run starts from main with them, and its review carries them too\n");
+
     commit(repo.root(), "two");
     let ahead = run(repo.root(), &home, &["--feature", "COM-01", "--check"]);
     assert_eq!(ahead.status.code(), Some(0), "{}", stderr(&ahead));
     assert_eq!(text(&ahead.stdout), "state: ready\n");
     assert_eq!(stderr(&ahead), "orq: warning: main has 2 commits origin/main does not; the run starts from main with them, and its review carries them too\n");
     assert!(state_is_empty(&home), "nothing was recorded");
-}
-
-#[test]
-fn a_check_counts_a_single_local_commit_as_one() {
-    let repo = forge_repo();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(
-        repo.root(),
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    );
-    commit(repo.root(), "one");
-    let ahead = run(
-        repo.root(),
-        &home("one-ahead"),
-        &["--feature", "COM-01", "--check"],
-    );
-    assert_eq!(stderr(&ahead), "orq: warning: main has 1 commit origin/main does not; the run starts from main with them, and its review carries them too\n");
 }
 
 /// A publish delivers the checked-out branch, not a branch from the remote's target, so a ready check of

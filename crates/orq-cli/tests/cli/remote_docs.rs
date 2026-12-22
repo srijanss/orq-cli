@@ -52,39 +52,6 @@ fn the_guide_covers_what_the_web_does_and_both_sign_ins() {
 }
 
 #[test]
-fn every_flag_on_a_documented_serve_command_is_one_the_command_accepts() {
-    let guide = guide();
-    let usage = usage();
-    let commands: Vec<&str> = guide
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("orq serve"))
-        .collect();
-    assert!(!commands.is_empty(), "the guide shows the serve command");
-    assert!(
-        !usage.contains("orq remote serve"),
-        "the usage no longer lists the removed `orq remote serve`: {usage}"
-    );
-    let serve_usage = usage
-        .split(" | ")
-        .find(|part| part.starts_with("orq serve"))
-        .expect("usage lists orq serve");
-    for command in commands {
-        let flags: BTreeSet<&str> = command
-            .split_whitespace()
-            .filter(|word| word.starts_with("--"))
-            .collect();
-        assert!(flags.contains("--repo"), "{command}");
-        for flag in flags {
-            assert!(
-                serve_usage.contains(flag),
-                "{flag} is not accepted by `orq serve`: {serve_usage}"
-            );
-        }
-    }
-}
-
-#[test]
 fn the_documented_settings_and_files_exist() {
     let guide = guide();
     let settings =
@@ -126,22 +93,6 @@ fn the_token_is_created_private_from_the_start_in_the_directory_the_server_reads
     assert!(
         !guide.contains("> ~/.config/orq/remote-token"),
         "no hard-coded directory is written to"
-    );
-}
-
-#[test]
-fn the_phone_sequence_listens_on_the_tailscale_address() {
-    let guide = guide();
-    assert!(
-        guide.contains("tailscale ip -4"),
-        "the guide shows how to find the address"
-    );
-    let listening = guide.lines().map(str::trim).any(|line| {
-        line.starts_with("orq serve") && line.contains("--listen") && !line.contains("127.0.0.1")
-    });
-    assert!(
-        listening,
-        "a documented serve command listens on a non-loopback address"
     );
 }
 

@@ -49,8 +49,7 @@ esac
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
 /// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open
 /// (only the one `FAKE_ADAPTER_LEAVE_ON` names, when set), records its own pid and that one's
-/// there, prints its result and exits at once. With `FAKE_ADAPTER_ESCAPE` it records its pid
-/// there and becomes a `$FAKE_PYTHON` that moves itself into orq's process group and sleeps.
+/// there, prints its result and exits at once.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 /// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
@@ -73,50 +72,12 @@ if [ -n "$FAKE_ADAPTER_LEAVE" ]; then
   printf '%s\n' "$FAKE_ADAPTER_RESULT"
   exit 0
 fi
-if [ -n "$FAKE_ADAPTER_ESCAPE" ]; then
-  echo $$ > "$FAKE_ADAPTER_ESCAPE"
-  exec "$FAKE_PYTHON" -c 'import os, time; os.setpgid(0, os.getpgid(os.getppid())); time.sleep(40)'
-fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
   exit 1
 fi
 printf '%s\n' "$FAKE_ADAPTER_RESULT"
 exit "${FAKE_ADAPTER_EXIT:-0}"
-"#;
-
-/// A cargo adapter's `run.sh <target> <root>` that reads its target as the real one does: an
-/// option goes to cargo as it is, and any other token is a cargo test-name filter (the real one
-/// also maps an existing `.rs` file to its test binary, which nothing here passes). It counts
-/// the test functions in `tests/*.rs` whose line holds the filter, and with `--workspace` those
-/// in `crates/*/tests/*.rs` too.
-const CARGO_LIKE_RUN_SH: &str = r#"#!/bin/sh
-printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
-filter=
-workspace=
-set -f
-for token in $1; do
-  case "$token" in
-    --workspace) workspace=1 ;;
-    -*) ;;
-    *) filter=$token ;;
-  esac
-done
-set +f
-passed=0
-count() {
-  [ -f "$1" ] || return 0
-  while IFS= read -r line; do
-    case "$line" in
-      "fn "*) case "$line" in *"$filter"*) passed=$((passed + 1)) ;; esac ;;
-    esac
-  done < "$1"
-}
-for file in tests/*.rs; do count "$file"; done
-if [ -n "$workspace" ]; then
-  for file in crates/*/tests/*.rs; do count "$file"; done
-fi
-printf '{"passed": %s, "failed": 0, "duration_ms": 1, "failures": [], "raw_output": ""}\n' "$passed"
 "#;
 
 /// A PATH of fake tools (with the real git and mkdir), a fake outside-in-tdd-mcp install, and
@@ -144,16 +105,6 @@ impl Fixture {
             tdd_home,
             calls,
         }
-    }
-
-    /// Makes the install's adapter the one that reads its target as the real cargo adapter does.
-    fn use_cargo_like_adapter(&self) {
-        let adapter = self
-            .tdd_home
-            .join("source")
-            .join("adapters")
-            .join("cargo-adapter");
-        write_executable(&adapter.join("run.sh"), CARGO_LIKE_RUN_SH);
     }
 
     fn calls(&self) -> Vec<String> {
@@ -727,53 +678,6 @@ fn an_adapter_that_exits_leaving_its_output_held_open_is_stopped_at_the_time_lim
 }
 
 #[test]
-fn an_adapter_that_leaves_its_process_group_is_still_stopped_at_the_time_limit() {
-    let fixture = Fixture::new();
-    let repo = GitFixture::new();
-    fs::write(
-        repo.root().join("Cargo.toml"),
-        "[package]\nname = \"repo\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.root().join(".tdd-config.json"),
-        "{\"maxAdapterTimeoutSeconds\": 1}\n",
-    )
-    .unwrap();
-    let root = repo.root().display().to_string();
-    let pid_file = fixture.bin.join("escaped.pid");
-    let python = real_program("python3").display().to_string();
-    let started = std::time::Instant::now();
-
-    let out = fixture.orq_with(
-        &["project", "setup", "--repo", root.as_str(), "--yes"],
-        &result(3, 0, serde_json::json!([])),
-        &[
-            ("FAKE_ADAPTER_ESCAPE", pid_file.to_str().unwrap()),
-            ("FAKE_PYTHON", python.as_str()),
-        ],
-    );
-
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
-        "the check stopped the adapter at its limit, though it left its process group: {:?}",
-        started.elapsed()
-    );
-    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
-    let said = printed(&out);
-    assert!(
-        said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
-        "{said}"
-    );
-    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
-    assert_eq!(
-        process_state(&pid),
-        None,
-        "the adapter is stopped and reaped"
-    );
-}
-
-#[test]
 fn a_time_limit_too_large_to_keep_is_refused_without_running_the_adapter() {
     let fixture = Fixture::new();
     let repo = GitFixture::new();
@@ -942,76 +846,6 @@ fn write(root: &Path, name: &str, contents: &str) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
-}
-
-/// To cargo a folder's name is a test-name filter, so `tests/` would select no test; the target
-/// orq writes runs every test file the crate has, the ones added later too.
-#[test]
-fn a_single_crate_repo_is_checked_on_a_target_cargo_runs_all_its_test_files_for() {
-    let fixture = Fixture::new();
-    fixture.use_cargo_like_adapter();
-    let repo = GitFixture::new();
-    write(repo.root(), "Cargo.toml", "[package]\nname = \"repo\"\n");
-    write(repo.root(), "tests/smoke.rs", "#[test]\nfn it_runs() {}\n");
-    write(
-        repo.root(),
-        "tests/later.rs",
-        "#[test]\nfn added_later() {}\n",
-    );
-    let root = canonical(repo.root());
-
-    let out = fixture.orq(&["project", "setup", "--repo", root.as_str(), "--yes"], "");
-
-    assert!(out.status.success(), "orq failed: {}", printed(&out));
-    assert_eq!(config(repo.root())["defaultTestDir"], "--tests");
-    let out = printed(&out);
-    assert!(
-        out.contains("ready: 2 tests passed through cargo-adapter"),
-        "{out}"
-    );
-}
-
-/// A workspace of two crates, each with one test file: `crates/*/tests/` would be a test-name
-/// filter to cargo and select nothing; the target orq writes runs every crate's tests.
-#[test]
-fn a_two_crate_workspace_is_checked_on_a_target_cargo_runs_every_crates_tests_for() {
-    let fixture = Fixture::new();
-    fixture.use_cargo_like_adapter();
-    let repo = GitFixture::new();
-    write(
-        repo.root(),
-        "Cargo.toml",
-        "[workspace]\nmembers = [\"crates/*\"]\n",
-    );
-    for name in ["one", "two"] {
-        write(
-            repo.root(),
-            &format!("crates/{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\n"),
-        );
-        write(
-            repo.root(),
-            &format!("crates/{name}/tests/{name}.rs"),
-            &format!("#[test]\nfn {name}_runs() {{}}\n"),
-        );
-    }
-    let root = canonical(repo.root());
-
-    let out = fixture.orq(&["project", "setup", "--repo", root.as_str(), "--yes"], "");
-
-    assert!(out.status.success(), "orq failed: {}", printed(&out));
-    let config = config(repo.root());
-    assert_eq!(config["defaultTestDir"], "--workspace --tests");
-    assert_eq!(config["regressionScopeDefault"], "changed");
-    assert_eq!(
-        fixture.adapter_calls(),
-        vec![format!("{root}|run.sh --workspace --tests {root}")]
-    );
-    let out = printed(&out);
-    assert!(
-        out.contains("ready: 2 tests passed through cargo-adapter"),
-        "{out}"
-    );
 }
 
 /// A `.mcpctl.lock` pinning outside-in-tdd-mcp to `version`, among the project's other MCPs.

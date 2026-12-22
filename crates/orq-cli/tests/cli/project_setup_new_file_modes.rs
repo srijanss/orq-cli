@@ -75,13 +75,15 @@ impl Setup {
 }
 
 #[test]
-fn a_gitignore_setup_creates_gets_the_default_permissions_under_umask_022() {
-    let setup = Setup::new();
-    assert!(!setup.root().join(".gitignore").exists());
+fn a_gitignore_setup_creates_gets_the_default_permissions_under_the_umask() {
+    for (umask, mode) in [(0o022, 0o644), (0o077, 0o600)] {
+        let setup = Setup::new();
+        assert!(!setup.root().join(".gitignore").exists());
 
-    setup.orq_with_umask(0o022);
+        setup.orq_with_umask(umask);
 
-    assert_eq!(setup.mode(".gitignore"), 0o644);
+        assert_eq!(setup.mode(".gitignore"), mode, "umask {umask:o}");
+    }
 }
 
 #[test]
@@ -93,15 +95,6 @@ fn a_tdd_config_setup_creates_without_running_mcpctl_gets_the_default_permission
     setup.orq_with_umask(0o022);
 
     assert_eq!(setup.mode(".tdd-config.json"), 0o644);
-}
-
-#[test]
-fn a_new_gitignore_respects_a_stricter_umask() {
-    let setup = Setup::new();
-
-    setup.orq_with_umask(0o077);
-
-    assert_eq!(setup.mode(".gitignore"), 0o600);
 }
 
 #[test]

@@ -184,6 +184,7 @@ fn red_refuses_an_edit_to_a_target_file_naming_the_phase_and_the_file() {
     assert!(reason.contains("RED"), "{reason}");
     assert!(reason.contains(TARGET_FILE), "{reason}");
     assert!(reason.contains(TEST_FILE), "{reason}");
+    assert!(reason.contains(BOTH_WAYS_FORWARD), "{reason}");
 }
 
 #[test]
@@ -232,11 +233,7 @@ fn red_allows_any_edit_when_the_test_target_is_not_a_file() {
             );
         }
     }
-}
-
-#[test]
-fn red_with_no_test_target_allows_any_edit() {
-    let w = world("red-no-test");
+    // A level that names no test target at all.
     w.state_text(
         &serde_json::json!({
             "featureName": "f",
@@ -248,21 +245,6 @@ fn red_with_no_test_target_allows_any_edit() {
         refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE))),
         None
     );
-}
-
-#[test]
-fn a_test_file_not_yet_created_is_still_the_only_file_red_allows() {
-    let w = world("red-new-test");
-    let new_test = "crates/app/tests/new_feature.rs";
-    w.level("red", new_test, &[TARGET_FILE]);
-    assert_eq!(
-        refusal(&guard(&w, &edit_input(&w, "Write", new_test))),
-        None
-    );
-    let reason = refusal(&guard(&w, &edit_input(&w, "Edit", TARGET_FILE)))
-        .expect("a target is refused in RED when the test target is a file");
-    assert!(reason.contains(new_test), "{reason}");
-    assert!(reason.contains(BOTH_WAYS_FORWARD), "{reason}");
 }
 
 #[test]
@@ -444,11 +426,15 @@ fn a_target_declared_as_a_link_to_a_file_is_the_file() {
 fn no_active_feature_or_an_unreadable_state_allows_every_edit() {
     let w = world("no-state");
     let edit = edit_input(&w, "Edit", UNRELATED_FILE);
+    for empty in [r#"{"stack": []}"#, r#"{"featureName": null, "stack": []}"#] {
+        w.state_text(empty);
+        assert_eq!(refusal(&guard(&w, &edit)), None, "empty stack: {empty}");
+        assert!(!w.log.exists(), "an empty stack is nothing to tell");
+    }
+    std::fs::remove_file(w.worktree().join(".tdd-state.json")).unwrap();
     assert_eq!(refusal(&guard(&w, &edit)), None, "no state file");
     w.state_text("{not json");
     assert_eq!(refusal(&guard(&w, &edit)), None, "corrupt state");
-    w.state_text(r#"{"featureName": null, "stack": []}"#);
-    assert_eq!(refusal(&guard(&w, &edit)), None, "empty stack");
 }
 
 #[test]
@@ -533,36 +519,6 @@ fn a_log_that_could_not_be_written_is_told_once_it_can_be() {
         .filter(|line| line.contains(".tdd-state.json"))
         .count();
     assert_eq!(said, 1, "{log}");
-}
-
-#[test]
-fn saying_it_once_does_not_read_the_runs_events() {
-    let w = world("log-no-scan");
-    // A run whose events cannot be read back is still told once.
-    let events = w.state.join("orq/runs/run-1/events.jsonl");
-    std::fs::write(&events, "not an event\n").unwrap();
-    w.state_text("{not json");
-    let edit = edit_input(&w, "Edit", UNRELATED_FILE);
-    for _ in 0..2 {
-        assert_eq!(refusal(&guard(&w, &edit)), None);
-    }
-    let log = std::fs::read_to_string(&w.log).unwrap_or_default();
-    let said = log
-        .lines()
-        .filter(|line| line.contains(".tdd-state.json"))
-        .count();
-    assert_eq!(said, 1, "{log}");
-}
-
-#[test]
-fn an_empty_stack_says_nothing_in_the_implement_log() {
-    let w = world("log-quiet");
-    w.state_text(r#"{"stack": []}"#);
-    assert_eq!(
-        refusal(&guard(&w, &edit_input(&w, "Edit", UNRELATED_FILE))),
-        None
-    );
-    assert!(!w.log.exists());
 }
 
 const GUARD_COMMAND: &str = "'/bin/orq' hook tdd-edit-guard 'run-1' --log '/logs/implement.log'";

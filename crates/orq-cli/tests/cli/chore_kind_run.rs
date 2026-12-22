@@ -24,7 +24,7 @@ pub(crate) fn feature(repo: &GitFixture, command: &str, args: &[&str]) -> Output
 }
 
 /// `orq run --check` of `args` (a `--feature` or `--group`) in a project with an origin remote.
-pub(crate) fn run_check(repo: &GitFixture, args: &[&str]) -> Output {
+fn run_check(repo: &GitFixture, args: &[&str]) -> Output {
     let git = std::process::Command::new("git")
         .arg("-C")
         .arg(repo.root())

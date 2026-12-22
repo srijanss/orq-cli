@@ -189,72 +189,48 @@ fn a_group_takes_its_highest_effort_and_refuses_members_naming_different_models(
 }
 
 #[test]
-fn members_naming_different_models_run_when_the_run_names_its_own() {
-    let w = run_world(
-        "overridden",
-        serde_json::json!([
-            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
-            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
-        ]),
-    );
+fn members_naming_different_models_run_when_the_run_or_its_settings_name_one() {
+    let cases: [(&str, &[&str], Option<&str>, &str); 3] = [
+        (
+            "overridden",
+            &["--model", "claude-flagged"],
+            None,
+            "claude-flagged",
+        ),
+        (
+            "overridden-profile",
+            &["--implementer", "opus"],
+            None,
+            "opus",
+        ),
+        (
+            "overridden-settings",
+            &[],
+            Some("gate = [\"true\"]\nmodel = \"claude-configured\"\n"),
+            "claude-configured",
+        ),
+    ];
+    for (tag, flags, settings, expected) in cases {
+        let w = run_world(
+            tag,
+            serde_json::json!([
+                {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
+                {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
+            ]),
+        );
+        if let Some(settings) = settings {
+            w.run_settings(settings);
+        }
 
-    // Only the first session is looked at, as for any group here.
-    let (out, sessions) = orq_run(
-        &w,
-        &["--group", "on-sonnet,on-haiku"],
-        &["--model", "claude-flagged"],
-    );
-    assert!(!sessions.is_empty(), "{}", stderr(&out));
-    assert_eq!(
-        arg_after(&sessions[0], "--model"),
-        Some("claude-flagged"),
-        "{sessions:?}"
-    );
-}
-
-#[test]
-fn members_naming_different_models_run_when_the_run_names_its_implementer_profile() {
-    let w = run_world(
-        "overridden-profile",
-        serde_json::json!([
-            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
-            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
-        ]),
-    );
-
-    // Only the first session is looked at, as for any group here.
-    let (out, sessions) = orq_run(
-        &w,
-        &["--group", "on-sonnet,on-haiku"],
-        &["--implementer", "opus"],
-    );
-    assert!(!sessions.is_empty(), "{}", stderr(&out));
-    assert_eq!(
-        arg_after(&sessions[0], "--model"),
-        Some("opus"),
-        "{sessions:?}"
-    );
-}
-
-#[test]
-fn members_naming_different_models_run_when_the_run_settings_name_a_model() {
-    let w = run_world(
-        "overridden-settings",
-        serde_json::json!([
-            {"featureName": "on-sonnet", "dependsOn": [], "status": "pending", "model": "sonnet"},
-            {"featureName": "on-haiku", "dependsOn": [], "status": "pending", "model": "haiku"}
-        ]),
-    );
-    w.run_settings("gate = [\"true\"]\nmodel = \"claude-configured\"\n");
-
-    // Only the first session is looked at, as for any group here.
-    let (out, sessions) = orq_run(&w, &["--group", "on-sonnet,on-haiku"], &[]);
-    assert!(!sessions.is_empty(), "{}", stderr(&out));
-    assert_eq!(
-        arg_after(&sessions[0], "--model"),
-        Some("claude-configured"),
-        "{sessions:?}"
-    );
+        // Only the first session is looked at, as for any group here.
+        let (out, sessions) = orq_run(&w, &["--group", "on-sonnet,on-haiku"], flags);
+        assert!(!sessions.is_empty(), "{tag}: {}", stderr(&out));
+        assert_eq!(
+            arg_after(&sessions[0], "--model"),
+            Some(expected),
+            "{tag}: {sessions:?}"
+        );
+    }
 }
 
 #[test]

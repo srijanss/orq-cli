@@ -6,7 +6,7 @@ use std::process::Output;
 
 use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
 
-use crate::chore_kind_run::{entry, feature, run, run_check};
+use crate::chore_kind_run::{entry, feature, run};
 use crate::support::{ledger, stderr};
 
 /// The JSON a command that succeeded printed.
@@ -106,47 +106,6 @@ fn a_ledger_unreadable_when_the_prompt_is_built_starts_no_session() {
     assert!(
         said.contains("cannot read the ledger for the kinds of the session's features"),
         "{said}"
-    );
-}
-
-#[test]
-fn an_investigate_feature_starts_a_run_on_its_own_and_is_refused_in_a_group() {
-    let repo = GitFixture::new();
-    write_ledger(
-        repo.root(),
-        &[
-            LedgerEntry::new("plain", "pending"),
-            LedgerEntry::new("probe", "pending"),
-        ],
-    );
-    assert!(
-        printed(&feature(
-            &repo,
-            "edit",
-            &["--name", "probe", "--kind", "investigate"]
-        ))["kind"]
-            == "investigate"
-    );
-
-    let out = run_check(&repo, &["--feature", "probe"]);
-    assert!(
-        out.status.success(),
-        "an investigate feature starts on its own: {}",
-        stderr(&out)
-    );
-    let out = run_check(&repo, &["--group", "plain,probe"]);
-    let refused = stderr(&out);
-    assert_eq!(out.status.code(), Some(20), "{refused}");
-    assert!(
-        refused
-            .contains("feature probe may not start a run: an investigate feature runs on its own"),
-        "{refused}"
-    );
-    let out = run_check(&repo, &["--feature", "plain"]);
-    assert!(
-        out.status.success(),
-        "a tdd feature still starts: {}",
-        stderr(&out)
     );
 }
 

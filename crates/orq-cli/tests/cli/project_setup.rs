@@ -528,23 +528,7 @@ fn a_failing_mcpctl_setup_stops_with_its_last_line() {
 }
 
 #[test]
-fn an_existing_config_survives_mcpctl_overwriting_it_and_then_failing_or_writing_no_json() {
-    let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
-    for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
-        let setup = Setup::all_tools();
-        setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
-        setup.write(".tdd-config.json", original);
-
-        let output = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
-
-        let out = printed(&output);
-        assert!(!output.status.success(), "{failure}: {out}");
-        assert_eq!(setup.read(".tdd-config.json"), original, "{failure}: {out}");
-    }
-}
-
-#[test]
-fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
+fn an_existing_config_survives_an_mcpctl_setup_that_fails_partway_and_the_next_run_finishes() {
     let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
     for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
         let setup = Setup::all_tools();
@@ -552,7 +536,9 @@ fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
         setup.write(".tdd-config.json", original);
 
         let failed = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
-        assert!(!failed.status.success(), "{failure}: {}", printed(&failed));
+        let out = printed(&failed);
+        assert!(!failed.status.success(), "{failure}: {out}");
+        assert_eq!(setup.read(".tdd-config.json"), original, "{failure}: {out}");
         assert!(
             !setup.root().join(".mcpctl.toml").exists(),
             "{failure}: the half-made .mcpctl.toml is taken away: {}",

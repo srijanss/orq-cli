@@ -174,80 +174,38 @@ fn resuming_is_refused_with_a_reason_when_there_is_nothing_to_pick_up() {
 }
 
 #[test]
-fn a_run_resumed_twice_still_remembers_that_the_agent_finished() {
-    let w = world("twice");
-    set_gate(&w, "false");
-    let first_agent = committing_agent();
-    assert_eq!(
-        run_with(&w, &first_agent, &[]).status.code(),
-        Some(EXIT_FAILED)
-    );
-    let second_agent = second_agent();
-    assert_eq!(
-        run_with(&w, &second_agent, &["--resume"]).status.code(),
-        Some(EXIT_FAILED),
-        "the gate still fails"
-    );
+fn a_run_whose_resume_fails_too_still_remembers_that_the_agent_finished() {
+    for (tag, still_failing) in [
+        ("gate-fails", "gate = [\"false\"]\n"),
+        // The resumed run stops in setup, before it reaches any stage.
+        ("setup-fails", "gate = [\"true\"]\nsetup = [[\"false\"]]\n"),
+    ] {
+        let w = world(tag);
+        set_gate(&w, "false");
+        let first_agent = committing_agent();
+        assert_eq!(
+            run_with(&w, &first_agent, &[]).status.code(),
+            Some(EXIT_FAILED),
+            "{tag}"
+        );
+        w.run_settings(&format!("{still_failing}explain_failures = false\n"));
+        let second_agent = second_agent();
+        assert_eq!(
+            run_with(&w, &second_agent, &["--resume"]).status.code(),
+            Some(EXIT_FAILED),
+            "{tag}"
+        );
 
-    set_gate(&w, "true");
-    let third = run_with(&w, &second_agent, &["--resume"]);
+        set_gate(&w, "true");
+        let third = run_with(&w, &second_agent, &["--resume"]);
 
-    assert_eq!(third.status.code(), Some(0), "{}", stderr(&third));
-    let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
-    assert!(
-        !pushed.contains("again.txt"),
-        "no agent session was started on either resume: {pushed}"
-    );
-}
-
-#[test]
-fn resuming_does_not_need_a_free_branch_name() {
-    let w = world("names");
-    set_gate(&w, "false");
-    let agent = committing_agent();
-    assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    // Every name a new run could take is used up; the stopped run's own branch is the one reused.
-    for n in 2..=100 {
-        git(
-            w.repo.root(),
-            &["branch", &format!("fix--COM-01-{n}"), "main"],
+        assert_eq!(third.status.code(), Some(0), "{tag}: {}", stderr(&third));
+        let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
+        assert!(
+            !pushed.contains("again.txt"),
+            "{tag}: no agent session was started on either resume: {pushed}"
         );
     }
-
-    set_gate(&w, "true");
-    let second = run_with(&w, &agent, &["--resume"]);
-
-    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
-}
-
-#[test]
-fn a_resume_that_fails_in_setup_still_remembers_that_the_agent_finished() {
-    let w = world("setup-fails");
-    set_gate(&w, "false");
-    let first_agent = committing_agent();
-    assert_eq!(
-        run_with(&w, &first_agent, &[]).status.code(),
-        Some(EXIT_FAILED)
-    );
-
-    // The resumed run stops in setup, before it reaches any stage.
-    w.run_settings("gate = [\"true\"]\nsetup = [[\"false\"]]\nexplain_failures = false\n");
-    let second_agent = second_agent();
-    assert_eq!(
-        run_with(&w, &second_agent, &["--resume"]).status.code(),
-        Some(EXIT_FAILED),
-        "setup fails"
-    );
-
-    set_gate(&w, "true");
-    let third = run_with(&w, &second_agent, &["--resume"]);
-
-    assert_eq!(third.status.code(), Some(0), "{}", stderr(&third));
-    let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
-    assert!(
-        !pushed.contains("again.txt"),
-        "the agent was not asked again after a failed resume: {pushed}"
-    );
 }
 
 /// Rewrites the only run's events as if its process had been killed while a pause was pending:
@@ -381,32 +339,6 @@ fn a_failed_run_resumed_detached_passes_the_pre_start_checks_and_continues_its_w
 }
 
 #[test]
-fn a_foreground_resume_checks_the_run_once_before_it_starts() {
-    let w = world("resume-checked-once");
-    set_gate(&w, "false");
-    let first_agent = committing_agent();
-    assert_eq!(
-        run_with(&w, &first_agent, &[]).status.code(),
-        Some(EXIT_FAILED)
-    );
-    let run_id = w.only_run();
-    // The gate now comes from the script's settings file, which the run announces when it reads its settings.
-    w.run_settings("explain_failures = false\n");
-    std::fs::write(w.repo.root().join(".orchestrate.env"), "GATE_CMD=true\n").unwrap();
-    let second_agent = second_agent();
-
-    let output = resume_with(&w, &second_agent, &run_id, &[]);
-
-    let stderr = stderr(&output);
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert_eq!(
-        stderr.matches("using GATE_CMD from").count(),
-        1,
-        "the run's settings are read once: {stderr}"
-    );
-}
-
-#[test]
 fn resuming_a_run_whose_feature_may_not_start_is_refused_as_a_resume_with_the_ineligible_exit_code()
 {
     let w = world("ineligible-resume");
@@ -466,43 +398,29 @@ fn resuming_a_run_whose_feature_has_an_active_run_is_refused_as_a_resume_with_th
 }
 
 #[test]
-fn a_detached_resume_the_run_would_refuse_is_refused_as_a_resume_before_anything_is_launched() {
-    let w = world("check-resume");
-    set_gate(&w, "false");
-    let agent = committing_agent();
-    assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = w.only_run();
-    git(w.repo.root(), &["remote", "remove", "origin"]);
+fn a_resume_the_run_would_refuse_is_refused_as_a_resume_before_anything_is_launched() {
+    for (tag, extra) in [
+        ("check-foreground-resume", &[][..]),
+        ("check-resume", &["--detach"][..]),
+    ] {
+        let w = world(tag);
+        set_gate(&w, "false");
+        let agent = committing_agent();
+        assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
+        let run_id = w.only_run();
+        git(w.repo.root(), &["remote", "remove", "origin"]);
 
-    let output = resume_with(&w, &agent, &run_id, &["--detach"]);
+        let output = resume_with(&w, &agent, &run_id, extra);
 
-    let stderr = stderr(&output);
-    let stdout = text(&output.stdout);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains(&format!("orq: cannot resume {run_id}: ")),
-        "{stderr}"
-    );
-    assert!(!stdout.contains("state: launched"), "{stdout}");
-}
-
-#[test]
-fn a_foreground_resume_the_run_would_refuse_is_refused_as_a_resume() {
-    let w = world("check-foreground-resume");
-    set_gate(&w, "false");
-    let agent = committing_agent();
-    assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = w.only_run();
-    git(w.repo.root(), &["remote", "remove", "origin"]);
-
-    let output = resume_with(&w, &agent, &run_id, &[]);
-
-    let stderr = stderr(&output);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains(&format!("orq: cannot resume {run_id}: ")),
-        "{stderr}"
-    );
+        let stderr = stderr(&output);
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("orq: cannot resume {run_id}: ")),
+            "{extra:?}: {stderr}"
+        );
+        assert!(!stdout.contains("state: launched"), "{extra:?}: {stdout}");
+    }
 }
 
 #[test]

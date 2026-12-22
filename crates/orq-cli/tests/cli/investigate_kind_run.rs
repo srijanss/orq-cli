@@ -5,12 +5,10 @@
 
 use std::process::Output;
 
-use orq_test_support::{git, write_ledger_bytes, FakeAgent, FakeAgentBuilder, GitFixture};
+use orq_test_support::{write_ledger_bytes, FakeAgent, FakeAgentBuilder};
 
 use crate::chore_kind_run::orq_in_project;
-use crate::support::{
-    agent_script, github, ledger, orq_beside, printed, status_of, stderr, ProviderWorld, World,
-};
+use crate::support::{agent_script, github, ledger, printed, status_of, ProviderWorld, World};
 
 /// The report the fake session writes where its prompt says to.
 const REPORT: &str = "# Why the thing happens\n\
@@ -208,39 +206,6 @@ fn an_investigate_sessions_prompt_has_the_investigate_wording_and_no_init_featur
             "an investigate session is never told {never}:\n{prompt}"
         );
     }
-}
-
-#[test]
-fn an_investigate_feature_may_not_run_in_a_group() {
-    let repo = GitFixture::new();
-    let entries = serde_json::json!([entry("probe", "investigate"), entry("plain", "tdd")]);
-    write_ledger_bytes(repo.root(), entries.to_string().as_bytes());
-    git(
-        repo.root(),
-        &["remote", "add", "origin", "git@github.com:o/r.git"],
-    );
-    let out = orq_beside(&repo)
-        .args(["run", "--repo"])
-        .arg(repo.root())
-        .args([
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--check",
-            "--group",
-            "plain,probe",
-        ])
-        .output()
-        .unwrap();
-    let stderr = stderr(&out);
-    assert_eq!(out.status.code(), Some(20), "{stderr}");
-    assert!(
-        stderr.contains(
-            "feature probe may not start a run: an investigate feature runs on its own, never in a group"
-        ),
-        "{stderr}"
-    );
 }
 
 /// What orq serve's API answers `method` on `path` with, for the run's project; `body` is a POST's.

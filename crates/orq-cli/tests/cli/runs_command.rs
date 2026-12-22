@@ -187,41 +187,33 @@ fn runs_fails_when_the_repo_is_not_a_project() {
 }
 
 #[test]
-fn a_corrupt_event_log_is_left_out_of_the_listing_instead_of_failing_the_command() {
-    let fixture = GitFixture::new();
-    let home = state_home("corrupt-events");
-    let mine = project_id(fixture.root());
-    seed(&home, &mine, "run-a", "COM-01", &[]);
-    std::fs::write(home.join("orq/runs/run-a/events.jsonl"), "not json\n").unwrap();
+fn a_run_with_a_corrupt_file_is_left_out_of_the_listing_instead_of_failing_the_command() {
+    for (tag, file, corrupt) in [
+        ("corrupt-events", "events.jsonl", "not json\n"),
+        ("corrupt-record", "run.json", "{"),
+    ] {
+        let fixture = GitFixture::new();
+        let repo = fixture.root().to_str().unwrap();
+        let home = state_home(tag);
+        let mine = project_id(fixture.root());
+        seed(&home, &mine, "run-a", "COM-01", &[]);
+        std::fs::write(home.join("orq/runs/run-a").join(file), corrupt).unwrap();
 
-    let out = runs(
-        &["--repo", fixture.root().to_str().unwrap(), "--json"],
-        &home,
-    );
+        let json = runs(&["--repo", repo, "--json"], &home);
+        assert_eq!(json.status.code(), Some(0), "{tag}: {}", stderr(&json));
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert!(value["runs"].as_array().unwrap().is_empty(), "{tag}");
+        assert_eq!(value["unreadable"], 1, "{tag}");
 
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(value["runs"].as_array().unwrap().is_empty());
-    assert_eq!(value["unreadable"], 1);
-}
-
-#[test]
-fn a_corrupt_run_record_is_left_out_of_the_listing_instead_of_failing_the_command() {
-    let fixture = GitFixture::new();
-    let home = state_home("corrupt-record");
-    let mine = project_id(fixture.root());
-    seed(&home, &mine, "run-a", "COM-01", &[]);
-    std::fs::write(home.join("orq/runs/run-a/run.json"), "{").unwrap();
-
-    let out = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
-
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(!text(&out.stdout).contains("run-a"));
-    assert!(
-        stderr(&out).contains("1 run could not be read"),
-        "{}",
-        stderr(&out)
-    );
+        let out = runs(&["--repo", repo], &home);
+        assert_eq!(out.status.code(), Some(0), "{tag}: {}", stderr(&out));
+        assert!(!text(&out.stdout).contains("run-a"), "{tag}");
+        assert!(
+            stderr(&out).contains("1 run could not be read"),
+            "{tag}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 fn runs_without_xdg(repo: &Path, home: Option<&Path>) -> Output {

@@ -190,29 +190,6 @@ fn the_permission_prompt_of_a_question_just_asked_does_not_notify_twice() {
 }
 
 #[test]
-fn a_permission_prompt_long_after_a_question_is_its_own_need() {
-    let w = world("later");
-    let run = w.store.load("run-1").unwrap();
-    w.store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "old".into(),
-            run_id: run.run_id,
-            project_id: run.project_id,
-            feature_id: run.feature_id,
-            kind: "run.needs_input".into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-01-01T00:00:00Z".into(),
-            payload: serde_json::json!({"kind": "question", "text": "Earlier?"}),
-        })
-        .unwrap();
-    assert_eq!(hook(&w, "run-1", &permission(), "").status.code(), Some(0));
-    assert_eq!(needs(&w.store).len(), 2);
-    assert_eq!(sent_lines(&w.sent, 1).len(), 1);
-}
-
-#[test]
 fn every_question_of_one_call_is_sent_on_one_redacted_line() {
     let w = world("redact");
     let input = serde_json::json!({

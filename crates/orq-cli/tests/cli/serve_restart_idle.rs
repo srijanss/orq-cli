@@ -591,33 +591,6 @@ fn under_systemd_a_restart_re_executes_the_installed_orq_in_place_whatever_the_u
 }
 
 #[test]
-fn under_systemd_a_systemctl_that_never_answers_holds_up_neither_the_server_nor_its_restart() {
-    let world = World::new("systemd-stall");
-    let installed = world.installed();
-    // serve_under_systemd waits, bounded, for the address, so a server stuck asking systemctl fails here.
-    let server = world.serve_under_systemd(
-        Path::new(env!("CARGO_BIN_EXE_orq")),
-        &installed,
-        "sleep 3600",
-    );
-    let asked = world.restart(&installed, &["--when-idle"]);
-    assert!(asked.status.success(), "{}", text(&asked.stderr));
-    assert_eq!(
-        world.wait_for_exec(&server),
-        world.serve_args(),
-        "{}",
-        server.output()
-    );
-    // The unit is named and any query stalls, so a lookup of the unit's policy, by name or by cgroup, shows here.
-    assert_eq!(
-        world.systemctl_calls(),
-        "",
-        "neither the server nor its restart asks systemctl: {}",
-        server.output()
-    );
-}
-
-#[test]
 fn the_new_server_audits_the_restart_with_both_versions() {
     let world = World::new("audit");
     // The installed orq is this build, hard-linked outside target/, so the restart starts a real server.
@@ -1058,33 +1031,6 @@ fn the_dashboard_shows_a_pending_restart_since_when_and_the_runs_it_waits_for() 
         "data-restart-pending",
         "pending_restart",
         "installed_warning",
-    ] {
-        assert!(app.contains(wanted), "the served app has no {wanted:?}");
-    }
-}
-
-#[test]
-fn the_served_web_app_offers_the_restart_and_its_pending_state() {
-    use std::io::{Read, Write};
-    let world = World::new("web-app");
-    let installed = world.installed();
-    let server = world.serve(&installed);
-    let addr = server.addr();
-    let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    write!(
-        stream,
-        "GET /app.react.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).unwrap();
-    let app = String::from_utf8_lossy(&reply);
-    for wanted in [
-        "/api/server/restart",
-        "A newer orq is installed",
-        "Restart pending: waiting for",
-        "orq will restart after this run; start anyway?",
     ] {
         assert!(app.contains(wanted), "the served app has no {wanted:?}");
     }

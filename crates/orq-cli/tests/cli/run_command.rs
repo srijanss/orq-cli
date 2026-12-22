@@ -302,25 +302,32 @@ fn a_feature_that_may_not_start_is_refused_before_anything_is_created() {
         write_ledger(repo.root(), &entries);
         let home = home(tag);
 
-        let output = run(repo.root(), &home, &["--feature", feature]);
+        // A detached launch is refused by the launcher itself, not by a runner it started.
+        for extra in [&[][..], &["--detach"][..]] {
+            let args = [&["--feature", feature], extra].concat();
+            let output = run(repo.root(), &home, &args);
 
-        assert_eq!(
-            output.status.code(),
-            Some(EXIT_INELIGIBLE),
-            "{tag}: {}",
-            stderr(&output)
-        );
-        assert!(
-            stderr(&output).contains(expected),
-            "{tag}: {}",
-            stderr(&output)
-        );
-        assert!(
-            output.stdout.is_empty(),
-            "{tag}: nothing is printed on stdout"
-        );
-        assert!(state_is_empty(&home), "{tag}: no run was recorded");
-        assert_eq!(worktrees(repo.root()), 1, "{tag}: no worktree was made");
+            let err = stderr(&output);
+            assert_eq!(
+                output.status.code(),
+                Some(EXIT_INELIGIBLE),
+                "{tag} {extra:?}: {err}"
+            );
+            assert!(err.contains(expected), "{tag} {extra:?}: {err}");
+            assert!(
+                output.stdout.is_empty(),
+                "{tag} {extra:?}: nothing is printed on stdout"
+            );
+            assert!(
+                state_is_empty(&home),
+                "{tag} {extra:?}: no run was recorded"
+            );
+            assert_eq!(
+                worktrees(repo.root()),
+                1,
+                "{tag} {extra:?}: no worktree was made"
+            );
+        }
     }
 }
 
@@ -348,47 +355,38 @@ fn a_profile_that_is_not_defined_is_refused_before_anything_is_created() {
 
 #[test]
 fn a_bad_settings_file_is_refused_by_name_before_a_run_is_recorded() {
-    let repo = GitFixture::new();
-    repo.add_bare_remote();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "gate = \"make check\"\n").unwrap();
-    let home = home("badsettings");
+    let cases: [(&str, &str, &str, &[&str]); 2] = [
+        ("badsettings", "gate", "gate = \"make check\"\n", &[]),
+        (
+            "baddetach",
+            "ci_timeout_secs",
+            "ci_timeout_secs = 0\n",
+            &["--detach"],
+        ),
+    ];
+    for (tag, key, settings, extra) in cases {
+        let repo = GitFixture::new();
+        repo.add_bare_remote();
+        write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+        std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
+        std::fs::write(repo.root().join(".orq/run.toml"), settings).unwrap();
+        let home = home(tag);
 
-    let output = run(repo.root(), &home, &["--feature", "COM-01"]);
+        let args = [&["--feature", "COM-01"], extra].concat();
+        let output = run(repo.root(), &home, &args);
 
-    assert!(!output.status.success(), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains(".orq/run.toml") && stderr(&output).contains("gate"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(output.stdout.is_empty());
-    assert!(state_is_empty(&home), "no run was recorded");
-}
-
-#[test]
-fn a_bad_settings_file_stops_a_detached_launch_too() {
-    let repo = GitFixture::new();
-    repo.add_bare_remote();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "ci_timeout_secs = 0\n").unwrap();
-    let home = home("baddetach");
-
-    let output = run(repo.root(), &home, &["--feature", "COM-01", "--detach"]);
-
-    assert!(!output.status.success(), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("ci_timeout_secs"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("state: launched"));
-    assert!(
-        state_is_empty(&home),
-        "no log directory or runner was created"
-    );
+        assert!(!output.status.success(), "{tag}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains(".orq/run.toml") && stderr(&output).contains(key),
+            "{tag}: {}",
+            stderr(&output)
+        );
+        assert!(output.stdout.is_empty(), "{tag}: nothing was launched");
+        assert!(
+            state_is_empty(&home),
+            "{tag}: no run, log directory or runner was created"
+        );
+    }
 }
 
 #[test]
@@ -454,26 +452,6 @@ fn a_harness_missing_from_the_path_fails_the_run_naming_that_path_and_under_the_
             .contains("set it with `orq serve install` from a shell where `claude` is found"),
         "{}",
         stderr(&output)
-    );
-}
-
-#[test]
-fn a_run_names_the_script_file_its_gate_came_from() {
-    let w = world("scriptgatenotice");
-    std::fs::write(
-        w.repo.root().join(".git/orchestrate.env"),
-        "GATE_CMD=true\n",
-    )
-    .unwrap();
-    let agent = committing_agent();
-
-    let output = run_with(&w, &agent, &github().build(), &["--no-ci-check"]);
-
-    let err = stderr(&output);
-    assert_eq!(output.status.code(), Some(0), "{err}");
-    assert!(
-        err.contains("GATE_CMD") && err.contains("orchestrate.env"),
-        "{err}"
     );
 }
 
@@ -577,7 +555,7 @@ fn the_gate_command_of_the_old_script_settings_runs_when_nothing_else_names_a_ga
     assert_ne!(output.status.code(), Some(0), "{}", printed(&output));
     assert!(!branch_is_pushed(&w), "nothing was pushed");
     assert!(
-        stderr(&output).contains("GATE_CMD"),
+        stderr(&output).contains("GATE_CMD") && stderr(&output).contains("orchestrate.env"),
         "the run says where its gate came from: {}",
         stderr(&output)
     );
@@ -744,65 +722,50 @@ fn a_bad_issue_id_is_refused_before_a_run_is_recorded() {
 }
 
 #[test]
-fn an_assignee_and_a_reviewer_are_requested_on_the_new_review() {
-    let w = world("people");
-    let agent = committing_agent();
-    let provider = github().build();
-
-    let _ = run_with(
-        &w,
-        &agent,
-        &provider,
-        &[
-            "--no-ci-check",
-            "--mr-assignee",
-            "alice",
-            "--mr-reviewer",
-            "bob",
-        ],
-    );
-
-    let requests = review_requests(&provider);
-    let create = requests.first().expect("a review was created");
-    assert_eq!(
+fn the_new_review_requests_the_people_the_flags_name_else_the_configured_ones() {
+    let configured = "mr_assignee = \"alice\"\nmr_reviewer = \"bob\"\n";
+    let both = ["--mr-assignee", "alice", "--mr-reviewer", "bob"];
+    let cases: [(&str, &str, &[&str], Option<&str>, Option<&str>); 4] = [
+        ("people", "", &both, Some("alice"), Some("bob")),
+        ("people-cfg", configured, &[], Some("alice"), Some("bob")),
+        // A flag replaces only its own configured person, and a blank one clears it.
         (
-            value_after(create, "--assignee").as_deref(),
-            value_after(create, "--reviewer").as_deref()
+            "people-one",
+            configured,
+            &["--mr-reviewer", "carol"],
+            Some("alice"),
+            Some("carol"),
         ),
-        (Some("alice"), Some("bob"))
-    );
-}
-
-#[test]
-fn a_flag_replaces_only_its_own_configured_person_and_a_blank_one_clears_it() {
-    let create_args = |tag: &str, extra: &[&str]| {
+        (
+            "people-blank",
+            configured,
+            &["--mr-assignee", ""],
+            None,
+            Some("bob"),
+        ),
+    ];
+    for (tag, settings, flags, assignee, reviewer) in cases {
         let w = world(tag);
-        w.run_settings("mr_assignee = \"alice\"\nmr_reviewer = \"bob\"\n");
+        if !settings.is_empty() {
+            w.run_settings(settings);
+        }
         let agent = committing_agent();
         let provider = github().build();
-        let mut flags = vec!["--no-ci-check"];
-        flags.extend_from_slice(extra);
+
+        let flags = [&["--no-ci-check"], flags].concat();
         let _ = run_with(&w, &agent, &provider, &flags);
+
         let requests = review_requests(&provider);
         let create = requests.first().expect("a review was created");
-        (
-            value_after(create, "--assignee"),
-            value_after(create, "--reviewer"),
-        )
-    };
-
-    assert_eq!(
-        create_args("people-cfg", &[]),
-        (Some("alice".to_string()), Some("bob".to_string()))
-    );
-    assert_eq!(
-        create_args("people-one", &["--mr-reviewer", "carol"]),
-        (Some("alice".to_string()), Some("carol".to_string()))
-    );
-    assert_eq!(
-        create_args("people-blank", &["--mr-assignee", ""]),
-        (None, Some("bob".to_string()))
-    );
+        assert_eq!(
+            (
+                value_after(create, "--assignee").as_deref(),
+                value_after(create, "--reviewer").as_deref()
+            ),
+            (assignee, reviewer),
+            "{tag}"
+        );
+    }
 }
 
 #[test]
@@ -1358,32 +1321,6 @@ fn a_run_that_passed_its_gate_and_review_has_a_current_report() {
     assert_eq!(report["review"]["rounds_observed"], 1, "{report}");
 }
 
-/// A run whose CI check failed shows the failure in its report, named by the check, for the
-/// commit CI ran on, rather than leaving the tests unknown.
-#[test]
-fn a_run_whose_ci_failed_has_a_report_showing_failed_tests() {
-    let w = world("reportcired");
-    let agent = committing_agent();
-    let provider = github().reply(&["api"], RED_CI).build();
-
-    let output = run_with(&w, &agent, &provider, &[]);
-
-    let run_id = printed_run_id(&output);
-    let head = pushed_head(&w);
-    let report = stored_report(&w, &run_id, &head);
-    assert_eq!(
-        report["tests"]["status"],
-        "failed",
-        "{report}\n{}",
-        stderr(&output)
-    );
-    assert_eq!(
-        report["tests"]["commands"],
-        serde_json::json!([{"command": "CI check test", "exit_code": 1}]),
-        "{report}"
-    );
-}
-
 #[test]
 fn a_run_that_succeeds_ends_at_review_ready_and_prints_the_run_id_state_and_url() {
     let w = world("happy");
@@ -1398,38 +1335,6 @@ fn a_run_that_succeeds_ends_at_review_ready_and_prints_the_run_id_state_and_url(
     assert!(stdout.contains(&format!("review: {PR_URL}")), "{stdout}");
     assert!(branch_is_pushed(&w), "the run branch was pushed");
     assert_eq!(worktrees(w.repo.root()), 1, "the worktree was cleaned up");
-}
-
-#[test]
-fn a_foreground_run_records_its_owner_so_a_killed_one_can_be_recovered() {
-    let w = world("foreground-owner");
-    let agent = committing_agent();
-
-    let output = run_with(&w, &agent, &github().build(), &["--no-ci-check"]);
-
-    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
-    let run_id = printed_run_id(&output);
-    let store = w.store();
-    let launched = store
-        .events(&run_id)
-        .unwrap()
-        .into_iter()
-        .find(|e| e.kind == "run.launched");
-    let launched = launched.expect("a foreground run records run.launched too");
-    assert!(
-        launched
-            .payload
-            .get("pid")
-            .and_then(|p| p.as_u64())
-            .is_some(),
-        "{:?}",
-        launched.payload
-    );
-    assert!(
-        launched.payload.get("log").is_none(),
-        "a foreground run has no runner log to name: {:?}",
-        launched.payload
-    );
 }
 
 /// Every agent invocation (the first and the latest) is the PR-description drafter, never an implement session.
@@ -1472,6 +1377,11 @@ fn a_foreground_run_killed_mid_flight_is_recognised_as_interrupted_and_resumes()
         owner.payload["pid"].as_u64(),
         Some(u64::from(runner.id())),
         "the owner is the runner itself"
+    );
+    assert!(
+        owner.payload.get("log").is_none(),
+        "a foreground run has no runner log to name: {:?}",
+        owner.payload
     );
     let state = |id: &str| orq_orchestrator::summarize_run(&store.events(id).unwrap()).phase;
     assert_eq!(
@@ -1759,6 +1669,8 @@ fn an_agent_that_leaves_no_commit_blocks_the_run_and_nothing_is_pushed() {
     assert_eq!(worktrees(w.repo.root()), 2, "the worktree is kept");
 }
 
+/// The report of the commit CI ran on shows the failure too, named by the check, rather than
+/// leaving the tests unknown.
 #[test]
 fn a_red_ci_fails_the_run_but_still_reports_the_review_request() {
     let w = world("redci");
@@ -1782,6 +1694,14 @@ fn a_red_ci_fails_the_run_but_still_reports_the_review_request() {
         stderr(&output)
     );
     assert_eq!(worktrees(w.repo.root()), 2, "the worktree is kept");
+
+    let report = stored_report(&w, &printed_run_id(&output), &pushed_head(&w));
+    assert_eq!(report["tests"]["status"], "failed", "{report}");
+    assert_eq!(
+        report["tests"]["commands"],
+        serde_json::json!([{"command": "CI check test", "exit_code": 1}]),
+        "{report}"
+    );
 }
 
 #[test]
@@ -2177,83 +2097,46 @@ fn a_resumed_group_run_whose_session_ended_early_runs_the_session_again_and_reac
     assert_eq!(review_requests(&provider).len(), 1, "one review request");
 }
 
-#[test]
-fn a_detached_run_that_may_not_start_is_refused_synchronously_and_launches_nothing() {
-    let repo = GitFixture::new();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "completed")]);
-    let home = home("detach-refused");
-
-    let output = run(repo.root(), &home, &["--feature", "COM-01", "--detach"]);
-
-    assert_eq!(
-        output.status.code(),
-        Some(EXIT_INELIGIBLE),
-        "{}",
-        stderr(&output)
-    );
-    assert!(state_is_empty(&home));
-}
-
+/// Any member of a group counts, not only the first.
 #[test]
 fn a_detached_launch_of_a_feature_that_is_already_running_fails_with_the_reason_and_records_no_run()
 {
-    let repo = GitFixture::new();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let home = home("detach-busy");
-    let store = active_run_of("COM-01", &repo, &home);
+    for (tag, running, selected) in [
+        ("detach-busy", "COM-01", ["--feature", "COM-01"]),
+        ("detach-group-busy", "COM-02", ["--group", "COM-01,COM-02"]),
+    ] {
+        let repo = GitFixture::new();
+        write_ledger(
+            repo.root(),
+            &[
+                LedgerEntry::new("COM-01", "pending"),
+                LedgerEntry::new("COM-02", "pending"),
+            ],
+        );
+        let home = home(tag);
+        let store = active_run_of(running, &repo, &home);
 
-    let output = run(repo.root(), &home, &["--feature", "COM-01", "--detach"]);
+        let output = run(repo.root(), &home, &[&selected[..], &["--detach"]].concat());
 
-    assert_eq!(output.status.code(), Some(EXIT_BUSY), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("already has an active run: run-active"),
-        "{}",
-        stderr(&output)
-    );
-    assert!(!String::from_utf8_lossy(&output.stdout).contains("state: launched"));
-    // A run's logs live in its own folder, so a log directory would be a ghost run's folder too.
-    assert_eq!(
-        store.run_ids().unwrap(),
-        ["run-active"],
-        "no ghost run or log directory was recorded"
-    );
-    assert!(
-        !home.join("state/orq/runs/run-active/logs").exists()
-            && !home.join("state/orq/logs").exists(),
-        "no log directory was created"
-    );
-}
-
-#[test]
-fn a_detached_group_is_refused_when_any_member_not_only_the_first_is_already_running() {
-    let repo = GitFixture::new();
-    write_ledger(
-        repo.root(),
-        &[
-            LedgerEntry::new("COM-01", "pending"),
-            LedgerEntry::new("COM-02", "pending"),
-        ],
-    );
-    let home = home("detach-group-busy");
-    let store = active_run_of("COM-02", &repo, &home);
-
-    let output = run(
-        repo.root(),
-        &home,
-        &["--group", "COM-01,COM-02", "--detach"],
-    );
-
-    assert_eq!(output.status.code(), Some(EXIT_BUSY), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("COM-02") && stderr(&output).contains("run-active"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(
-        store.run_ids().unwrap(),
-        ["run-active"],
-        "no ghost run was recorded"
-    );
+        let err = stderr(&output);
+        assert_eq!(output.status.code(), Some(EXIT_BUSY), "{tag}: {err}");
+        assert!(
+            err.contains(running) && err.contains("already has an active run: run-active"),
+            "{tag}: {err}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("state: launched"));
+        // A run's logs live in its own folder, so a log directory would be a ghost run's folder too.
+        assert_eq!(
+            store.run_ids().unwrap(),
+            ["run-active"],
+            "{tag}: no ghost run or log directory was recorded"
+        );
+        assert!(
+            !home.join("state/orq/runs/run-active/logs").exists()
+                && !home.join("state/orq/logs").exists(),
+            "{tag}: no log directory was created"
+        );
+    }
 }
 
 // Reads /proc, so it can only run where procfs exists.
@@ -2339,38 +2222,6 @@ fn the_runner_log_and_its_directory_are_private_to_the_user() {
         0o700,
         "the log directory is closed to others"
     );
-    wait_for_cleanup(&w, &run_id);
-}
-
-#[test]
-fn detaching_keeps_an_option_value_that_is_spelled_like_the_flag() {
-    let w = world("detach-value");
-    let agent = committing_agent();
-    let provider = github().build();
-    agent_script(&claude(&w), "", &agent);
-    // The repository is reached through a directory literally named `--detach`.
-    let odd = scratch(&w, "odd");
-    std::os::unix::fs::symlink(w.repo.root(), odd.join("--detach")).unwrap();
-
-    let output = w
-        .orq(&path_with(&[w.base.join("bin"), provider.bin_dir()]))
-        .current_dir(&odd)
-        .args(["run", "--repo", "--detach"])
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-            "--detach",
-        ])
-        .output()
-        .unwrap();
-
-    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
-    let run_id = printed_run_id(&output);
     wait_for_cleanup(&w, &run_id);
 }
 

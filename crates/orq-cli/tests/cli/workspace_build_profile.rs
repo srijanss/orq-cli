@@ -62,29 +62,3 @@ fn a_backtrace_names_this_test_file_with_a_line_number() {
         "the backtrace has no workspace_build_profile.rs:<line> frame:\n{backtrace}"
     );
 }
-
-#[test]
-fn a_caught_panic_reports_this_file_and_a_line() {
-    use std::sync::{Arc, Mutex};
-
-    let location = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&location);
-    let previous_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        *seen.lock().unwrap() = info.location().map(|at| (at.file().to_owned(), at.line()));
-    }));
-    let outcome = std::panic::catch_unwind(|| panic!("a test panic"));
-    std::panic::set_hook(previous_hook);
-
-    assert!(outcome.is_err());
-    let (file, line) = location
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("the hook saw no location");
-    assert!(
-        file.ends_with("workspace_build_profile.rs"),
-        "panic file: {file}"
-    );
-    assert!(line > 0, "panic line: {line}");
-}

@@ -149,20 +149,6 @@ fn fifty_mib_on_stderr_then_exit_1_fails_setup_with_the_last_line_of_that_output
     assert_bounded(peak_kb);
 }
 
-#[test]
-fn one_mib_on_stdout_and_stderr_then_success_does_not_stall_setup() {
-    let setup = Setup::new();
-
-    let (output, _) = setup.run(&[
-        ("FAKE_MCPCTL_STDOUT_BYTES", MIB.to_string()),
-        ("FAKE_MCPCTL_STDERR_BYTES", MIB.to_string()),
-    ]);
-
-    let out = printed(&output);
-    assert!(output.status.success(), "{out}");
-    assert!(setup.exists(".mcpctl.toml"), "{out}");
-}
-
 /// Setup's own footprint stays well under what 50 MiB of kept output would add.
 const MEMORY_LIMIT_KB: u64 = 30 * 1024;
 

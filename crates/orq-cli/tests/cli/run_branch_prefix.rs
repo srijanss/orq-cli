@@ -27,46 +27,22 @@ fn branches(w: &World) -> String {
 }
 
 #[test]
-fn a_run_branch_takes_the_configured_prefix() {
-    let w = world("setting");
-    w.run_settings("gate = [\"true\"]\nbranch_prefix = \"feat/\"\n");
+fn a_run_branch_takes_the_configured_prefix_or_the_default_one() {
+    for (tag, setting, branch) in [
+        ("setting", "branch_prefix = \"feat/\"\n", "feat/COM-01"),
+        ("default", "", "fix--COM-01"),
+        ("empty", "branch_prefix = \"\"\n", "COM-01"),
+    ] {
+        let w = world(tag);
+        w.run_settings(&format!("gate = [\"true\"]\n{setting}"));
 
-    let out = run(&w);
+        let out = run(&w);
 
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let list = branches(&w);
-    assert!(list.lines().any(|b| b == "feat/COM-01"), "{list}");
-    assert!(!list.contains("fix--"), "{list}");
-}
-
-#[test]
-fn without_a_setting_the_branch_keeps_the_default_prefix() {
-    let w = world("default");
-    w.run_settings("gate = [\"true\"]\n");
-
-    let out = run(&w);
-
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        branches(&w).lines().any(|b| b == "fix--COM-01"),
-        "{}",
-        branches(&w)
-    );
-}
-
-#[test]
-fn an_empty_prefix_names_the_branch_after_the_feature_alone() {
-    let w = world("empty");
-    w.run_settings("gate = [\"true\"]\nbranch_prefix = \"\"\n");
-
-    let out = run(&w);
-
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        branches(&w).lines().any(|b| b == "COM-01"),
-        "{}",
-        branches(&w)
-    );
+        assert_eq!(out.status.code(), Some(0), "{tag}: {}", stderr(&out));
+        let list = branches(&w);
+        assert!(list.lines().any(|b| b == branch), "{tag}: {list}");
+        assert_eq!(list.contains("fix--"), tag == "default", "{tag}: {list}");
+    }
 }
 
 #[test]
