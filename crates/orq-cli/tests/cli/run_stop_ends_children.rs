@@ -1,111 +1,40 @@
 //! Stopping a run ends what the run started. Gate steps and sessions run in process groups of their
 //! own, so ending only the process that owns the run used to leave them running.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use orq_orchestrator::RunStore;
-use orq_test_support::{write_ledger, FakeAgent, GitFixture, LedgerEntry};
+use orq_test_support::{write_executable, write_ledger, LedgerEntry};
 
-const STARTS_A_CHILD: &str = "sleep 300 & echo $! > '{pidfile}'; wait";
-
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-    pidfile: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-fn executable(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
+use crate::support::{agent_script, committing_agent, path_with, stderr, World};
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-stop-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("config/orq")).unwrap();
-    std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let ssh = root.join("ssh");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let pidfile = root.join("child.pid");
-    World {
-        repo,
-        _remote: remote,
-        state: root.join("state"),
-        config: root.join("config"),
-        ssh,
-        bin: root.join("bin"),
-        pidfile,
-    }
+    let w = World::new("orq-run-stop", tag);
+    write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    std::fs::create_dir_all(w.base.join("bin")).unwrap();
+    w
+}
+
+fn pidfile(w: &World) -> PathBuf {
+    w.base.join("child.pid")
+}
+
+/// Shell that starts a long child, writes down its process id and waits for it.
+fn starts_a_child(w: &World) -> String {
+    format!("sleep 300 & echo $! > '{}'; wait", pidfile(w).display())
 }
 
 fn orq(w: &World) -> Command {
-    let mut dirs = vec![w.bin.clone()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("TDD_FEATURES_PATH");
+    let mut command = w.orq(&path_with(&[w.base.join("bin")]));
+    command.env_remove("TDD_FEATURES_PATH");
     command
 }
 
 fn start_run(w: &World) -> Child {
-    orq(w)
-        .args(["run", "--repo"])
-        .arg(w.repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
+    w.run_feature(&path_with(&[w.base.join("bin")]), "COM-01")
+        .arg("--no-ci-check")
+        .env_remove("TDD_FEATURES_PATH")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -117,7 +46,7 @@ fn start_run(w: &World) -> Child {
 fn started_child(w: &World, run: &mut Child) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        if let Some(pid) = std::fs::read_to_string(&w.pidfile)
+        if let Some(pid) = std::fs::read_to_string(pidfile(w))
             .ok()
             .and_then(|text| text.trim().parse().ok())
         {
@@ -159,8 +88,7 @@ fn gone_soon(pid: i32) -> bool {
 fn stop_and_check(w: &World, mut run: Child) {
     let child = started_child(w, &mut run);
     assert!(alive(child), "the child is running before the stop");
-    let store = RunStore::new(&w.state.join("orq"));
-    let run_id = store.run_ids().unwrap().pop().expect("the run is recorded");
+    let run_id = w.only_run();
 
     let stopped = orq(w).args(["run", "stop", &run_id]).output().unwrap();
 
@@ -171,13 +99,9 @@ fn stop_and_check(w: &World, mut run: Child) {
     }
     let _ = run.kill();
     let _ = run.wait();
-    assert!(
-        stopped.status.success(),
-        "{}",
-        String::from_utf8_lossy(&stopped.stderr)
-    );
+    assert!(stopped.status.success(), "{}", stderr(&stopped));
     assert!(gone, "process {child} outlived the stop");
-    let events = store.events(&run_id).unwrap();
+    let events = w.store().events(&run_id).unwrap();
     let failed = events
         .iter()
         .find(|event| event.kind == "run.failed")
@@ -188,21 +112,12 @@ fn stop_and_check(w: &World, mut run: Child) {
 #[test]
 fn stopping_a_run_ends_what_its_gate_step_started() {
     let w = world("gate");
-    let script = STARTS_A_CHILD.replace("{pidfile}", &w.pidfile.display().to_string());
-    std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        format!("gate = [\"sh\", \"-c\", \"{script}\"]\n"),
-    )
-    .unwrap();
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    executable(
-        &w.bin.join("claude"),
-        &format!("#!/bin/sh\nexec '{}' \"$@\"\n", agent.path().display()),
-    );
+    w.run_settings(&format!(
+        "gate = [\"sh\", \"-c\", \"{}\"]\n",
+        starts_a_child(&w)
+    ));
+    let agent = committing_agent();
+    agent_script(&w.base.join("bin/claude"), "", &agent);
 
     stop_and_check(&w, start_run(&w));
 }
@@ -210,8 +125,10 @@ fn stopping_a_run_ends_what_its_gate_step_started() {
 #[test]
 fn stopping_a_run_ends_what_its_session_started() {
     let w = world("session");
-    let script = STARTS_A_CHILD.replace("{pidfile}", &w.pidfile.display().to_string());
-    executable(&w.bin.join("claude"), &format!("#!/bin/sh\n{script}\n"));
+    write_executable(
+        &w.base.join("bin/claude"),
+        &format!("#!/bin/sh\n{}\n", starts_a_child(&w)),
+    );
 
     stop_and_check(&w, start_run(&w));
 }

@@ -1,136 +1,66 @@
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_ledger, FakeAgent, LedgerEntry};
+
+use crate::support::{
+    agent_script, committing_agent, github, path_with, stderr, text, wait_until, World, PR_URL,
+    SKIP_GATE_FIX,
+};
 
 const EXIT_FAILED: i32 = 31;
-const PR_URL: &str = "https://github.example/o/r/pull/7";
-
-struct World {
-    repo: GitFixture,
-    remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    tag: String,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
 
 fn world(tag: &str) -> World {
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-resume-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("config/orq")).unwrap();
-    std::fs::create_dir_all(base.join("state")).unwrap();
-    let ssh = base.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    World {
-        repo,
-        remote,
-        state: base.join("state"),
-        config: base.join("config"),
-        ssh,
-        tag: tag.to_string(),
-    }
+    let w = World::new("orq-resume", tag);
+    write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    w
 }
 
-fn github() -> FakeProvider {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build()
-}
-
-fn path_with(agent: &FakeAgent, provider: &FakeProvider, tag: &str) -> std::ffi::OsString {
-    let bin = orq_test_support::process_temp_dir()
-        .join(format!("orq-resume-bin-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&bin);
-    std::fs::create_dir_all(&bin).unwrap();
-    let claude = bin.join("claude");
+/// Runs `orq <args> --repo <the project> <extra>` with a `claude` that is `agent`.
+fn orq(w: &World, agent: &FakeAgent, args: &[&str], extra: &[&str]) -> Output {
+    let provider = github().build();
+    let bin = w.base.join("bin");
     // A session asked to repair a red gate changes nothing: these tests are about the implement session.
-    std::fs::write(
-        &claude,
-        format!(
-            "#!/bin/sh\ncase \"$*\" in *'local gate failed'*) exit 0;; esac\nexec '{}' \"$@\"\n",
-            agent.path().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mut dirs = vec![bin, provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    std::env::join_paths(dirs).unwrap()
-}
-
-fn run_with(w: &World, agent: &FakeAgent, extra: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
+    agent_script(&bin.join("claude"), SKIP_GATE_FIX, agent);
+    w.orq(&path_with(&[bin, provider.bin_dir()]))
+        .args(args)
+        .arg("--repo")
         .arg(w.repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
         .args(extra)
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path_with(agent, &github(), &w.tag))
         .output()
         .unwrap()
 }
 
+fn run_with(w: &World, agent: &FakeAgent, extra: &[&str]) -> Output {
+    let args = [
+        "run",
+        "--feature",
+        "COM-01",
+        "--remote",
+        "origin",
+        "--target",
+        "main",
+        "--no-ci-check",
+    ];
+    orq(w, agent, &args, extra)
+}
+
+fn resume_with(w: &World, agent: &FakeAgent, run_id: &str, extra: &[&str]) -> Output {
+    let args = ["run", "resume", run_id, "--yes", "--no-ci-check"];
+    orq(w, agent, &args, extra)
+}
+
+/// An agent asked a second time, which leaves a mark on the branch.
+fn second_agent() -> FakeAgent {
+    FakeAgent::builder()
+        .write_file("again.txt", "second\n")
+        .commit("feat: second session")
+        .build()
+}
+
 fn set_gate(w: &World, command: &str) {
-    std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        format!("gate = [\"{command}\"]\nexplain_failures = false\n"),
-    )
-    .unwrap();
+    w.run_settings(&format!(
+        "gate = [\"{command}\"]\nexplain_failures = false\n"
+    ));
 }
 
 #[test]
@@ -138,17 +68,9 @@ fn a_run_that_stopped_after_the_agent_finished_is_continued_in_its_worktree_with
 ) {
     let w = world("gate");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     let first = run_with(&w, &first_agent, &[]);
-    assert_eq!(
-        first.status.code(),
-        Some(EXIT_FAILED),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_eq!(first.status.code(), Some(EXIT_FAILED), "{}", stderr(&first));
     let worktrees_before = git(w.repo.root(), &["worktree", "list"]);
     assert_eq!(
         worktrees_before.lines().count(),
@@ -158,18 +80,15 @@ fn a_run_that_stopped_after_the_agent_finished_is_continued_in_its_worktree_with
 
     // The gate is fixed; an agent asked a second time would leave a mark on the branch.
     set_gate(&w, "true");
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
     let second = run_with(&w, &second_agent, &["--resume"]);
 
-    let stdout = String::from_utf8_lossy(&second.stdout).into_owned();
+    let stdout = text(&second.stdout);
     assert_eq!(
         second.status.code(),
         Some(0),
         "{}\n{stdout}",
-        String::from_utf8_lossy(&second.stderr)
+        stderr(&second)
     );
     assert!(stdout.contains("state: review_ready"), "{stdout}");
     assert!(stdout.contains(&format!("review: {PR_URL}")), "{stdout}");
@@ -195,25 +114,17 @@ fn a_run_blocked_on_the_agent_result_asks_the_agent_again_in_the_same_worktree()
         .write_file("notes.txt", "wip\n")
         .build();
     let first = run_with(&w, &lazy, &[]);
-    assert_eq!(
-        first.status.code(),
-        Some(30),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_eq!(first.status.code(), Some(30), "{}", stderr(&first));
 
-    let diligent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let diligent = committing_agent();
     let second = run_with(&w, &diligent, &["--resume"]);
 
-    let stdout = String::from_utf8_lossy(&second.stdout).into_owned();
+    let stdout = text(&second.stdout);
     assert_eq!(
         second.status.code(),
         Some(0),
         "{}\n{stdout}",
-        String::from_utf8_lossy(&second.stderr)
+        stderr(&second)
     );
     assert!(stdout.contains("state: review_ready"), "{stdout}");
     assert_eq!(
@@ -233,40 +144,32 @@ fn a_run_blocked_on_the_agent_result_asks_the_agent_again_in_the_same_worktree()
 #[test]
 fn resuming_is_refused_with_a_reason_when_there_is_nothing_to_pick_up() {
     let w = world("nothing");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
 
     let none = run_with(&w, &agent, &["--resume"]);
     assert_ne!(none.status.code(), Some(0));
     assert!(
-        String::from_utf8_lossy(&none.stderr).contains("no earlier run"),
+        stderr(&none).contains("no earlier run"),
         "{}",
-        String::from_utf8_lossy(&none.stderr)
+        stderr(&none)
     );
 
     let first = run_with(&w, &agent, &[]);
-    assert_eq!(
-        first.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     let done = run_with(&w, &agent, &["--resume"]);
     assert_ne!(done.status.code(), Some(0));
     assert!(
-        String::from_utf8_lossy(&done.stderr).contains("nothing to resume"),
+        stderr(&done).contains("nothing to resume"),
         "{}",
-        String::from_utf8_lossy(&done.stderr)
+        stderr(&done)
     );
 
     let both = run_with(&w, &agent, &["--resume", "--publish"]);
     assert_ne!(both.status.code(), Some(0));
     assert!(
-        String::from_utf8_lossy(&both.stderr).contains("cannot be combined"),
+        stderr(&both).contains("cannot be combined"),
         "{}",
-        String::from_utf8_lossy(&both.stderr)
+        stderr(&both)
     );
 }
 
@@ -274,18 +177,12 @@ fn resuming_is_refused_with_a_reason_when_there_is_nothing_to_pick_up() {
 fn a_run_resumed_twice_still_remembers_that_the_agent_finished() {
     let w = world("twice");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
     assert_eq!(
         run_with(&w, &second_agent, &["--resume"]).status.code(),
         Some(EXIT_FAILED),
@@ -295,12 +192,7 @@ fn a_run_resumed_twice_still_remembers_that_the_agent_finished() {
     set_gate(&w, "true");
     let third = run_with(&w, &second_agent, &["--resume"]);
 
-    assert_eq!(
-        third.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&third.stderr)
-    );
+    assert_eq!(third.status.code(), Some(0), "{}", stderr(&third));
     let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
     assert!(
         !pushed.contains("again.txt"),
@@ -312,10 +204,7 @@ fn a_run_resumed_twice_still_remembers_that_the_agent_finished() {
 fn resuming_does_not_need_a_free_branch_name() {
     let w = world("names");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
     // Every name a new run could take is used up; the stopped run's own branch is the one reused.
     for n in 2..=100 {
@@ -328,37 +217,22 @@ fn resuming_does_not_need_a_free_branch_name() {
     set_gate(&w, "true");
     let second = run_with(&w, &agent, &["--resume"]);
 
-    assert_eq!(
-        second.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
 }
 
 #[test]
 fn a_resume_that_fails_in_setup_still_remembers_that_the_agent_finished() {
     let w = world("setup-fails");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
 
     // The resumed run stops in setup, before it reaches any stage.
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        "gate = [\"true\"]\nsetup = [[\"false\"]]\nexplain_failures = false\n",
-    )
-    .unwrap();
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    w.run_settings("gate = [\"true\"]\nsetup = [[\"false\"]]\nexplain_failures = false\n");
+    let second_agent = second_agent();
     assert_eq!(
         run_with(&w, &second_agent, &["--resume"]).status.code(),
         Some(EXIT_FAILED),
@@ -368,12 +242,7 @@ fn a_resume_that_fails_in_setup_still_remembers_that_the_agent_finished() {
     set_gate(&w, "true");
     let third = run_with(&w, &second_agent, &["--resume"]);
 
-    assert_eq!(
-        third.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&third.stderr)
-    );
+    assert_eq!(third.status.code(), Some(0), "{}", stderr(&third));
     let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
     assert!(
         !pushed.contains("again.txt"),
@@ -384,16 +253,8 @@ fn a_resume_that_fails_in_setup_still_remembers_that_the_agent_finished() {
 /// Rewrites the only run's events as if its process had been killed while a pause was pending:
 /// everything the pipeline recorded after the agent session is dropped, and a pause is requested.
 fn kill_with_pause_pending(w: &World) -> String {
-    let runs = w.state.join("orq/runs");
-    let run_id = std::fs::read_dir(&runs)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .into_owned();
-    let path = runs.join(&run_id).join("events.jsonl");
+    let run_id = w.only_run();
+    let path = w.state.join("orq/runs").join(&run_id).join("events.jsonl");
     let mut kept: Vec<serde_json::Value> = Vec::new();
     for line in std::fs::read_to_string(&path).unwrap().lines() {
         let event: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -421,38 +282,23 @@ fn kill_with_pause_pending(w: &World) -> String {
 fn a_run_killed_while_a_pause_was_pending_is_resumed_by_the_resume_command() {
     let w = world("dead-pause");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
     let run_id = kill_with_pause_pending(&w);
     set_gate(&w, "true");
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
 
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "resume", &run_id, "--yes", "--no-ci-check", "--repo"])
-        .arg(w.repo.root())
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path_with(&second_agent, &github(), &w.tag))
-        .output()
-        .unwrap();
+    let output = resume_with(&w, &second_agent, &run_id, &[]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}\n{stdout}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     assert!(stdout.contains("state: review_ready"), "{stdout}");
     let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
@@ -466,46 +312,23 @@ fn a_run_killed_while_a_pause_was_pending_is_resumed_by_the_resume_command() {
 fn a_failed_run_is_resumed_by_the_resume_command() {
     let w = world("failed-resume");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
-    let runs = w.state.join("orq/runs");
-    let run_id = std::fs::read_dir(&runs)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .into_owned();
+    let run_id = w.only_run();
     set_gate(&w, "true");
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
 
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "resume", &run_id, "--yes", "--no-ci-check", "--repo"])
-        .arg(w.repo.root())
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path_with(&second_agent, &github(), &w.tag))
-        .output()
-        .unwrap();
+    let output = resume_with(&w, &second_agent, &run_id, &[]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}\n{stdout}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     assert!(stdout.contains("state: review_ready"), "{stdout}");
     let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
@@ -523,49 +346,30 @@ fn a_failed_run_is_resumed_by_the_resume_command() {
 fn a_failed_run_resumed_detached_passes_the_pre_start_checks_and_continues_its_work() {
     let w = world("detached-resume");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     set_gate(&w, "true");
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
 
     let output = resume_with(&w, &second_agent, &run_id, &["--detach"]);
 
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stdout = text(&output.stdout);
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}\n{stdout}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     assert!(stdout.contains("state: launched"), "{stdout}");
     // The detached runner finishes on its own and pushes the stopped run's work.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let pushed = loop {
-        let listed = Command::new("git")
-            .arg("-C")
-            .arg(&w.remote)
-            .args(["ls-tree", "-r", "--name-only", "fix--COM-01"])
-            .output()
-            .unwrap();
-        if listed.status.success() {
-            break String::from_utf8_lossy(&listed.stdout).into_owned();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the detached resume never pushed the run branch"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    };
+    wait_until("the detached resume to push the run branch", || {
+        !git(&w.remote, &["branch", "--list", "fix--COM-01"]).is_empty()
+    });
+    let pushed = git(&w.remote, &["ls-tree", "-r", "--name-only", "fix--COM-01"]);
     assert!(
         pushed.contains("feature.txt"),
         "the stopped run's work was continued: {pushed}"
@@ -580,30 +384,20 @@ fn a_failed_run_resumed_detached_passes_the_pre_start_checks_and_continues_its_w
 fn a_foreground_resume_checks_the_run_once_before_it_starts() {
     let w = world("resume-checked-once");
     set_gate(&w, "false");
-    let first_agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let first_agent = committing_agent();
     assert_eq!(
         run_with(&w, &first_agent, &[]).status.code(),
         Some(EXIT_FAILED)
     );
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     // The gate now comes from the script's settings file, which the run announces when it reads its settings.
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        "explain_failures = false\n",
-    )
-    .unwrap();
+    w.run_settings("explain_failures = false\n");
     std::fs::write(w.repo.root().join(".orchestrate.env"), "GATE_CMD=true\n").unwrap();
-    let second_agent = FakeAgent::builder()
-        .write_file("again.txt", "second\n")
-        .commit("feat: second session")
-        .build();
+    let second_agent = second_agent();
 
     let output = resume_with(&w, &second_agent, &run_id, &[]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(
         stderr.matches("using GATE_CMD from").count(),
@@ -612,48 +406,19 @@ fn a_foreground_resume_checks_the_run_once_before_it_starts() {
     );
 }
 
-fn only_run_id(w: &World) -> String {
-    let runs = w.state.join("orq/runs");
-    std::fs::read_dir(&runs)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn resume_with(w: &World, agent: &FakeAgent, run_id: &str, extra: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "resume", run_id, "--yes", "--no-ci-check", "--repo"])
-        .arg(w.repo.root())
-        .args(extra)
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path_with(agent, &github(), &w.tag))
-        .output()
-        .unwrap()
-}
-
 #[test]
 fn resuming_a_run_whose_feature_may_not_start_is_refused_as_a_resume_with_the_ineligible_exit_code()
 {
     let w = world("ineligible-resume");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "abandoned")]);
 
     let output = resume_with(&w, &agent, &run_id, &[]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(20), "{stderr}");
     assert!(
         stderr.contains(&format!(
@@ -665,14 +430,8 @@ fn resuming_a_run_whose_feature_may_not_start_is_refused_as_a_resume_with_the_in
 
 /// Takes `feature`'s lock for `holder`, as a live run of the same project would hold it.
 fn hold_feature(w: &World, run_id: &str, feature: &str, holder: &str) {
-    let record: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(w.state.join("orq/runs").join(run_id).join("run.json")).unwrap(),
-    )
-    .unwrap();
-    let locks = w
-        .state
-        .join("orq/locks")
-        .join(record["project_id"].as_str().unwrap());
+    let record = w.store().load(run_id).unwrap();
+    let locks = w.state.join("orq/locks").join(record.project_id);
     std::fs::create_dir_all(&locks).unwrap();
     std::fs::write(locks.join(format!("{feature}.lock")), holder).unwrap();
 }
@@ -681,17 +440,14 @@ fn hold_feature(w: &World, run_id: &str, feature: &str, holder: &str) {
 fn resuming_a_run_whose_feature_has_an_active_run_is_refused_as_a_resume_with_the_busy_exit_code() {
     let w = world("busy-resume");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     hold_feature(&w, &run_id, "COM-01", "run-active");
 
     let output = resume_with(&w, &agent, &run_id, &["--detach"]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(22), "{stderr}");
     assert!(
         stderr.contains(&format!(
@@ -700,13 +456,10 @@ fn resuming_a_run_whose_feature_has_an_active_run_is_refused_as_a_resume_with_th
         "{stderr}"
     );
     // Refused before a run started, so the stopped run is not handed over to anything.
-    let events = run_events(&w, &run_id);
-    assert!(
-        events.iter().all(|e| e["type"] != "run.resumed"),
-        "{events:?}"
-    );
+    let events = w.store().events(&run_id).unwrap();
+    assert!(events.iter().all(|e| e.kind != "run.resumed"), "{events:?}");
     assert_eq!(
-        events.last().unwrap()["payload"]["ending"],
+        events.last().unwrap().payload["ending"],
         "failed",
         "{events:?}"
     );
@@ -716,18 +469,15 @@ fn resuming_a_run_whose_feature_has_an_active_run_is_refused_as_a_resume_with_th
 fn a_detached_resume_the_run_would_refuse_is_refused_as_a_resume_before_anything_is_launched() {
     let w = world("check-resume");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     git(w.repo.root(), &["remote", "remove", "origin"]);
 
     let output = resume_with(&w, &agent, &run_id, &["--detach"]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = stderr(&output);
+    let stdout = text(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!("orq: cannot resume {run_id}: ")),
@@ -740,17 +490,14 @@ fn a_detached_resume_the_run_would_refuse_is_refused_as_a_resume_before_anything
 fn a_foreground_resume_the_run_would_refuse_is_refused_as_a_resume() {
     let w = world("check-foreground-resume");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     git(w.repo.root(), &["remote", "remove", "origin"]);
 
     let output = resume_with(&w, &agent, &run_id, &[]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(
         stderr.contains(&format!("orq: cannot resume {run_id}: ")),
@@ -763,12 +510,9 @@ fn resuming_a_run_whose_models_cannot_be_selected_is_refused_as_a_resume_with_th
 ) {
     let w = world("models-resume");
     set_gate(&w, "false");
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     assert_eq!(run_with(&w, &agent, &[]).status.code(), Some(EXIT_FAILED));
-    let run_id = only_run_id(&w);
+    let run_id = w.only_run();
     std::fs::write(
         w.config.join("orq/config.toml"),
         "[models.odd]\nharness = \"nope\"\nmodel = \"m1\"\n\n[roles]\nimplementer = \"odd\"\n",
@@ -777,21 +521,13 @@ fn resuming_a_run_whose_models_cannot_be_selected_is_refused_as_a_resume_with_th
 
     let output = resume_with(&w, &agent, &run_id, &["--detach"]);
 
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr(&output);
     assert_eq!(output.status.code(), Some(21), "{stderr}");
     assert!(
         stderr.contains(&format!("orq: cannot resume {run_id}: ")),
         "{stderr}"
     );
     assert!(stderr.contains("nope"), "{stderr}");
-}
-
-fn run_events(w: &World, run_id: &str) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(w.state.join("orq/runs").join(run_id).join("events.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 #[test]
@@ -801,35 +537,25 @@ fn resuming_a_blocked_run_leaves_it_resumed_and_pointing_at_the_run_that_continu
         .write_file("notes.txt", "wip\n")
         .build();
     assert_eq!(run_with(&w, &lazy, &[]).status.code(), Some(30));
-    let old = only_run_id(&w);
+    let old = w.only_run();
 
-    let diligent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let diligent = committing_agent();
     let output = resume_with(&w, &diligent, &old, &[]);
     assert_eq!(
         output.status.code(),
         Some(0),
         "{}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-        String::from_utf8_lossy(&output.stdout)
+        stderr(&output),
+        text(&output.stdout)
     );
 
-    let new = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .find(|id| *id != old)
-        .expect("the resume started a new run");
-    let events = run_events(&w, &old);
-    let resumed: Vec<&serde_json::Value> = events
-        .iter()
-        .filter(|e| e["type"] == "run.resumed")
-        .collect();
+    let new = w.resumed_run(&old);
+    let events = w.store().events(&old).unwrap();
+    let resumed: Vec<_> = events.iter().filter(|e| e.kind == "run.resumed").collect();
     assert_eq!(resumed.len(), 1, "{events:?}");
-    assert_eq!(resumed[0]["payload"]["resumed_as"], new.as_str());
+    assert_eq!(resumed[0].payload["resumed_as"], new.as_str());
     let last = events.last().unwrap();
-    assert_eq!(last["type"], "run.completed", "{events:?}");
-    assert_eq!(last["payload"]["ending"], "resumed");
-    assert_eq!(last["payload"]["reason"], format!("continued as {new}"));
+    assert_eq!(last.kind, "run.completed", "{events:?}");
+    assert_eq!(last.payload["ending"], "resumed");
+    assert_eq!(last.payload["reason"], format!("continued as {new}"));
 }

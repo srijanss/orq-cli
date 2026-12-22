@@ -10,6 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+use crate::support::{orq_in, path_with, text};
+use orq_test_support::{git, write_executable};
+
 /// How install and status look at the unit.
 const SHOW: &str =
     "systemctl --user show orq-serve.service -p UnitFileState -p ActiveState -p NRestarts\n";
@@ -30,14 +33,7 @@ impl World {
         // A space in each path, so the unit has to quote them.
         let repo = root.join("my repo");
         fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["init", "-q", "-b", "main"])
-            .output()
-            .unwrap()
-            .status
-            .success());
+        git(&repo, &["init", "-q", "-b", "main"]);
         let config = root.join("config/orq");
         fs::create_dir_all(&config).unwrap();
         let token = config.join("remote-token");
@@ -52,12 +48,10 @@ impl World {
             .output()
             .unwrap();
         let version = String::from_utf8(version.stdout).unwrap();
-        fs::write(
+        write_executable(
             &installed,
-            format!("#!/bin/sh\necho '{}'\n", version.trim()),
-        )
-        .unwrap();
-        fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+            &format!("#!/bin/sh\necho '{}'\n", version.trim()),
+        );
         let world = World {
             root,
             repo,
@@ -73,17 +67,14 @@ impl World {
     fn answer(&self, tool: &str, answer: &str) {
         let fake = self.root.join("fakebin");
         fs::create_dir_all(&fake).unwrap();
-        let path = fake.join(tool);
         let calls = self.root.join("calls");
-        fs::write(
-            &path,
-            format!(
+        write_executable(
+            &fake.join(tool),
+            &format!(
                 "#!/bin/sh\necho \"{tool} $*\" >> '{}'\n{answer}\n",
                 calls.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// Makes the stand-in `systemctl` say the unit is enabled and running.
@@ -118,23 +109,10 @@ impl World {
     }
 
     fn command(&self) -> Command {
-        let mut command =
-            orq_test_support::sandboxed_command(std::path::Path::new(env!("CARGO_BIN_EXE_orq")));
-        for (name, dir) in [
-            ("XDG_STATE_HOME", "state"),
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("HOME", "home"),
-        ] {
-            command.env(name, self.root.join(dir));
-        }
-        let path = format!(
-            "{}:{}",
-            self.root.join("fakebin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
+        let mut command = orq_in(&self.root);
         command
-            .env("PATH", path)
+            .env("HOME", self.root.join("home"))
+            .env("PATH", path_with(&[self.root.join("fakebin")]))
             .env("USER", "tester")
             .env("ORQ_INSTALLED_BINARY", &self.installed)
             .env_remove("INVOCATION_ID")
@@ -188,10 +166,6 @@ impl World {
                 .map(String::from)
         })
     }
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn ok(output: &Output) -> String {
@@ -295,8 +269,7 @@ fn install_warns_when_the_projects_harness_is_not_on_the_services_path_but_still
     assert!(world.unit_path().exists(), "the install goes ahead");
     let tools = world.root.join("tools");
     fs::create_dir_all(&tools).unwrap();
-    fs::write(tools.join("claude"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(tools.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&tools.join("claude"), "#!/bin/sh\n");
     let out = ok(&world.install_with_path(&[tools.to_str().unwrap()], &[]));
     assert!(
         !out.contains("runs will fail: claude"),
@@ -751,8 +724,7 @@ fn settings_stops_warning_once_the_missing_harness_is_put_on_the_servers_path() 
             .contains(&serde_json::json!(claude)),
         "{server}"
     );
-    fs::write(tools.join("claude"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(tools.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&tools.join("claude"), "#!/bin/sh\n");
     let server = &settings(&addr)["server"];
     assert!(
         !server["harness_warnings"]

@@ -6,152 +6,42 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use orq_core::project_settings::{Delivery, ProjectSettings, SaveOutcome};
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::RunStore;
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_core::project_settings::Delivery;
+use orq_test_support::{git, write_executable, write_ledger, FakeAgent, LedgerEntry};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
+use crate::support::{
+    agent_script, committing_agent, github, printed, stderr, text, wait_until, ProviderWorld,
+    World, SKIP_GATE_FIX,
+};
 
-struct World {
-    repo: GitFixture,
-    remote: PathBuf,
-    home: PathBuf,
-    ssh: PathBuf,
-    path: std::ffi::OsString,
-    provider: FakeProvider,
-    _agent: FakeAgent,
+struct Project {
+    world: ProviderWorld,
+    agent: FakeAgent,
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+impl std::ops::Deref for Project {
+    type Target = ProviderWorld;
 
-fn executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
-fn world(tag: &str) -> World {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let home = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-delivery-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("config/orq")).unwrap();
-    let ssh = home.join("ssh");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build();
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    executable(
-        &bin.join("claude"),
-        &format!(
-            "#!/bin/sh\ncase \"$*\" in *'local gate failed'*) exit 0;; esac\nexec '{}' \"$@\"\n",
-            agent.path().display()
-        ),
-    );
-    let mut dirs = vec![bin, provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(dirs).unwrap();
-    World {
-        repo,
-        remote,
-        home,
-        ssh,
-        path,
-        provider,
-        _agent: agent,
+    fn deref(&self) -> &ProviderWorld {
+        &self.world
     }
 }
 
-fn orq(w: &World, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(args)
-        .env("XDG_CONFIG_HOME", w.home.join("config"))
-        .env("XDG_DATA_HOME", w.home.join("data"))
-        .env("XDG_STATE_HOME", w.home.join("state"))
-        .env("XDG_CACHE_HOME", w.home.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", &w.path)
-        .output()
-        .unwrap()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn save_delivery(w: &World, delivery: Delivery) {
-    let base = w.home.clone();
-    let roots = StorageRoots::resolve(&|name| match name {
-        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
-        "XDG_CONFIG_HOME" => Some(base.join("config").display().to_string()),
-        "XDG_STATE_HOME" => Some(base.join("state").display().to_string()),
-        "XDG_CACHE_HOME" => Some(base.join("cache").display().to_string()),
-        _ => None,
-    })
-    .unwrap();
-    roots.create_all().unwrap();
-    let mut store = Store::open(&roots.database()).unwrap();
-    let root = std::fs::canonicalize(w.repo.root()).unwrap();
-    let revision = store.project_settings(&root).unwrap().revision;
-    let settings = ProjectSettings {
-        delivery,
-        ..ProjectSettings::default()
-    };
-    assert!(matches!(
-        store
-            .save_project_settings(&root, revision, &settings)
-            .unwrap(),
-        SaveOutcome::Saved { .. }
-    ));
+fn world(tag: &str) -> Project {
+    let world = World::new("orq-run-delivery", tag);
+    write_ledger(world.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    let agent = committing_agent();
+    agent_script(&world.base.join("bin/claude"), SKIP_GATE_FIX, &agent);
+    Project {
+        world: world.with_provider(github().build()),
+        agent,
+    }
 }
 
 /// The project's record names the removed push delivery, as one saved before it was removed does.
 fn save_removed_push(w: &World) {
-    save_delivery(w, Delivery::Review);
-    let db = rusqlite::Connection::open(w.home.join("data/orq/orq.db")).unwrap();
+    w.save_delivery(Delivery::Review);
+    let db = rusqlite::Connection::open(w.base.join("data/orq/orq.db")).unwrap();
     assert_eq!(
         db.execute("UPDATE project_settings SET delivery = 'push'", [])
             .unwrap(),
@@ -159,40 +49,18 @@ fn save_removed_push(w: &World) {
     );
 }
 
-fn run(w: &World, extra: &[&str]) -> Output {
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    let mut args = vec![
-        "run",
-        "--repo",
-        &repo,
-        "--feature",
-        "COM-01",
-        "--remote",
-        "origin",
-        "--target",
-        "main",
-        "--no-ci-check",
-    ];
-    args.extend_from_slice(extra);
-    orq(w, &args)
+fn run(w: &ProviderWorld, extra: &[&str]) -> Output {
+    w.run_feature(&w.path, "COM-01")
+        .arg("--no-ci-check")
+        .args(extra)
+        .output()
+        .unwrap()
 }
 
-fn store(w: &World) -> RunStore {
-    RunStore::new(&w.home.join("state/orq"))
-}
-
-fn only_run_delivery(w: &World, extra: &[&str]) -> Delivery {
+fn only_run_delivery(w: &ProviderWorld, extra: &[&str]) -> Delivery {
     let out = run(w, extra);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let ids = store(w).run_ids().unwrap();
-    assert_eq!(ids.len(), 1);
-    store(w).load(&ids[0]).unwrap().delivery
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    w.store().load(&w.only_run()).unwrap().delivery
 }
 
 #[test]
@@ -204,7 +72,7 @@ fn a_run_records_the_flag_s_delivery_else_the_project_s_else_review() {
     );
 
     let saved = world("saved");
-    save_delivery(&saved, Delivery::MergeLocal);
+    saved.save_delivery(Delivery::MergeLocal);
     assert_eq!(
         only_run_delivery(&saved, &[]),
         Delivery::MergeLocal,
@@ -212,7 +80,7 @@ fn a_run_records_the_flag_s_delivery_else_the_project_s_else_review() {
     );
 
     let flagged = world("flagged");
-    save_delivery(&flagged, Delivery::MergeLocal);
+    flagged.save_delivery(Delivery::MergeLocal);
     assert_eq!(
         only_run_delivery(&flagged, &["--delivery", "review"]),
         Delivery::Review,
@@ -225,15 +93,15 @@ fn a_delivery_flag_that_names_no_mode_is_refused_before_anything_starts() {
     let w = world("refused");
     for bad in ["ship", "merge_local", ""] {
         let out = run(&w, &["--delivery", bad, "--check"]);
-        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", text(&out.stderr));
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {}", stderr(&out));
         assert!(
-            text(&out.stderr).contains("--delivery"),
+            stderr(&out).contains("--delivery"),
             "{bad:?}: {}",
-            text(&out.stderr)
+            stderr(&out)
         );
     }
     assert!(
-        store(&w).run_ids().unwrap_or_default().is_empty(),
+        w.store().run_ids().unwrap_or_default().is_empty(),
         "nothing was recorded"
     );
 }
@@ -249,110 +117,39 @@ fn the_removed_push_delivery_flag_is_refused_with_what_to_use_instead() {
         &["--delivery", "push"][..],
     ] {
         let out = run(&w, extra);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{extra:?}: {}",
-            text(&out.stderr)
-        );
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {}", stderr(&out));
         assert!(
-            text(&out.stderr).contains(PUSH_REMOVED),
+            stderr(&out).contains(PUSH_REMOVED),
             "{extra:?}: {}",
-            text(&out.stderr)
+            stderr(&out)
         );
     }
     assert!(
-        store(&w).run_ids().unwrap_or_default().is_empty(),
+        w.store().run_ids().unwrap_or_default().is_empty(),
         "nothing was recorded"
     );
-}
-
-/// A gate that asks the run it belongs to to pause at its next boundary.
-fn pausing_gate(w: &World) {
-    let script = w.home.join("gate.sh");
-    let state = w.home.join("state");
-    executable(
-        &script,
-        &format!(
-            "#!/bin/sh\n[ -e '{done}' ] && exit 0\ntouch '{done}'\nXDG_STATE_HOME='{state}' '{orq}' run pause \"$(ls '{state}/orq/runs')\" >/dev/null 2>&1\nexit 0\n",
-            done = w.home.join("paused-once").display(),
-            orq = env!("CARGO_BIN_EXE_orq"),
-            state = state.display(),
-        ),
-    );
-    std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        format!(
-            "gate = [\"{}\"]\nexplain_failures = false\n",
-            script.display()
-        ),
-    )
-    .unwrap();
 }
 
 #[test]
 fn a_resumed_run_keeps_the_delivery_it_started_with() {
     let w = world("resume");
-    pausing_gate(&w);
-    save_delivery(&w, Delivery::Review);
+    w.gate_pausing_once();
+    w.save_delivery(Delivery::Review);
     let first = run(&w, &[]);
     assert!(
         text(&first.stdout).contains("state: paused"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let paused = store(&w).run_ids().unwrap().remove(0);
+    let paused = w.only_run();
 
     // The project's setting changes while the run is paused.
-    let base = w.home.clone();
-    let roots = StorageRoots::resolve(&|name| match name {
-        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
-        _ => Some(base.join("other").display().to_string()),
-    })
-    .unwrap();
-    let mut db = Store::open(&roots.database()).unwrap();
-    let root = std::fs::canonicalize(w.repo.root()).unwrap();
-    let revision = db.project_settings(&root).unwrap().revision;
-    db.save_project_settings(
-        &root,
-        revision,
-        &ProjectSettings {
-            delivery: Delivery::MergeLocal,
-            ..ProjectSettings::default()
-        },
-    )
-    .unwrap();
+    w.save_delivery(Delivery::MergeLocal);
 
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &paused,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            &repo,
-        ],
-    );
+    let resumed = w.resume(&paused);
+    assert_eq!(resumed.status.code(), Some(0), "{}", printed(&resumed));
     assert_eq!(
-        resumed.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&resumed.stdout),
-        text(&resumed.stderr)
-    );
-    let new_id = store(&w)
-        .run_ids()
-        .unwrap()
-        .into_iter()
-        .find(|id| *id != paused)
-        .expect("a resumed run");
-    assert_eq!(
-        store(&w).load(&new_id).unwrap().delivery,
+        w.store().load(&w.resumed_run(&paused)).unwrap().delivery,
         Delivery::Review,
         "kept from the paused run"
     );
@@ -360,7 +157,7 @@ fn a_resumed_run_keeps_the_delivery_it_started_with() {
 
 /// Rewrites a run's record to name the removed push delivery, as one started before it was removed does.
 fn record_removed_push(w: &World, run_id: &str) {
-    let path = w.home.join("state/orq/runs").join(run_id).join("run.json");
+    let path = w.base.join("state/orq/runs").join(run_id).join("run.json");
     let mut record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     record["delivery"] = serde_json::Value::from("push");
@@ -370,88 +167,63 @@ fn record_removed_push(w: &World, run_id: &str) {
 #[test]
 fn a_run_recorded_with_the_removed_push_delivery_still_lists_but_is_not_resumed_with_it() {
     let w = world("push-record");
-    pausing_gate(&w);
+    w.gate_pausing_once();
     let first = run(&w, &[]);
     assert!(
         text(&first.stdout).contains("state: paused"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let paused = store(&w).run_ids().unwrap().remove(0);
+    let paused = w.only_run();
     record_removed_push(&w, &paused);
     assert_eq!(
-        store(&w).load(&paused).unwrap().delivery,
+        w.store().load(&paused).unwrap().delivery,
         Delivery::Push,
         "the record still reads"
     );
 
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    let listed = orq(&w, &["runs", "--repo", &repo]);
-    assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
+    let repo = w.repo.root().to_str().unwrap();
+    let listed = w.orq(&["runs", "--repo", repo]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
     assert!(
         text(&listed.stdout).contains(&paused),
         "{}",
         text(&listed.stdout)
     );
 
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &paused,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            &repo,
-        ],
-    );
+    let resumed = w.resume(&paused);
     assert_ne!(resumed.status.code(), Some(0), "{}", text(&resumed.stdout));
     assert!(
-        text(&resumed.stderr).contains(PUSH_REMOVED),
+        stderr(&resumed).contains(PUSH_REMOVED),
         "{}",
-        text(&resumed.stderr)
+        stderr(&resumed)
     );
     assert_eq!(
-        store(&w).run_ids().unwrap(),
+        w.store().run_ids().unwrap(),
         vec![paused.clone()],
         "no run was started"
     );
 }
 
 /// A paused run recorded with the removed push delivery, refused once on resume.
-fn paused_push_run(tag: &str) -> (World, String) {
+fn paused_push_run(tag: &str) -> (Project, String) {
     let w = world(tag);
-    pausing_gate(&w);
+    w.gate_pausing_once();
     let first = run(&w, &[]);
     assert!(
         text(&first.stdout).contains("state: paused"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let paused = store(&w).run_ids().unwrap().remove(0);
+    let paused = w.only_run();
     record_removed_push(&w, &paused);
     (w, paused)
 }
 
-fn resumed_with(w: &World, paused: &str, delivery: &str) -> orq_orchestrator::RunRecord {
+fn resumed_with(w: &ProviderWorld, paused: &str, delivery: &str) -> orq_orchestrator::RunRecord {
     let out = run(w, &["--resume", "--delivery", delivery]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let new_id = store(w)
-        .run_ids()
-        .unwrap()
-        .into_iter()
-        .find(|id| id != paused)
-        .expect("a resumed run");
-    store(w).load(&new_id).unwrap()
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    w.store().load(&w.resumed_run(paused)).unwrap()
 }
 
 #[test]
@@ -508,52 +280,27 @@ fn a_paused_push_run_resumed_with_review_named_pushes_and_opens_a_review() {
 #[test]
 fn a_paused_run_resumes_with_its_own_delivery_when_its_project_now_names_the_removed_push() {
     let w = world("resume-push-saved");
-    pausing_gate(&w);
+    w.gate_pausing_once();
     let first = run(&w, &[]);
     assert!(
         text(&first.stdout).contains("state: paused"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let paused = store(&w).run_ids().unwrap().remove(0);
+    let paused = w.only_run();
     save_removed_push(&w);
 
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &paused,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            &repo,
-        ],
-    );
+    let resumed = w.resume(&paused);
+    assert_eq!(resumed.status.code(), Some(0), "{}", printed(&resumed));
     assert_eq!(
-        resumed.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&resumed.stdout),
-        text(&resumed.stderr)
-    );
-    let new_id = store(&w)
-        .run_ids()
-        .unwrap()
-        .into_iter()
-        .find(|id| *id != paused)
-        .expect("a resumed run");
-    assert_eq!(
-        store(&w).load(&new_id).unwrap().delivery,
+        w.store().load(&w.resumed_run(&paused)).unwrap().delivery,
         Delivery::Review,
         "kept from the paused run"
     );
 }
 
 fn ending(w: &World, run_id: &str) -> Option<String> {
-    store(w)
+    w.store()
         .events(run_id)
         .unwrap()
         .iter()
@@ -586,21 +333,15 @@ fn a_project_whose_saved_delivery_is_the_removed_push_refuses_to_start_a_run_unt
     save_removed_push(&w);
     for extra in [&["--check"][..], &[][..]] {
         let out = run(&w, extra);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{extra:?}: {}\n{}",
-            text(&out.stdout),
-            text(&out.stderr)
-        );
+        assert_eq!(out.status.code(), Some(2), "{extra:?}: {}", printed(&out));
         assert!(
-            text(&out.stderr).contains(PUSH_REMOVED),
+            stderr(&out).contains(PUSH_REMOVED),
             "{extra:?}: {}",
-            text(&out.stderr)
+            stderr(&out)
         );
     }
     assert!(
-        store(&w).run_ids().unwrap_or_default().is_empty(),
+        w.store().run_ids().unwrap_or_default().is_empty(),
         "nothing was recorded"
     );
     assert!(
@@ -619,20 +360,14 @@ fn a_project_whose_saved_delivery_is_the_removed_push_refuses_to_start_a_run_unt
 fn a_merge_local_run_still_leaves_its_local_review_report() {
     let w = world("merge-report");
     let out = run(&w, &["--delivery", "merge-local"]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let id = store(&w).run_ids().unwrap().remove(0);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let id = w.only_run();
 
-    let shown = orq(&w, &["review", "show", &id, "--json"]);
+    let shown = w.orq(&["review", "show", &id, "--json"]);
     assert!(
         shown.status.success(),
         "the Reviews tab has the merged head's report: {}",
-        text(&shown.stderr)
+        stderr(&shown)
     );
 }
 
@@ -651,21 +386,15 @@ fn a_merge_local_run_fast_forwards_the_checked_out_base_branch_and_pushes_nothin
     let w = world("merge");
     let remote_main = rev(&w.remote, "refs/heads/main");
     let out = run(&w, &["--delivery", "merge-local"]);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains("state: merged"),
         "{}",
         text(&out.stdout)
     );
 
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     let head = rev(w.repo.root(), &format!("refs/heads/{}", record.branch));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -697,7 +426,7 @@ fn a_merge_local_run_fast_forwards_the_checked_out_base_branch_and_pushes_nothin
     );
     assert_eq!(ending(&w, &id).as_deref(), Some("merged"));
     assert_eq!(
-        orq_orchestrator::summarize_run(&store(&w).events(&id).unwrap())
+        orq_orchestrator::summarize_run(&w.store().events(&id).unwrap())
             .phase
             .as_str(),
         "completed"
@@ -716,21 +445,15 @@ fn a_merge_local_run_into_a_checkout_with_uncommitted_changes_is_blocked_and_kee
     std::fs::write(w.repo.root().join("feature.txt"), "edited, not committed\n").unwrap();
     git(w.repo.root(), &["add", "feature.txt"]);
     let out = run(&w, &["--delivery", "merge-local"]);
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("uncommitted changes"),
+        stderr(&out).contains("uncommitted changes"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
 
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -754,19 +477,13 @@ fn a_merge_local_run_into_a_checkout_with_uncommitted_changes_is_blocked_and_kee
 }
 
 /// A merge-local run blocked because the checkout has its own feature.txt staged, which the run adds.
-fn blocked_on_a_dirty_checkout(tag: &str) -> (World, String) {
+fn blocked_on_a_dirty_checkout(tag: &str) -> (Project, String) {
     let w = world(tag);
     std::fs::write(w.repo.root().join("feature.txt"), "edited, not committed\n").unwrap();
     git(w.repo.root(), &["add", "feature.txt"]);
     let out = run(&w, &["--delivery", "merge-local"]);
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let id = store(&w).run_ids().unwrap().remove(0);
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
+    let id = w.only_run();
     (w, id)
 }
 
@@ -775,38 +492,24 @@ fn merging_a_run_blocked_on_a_dirty_checkout_with_set_aside_delivers_it_and_name
 ) {
     let (w, blocked) = blocked_on_a_dirty_checkout("merge-set-aside");
     let repo = w.repo.root().to_str().unwrap().to_string();
-    let out = orq(
-        &w,
-        &[
-            "run",
-            "merge",
-            &blocked,
-            "--set-aside",
-            "--no-ci-check",
-            "--repo",
-            &repo,
-        ],
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    let out = w.orq(&[
+        "run",
+        "merge",
+        &blocked,
+        "--set-aside",
+        "--no-ci-check",
+        "--repo",
+        &repo,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains("state: merged"),
         "{}",
         text(&out.stdout)
     );
 
-    let merged = store(&w)
-        .run_ids()
-        .unwrap()
-        .into_iter()
-        .find(|id| *id != blocked)
-        .expect("a resumed run");
-    let record = store(&w).load(&merged).unwrap();
+    let merged = w.resumed_run(&blocked);
+    let record = w.store().load(&merged).unwrap();
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
         rev(w.repo.root(), &format!("refs/heads/{}", record.branch)),
@@ -818,7 +521,8 @@ fn merging_a_run_blocked_on_a_dirty_checkout_with_set_aside_delivers_it_and_name
         !stash.is_empty(),
         "the conflicting changes are kept in a stash entry"
     );
-    let completed = store(&w)
+    let completed = w
+        .store()
         .events(&merged)
         .unwrap()
         .into_iter()
@@ -843,26 +547,22 @@ fn merging_with_set_aside_a_run_not_blocked_on_a_dirty_checkout_is_refused() {
     let first = run(&w, &["--delivery", "merge-local"]);
     assert!(
         text(&first.stdout).contains("state: merged"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let merged = store(&w).run_ids().unwrap().remove(0);
+    let merged = w.only_run();
     let main = rev(w.repo.root(), "refs/heads/main");
 
     let repo = w.repo.root().to_str().unwrap().to_string();
-    let out = orq(
-        &w,
-        &["run", "merge", &merged, "--set-aside", "--repo", &repo],
-    );
+    let out = w.orq(&["run", "merge", &merged, "--set-aside", "--repo", &repo]);
     assert_ne!(out.status.code(), Some(0));
     assert!(
-        text(&out.stderr).contains("this run is not waiting on a dirty checkout"),
+        stderr(&out).contains("this run is not waiting on a dirty checkout"),
         "{}",
-        text(&out.stderr)
+        stderr(&out)
     );
     assert_eq!(
-        store(&w).run_ids().unwrap(),
+        w.store().run_ids().unwrap(),
         vec![merged],
         "nothing was resumed"
     );
@@ -891,18 +591,16 @@ fn commit_on_local_main(w: &World, file: &str, contents: &str) -> String {
 
 /// Has the implementer, on its first call, commit `file` to the local main in the project root: the
 /// run started from main, and main then moves on while it works. The commit is found by its message.
-fn local_main_moves_while_implementing(w: &World, file: &str, contents: &str) {
+fn local_main_moves_while_implementing(w: &Project, file: &str, contents: &str) {
     let root = w.repo.root().display();
-    let done = w.home.join("moved");
+    let done = w.base.join("moved");
     let commit = format!(
         "[ -f '{done}' ] || {{ touch '{done}'; printf '%s' '{contents}' > '{root}/{file}'; git -C '{root}' add '{file}'; git -C '{root}' -c user.name=Someone -c user.email=someone@example.invalid commit --quiet -m 'local: {file}'; }}",
         done = done.display(),
         contents = contents.trim_end(),
     );
-    executable(
-        &w.home.join("bin/claude"),
-        &format!("#!/bin/sh\ncase \"$*\" in *'local gate failed'*) exit 0;; esac\n{commit}\nexec '{}' \"$@\"\n", w._agent.path().display()),
-    );
+    let first = format!("{SKIP_GATE_FIX}\n{commit}");
+    agent_script(&w.base.join("bin/claude"), &first, &w.agent);
 }
 
 fn moved_main(w: &World, file: &str) -> String {
@@ -914,16 +612,11 @@ fn gate_that_records_its_base(w: &World, tag: &str, script: &str) -> PathBuf {
     let seen = orq_test_support::process_temp_dir()
         .join(format!("orq-merge-gate-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_file(&seen);
-    std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
     let body = format!("echo \"$GATE_BASE\" >> '{}'; {script}", seen.display());
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        format!(
-            "gate = [\"sh\", \"-c\", {}]\n",
-            serde_json::to_string(&body).unwrap()
-        ),
-    )
-    .unwrap();
+    w.run_settings(&format!(
+        "gate = [\"sh\", \"-c\", {}]\n",
+        serde_json::to_string(&body).unwrap()
+    ));
     seen
 }
 
@@ -931,7 +624,7 @@ fn gate_that_records_its_base(w: &World, tag: &str, script: &str) -> PathBuf {
 /// passes: the run's first gate is green, then the merge finds main moved and catches up with it.
 fn main_moves_at_first_gate(w: &World, file: &str, contents: &str, then: &str) -> String {
     let root = w.repo.root().display();
-    let done = w.home.join("moved-at-gate");
+    let done = w.base.join("moved-at-gate");
     format!(
         "[ -f '{done}' ] || {{ touch '{done}'; printf '%s' '{contents}' > '{root}/{file}'; git -C '{root}' add '{file}'; git -C '{root}' -c user.name=Someone -c user.email=someone@example.invalid commit --quiet -m 'local: {file}'; exit 0; }}; {then}",
         done = done.display(),
@@ -958,20 +651,14 @@ fn a_merge_local_run_whose_base_moved_before_its_gate_runs_the_gate_once_on_it_a
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains("state: merged"),
         "{}",
         text(&out.stdout)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     let head = rev(w.repo.root(), &format!("refs/heads/{}", record.branch));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -992,7 +679,7 @@ fn a_merge_local_run_whose_base_moved_before_its_gate_runs_the_gate_once_on_it_a
         vec![local_main.clone()],
         "one gate, on the branch rebased onto the local main before it"
     );
-    let events = store(&w).events(&id).unwrap();
+    let events = w.store().events(&id).unwrap();
     let rebased: Vec<_> = events
         .iter()
         .filter(|e| e.kind == "rebase.completed")
@@ -1019,22 +706,17 @@ fn a_merge_local_run_whose_rebase_conflict_its_session_leaves_unresolved_is_bloc
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "feature.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("is still in progress after the fix session"),
+        stderr(&out).contains("is still in progress after the fix session"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
-    let conflict = store(&w)
+    let conflict = w
+        .store()
         .events(&id)
         .unwrap()
         .into_iter()
@@ -1071,20 +753,14 @@ fn a_merge_local_run_whose_base_keeps_moving_is_blocked_after_three_catch_ups() 
 
     let out = run(&w, &["--delivery", "merge-local"]);
 
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("main moved since this run rebased onto it"),
+        stderr(&out).contains("main moved since this run rebased onto it"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
     assert_eq!(
         gate_bases(&seen).len(),
@@ -1107,19 +783,13 @@ fn a_merge_local_run_with_rebasing_off_is_blocked_when_its_base_moved_without_ca
     let out = run(&w, &["--delivery", "merge-local", "--no-rebase"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("main moved since this run rebased onto it"),
+        stderr(&out).contains("main moved since this run rebased onto it"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
+    let id = w.only_run();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -1143,19 +813,13 @@ fn a_merge_local_run_whose_gate_fails_after_catching_up_fails_with_main_left_alo
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(31),
-        "failed: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(31), "failed: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("the gate failed"),
+        stderr(&out).contains("the gate failed"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
+    let id = w.only_run();
     assert_eq!(ending(&w, &id).as_deref(), Some("failed"));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -1169,11 +833,9 @@ fn a_merge_local_run_whose_gate_fails_after_catching_up_fails_with_main_left_alo
 }
 
 /// Gives the run's gate-fix sessions `script` (sh, in the run's worktree) to run instead of doing nothing.
-fn fixer(w: &World, script: &str) {
-    executable(
-        &w.home.join("bin/claude"),
-        &format!("#!/bin/sh\ncase \"$*\" in *'local gate failed'*) {script}\nexit 0;; esac\nexec '{}' \"$@\"\n", w._agent.path().display()),
-    );
+fn fixer(w: &Project, script: &str) {
+    let first = format!("case \"$*\" in *'local gate failed'*) {script}\nexit 0;; esac");
+    agent_script(&w.base.join("bin/claude"), &first, &w.agent);
 }
 
 /// A merge-local run whose gate is green until it catches up with a local main that adds
@@ -1197,15 +859,9 @@ fn a_merge_local_run_whose_gate_is_repaired_after_catching_up_fast_forwards_main
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     let head = rev(w.repo.root(), &format!("refs/heads/{}", record.branch));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -1237,20 +893,14 @@ fn a_merge_local_run_whose_gate_fails_for_an_unrelated_reason_after_catching_up_
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("unrelated to this run"),
+        stderr(&out).contains("unrelated to this run"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -1270,20 +920,14 @@ fn a_merge_local_run_whose_repair_after_catching_up_is_not_committed_is_blocked_
     let out = run(&w, &["--delivery", "merge-local"]);
     let local_main = moved_main(&w, "local.txt");
 
-    assert_eq!(
-        out.status.code(),
-        Some(30),
-        "blocked: {}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(30), "blocked: {}", printed(&out));
     assert!(
-        text(&out.stderr).contains("uncommitted changes"),
+        stderr(&out).contains("uncommitted changes"),
         "the reason is given: {}",
-        text(&out.stderr)
+        stderr(&out)
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let record = store(&w).load(&id).unwrap();
+    let id = w.only_run();
+    let record = w.store().load(&id).unwrap();
     assert_eq!(ending(&w, &id).as_deref(), Some("blocked"));
     assert_eq!(
         rev(w.repo.root(), "refs/heads/main"),
@@ -1308,29 +952,23 @@ fn a_merge_local_run_that_catches_up_with_a_base_adding_a_stack_reports_the_step
         "package.json",
         "{\"scripts\": {\"test\": \"node test.js\"}}\n",
     );
-    let npm_runs = w.home.join("npm-runs");
-    executable(
-        &w.home.join("bin/npm"),
+    let npm_runs = w.base.join("npm-runs");
+    write_executable(
+        &w.base.join("bin/npm"),
         &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", npm_runs.display()),
     );
 
     let out = run(&w, &["--delivery", "merge-local"]);
 
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     assert_eq!(
         std::fs::read_to_string(&npm_runs).unwrap_or_default(),
         "run test\n",
         "the gate after catching up ran the test script once"
     );
-    let id = store(&w).run_ids().unwrap().remove(0);
-    let shown = orq(&w, &["review", "show", &id, "--json"]);
-    assert!(shown.status.success(), "{}", text(&shown.stderr));
+    let id = w.only_run();
+    let shown = w.orq(&["review", "show", &id, "--json"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
     let report: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert_eq!(
         report["tests"]["commands"],
@@ -1345,25 +983,16 @@ fn a_merge_local_run_that_catches_up_with_a_base_adding_a_stack_reports_the_step
 fn merging_with_set_aside_detached_names_the_run_that_carries_on_and_it_still_merges() {
     let (w, blocked) = blocked_on_a_dirty_checkout("merge-set-aside-detached");
     let repo = w.repo.root().to_str().unwrap().to_string();
-    let out = orq(
-        &w,
-        &[
-            "run",
-            "merge",
-            &blocked,
-            "--set-aside",
-            "--detach",
-            "--repo",
-            &repo,
-        ],
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    let out = w.orq(&[
+        "run",
+        "merge",
+        &blocked,
+        "--set-aside",
+        "--detach",
+        "--repo",
+        &repo,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
 
     let stdout = text(&out.stdout);
     let merged = stdout
@@ -1372,15 +1001,11 @@ fn merging_with_set_aside_detached_names_the_run_that_carries_on_and_it_still_me
         .expect("names the run that carries on")
         .to_string();
     assert_ne!(merged, blocked, "{stdout}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     // The detached runner records the run as it starts, so it may not be there yet.
-    let ended = |run: &str| {
-        store(&w)
-            .events(run)
+    wait_until("the run that carries on to end", || {
+        w.store()
+            .events(&merged)
             .is_ok_and(|events| events.iter().any(|e| e.kind == "run.completed"))
-    };
-    while !ended(&merged) && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    });
     assert_eq!(ending(&w, &merged).as_deref(), Some("merged"));
 }

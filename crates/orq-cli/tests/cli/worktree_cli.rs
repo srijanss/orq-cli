@@ -9,29 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_test_support::git;
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::review_report_cli::commit;
+use crate::support::{head_of, orq_in, printed};
 
 struct Sandbox {
     home: PathBuf,
@@ -52,8 +33,7 @@ impl Sandbox {
             ".claude/settings.local.json\n.claude/worktrees/\n",
         )
         .unwrap();
-        git(&repo, &["add", "."]);
-        git(&repo, &["commit", "-q", "-m", "base"]);
+        commit(&repo, "base");
         Sandbox { home, repo }
     }
 
@@ -62,19 +42,15 @@ impl Sandbox {
     }
 
     fn orq_in(&self, dir: &Path, args: &[&str], stdin: &str) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.current_dir(dir);
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command
+        let mut child = orq_in(&self.home)
+            .current_dir(dir)
+            .args(args)
+            .env("HOME", &self.home)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap();
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         child
             .stdin
             .take()
@@ -112,7 +88,7 @@ impl Sandbox {
                 remote: "origin".to_string(),
                 provider: "github".to_string(),
                 target_branch: "main".to_string(),
-                base_sha: git(&self.repo, &["rev-parse", "main"]),
+                base_sha: head_of(&self.repo),
                 branch: branch.to_string(),
                 worktree: path.clone(),
                 repository: String::new(),
@@ -140,8 +116,7 @@ impl Sandbox {
     fn unmerged(&self, run_id: &str, branch: &str) -> PathBuf {
         let path = self.kept(run_id, branch);
         std::fs::write(path.join("b.txt"), "b\n").unwrap();
-        git(&path, &["add", "."]);
-        git(&path, &["commit", "-q", "-m", "b"]);
+        commit(&path, "b");
         path
     }
 
@@ -182,20 +157,16 @@ impl Sandbox {
     }
 }
 
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 #[test]
 fn list_shows_each_kept_worktree_with_its_run_commits_files_and_size() {
     let s = Sandbox::new("list");
     let none = s.orq(&["worktree", "list", "--repo", s.repo_arg()], "");
-    assert!(none.status.success(), "{}", text(&none));
-    assert!(text(&none).contains("No kept worktrees"), "{}", text(&none));
+    assert!(none.status.success(), "{}", printed(&none));
+    assert!(
+        printed(&none).contains("No kept worktrees"),
+        "{}",
+        printed(&none)
+    );
 
     let merged = s.kept("run-1", "fix--A");
     std::fs::create_dir_all(merged.join(".claude")).unwrap();
@@ -203,7 +174,7 @@ fn list_shows_each_kept_worktree_with_its_run_commits_files_and_size() {
     s.unmerged("run-2", "fix--B");
 
     let out = s.orq(&["worktree", "list", "--repo", s.repo_arg()], "");
-    let shown = text(&out);
+    let shown = printed(&out);
     assert!(out.status.success(), "{shown}");
     assert!(shown.contains("Kept worktrees: 2"), "{shown}");
     let line_a = shown.lines().find(|l| l.contains("fix--A")).expect(&shown);
@@ -230,7 +201,7 @@ fn list_says_a_stopped_run_has_no_commits_yet_and_can_be_resumed() {
     let s = Sandbox::new("resumable-list");
     s.stopped("run-1", "fix--A");
 
-    let shown = text(&s.orq(&["worktree", "list", "--repo", s.repo_arg()], ""));
+    let shown = printed(&s.orq(&["worktree", "list", "--repo", s.repo_arg()], ""));
 
     let line = shown.lines().find(|l| l.contains("fix--A")).expect(&shown);
     assert!(
@@ -251,7 +222,7 @@ fn removing_a_resumable_worktree_needs_force_and_says_it_ends_the_resume() {
     let remove = ["worktree", "remove", "--repo", s.repo_arg(), "fix--A"];
 
     let refused = s.orq(&remove, "");
-    let shown = text(&refused);
+    let shown = printed(&refused);
     assert!(
         !refused.status.success()
             && shown.contains("its run can still be resumed; deleting it ends that")
@@ -262,7 +233,7 @@ fn removing_a_resumable_worktree_needs_force_and_says_it_ends_the_resume() {
 
     let forced = [&remove[..], &["--force"]].concat();
     let asked = s.orq(&forced, "n\n");
-    let shown = text(&asked);
+    let shown = printed(&asked);
     assert!(
         shown.contains(
             "Delete this worktree and its branch? Its run can then no longer be resumed."
@@ -272,7 +243,7 @@ fn removing_a_resumable_worktree_needs_force_and_says_it_ends_the_resume() {
     assert!(path.exists() && s.branch_exists("fix--A"), "{shown}");
 
     let typed = s.orq(&forced, "fix--A\n");
-    assert!(typed.status.success(), "{}", text(&typed));
+    assert!(typed.status.success(), "{}", printed(&typed));
     assert!(!path.exists() && !s.branch_exists("fix--A"));
 }
 
@@ -286,22 +257,26 @@ fn remove_deletes_a_merged_worktree_after_a_yes_and_keeps_it_on_a_no() {
         "n\n",
     );
     assert!(
-        text(&declined).contains("Delete this worktree and its branch?"),
+        printed(&declined).contains("Delete this worktree and its branch?"),
         "{}",
-        text(&declined)
+        printed(&declined)
     );
     assert!(
         !declined.status.success() && path.exists() && s.branch_exists("fix--A"),
         "{}",
-        text(&declined)
+        printed(&declined)
     );
 
     let out = s.orq(
         &["worktree", "remove", "--repo", s.repo_arg(), "fix--A"],
         "y\n",
     );
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("Deleted fix--A"), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
+    assert!(
+        printed(&out).contains("Deleted fix--A"),
+        "{}",
+        printed(&out)
+    );
     assert!(!path.exists() && !s.branch_exists("fix--A"));
 }
 
@@ -321,8 +296,12 @@ fn unmerged_work_needs_force_and_its_branch_typed_back_unless_yes() {
         ],
         "",
     );
-    assert!(!refused.status.success(), "{}", text(&refused));
-    assert!(text(&refused).contains("--force"), "{}", text(&refused));
+    assert!(!refused.status.success(), "{}", printed(&refused));
+    assert!(
+        printed(&refused).contains("--force"),
+        "{}",
+        printed(&refused)
+    );
     assert!(path.exists() && s.branch_exists("fix--B"));
 
     let mistyped = s.orq(
@@ -337,14 +316,14 @@ fn unmerged_work_needs_force_and_its_branch_typed_back_unless_yes() {
         "fix--\n",
     );
     assert!(
-        text(&mistyped).contains("1 commit not on main"),
+        printed(&mistyped).contains("1 commit not on main"),
         "{}",
-        text(&mistyped)
+        printed(&mistyped)
     );
     assert!(
         !mistyped.status.success() && path.exists(),
         "{}",
-        text(&mistyped)
+        printed(&mistyped)
     );
 
     let typed = s.orq(
@@ -358,7 +337,7 @@ fn unmerged_work_needs_force_and_its_branch_typed_back_unless_yes() {
         ],
         "fix--B\n",
     );
-    assert!(typed.status.success(), "{}", text(&typed));
+    assert!(typed.status.success(), "{}", printed(&typed));
     assert!(!path.exists() && !s.branch_exists("fix--B"));
 
     let other = s.unmerged("run-2", "fix--C");
@@ -374,7 +353,7 @@ fn unmerged_work_needs_force_and_its_branch_typed_back_unless_yes() {
         ],
         "",
     );
-    assert!(yes.status.success(), "{}", text(&yes));
+    assert!(yes.status.success(), "{}", printed(&yes));
     assert!(!other.exists());
 }
 
@@ -393,13 +372,17 @@ fn an_unknown_branch_or_a_bad_command_line_is_refused() {
         "",
     );
     assert!(!out.status.success());
-    assert!(text(&out).contains("no kept worktree"), "{}", text(&out));
-    let bad = s.orq(&["worktree", "remove", "--repo", s.repo_arg()], "");
-    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
     assert!(
-        text(&bad).contains("orq worktree list|remove"),
+        printed(&out).contains("no kept worktree"),
         "{}",
-        text(&bad)
+        printed(&out)
+    );
+    let bad = s.orq(&["worktree", "remove", "--repo", s.repo_arg()], "");
+    assert_eq!(bad.status.code(), Some(2), "{}", printed(&bad));
+    assert!(
+        printed(&bad).contains("orq worktree list|remove"),
+        "{}",
+        printed(&bad)
     );
 }
 
@@ -408,19 +391,19 @@ fn storage_status_counts_the_kept_worktrees() {
     let s = Sandbox::new("status");
     let none = s.orq(&["storage", "status"], "");
     assert!(
-        text(&none).contains("kept worktrees: none"),
+        printed(&none).contains("kept worktrees: none"),
         "{}",
-        text(&none)
+        printed(&none)
     );
     s.kept("run-1", "fix--A");
     s.unmerged("run-2", "fix--B");
     let out = s.orq(&["storage", "status"], "");
-    assert!(out.status.success(), "{}", text(&out));
-    let line = text(&out)
+    assert!(out.status.success(), "{}", printed(&out));
+    let line = printed(&out)
         .lines()
         .find(|l| l.starts_with("kept worktrees:"))
         .map(String::from)
-        .expect(&text(&out));
+        .expect(&printed(&out));
     assert!(
         line.starts_with("kept worktrees: 2 in 1 project(s)"),
         "{line}"
@@ -435,9 +418,9 @@ fn a_relative_repo_path_lists_and_removes_like_an_absolute_one() {
 
     let listed = s.orq_in(&s.repo, &["worktree", "list", "--repo", "."], "");
     assert!(
-        text(&listed).contains("fix--A") && text(&listed).contains("safe to delete"),
+        printed(&listed).contains("fix--A") && printed(&listed).contains("safe to delete"),
         "{}",
-        text(&listed)
+        printed(&listed)
     );
 
     let out = s.orq_in(
@@ -445,6 +428,6 @@ fn a_relative_repo_path_lists_and_removes_like_an_absolute_one() {
         &["worktree", "remove", "--repo", ".", "fix--A", "--yes"],
         "",
     );
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     assert!(!path.exists() && !s.branch_exists("fix--A"));
 }

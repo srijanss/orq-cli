@@ -1,30 +1,20 @@
 //! Parts removed to keep orq minimal answer like anything orq does not know: a removed command
 //! prints the usage, which no longer lists it.
 
-fn orq(args: &[&str]) -> std::process::Output {
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command.args(args);
-    command.output().unwrap()
+use orq_test_support::{git, sandboxed_command, write_ledger, GitFixture, LedgerEntry};
+
+use crate::run_active_limit::roots;
+use crate::support::{orq_beside, orq_with_state, stderr, text};
+
+pub(crate) fn orq(args: &[&str]) -> std::process::Output {
+    let mut command = sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    command.args(args).output().unwrap()
 }
 
 #[test]
 fn orq_review_backfill_prints_the_usage_like_an_unknown_command() {
-    let unknown = orq(&["review", "no-such-command"]);
-    let output = orq(&["review", "backfill"]);
+    let stderr = assert_answers_like(&["review", "backfill"], &["review", "no-such-command"]);
 
-    assert_eq!(output.status.code(), Some(2));
-    assert!(
-        output.stdout.is_empty(),
-        "stdout: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        stderr,
-        String::from_utf8_lossy(&unknown.stderr),
-        "the same usage as an unknown command"
-    );
-    assert!(stderr.starts_with("usage: orq "), "{stderr}");
     assert!(!stderr.contains("orq review backfill"), "{stderr}");
 }
 
@@ -34,15 +24,11 @@ fn assert_answers_like(args: &[&str], like: &[&str]) -> String {
     let output = orq(args);
 
     assert_eq!(output.status.code(), Some(2), "{args:?}");
-    assert!(
-        output.stdout.is_empty(),
-        "stdout: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.stdout.is_empty(), "stdout: {}", text(&output.stdout));
+    let stderr = text(&output.stderr);
     assert_eq!(
         stderr,
-        String::from_utf8_lossy(&expected.stderr),
+        text(&expected.stderr),
         "{args:?} answers as {like:?} does"
     );
     assert!(stderr.starts_with("usage: orq "), "{stderr}");
@@ -147,21 +133,9 @@ fn design_issues_on_orq_run_resume_is_a_usage_error_like_an_unknown_flag() {
 /// frontend/standard kind, and `orq run --check` starts it with no design settings and no design reviewer.
 #[test]
 fn a_feature_an_older_orq_kept_frontend_lists_and_runs_like_any_other() {
-    let repo = orq_test_support::GitFixture::new();
-    orq_test_support::write_ledger(
-        repo.root(),
-        &[orq_test_support::LedgerEntry::new("page", "pending")],
-    );
-    let home = repo.root().with_extension("orq-home");
-    let roots = orq_core::storage::StorageRoots::resolve(&|name| match name {
-        "XDG_DATA_HOME" => Some(home.join("data").display().to_string()),
-        "XDG_CONFIG_HOME" => Some(home.join("config").display().to_string()),
-        "XDG_STATE_HOME" => Some(home.join("state").display().to_string()),
-        "XDG_CACHE_HOME" => Some(home.join("cache").display().to_string()),
-        _ => None,
-    })
-    .unwrap();
-    roots.create_all().unwrap();
+    let repo = GitFixture::new();
+    write_ledger(repo.root(), &[LedgerEntry::new("page", "pending")]);
+    let roots = roots(&repo.root().with_extension("orq-home"));
     drop(orq_core::store::Store::open(&roots.database()).unwrap());
     let root = std::fs::canonicalize(repo.root()).unwrap();
     rusqlite::Connection::open(roots.database())
@@ -171,20 +145,12 @@ fn a_feature_an_older_orq_kept_frontend_lists_and_runs_like_any_other() {
             [root.to_str().unwrap()],
         )
         .unwrap();
-    let remote = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo.root())
-        .args(["remote", "add", "origin", "git@github.com:o/r.git"])
-        .output()
-        .unwrap();
-    assert!(remote.status.success());
+    git(
+        repo.root(),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
     let orq_here = |args: &[&str]| {
-        orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-            .env("XDG_DATA_HOME", home.join("data"))
-            .env("XDG_STATE_HOME", home.join("state"))
-            .env("XDG_CONFIG_HOME", home.join("config"))
-            .env("XDG_CACHE_HOME", home.join("cache"))
-            .env_remove("TDD_FEATURES_PATH")
+        orq_beside(&repo)
             .args(args)
             .arg("--repo")
             .arg(repo.root())
@@ -193,11 +159,7 @@ fn a_feature_an_older_orq_kept_frontend_lists_and_runs_like_any_other() {
     };
 
     let listed = orq_here(&["features"]);
-    assert!(
-        listed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&listed.stderr)
-    );
+    assert!(listed.status.success(), "{}", stderr(&listed));
     let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed[0]["name"], "page");
     assert!(listed[0].get("kind").is_none(), "{listed}");
@@ -215,14 +177,14 @@ fn a_feature_an_older_orq_kept_frontend_lists_and_runs_like_any_other() {
     assert!(
         checked.status.success(),
         "a run needs no design settings: {}",
-        String::from_utf8_lossy(&checked.stderr)
+        stderr(&checked)
     );
 }
 
 /// Runs recorded while Herdr support was there hold `herdr.pane` events; they still load and list.
 #[test]
 fn a_run_record_holding_a_herdr_pane_event_still_lists() {
-    let fixture = orq_test_support::GitFixture::new();
+    let fixture = GitFixture::new();
     let state = orq_test_support::process_temp_dir().join("removed-parts-herdr-pane");
     let _ = std::fs::remove_dir_all(&state);
     std::fs::create_dir_all(&state).unwrap();
@@ -232,11 +194,7 @@ fn a_run_record_holding_a_herdr_pane_event_still_lists() {
         "--cwd",
         fixture.root().to_str().unwrap(),
     ]);
-    assert!(
-        inspect.status.success(),
-        "{}",
-        String::from_utf8_lossy(&inspect.stderr)
-    );
+    assert!(inspect.status.success(), "{}", stderr(&inspect));
     let project: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
     let project = project["id"].as_str().unwrap();
     let store = orq_orchestrator::RunStore::new(&state.join("orq"));
@@ -283,18 +241,13 @@ fn a_run_record_holding_a_herdr_pane_event_still_lists() {
             .unwrap();
     }
 
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["runs", "--repo", fixture.root().to_str().unwrap()])
-        .env("XDG_STATE_HOME", &state)
-        .output()
-        .unwrap();
-
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = orq_with_state(
+        &state,
+        &["runs", "--repo", fixture.root().to_str().unwrap()],
     );
-    let text = String::from_utf8_lossy(&output.stdout);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let text = text(&output.stdout);
     assert!(
         text.contains("run-pane") && text.contains("running") && text.contains("push"),
         "{text}"

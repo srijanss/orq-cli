@@ -2,8 +2,9 @@
 //! access is recovered when every device is lost.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
+use crate::support::{orq_in, stderr, text};
 use orq_core::passkey_store::{Passkey, PasskeyStore};
 use orq_core::storage::StorageRoots;
 
@@ -22,18 +23,11 @@ fn setup(tag: &str) -> (PathBuf, StorageRoots) {
 }
 
 fn orq(root: &Path, args: &[&str]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    command.args(args);
-    for (name, dir) in [
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_CACHE_HOME", "cache"),
-        ("HOME", "home"),
-    ] {
-        command.env(name, root.join(dir));
-    }
-    command.output().unwrap()
+    orq_in(root)
+        .env("HOME", root.join("home"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn key(label: &str, id: &str) -> Passkey {
@@ -46,21 +40,18 @@ fn key(label: &str, id: &str) -> Passkey {
     }
 }
 
-fn out(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).to_string()
-}
-
 #[test]
 fn list_shows_each_passkey_by_label_and_id_and_says_so_when_there_are_none() {
     let (root, roots) = setup("list");
     let empty = orq(&root, &["remote", "passkey", "list"]);
     assert!(empty.status.success());
-    assert!(out(&empty).contains("no passkeys"), "{}", out(&empty));
+    let none = text(&empty.stdout);
+    assert!(none.contains("no passkeys"), "{none}");
     let store = PasskeyStore::open(&roots);
     store.add_first(key("phone", "AAAAAAAAAAAAAAAA")).unwrap();
     store.add(key("laptop", "BBBBBBBBBBBBBBBB")).unwrap();
     let listed = orq(&root, &["remote", "passkey", "list"]);
-    let text = out(&listed);
+    let text = text(&listed.stdout);
     assert!(listed.status.success());
     assert!(
         text.contains("phone")
@@ -82,16 +73,12 @@ fn remove_deletes_one_passkey_by_label_and_refuses_an_unknown_label() {
     store.add_first(key("phone", "AAAAAAAAAAAAAAAA")).unwrap();
     store.add(key("laptop", "BBBBBBBBBBBBBBBB")).unwrap();
     let removed = orq(&root, &["remote", "passkey", "remove", "phone"]);
-    assert!(
-        removed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&removed.stderr)
-    );
+    assert!(removed.status.success(), "{}", stderr(&removed));
     let labels: Vec<String> = store.list().unwrap().into_iter().map(|k| k.label).collect();
     assert_eq!(labels, ["laptop"]);
     let unknown = orq(&root, &["remote", "passkey", "remove", "tablet"]);
     assert!(!unknown.status.success());
-    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no passkey has that label"));
+    assert!(stderr(&unknown).contains("no passkey has that label"));
     assert_eq!(store.list().unwrap().len(), 1);
 }
 

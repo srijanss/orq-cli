@@ -3,62 +3,17 @@
 //! its own TDD session log (`.tdd-session.log`), whose `init_feature` events name what its sessions
 //! started. The ledger is read only to keep a started feature that was then abandoned out.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_ledger, FakeAgent, GitFixture, LedgerEntry};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
+use crate::support::{agent_script, github, path_with, printed, text, ProviderWorld, World};
 
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    base: PathBuf,
-    github: FakeProvider,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// A repository with a pushed `main`, pending COM-01 and COM-02, and `run_toml` as its run settings.
-fn world(tag: &str, run_toml: &str) -> World {
-    world_with_log(tag, run_toml, None)
-}
-
-/// As `world`, with `tracked_log` committed on `main` as a session log the project keeps in git.
-fn world_with_log(tag: &str, run_toml: &str, tracked_log: Option<&str>) -> World {
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-credits-own-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("config/orq")).unwrap();
-    std::fs::create_dir_all(base.join("state")).unwrap();
-    let repo = GitFixture::new();
-    // As in a real project, the TDD server's session log is ignored, not committed.
-    std::fs::write(repo.root().join(".gitignore"), ".tdd-session.log\n").unwrap();
-    git(repo.root(), &["add", ".gitignore"]);
+fn commit(dir: &Path, message: &str) {
     git(
-        repo.root(),
+        dir,
         &[
             "-c",
             "user.name=Fixture",
@@ -67,74 +22,38 @@ fn world_with_log(tag: &str, run_toml: &str, tracked_log: Option<&str>) -> World
             "commit",
             "-q",
             "-m",
-            "ignore the session log",
+            message,
         ],
     );
+}
+
+/// A repository with a pushed `main`, pending COM-01 and COM-02, and `run_toml` as its run settings.
+fn world(tag: &str, run_toml: &str) -> ProviderWorld {
+    world_with_log(tag, run_toml, None)
+}
+
+/// As `world`, with `tracked_log` committed on `main` as a session log the project keeps in git.
+fn world_with_log(tag: &str, run_toml: &str, tracked_log: Option<&str>) -> ProviderWorld {
+    let repo = GitFixture::new();
+    // As in a real project, the TDD server's session log is ignored, not committed.
+    std::fs::write(repo.root().join(".gitignore"), ".tdd-session.log\n").unwrap();
+    git(repo.root(), &["add", ".gitignore"]);
+    commit(repo.root(), "ignore the session log");
     if let Some(log) = tracked_log {
         std::fs::write(repo.root().join(".tdd-session.log"), log).unwrap();
         git(repo.root(), &["add", "-f", ".tdd-session.log"]);
-        git(
-            repo.root(),
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "commit",
-                "-q",
-                "-m",
-                "keep the session log",
-            ],
-        );
+        commit(repo.root(), "keep the session log");
     }
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let ssh = base.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let w = World::of(repo, "orq-credits-own", tag);
     write_ledger(
-        repo.root(),
+        w.repo.root(),
         &[
             LedgerEntry::new("COM-01", "pending"),
             LedgerEntry::new("COM-02", "pending"),
         ],
     );
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), run_toml).unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: base.join("state"),
-        config: base.join("config"),
-        ssh,
-        base,
-        github: github(),
-    }
-}
-
-fn github() -> FakeProvider {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build()
+    w.run_settings(run_toml);
+    w.with_provider(github().build())
 }
 
 /// A ledger file in the world's scratch space holding `entries`, to be copied over the main ledger.
@@ -155,64 +74,32 @@ fn log_init(name: &str) -> String {
 }
 
 /// A PATH (its own `bin-<tag>`) whose `claude` runs `script` (a shell fragment) before running `agent`.
-fn path_with(w: &World, tag: &str, agent: &FakeAgent, script: &str) -> std::ffi::OsString {
+fn path_running(w: &ProviderWorld, tag: &str, agent: &FakeAgent, script: &str) -> OsString {
     let bin = w.base.join(format!("bin-{tag}"));
-    let _ = std::fs::remove_dir_all(&bin);
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(
-        bin.join("claude"),
-        format!(
-            "#!/bin/sh\n{script}\nexec '{}' \"$@\"\n",
-            agent.path().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        bin.join("claude"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let mut dirs = vec![bin, w.github.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    std::env::join_paths(dirs).unwrap()
+    agent_script(&bin.join("claude"), script, agent);
+    path_with(&[bin, w.provider.bin_dir()])
 }
 
 /// `orq` with `args` on the world's repository and `path`.
-fn orq(w: &World, path: std::ffi::OsString, args: &[&str]) -> Command {
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+fn orq(w: &World, path: &OsStr, args: &[&str]) -> Command {
+    let mut command = w.orq(path);
     command
         .args(args)
         .arg("--repo")
         .arg(w.repo.root())
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", path)
         .env_remove("TDD_FEATURES_PATH");
     command
 }
 
 /// `orq run` of `feature` with `path`, started and not waited for.
-fn start_run(w: &World, feature: &str, path: std::ffi::OsString) -> std::process::Child {
-    orq(
-        w,
-        path,
-        &[
-            "run",
-            "--feature",
-            feature,
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ],
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .spawn()
-    .unwrap()
+fn start_run(w: &World, feature: &str, path: OsString) -> std::process::Child {
+    w.run_feature(&path, feature)
+        .arg("--no-ci-check")
+        .env_remove("TDD_FEATURES_PATH")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
 }
 
 /// The payloads of each run's `kind` events, keyed by the run's feature.
@@ -220,7 +107,7 @@ fn payloads_by_feature(
     w: &World,
     kind: &str,
 ) -> std::collections::BTreeMap<String, Vec<serde_json::Value>> {
-    let store = orq_orchestrator::RunStore::new(&w.state.join("orq"));
+    let store = w.store();
     let mut by_feature = std::collections::BTreeMap::new();
     for run in store.run_ids().unwrap() {
         let feature = store.load(&run).unwrap().feature_id;
@@ -278,13 +165,13 @@ fn two_runs_side_by_side_are_each_credited_only_with_the_feature_their_own_sessi
     );
     let agent_a = finishing_agent("a.txt");
     let agent_b = finishing_agent("b.txt");
-    let path_a = path_with(
+    let path_a = path_running(
         &w,
         "a",
         &agent_a,
         &side_by_side(&w, "a-extra", &ledger, "a.ready", "b.ready"),
     );
-    let path_b = path_with(
+    let path_b = path_running(
         &w,
         "b",
         &agent_b,
@@ -340,7 +227,7 @@ fn a_worktree_without_a_session_log_credits_nothing_and_says_so_once() {
     );
     let agent = finishing_agent("c.txt");
     let shared = w.repo.root().join(".tdd-features.json");
-    let path = path_with(
+    let path = path_running(
         &w,
         "no-log",
         &agent,
@@ -393,7 +280,7 @@ fn a_gate_fix_session_is_credited_with_the_feature_it_started() {
     );
     let agent = finishing_agent("g.txt");
 
-    let output = start_run(&w, "COM-01", path_with(&w, "gate-fix", &agent, &script))
+    let output = start_run(&w, "COM-01", path_running(&w, "gate-fix", &agent, &script))
         .wait_with_output()
         .unwrap();
 
@@ -434,7 +321,7 @@ fn a_feature_the_session_started_and_abandoned_is_not_credited() {
     );
     let agent = finishing_agent("d.txt");
 
-    let output = start_run(&w, "COM-01", path_with(&w, "abandoned", &agent, &script))
+    let output = start_run(&w, "COM-01", path_running(&w, "abandoned", &agent, &script))
         .wait_with_output()
         .unwrap();
 
@@ -473,7 +360,7 @@ fn a_feature_a_person_adds_as_completed_during_the_session_is_not_credited() {
     );
     let agent = finishing_agent("e.txt");
 
-    let output = start_run(&w, "COM-01", path_with(&w, "person", &agent, &script))
+    let output = start_run(&w, "COM-01", path_running(&w, "person", &agent, &script))
         .wait_with_output()
         .unwrap();
 
@@ -488,15 +375,6 @@ fn a_feature_a_person_adds_as_completed_during_the_session_is_not_credited() {
         vec![serde_json::json!({"features": ["own-extra"]})]
     );
     assert!(!stderr.contains("by-hand"), "{stderr}");
-}
-
-/// The id of the only run recorded.
-fn only_run(w: &World) -> String {
-    let mut runs = orq_orchestrator::RunStore::new(&w.state.join("orq"))
-        .run_ids()
-        .unwrap();
-    assert_eq!(runs.len(), 1, "{runs:?}");
-    runs.remove(0)
 }
 
 #[test]
@@ -523,21 +401,20 @@ fn a_resumed_run_credits_what_its_first_session_started_once() {
         .commit("wip")
         .exit_code(3)
         .build();
-    let first = start_run(&w, "COM-01", path_with(&w, "first", &failing, &script))
+    let first = start_run(&w, "COM-01", path_running(&w, "first", &failing, &script))
         .wait_with_output()
         .unwrap();
     assert!(
         text(&first.stdout).contains("failed"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let first_run = only_run(&w);
+    let first_run = w.only_run();
 
     let agent = finishing_agent("r2.txt");
     let output = orq(
         &w,
-        path_with(&w, "second", &agent, &script),
+        &path_running(&w, "second", &agent, &script),
         &["run", "resume", &first_run, "--yes", "--no-ci-check"],
     )
     .output()
@@ -549,15 +426,9 @@ fn a_resumed_run_credits_what_its_first_session_started_once() {
         "{}\n{stderr}",
         text(&output.stdout)
     );
-    let store = orq_orchestrator::RunStore::new(&w.state.join("orq"));
-    let resumed = store
-        .run_ids()
-        .unwrap()
-        .into_iter()
-        .find(|run| *run != first_run)
-        .unwrap();
-    let credited: Vec<serde_json::Value> = store
-        .events(&resumed)
+    let credited: Vec<serde_json::Value> = w
+        .store()
+        .events(&w.resumed_run(&first_run))
         .unwrap()
         .into_iter()
         .filter(|e| e.kind == "ledger.extra_features")
@@ -593,9 +464,13 @@ fn features_a_session_log_committed_at_the_base_names_are_not_credited_to_the_ru
     );
     let agent = finishing_agent("t.txt");
 
-    let output = start_run(&w, "COM-01", path_with(&w, "tracked-log", &agent, &script))
-        .wait_with_output()
-        .unwrap();
+    let output = start_run(
+        &w,
+        "COM-01",
+        path_running(&w, "tracked-log", &agent, &script),
+    )
+    .wait_with_output()
+    .unwrap();
 
     let stderr = text(&output.stderr);
     assert!(
@@ -641,7 +516,7 @@ fn a_session_log_git_cannot_read_at_the_base_credits_nothing_and_says_so() {
     let output = start_run(
         &w,
         "COM-01",
-        path_with(&w, "unreadable-log", &agent, &script),
+        path_running(&w, "unreadable-log", &agent, &script),
     )
     .wait_with_output()
     .unwrap();

@@ -5,10 +5,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
-use orq_test_support::{write_executable, GitFixture, TempDir};
+use orq_test_support::{GitFixture, TempDir};
+
+use crate::project_setup::{quiet_tools, setup_command};
+use crate::support::printed;
 
 /// What `mcpctl setup --all` writes: its config, its lock and a scaffolded `.tdd-config.json`.
 const FAKE_MCPCTL: &str = r#"#!/bin/sh
@@ -16,8 +19,6 @@ printf '[project]\nname = "repo"\n' > .mcpctl.toml
 printf '{\n  "reviewers": {\n    "maxRounds": 2\n  }\n}\n' > .tdd-config.json
 printf 'version = 1\n\n[[mcp]]\nname = "outside-in-tdd-mcp"\nversion = "0.9.0"\n' > .mcpctl.lock
 "#;
-
-const FAKE_TOOL: &str = "#!/bin/sh\nexit 0\n";
 
 /// A repository with a Rust manifest, and a PATH holding only the fake tools (and git).
 struct Setup {
@@ -27,22 +28,10 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
-        let repo = GitFixture::new();
-        let bin = TempDir::new("orq-setup-modes-bin");
-        let git = real_program("git");
-        write_executable(
-            &bin.join("git"),
-            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display()),
-        );
-        for tool in ["mcpctl", "cargo", "uv", "node", "npm"] {
-            let body = if tool == "mcpctl" {
-                FAKE_MCPCTL
-            } else {
-                FAKE_TOOL
-            };
-            write_executable(&bin.join(tool), body);
-        }
-        let setup = Setup { repo, bin };
+        let setup = Setup {
+            repo: GitFixture::new(),
+            bin: quiet_tools("orq-setup-modes-bin", &["git"], FAKE_MCPCTL),
+        };
         setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
         setup
     }
@@ -70,12 +59,8 @@ impl Setup {
 
     /// Runs the setup under `umask`.
     fn orq_with_umask(&self, umask: libc::mode_t) -> Output {
-        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-        command
-            .args(["project", "setup", "--no-check", "--yes", "--repo"])
-            .arg(self.root())
-            .env("PATH", self.bin.path())
-            .stdin(std::process::Stdio::null());
+        let mut command = setup_command(self.root(), &self.bin);
+        command.arg("--yes");
         // SAFETY: umask is async-signal-safe and touches only the child's own process.
         unsafe {
             command.pre_exec(move || {
@@ -84,22 +69,9 @@ impl Setup {
             });
         }
         let output = command.output().unwrap();
-        assert!(
-            output.status.success(),
-            "orq failed: {}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "orq failed: {}", printed(&output));
         output
     }
-}
-
-fn real_program(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{name} is not on PATH"))
 }
 
 #[test]

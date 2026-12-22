@@ -5,30 +5,50 @@ use std::io::{BufRead, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
 
-const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+use crate::support::{orq_in, stderr, text};
 
-/// A repository with no settings file and no token, under a fresh root.
-fn bare_repo(tag: &str) -> (PathBuf, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-plain-serve-{}-{tag}", std::process::id()));
+pub(crate) const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A repository with no settings file and no token, under a fresh root named `name` and `tag`.
+pub(crate) fn fresh_repo(name: &str, tag: &str) -> (PathBuf, PathBuf) {
+    let root =
+        orq_test_support::process_temp_dir().join(format!("{name}-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let repo = root.join("repo");
     fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["init", "-q", "-b", "main"])
-        .output()
-        .unwrap()
-        .status
-        .success());
+    orq_test_support::git(&repo, &["init", "-q", "-b", "main"]);
     (root, repo)
 }
 
-struct Running {
+fn bare_repo(tag: &str) -> (PathBuf, PathBuf) {
+    fresh_repo("orq-plain-serve", tag)
+}
+
+/// `orq` with every folder it uses, HOME included, under `root`.
+pub(crate) fn orq(root: &Path) -> Command {
+    let mut command = orq_in(root);
+    command
+        .env("HOME", root.join("home"))
+        // No installed orq: a server looks at it from its start, and would restart into the machine's.
+        .env("ORQ_INSTALLED_BINARY", root.join("no-installed-orq"));
+    command
+}
+
+/// `orq serve` from inside `repo`, on a free port.
+pub(crate) fn plain_serve(root: &Path, repo: &Path) -> Command {
+    let mut command = orq(root);
+    command
+        .args(["serve", "--listen", "127.0.0.1:0"])
+        .current_dir(repo);
+    command
+}
+
+/// A server that is killed and reaped when the test ends, however it ends.
+pub(crate) struct Running {
     child: Child,
-    addr: String,
+    pub(crate) addr: String,
     printed: String,
 }
 
@@ -39,24 +59,14 @@ impl Drop for Running {
     }
 }
 
-fn start(root: &Path, repo: &Path) -> Running {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    command
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .current_dir(repo)
+/// Starts the server and waits for the line with its address. The lines it prints next come over
+/// the receiver.
+pub(crate) fn announced(mut command: Command) -> (Running, Receiver<String>) {
+    let mut child = command
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    for (name, dir) in [
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("HOME", "home"),
-    ] {
-        command.env(name, root.join(dir));
-    }
-    // No installed orq: a server looks at it from its start, and would restart into the machine's.
-    command.env("ORQ_INSTALLED_BINARY", root.join("no-installed-orq"));
-    let mut child = command.spawn().unwrap();
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let stdout = child.stdout.take().unwrap();
     let mut running = Running {
         child,
@@ -76,14 +86,19 @@ fn start(root: &Path, repo: &Path) -> Running {
             }
         }
     });
-    // The address line comes first; the guidance on reading the token follows it.
     let first = receiver
         .recv_timeout(WAIT)
         .expect("the server did not announce its address in time");
     running.addr = first.trim().rsplit("http://").next().unwrap().to_string();
     running.printed = first;
+    (running, receiver)
+}
+
+fn start(root: &Path, repo: &Path) -> Running {
+    // The address line comes first; the guidance on reading the token follows it.
+    let (mut running, lines) = announced(plain_serve(root, repo));
     for _ in 0..2 {
-        let line = receiver.recv_timeout(WAIT).unwrap_or_else(|_| {
+        let line = lines.recv_timeout(WAIT).unwrap_or_else(|_| {
             panic!(
                 "the server stopped printing its guidance: {}",
                 running.printed
@@ -95,9 +110,10 @@ fn start(root: &Path, repo: &Path) -> Running {
     running
 }
 
-fn get(addr: &str, path: &str, token: Option<&str>) -> String {
+pub(crate) fn get(addr: &str, path: &str, token: Option<&str>) -> String {
     let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_write_timeout(Some(WAIT)).unwrap();
     let auth = token
         .map(|t| format!("Authorization: Bearer {t}\r\n"))
         .unwrap_or_default();
@@ -171,22 +187,13 @@ fn the_command_that_reads_the_token_is_safe_to_paste_whatever_the_path_holds() {
 /// Runs a plain serve that must refuse: non-zero exit, no listening line. The wait for it to exit
 /// is bounded, and a server that kept running is killed and reaped, then reported as a failure.
 fn refused(root: &Path, repo: &Path) -> std::process::Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    command
-        .args(["serve", "--listen", "127.0.0.1:0"])
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    command.envs([
-        ("XDG_STATE_HOME", root.join("state")),
-        ("XDG_DATA_HOME", root.join("data")),
-        ("XDG_CONFIG_HOME", root.join("config")),
-        ("HOME", root.join("home")),
-        ("ORQ_INSTALLED_BINARY", root.join("no-installed-orq")),
-    ]);
     let mut guard = Running {
-        child: command.spawn().unwrap(),
+        child: plain_serve(root, repo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
         addr: String::new(),
         printed: String::new(),
     };
@@ -220,13 +227,9 @@ fn refused(root: &Path, repo: &Path) -> std::process::Output {
         stdout: out_reader.join().unwrap(),
         stderr: err_reader.join().unwrap(),
     };
+    assert!(!out.status.success(), "must refuse: {}", text(&out.stdout));
     assert!(
-        !out.status.success(),
-        "must refuse: {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    assert!(
-        !String::from_utf8_lossy(&out.stdout).contains("listening"),
+        !text(&out.stdout).contains("listening"),
         "it must not announce an address"
     );
     out
@@ -257,11 +260,9 @@ fn an_existing_token_that_is_too_open_too_short_empty_or_a_link_is_refused_and_l
         let before = fs::read(&path).unwrap();
         let out = refused(&root, &repo);
         assert!(
-            String::from_utf8_lossy(&out.stderr)
-                .to_lowercase()
-                .contains("token"),
+            stderr(&out).to_lowercase().contains("token"),
             "{case}: {}",
-            String::from_utf8_lossy(&out.stderr)
+            stderr(&out)
         );
         assert_eq!(
             fs::read(&path).unwrap(),

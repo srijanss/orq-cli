@@ -2,12 +2,12 @@
 //! test. Before the run blocks on it, orq runs the gate (or retries the failed CI pipeline) once more,
 //! with no change: a pass carries the run on, with the flake noted; a second failure blocks as before.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{write_ledger, FakeAgent, FakeProvider, LedgerEntry};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
+use crate::support::{agent_script, committing_agent, github, stderr, text, ProviderWorld, World};
+
 const EXIT_BLOCKED: i32 = 30;
 const EXIT_FAILED: i32 = 31;
 const SUMMARY: &str = "billing clock test is flaky";
@@ -19,44 +19,6 @@ const GREEN: &str = "{\"state\":\"success\",\"statuses\":[],\"total_count\":1,\"
 const RUNNING: &str = "{\"state\":\"pending\",\"statuses\":[],\"total_count\":1,\"check_runs\":[{\"name\":\"deploy\",\"status\":\"in_progress\",\"conclusion\":null}]}\n";
 const FAILED_RUNS: &str = "[{\"databaseId\":42,\"conclusion\":\"failure\"},{\"databaseId\":41,\"conclusion\":\"success\"}]\n";
 
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    base: PathBuf,
-    provider: FakeProvider,
-    _agent: FakeAgent,
-    path: std::ffi::OsString,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
 /// How the world's gate and fix sessions behave.
 struct Script {
     /// The gate passes from this run of it on (counting from 1).
@@ -67,118 +29,43 @@ struct Script {
 
 /// A repository with a pushed `main` and a pending COM-01, whose gate counts its runs in `gate-runs` and
 /// whose fix sessions count themselves in `fix-sessions`.
-fn world(tag: &str, script: Script, provider: FakeProvider) -> World {
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-unrelated-rerun-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    std::fs::create_dir_all(base.join("config/orq")).unwrap();
-    std::fs::create_dir_all(base.join("state")).unwrap();
-    std::fs::create_dir_all(base.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let ssh = base.join("ssh");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+fn world(tag: &str, script: Script, provider: FakeProvider) -> (ProviderWorld, FakeAgent) {
+    let world = World::new("orq-unrelated-rerun", tag);
+    write_ledger(world.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
 
-    let count = base.join("gate-runs");
+    let count = world.base.join("gate-runs");
     let gate = format!(
         "n=$(cat '{0}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '{0}'; [ $n -ge {1} ]",
         count.display(),
         script.gate_passes_at
     );
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        format!(
-            "gate = [\"sh\", \"-c\", {}]\nexplain_failures = false\nci_timeout_secs = 5\n",
-            toml_string(&gate)
-        ),
-    )
-    .unwrap();
+    world.run_settings(&format!(
+        "gate = [\"sh\", \"-c\", {}]\nexplain_failures = false\nci_timeout_secs = 5\n",
+        toml_string(&gate)
+    ));
 
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
     let report = if script.reports_unrelated {
         format!("echo '{SUMMARY}' > \"$ORQ_UNRELATED_FAILURE_FILE\"")
     } else {
         String::new()
     };
-    executable(
-        &base.join("bin/claude"),
-        &format!(
-            "#!/bin/sh\nif [ -n \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then echo x >> '{}'; {report}\nexit 0; fi\nexec '{}' \"$@\"\n",
-            base.join("fix-sessions").display(),
-            agent.path().display()
-        ),
+    let fix_session = format!(
+        "if [ -n \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then echo x >> '{}'; {report}\nexit 0; fi",
+        world.base.join("fix-sessions").display()
     );
-    let mut dirs = vec![base.join("bin"), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(dirs).unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: base.join("state"),
-        config: base.join("config"),
-        ssh,
-        base,
-        provider,
-        _agent: agent,
-        path,
-    }
+    let agent = committing_agent();
+    agent_script(&world.base.join("bin/claude"), &fix_session, &agent);
+    (world.with_provider(provider), agent)
 }
 
 fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn github() -> orq_test_support::FakeProviderBuilder {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-}
-
 /// `orq run` of COM-01 with `extra` arguments.
-fn run(w: &World, extra: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args([
-            "run",
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--repo",
-        ])
-        .arg(w.repo.root())
+fn run(w: &ProviderWorld, extra: &[&str]) -> Output {
+    w.run_feature(&w.path, "COM-01")
         .args(extra)
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("XDG_DATA_HOME", w.base.join("data"))
-        .env("XDG_CACHE_HOME", w.base.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", &w.path)
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
@@ -195,7 +82,7 @@ fn counted(w: &World, name: &str) -> u32 {
 
 /// Every `kind` event the run recorded.
 fn events_of(w: &World, kind: &str) -> Vec<orq_orchestrator::Event> {
-    let store = orq_orchestrator::RunStore::new(&w.state.join("orq"));
+    let store = w.store();
     let mut found = Vec::new();
     for run in store.run_ids().unwrap() {
         found.extend(
@@ -211,7 +98,7 @@ fn events_of(w: &World, kind: &str) -> Vec<orq_orchestrator::Event> {
 
 #[test]
 fn a_gate_that_passes_on_its_re_run_after_an_unrelated_report_carries_the_run_on_to_merge() {
-    let w = world(
+    let (w, _agent) = world(
         "gate-flaky",
         Script {
             gate_passes_at: 2,
@@ -222,7 +109,7 @@ fn a_gate_that_passes_on_its_re_run_after_an_unrelated_report_carries_the_run_on
 
     let output = run(&w, &["--no-ci-check", "--delivery", "merge-local"]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
     assert!(stdout.contains("state: merged"), "{stdout}\n{stderr}");
     assert_eq!(
@@ -296,17 +183,12 @@ fn run_page(w: &World) -> serde_json::Value {
         .as_str()
         .unwrap()
         .to_string();
-    let run = orq_orchestrator::RunStore::new(&w.state.join("orq"))
-        .run_ids()
-        .unwrap()
-        .pop()
-        .unwrap();
-    ask(&format!("/api/projects/{id}/runs/{run}"))
+    ask(&format!("/api/projects/{id}/runs/{}", w.only_run()))
 }
 
 #[test]
 fn the_web_timeline_of_a_run_whose_gate_passed_on_its_re_run_carries_the_flaky_note() {
-    let w = world(
+    let (w, _agent) = world(
         "gate-flaky-web",
         Script {
             gate_passes_at: 2,
@@ -317,7 +199,7 @@ fn the_web_timeline_of_a_run_whose_gate_passed_on_its_re_run_carries_the_flaky_n
 
     let output = run(&w, &["--no-ci-check", "--delivery", "merge-local"]);
 
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let page = run_page(&w);
     let flaky: Vec<&serde_json::Value> = page["events"]
         .as_array()
@@ -336,7 +218,7 @@ fn the_web_timeline_of_a_run_whose_gate_passed_on_its_re_run_carries_the_flaky_n
 
 #[test]
 fn a_gate_that_fails_its_re_run_too_blocks_the_run_after_one_re_run() {
-    let w = world(
+    let (w, _agent) = world(
         "gate-red",
         Script {
             gate_passes_at: 1000,
@@ -347,7 +229,7 @@ fn a_gate_that_fails_its_re_run_too_blocks_the_run_after_one_re_run() {
 
     let output = run(&w, &["--no-ci-check"]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert_eq!(
         output.status.code(),
         Some(EXIT_BLOCKED),
@@ -372,7 +254,7 @@ fn a_gate_that_fails_its_re_run_too_blocks_the_run_after_one_re_run() {
 
 #[test]
 fn a_gate_that_fails_without_an_unrelated_report_is_never_re_run_blindly() {
-    let w = world(
+    let (w, _agent) = world(
         "gate-plain",
         Script {
             gate_passes_at: 1000,
@@ -383,7 +265,7 @@ fn a_gate_that_fails_without_an_unrelated_report_is_never_re_run_blindly() {
 
     let output = run(&w, &["--no-ci-check"]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert_eq!(
         output.status.code(),
         Some(EXIT_FAILED),
@@ -403,7 +285,7 @@ fn a_gate_that_fails_without_an_unrelated_report_is_never_re_run_blindly() {
 }
 
 /// The `gh run rerun` calls the run made.
-fn reruns(w: &World) -> Vec<Vec<String>> {
+fn reruns(w: &ProviderWorld) -> Vec<Vec<String>> {
     w.provider
         .calls()
         .into_iter()
@@ -423,7 +305,7 @@ fn a_ci_pipeline_reported_unrelated_is_retried_once_and_a_pass_carries_the_run_o
         .reply(&["run", "list"], FAILED_RUNS)
         .reply(&["run", "rerun"], "")
         .build();
-    let w = world(
+    let (w, _agent) = world(
         "ci-flaky",
         Script {
             gate_passes_at: 1,
@@ -434,7 +316,7 @@ fn a_ci_pipeline_reported_unrelated_is_retried_once_and_a_pass_carries_the_run_o
 
     let output = run(&w, &[]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
     assert!(stdout.contains("state: review_ready"), "{stdout}\n{stderr}");
     let reruns = reruns(&w);
@@ -466,7 +348,7 @@ fn a_ci_pipeline_that_fails_its_retry_too_blocks_the_run() {
         .reply(&["run", "list"], FAILED_RUNS)
         .reply(&["run", "rerun"], "")
         .build();
-    let w = world(
+    let (w, _agent) = world(
         "ci-red",
         Script {
             gate_passes_at: 1,
@@ -477,7 +359,7 @@ fn a_ci_pipeline_that_fails_its_retry_too_blocks_the_run() {
 
     let output = run(&w, &[]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert_eq!(
         output.status.code(),
         Some(EXIT_BLOCKED),

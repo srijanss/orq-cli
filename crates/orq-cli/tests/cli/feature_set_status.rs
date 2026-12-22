@@ -4,6 +4,9 @@ use std::process::Output;
 
 use orq_test_support::{write_ledger, write_ledger_bytes, GitFixture, LedgerEntry};
 
+use crate::features_list::features;
+use crate::support::stderr;
+
 fn set_status(repo: &Path, id: &str, status: &str) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["feature", "set-status", "--repo"])
@@ -21,7 +24,7 @@ fn ledger_bytes(repo: &Path) -> Vec<u8> {
 fn assert_refused(out: &Output, before: &[u8], repo: &Path, needle: &str) {
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(out);
     assert!(stderr.contains(needle), "{stderr}");
     assert_eq!(ledger_bytes(repo), before);
 }
@@ -39,21 +42,12 @@ fn promoting_a_draft_prints_the_new_entry_and_updates_the_ledger() {
 
     let out = set_status(repo.nested_dir(), "alpha", "pending");
 
-    assert!(
-        out.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
     let entry: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(entry["name"], "alpha");
     assert_eq!(entry["status"], "pending");
     assert_eq!(entry["description"], "first");
-    let listed = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["features", "--repo"])
-        .arg(repo.root())
-        .env_remove("TDD_FEATURES_PATH")
-        .output()
-        .unwrap();
+    let listed = features(repo.root());
     let list: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(list[0]["status"], "pending");
     assert_eq!(list[1]["status"], "draft");
@@ -135,7 +129,7 @@ fn an_unrecognised_status_is_refused_and_the_file_is_untouched() {
     let out = set_status(repo.root(), "odd", "pending");
 
     assert_refused(&out, &before, repo.root(), "unrecognised status");
-    assert!(String::from_utf8_lossy(&out.stderr).contains("weird"));
+    assert!(stderr(&out).contains("weird"));
 }
 
 #[test]

@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::process::Output;
 
+use crate::support::stderr;
 use orq_test_support::GitFixture;
 
-fn orq(args: &[&str], cwd_arg: Option<&Path>, process_dir: Option<&Path>) -> Output {
+pub(crate) fn orq(args: &[&str], cwd_arg: Option<&Path>, process_dir: Option<&Path>) -> Output {
     let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
     command.args(args);
     if let Some(cwd) = cwd_arg {
@@ -15,12 +16,8 @@ fn orq(args: &[&str], cwd_arg: Option<&Path>, process_dir: Option<&Path>) -> Out
     command.output().unwrap()
 }
 
-fn inspect_json(output: &Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+pub(crate) fn inspect_json(output: &Output) -> serde_json::Value {
+    assert!(output.status.success(), "stderr: {}", stderr(output));
     serde_json::from_slice(&output.stdout).expect("stdout is JSON")
 }
 

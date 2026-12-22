@@ -2,91 +2,31 @@
 //! never to ask, and the run never waits for an answer. What it cannot decide either stays open with
 //! the run's review or ends the run blocked with the reason.
 
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{write_executable, write_ledger, FakeAgent, FakeProvider, LedgerEntry};
 
-pub(super) struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-    prompts: PathBuf,
-    argv: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-pub(super) fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::support::{committing_agent, path_with, printed, text, World};
 
 /// A repository with a pushed `main` and a pending COM-01, and a `claude` that records its arguments,
 /// runs `agent`, then runs `then` in the worktree (a shell snippet) and writes `marker_text` into its
 /// finish marker.
 pub(super) fn world(tag: &str, agent: &FakeAgent, then: &str, marker_text: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-unattended-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("config/orq")).unwrap();
-    std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        "explain_failures = false\n",
-    )
-    .unwrap();
+    let w = World::new("orq-unattended", tag);
+    let repo = w.repo.root();
+    w.run_settings("explain_failures = false\n");
     // The review ledgers a session leaves are ignored, as a project ignores them.
-    std::fs::create_dir_all(repo.root().join(".git/info")).unwrap();
+    std::fs::create_dir_all(repo.join(".git/info")).unwrap();
     std::fs::write(
-        repo.root().join(".git/info/exclude"),
+        repo.join(".git/info/exclude"),
         ".tdd-review-rounds.json\n.tdd-review-findings.json\n",
     )
     .unwrap();
-    let ssh = root.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let claude = root.join("bin/claude");
-    std::fs::write(
-        &claude,
-        format!(
+    write_ledger(repo, &[LedgerEntry::new("COM-01", "pending")]);
+    std::fs::create_dir_all(w.base.join("bin")).unwrap();
+    write_executable(
+        &w.base.join("bin/claude"),
+        &format!(
             concat!(
                 "#!/bin/sh\n",
                 "printf '%s\\n' \"$@\" >> '{argv}'\n",
@@ -99,26 +39,15 @@ pub(super) fn world(tag: &str, agent: &FakeAgent, then: &str, marker_text: &str)
                 "{then}\n",
                 "printf '{marker_text}' > \"$marker\"\n",
             ),
-            argv = root.join("argv.log").display(),
-            features = repo.root().join(".tdd-features.json").display(),
-            prompts = root.join("prompts.log").display(),
+            argv = w.base.join("argv.log").display(),
+            features = repo.join(".tdd-features.json").display(),
+            prompts = w.base.join("prompts.log").display(),
             agent = agent.path().display(),
             then = then,
             marker_text = marker_text,
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: root.join("state"),
-        config: root.join("config"),
-        ssh,
-        bin: root.join("bin"),
-        prompts: root.join("prompts.log"),
-        argv: root.join("argv.log"),
-    }
+    );
+    w
 }
 
 pub(super) fn run(w: &World, extra: &[&str]) -> Output {
@@ -139,59 +68,40 @@ pub(super) fn run(w: &World, extra: &[&str]) -> Output {
 }
 
 fn orq(w: &World, args: &[&str]) -> Output {
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .build();
-    orq_command(w, &provider.bin_dir())
-        .args(args)
-        .output()
-        .unwrap()
+    orq_command(w, &no_reviews()).args(args).output().unwrap()
 }
 
-/// `orq` in the world's sandbox, with its fake agent and the provider in `provider_bin` first on the path.
-fn orq_command(w: &World, provider_bin: &Path) -> Command {
-    let mut dirs = vec![w.bin.clone(), provider_bin.to_path_buf()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("TDD_FEATURES_PATH");
+/// A `gh` with no pull request.
+fn no_reviews() -> FakeProvider {
+    FakeProvider::builder()
+        .reply(&["pr", "list"], "[]\n")
+        .build()
+}
+
+/// `orq` in the world's sandbox, with its fake agent and the provider first on the path.
+fn orq_command(w: &World, provider: &FakeProvider) -> Command {
+    let mut command = w.orq(&path_with(&[w.base.join("bin"), provider.bin_dir()]));
+    command.env_remove("TDD_FEATURES_PATH");
     command
 }
 
 fn first_prompt(w: &World, output: &Output) -> String {
-    let prompts = std::fs::read_to_string(&w.prompts).unwrap_or_else(|_| {
-        panic!(
-            "no session ran\n{}\n{}",
-            text(&output.stdout),
-            text(&output.stderr)
-        )
-    });
+    let prompts = std::fs::read_to_string(w.base.join("prompts.log"))
+        .unwrap_or_else(|_| panic!("no session ran\n{}", printed(output)));
     prompts.split("\n--\n").next().unwrap().to_string()
 }
 
 fn argv_lines(w: &World) -> Vec<String> {
-    std::fs::read_to_string(&w.argv)
+    std::fs::read_to_string(w.base.join("argv.log"))
         .unwrap()
         .lines()
         .map(str::to_string)
         .collect()
 }
 
-pub(super) fn feature_agent() -> FakeAgent {
-    FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build()
-}
-
 #[test]
 fn an_unattended_run_s_session_runs_headless_and_is_told_nobody_is_watching() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world("wording", &agent, "", "OK");
 
     let output = run(&w, &["--unattended"]);
@@ -252,7 +162,7 @@ fn an_unattended_run_whose_review_escalated_with_a_high_or_security_finding_ends
         ("high", ("leak-to-log", "high", "bugs")),
         ("security", ("token-in-url", "medium", "security")),
     ] {
-        let agent = feature_agent();
+        let agent = committing_agent();
         let w = world(
             tag,
             &agent,
@@ -275,7 +185,7 @@ fn an_unattended_run_whose_review_escalated_with_a_high_or_security_finding_ends
 /// its report names each task.
 #[test]
 fn an_unattended_run_whose_session_left_tasks_for_a_person_merges_and_its_report_lists_them() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world("for-you", &agent, "", "OK\\nreviewed, round 2 ended done\\nFor you:\\n- check the payment page on staging\\n- tell support\\n");
 
     let output = run(&w, &["--unattended", "--delivery", "merge-local"]);
@@ -290,7 +200,7 @@ fn an_unattended_run_whose_session_left_tasks_for_a_person_merges_and_its_report
 
 #[test]
 fn an_unattended_run_whose_session_needs_a_decision_ends_blocked_with_it() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world(
         "decision",
         &agent,
@@ -333,19 +243,17 @@ impl Drop for Served {
 
 #[test]
 fn a_run_the_queue_starts_runs_unattended() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world("queued", &agent, "", "OK");
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .build();
+    let provider = no_reviews();
     let repo = w.repo.root().to_str().unwrap();
-    let queued = orq_command(&w, &provider.bin_dir())
+    let queued = orq_command(&w, &provider)
         .args(["queue", "add", "COM-01", "--repo", repo])
         .output()
         .unwrap();
     assert!(queued.status.success(), "{}", text(&queued.stderr));
 
-    let mut serve = orq_command(&w, &provider.bin_dir());
+    let mut serve = orq_command(&w, &provider);
     serve
         .args(["serve", "--listen", "127.0.0.1:0"])
         .current_dir(repo)
@@ -385,7 +293,7 @@ fn a_run_the_queue_starts_runs_unattended() {
 /// findings that would only be left open: the run ends blocked on the decision.
 #[test]
 fn an_unattended_run_that_needs_a_decision_ends_blocked_on_it_even_when_its_review_escalated() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world(
         "decision-and-escalation",
         &agent,
@@ -409,7 +317,7 @@ fn an_unattended_run_that_needs_a_decision_ends_blocked_on_it_even_when_its_revi
 #[test]
 fn an_unattended_run_whose_session_reported_ok_after_its_review_escalated_is_judged_by_the_review()
 {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world(
         "ok-security",
         &agent,
@@ -421,7 +329,7 @@ fn an_unattended_run_whose_session_reported_ok_after_its_review_escalated_is_jud
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(stderr.contains("token-in-url"), "{stderr}");
 
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world(
         "ok-drafts",
         &agent,
@@ -437,7 +345,7 @@ fn an_unattended_run_whose_session_reported_ok_after_its_review_escalated_is_jud
 /// one does not carry the run on.
 #[test]
 fn an_unattended_run_whose_session_crashed_after_its_review_escalated_fails() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let crash = format!(
         "{}
 exit 7",

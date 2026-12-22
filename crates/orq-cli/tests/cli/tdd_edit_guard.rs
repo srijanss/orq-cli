@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use crate::support::{path_with, stderr, text};
 use orq_orchestrator::{RunRecord, RunStore};
 use orq_test_support::GitFixture;
 
@@ -154,9 +155,9 @@ fn refusal(out: &Output) -> Option<String> {
         out.status.code(),
         Some(0),
         "the guard never stops the session: {}",
-        String::from_utf8_lossy(&out.stderr)
+        stderr(out)
     );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = text(&out.stdout);
     if stdout.trim().is_empty() {
         return None;
     }
@@ -633,38 +634,12 @@ fn a_worktree_without_the_tdd_server_gets_no_guard_hook() {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// A run of a project that declares the outside-in-tdd server, whose implement session notes its
 /// guard variable, puts the TDD state in RED and fires the guard hook from its settings on an edit
-/// of README.md, as Claude would, then finishes. Returns the run's output and the test's root.
-fn guarded_run(tag: &str) -> (Output, PathBuf, GitFixture) {
-    use orq_test_support::{write_ledger, FakeAgent, FakeProvider, LedgerEntry};
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-tdd-edit-guard-run-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    for dir in ["config/orq", "state", "bin"] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-    }
+/// of README.md, as Claude would, then finishes. Returns the run's output and the run's world.
+fn guarded_run(tag: &str) -> (Output, crate::support::World) {
+    use orq_test_support::{write_executable, write_ledger, FakeAgent, FakeProvider, LedgerEntry};
     let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
     std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
     std::fs::write(
         repo.root().join(".orq/run.toml"),
@@ -676,40 +651,14 @@ fn guarded_run(tag: &str) -> (Output, PathBuf, GitFixture) {
         r#"{"mcpServers": {"outside-in-tdd": {"command": "outside-in-tdd"}}}"#,
     )
     .unwrap();
-    git(repo.root(), &["add", ".mcp.json", ".orq/run.toml"]);
-    git(
-        repo.root(),
-        &[
-            "-c",
-            "user.name=T",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "--quiet",
-            "-m",
-            "project",
-        ],
-    );
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
+    crate::review_report_cli::commit(repo.root(), "project");
+    let world = crate::support::World::of(repo, "orq-tdd-edit-guard-run", tag);
+    let (repo, root) = (&world.repo, &world.base);
     std::fs::write(
         repo.root().join(".git/info/exclude"),
         ".tdd-state.json\n.tdd-review-rounds.json\n.tdd-review-findings.json\n",
     )
     .unwrap();
-    let ssh = root.join("ssh");
-    orq_test_support::write_executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     let agent = FakeAgent::builder()
         .write_file("feature.txt", "done\n")
@@ -734,43 +683,27 @@ fn guarded_run(tag: &str) -> (Output, PathBuf, GitFixture) {
         agent = agent.path().display(),
         root = root.display(),
     );
-    orq_test_support::write_executable(&root.join("bin/claude"), &claude);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    write_executable(&root.join("bin/claude"), &claude);
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], "[]\n")
         .build();
-    let mut dirs = vec![root.join("bin"), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-            "--unattended",
-        ])
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
+    let path = path_with(&[root.join("bin"), provider.bin_dir()]);
+    let output = world
+        .run_feature(&path, "COM-01")
+        .args(["--no-ci-check", "--unattended"])
         .env_remove("ORQ_TDD_EDIT_GUARD")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap();
-    (output, root, repo)
+    (output, world)
 }
 
 #[test]
 fn a_run_guards_its_implement_session_and_counts_the_refused_edits() {
-    let (output, root, _repo) = guarded_run("count");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let seen = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    let (output, world) = guarded_run("count");
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
+    let seen = |name: &str| std::fs::read_to_string(world.base.join(name)).unwrap_or_default();
     assert_eq!(seen("guard-env"), "1", "{stdout}\n{stderr}");
     assert!(
         seen("decision").contains("\"deny\""),

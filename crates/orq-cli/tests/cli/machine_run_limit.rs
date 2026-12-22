@@ -2,20 +2,15 @@
 //! are active on it at once, across all projects, and how much free disk a run needs to start.
 //! `orq run` refuses a start over either limit before it creates anything, exit 3.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::PathBuf;
 
-use orq_core::project_settings::{ProjectSettings, SaveOutcome};
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_core::project_settings::ProjectSettings;
 
-const EXIT_LIMIT: i32 = 3;
-
-const PROFILES: &str =
-    "[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n[roles]\nimplementer = \"opus\"\n";
+use crate::run_active_limit::{
+    append, finish, pause, project, repo, runs, save, seed_active, seed_blocked, start, start_with,
+    EXIT_LIMIT, PROFILES,
+};
+use crate::support::text;
 
 /// A temporary home whose `config.toml` has the model profiles and `runs`, a `[runs]` table's body.
 fn home(tag: &str, runs: Option<&str>) -> PathBuf {
@@ -32,160 +27,6 @@ fn home(tag: &str, runs: Option<&str>) -> PathBuf {
     )
     .unwrap();
     home
-}
-
-fn save(home: &Path, repo: &Path, settings: &ProjectSettings) {
-    let base = home.to_path_buf();
-    let roots = StorageRoots::resolve(&|name| match name {
-        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
-        "XDG_CONFIG_HOME" => Some(base.join("config").display().to_string()),
-        "XDG_STATE_HOME" => Some(base.join("state").display().to_string()),
-        "XDG_CACHE_HOME" => Some(base.join("cache").display().to_string()),
-        _ => None,
-    })
-    .unwrap();
-    roots.create_all().unwrap();
-    let mut store = Store::open(&roots.database()).unwrap();
-    let root = std::fs::canonicalize(repo).unwrap();
-    let revision = store.project_settings(&root).unwrap().revision;
-    assert!(matches!(
-        store
-            .save_project_settings(&root, revision, settings)
-            .unwrap(),
-        SaveOutcome::Saved { .. }
-    ));
-}
-
-fn orq(repo: &Path, home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command
-        .args(args)
-        .arg("--repo")
-        .arg(repo)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("ORQ_TEST_FREE_DISK_BYTES");
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    command.output().unwrap()
-}
-
-fn start(repo: &Path, home: &Path, feature: &str, extra: &[&str]) -> Output {
-    start_with(repo, home, feature, extra, &[])
-}
-
-fn start_with(
-    repo: &Path,
-    home: &Path,
-    feature: &str,
-    extra: &[&str],
-    env: &[(&str, &str)],
-) -> Output {
-    let mut args = vec![
-        "run",
-        "--remote",
-        "origin",
-        "--target",
-        "main",
-        "--feature",
-        feature,
-    ];
-    args.extend_from_slice(extra);
-    orq(repo, home, &args, env)
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// A repository with pending features and an `origin` a run could open its review on.
-fn repo() -> GitFixture {
-    let repo = GitFixture::new();
-    let added = Command::new("git")
-        .arg("-C")
-        .arg(repo.root())
-        .args(["remote", "add", "origin", "git@github.com:o/r.git"])
-        .status()
-        .unwrap();
-    assert!(added.success());
-    write_ledger(
-        repo.root(),
-        &[
-            LedgerEntry::new("COM-01", "pending"),
-            LedgerEntry::new("COM-02", "pending"),
-            LedgerEntry::new("COM-03", "pending"),
-        ],
-    );
-    repo
-}
-
-fn project(repo: &Path) -> orq_git::Project {
-    orq_git::resolve_project(repo).unwrap()
-}
-
-fn runs(home: &Path) -> RunStore {
-    RunStore::new(&home.join("state/orq"))
-}
-
-fn record(repo: &Path, run_id: &str, feature: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: orq_git::project_id(&project(repo)),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run_id}"),
-        worktree: repo.join(".claude/worktrees").join(run_id),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
-}
-
-/// A run of `feature` in the project at `repo`, started and not ended.
-fn seed_active(home: &Path, repo: &Path, run_id: &str, feature: &str) {
-    runs(home)
-        .start_run(&record(repo, run_id, feature))
-        .unwrap();
-    append(
-        home,
-        repo,
-        run_id,
-        feature,
-        "stage.started",
-        serde_json::json!({}),
-    );
-}
-
-fn append(
-    home: &Path,
-    repo: &Path,
-    run_id: &str,
-    feature: &str,
-    kind: &str,
-    payload: serde_json::Value,
-) {
-    let store = runs(home);
-    let n = store.events(run_id).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run_id}-e{n}"),
-            run_id: run_id.into(),
-            project_id: orq_git::project_id(&project(repo)),
-            feature_id: feature.into(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
 }
 
 #[test]
@@ -327,22 +168,7 @@ fn a_paused_run_counts_toward_the_machine_but_its_resume_is_not_refused_and_a_bl
     let b = repo();
     let home = home("resume", Some("max_active = 1"));
     seed_active(&home, a.root(), "run-paused", "COM-01");
-    append(
-        &home,
-        a.root(),
-        "run-paused",
-        "COM-01",
-        "run.pause_requested",
-        serde_json::json!({}),
-    );
-    append(
-        &home,
-        a.root(),
-        "run-paused",
-        "COM-01",
-        "run.paused",
-        serde_json::json!({}),
-    );
+    pause(&home, a.root(), "run-paused", "COM-01");
 
     let other = start(b.root(), &home, "COM-01", &["--check"]);
     assert_eq!(
@@ -364,22 +190,7 @@ fn a_paused_run_counts_toward_the_machine_but_its_resume_is_not_refused_and_a_bl
         text(&resumed.stderr)
     );
 
-    seed_active(&home, b.root(), "run-blocked", "COM-02");
-    append(
-        &home,
-        b.root(),
-        "run-blocked",
-        "COM-02",
-        "run.completed",
-        serde_json::json!({"ending": "blocked"}),
-    );
-    runs(&home)
-        .finish_run(
-            &orq_git::project_id(&project(b.root())),
-            "COM-02",
-            "run-blocked",
-        )
-        .unwrap();
+    seed_blocked(&home, b.root(), "run-blocked", "COM-02");
     let blocked = start(b.root(), &home, "COM-02", &["--check", "--resume"]);
     assert_eq!(
         blocked.status.code(),
@@ -428,29 +239,8 @@ fn the_machine_disk_floor_refuses_a_start_and_a_resume_naming_the_machine() {
 
     // A paused run's resume is exempt from the count, not from the floor.
     seed_active(&home, repo.root(), "run-paused", "COM-02");
-    append(
-        &home,
-        repo.root(),
-        "run-paused",
-        "COM-02",
-        "run.pause_requested",
-        serde_json::json!({}),
-    );
-    append(
-        &home,
-        repo.root(),
-        "run-paused",
-        "COM-02",
-        "run.paused",
-        serde_json::json!({}),
-    );
-    runs(&home)
-        .finish_run(
-            &orq_git::project_id(&project(repo.root())),
-            "COM-02",
-            "run-paused",
-        )
-        .unwrap();
+    pause(&home, repo.root(), "run-paused", "COM-02");
+    finish(&home, repo.root(), "run-paused", "COM-02");
     let paused = start_with(repo.root(), &home, "COM-02", &["--check", "--resume"], &low);
     assert_eq!(
         paused.status.code(),

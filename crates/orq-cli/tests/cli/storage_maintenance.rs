@@ -1,133 +1,56 @@
-use std::collections::BTreeMap;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
-use std::process::{Command, Output};
 
-use orq_orchestrator::{Event, RunRecord, RunStore};
-
-struct Sandbox {
-    home: PathBuf,
-}
+use crate::review_report_cli::Sandbox;
+use crate::support::printed;
 
 impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-maintain-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join("config/orq")).unwrap();
-        Sandbox { home }
+    /// A failed run from long before any retention limit.
+    fn old_run(&self, run_id: &str) {
+        self.failed_run(run_id, "2020-01-01T00:00:00Z", 512);
     }
-
-    fn config(&self, text: &str) {
-        std::fs::write(self.home.join("config/orq/config.toml"), text).unwrap();
-    }
-
-    fn orq(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command
-    }
-
-    fn data_file(&self, rel: &str) -> PathBuf {
-        self.home.join("data/orq").join(rel)
-    }
-
-    fn failed_run(&self, run_id: &str) {
-        let store = RunStore::new(&self.home.join("state/orq"));
-        store
-            .create(&RunRecord {
-                delivery: Default::default(),
-                run_id: run_id.to_string(),
-                project_id: "p".to_string(),
-                feature_id: "F".to_string(),
-                remote: "origin".to_string(),
-                provider: "github".to_string(),
-                target_branch: "main".to_string(),
-                base_sha: "a".repeat(40),
-                branch: "b".to_string(),
-                worktree: self.home.join("no-such-worktree"),
-                repository: String::new(),
-                profiles: BTreeMap::new(),
-            })
-            .unwrap();
-        store
-            .append_event(&Event {
-                schema_version: 1,
-                event_id: "e1".to_string(),
-                run_id: run_id.to_string(),
-                project_id: "p".to_string(),
-                feature_id: "F".to_string(),
-                kind: "run.failed".to_string(),
-                stage: None,
-                attempt: 1,
-                occurred_at: "2020-01-01T00:00:00Z".to_string(),
-                payload: serde_json::json!({ "reason": "boom" }),
-            })
-            .unwrap();
-        let log = self.data_file(&format!("runs/{run_id}/events.jsonl"));
-        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-        std::fs::write(log, vec![b'x'; 512]).unwrap();
-    }
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
 }
 
 const ON: &str = "[storage_maintenance]\nenabled = true\ninterval_days = 1\n";
 
 #[test]
 fn maintenance_is_off_by_default_and_removes_nothing() {
-    let s = Sandbox::new("off");
-    s.failed_run("old-run");
+    let s = Sandbox::new("orq-maintain", "off");
+    s.old_run("old-run");
     let out = s.orq(&["storage", "maintain"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("off"), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
+    assert!(printed(&out).contains("off"), "{}", printed(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
     assert!(!s.data_file("last-cleanup").exists());
 }
 
 #[test]
 fn an_enabled_maintenance_prunes_once_per_interval_and_records_the_cleanup() {
-    let s = Sandbox::new("on");
+    let s = Sandbox::new("orq-maintain", "on");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     let out = s.orq(&["storage", "maintain"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     assert!(
         !s.data_file("runs/old-run/events.jsonl").exists(),
         "{}",
-        text(&out)
+        printed(&out)
     );
     assert!(s.data_file("last-cleanup").exists());
-    assert!(text(&s.orq(&["storage", "status"])).contains("last cleanup: 20"));
+    assert!(printed(&s.orq(&["storage", "status"])).contains("last cleanup: 20"));
 
-    s.failed_run("another-old-run");
+    s.old_run("another-old-run");
     let again = s.orq(&["storage", "maintain"]);
-    assert!(again.status.success(), "{}", text(&again));
-    assert!(text(&again).contains("not due"), "{}", text(&again));
+    assert!(again.status.success(), "{}", printed(&again));
+    assert!(printed(&again).contains("not due"), "{}", printed(&again));
     assert!(s.data_file("runs/another-old-run/events.jsonl").exists());
 }
 
 #[test]
 fn maintenance_keeps_what_a_manual_prune_keeps() {
-    let s = Sandbox::new("kept");
+    let s = Sandbox::new("orq-maintain", "kept");
     s.config(ON);
-    s.failed_run("kept");
-    s.failed_run("gone");
+    s.old_run("kept");
+    s.old_run("gone");
     // A run whose worktree is still there is kept by a manual prune, so maintenance keeps it too.
     let kept_dir = s.home.join("kept-worktree");
     std::fs::create_dir_all(&kept_dir).unwrap();
@@ -143,9 +66,9 @@ fn maintenance_keeps_what_a_manual_prune_keeps() {
 
 #[test]
 fn maintenance_never_runs_while_another_prune_holds_the_lock() {
-    let s = Sandbox::new("locked");
+    let s = Sandbox::new("orq-maintain", "locked");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     let held = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -157,12 +80,12 @@ fn maintenance_never_runs_while_another_prune_holds_the_lock() {
         0
     );
     let out = s.orq(&["storage", "maintain"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("another prune"), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
+    assert!(printed(&out).contains("another prune"), "{}", printed(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
     assert!(!s.data_file("last-cleanup").exists());
     let manual = s.orq(&["storage", "prune"]);
-    assert!(!manual.status.success(), "{}", text(&manual));
+    assert!(!manual.status.success(), "{}", printed(&manual));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
     drop(held);
     assert!(s.orq(&["storage", "prune"]).status.success());
@@ -171,8 +94,8 @@ fn maintenance_never_runs_while_another_prune_holds_the_lock() {
 
 #[test]
 fn an_invalid_maintenance_setting_is_refused_and_prunes_nothing() {
-    let s = Sandbox::new("bad");
-    s.failed_run("old-run");
+    let s = Sandbox::new("orq-maintain", "bad");
+    s.old_run("old-run");
     for bad in [
         "[storage_maintenance]\nenabled = true\n",
         "[storage_maintenance]\nenabled = true\ninterval_days = 0\n",
@@ -180,25 +103,25 @@ fn an_invalid_maintenance_setting_is_refused_and_prunes_nothing() {
     ] {
         s.config(bad);
         let out = s.orq(&["storage", "maintain"]);
-        assert!(!out.status.success(), "{bad}: {}", text(&out));
+        assert!(!out.status.success(), "{bad}: {}", printed(&out));
         assert!(s.data_file("runs/old-run/events.jsonl").exists());
     }
 }
 
 #[test]
 fn an_unreadable_or_malformed_cleanup_time_stops_maintenance_instead_of_repeating_it() {
-    let s = Sandbox::new("stamp");
+    let s = Sandbox::new("orq-maintain", "stamp");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     std::fs::create_dir_all(s.data_file("last-cleanup")).unwrap();
     let out = s.orq(&["storage", "maintain"]);
-    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!out.status.success(), "{}", printed(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
 
     std::fs::remove_dir_all(s.data_file("last-cleanup")).unwrap();
     std::fs::write(s.data_file("last-cleanup"), "not a time").unwrap();
     let out = s.orq(&["storage", "maintain"]);
-    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!out.status.success(), "{}", printed(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
 }
 
@@ -231,9 +154,9 @@ fn mkfifo(path: &std::path::Path) {
 
 #[test]
 fn a_fifo_planted_at_the_lock_path_cannot_hang_maintenance() {
-    let s = Sandbox::new("fifo");
+    let s = Sandbox::new("orq-maintain", "fifo");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     mkfifo(&s.data_file("prune.lock"));
     let status = maintain_within_timeout(&s).expect("maintenance hung on a FIFO at the lock path");
     assert!(!status.success());
@@ -242,9 +165,9 @@ fn a_fifo_planted_at_the_lock_path_cannot_hang_maintenance() {
 
 #[test]
 fn a_fifo_planted_at_the_cleanup_time_path_cannot_hang_maintenance_or_status() {
-    let s = Sandbox::new("stampfifo");
+    let s = Sandbox::new("orq-maintain", "stampfifo");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     mkfifo(&s.data_file("last-cleanup"));
     let status =
         maintain_within_timeout(&s).expect("maintenance hung on a FIFO at the cleanup time path");
@@ -269,7 +192,7 @@ fn a_fifo_planted_at_the_cleanup_time_path_cannot_hang_maintenance_or_status() {
 
 #[test]
 fn the_off_and_not_due_paths_do_not_open_or_create_the_database() {
-    let s = Sandbox::new("nodb");
+    let s = Sandbox::new("orq-maintain", "nodb");
     assert!(s.orq(&["storage", "maintain"]).status.success());
     assert!(
         !s.data_file("orq.db").exists(),
@@ -280,7 +203,7 @@ fn the_off_and_not_due_paths_do_not_open_or_create_the_database() {
     std::fs::create_dir_all(s.data_file("")).unwrap();
     std::fs::write(s.data_file("last-cleanup"), "99999999999").unwrap();
     let out = s.orq(&["storage", "maintain"]);
-    assert!(text(&out).contains("not due"), "{}", text(&out));
+    assert!(printed(&out).contains("not due"), "{}", printed(&out));
     assert!(
         !s.data_file("orq.db").exists(),
         "a not-due check opened the database"
@@ -289,17 +212,17 @@ fn the_off_and_not_due_paths_do_not_open_or_create_the_database() {
 
 #[test]
 fn maintenance_runs_again_once_the_interval_has_passed() {
-    let s = Sandbox::new("due");
+    let s = Sandbox::new("orq-maintain", "due");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     // A cleanup at the start of the epoch is long past a one-day interval.
     std::fs::write(s.data_file("last-cleanup"), "1").unwrap();
     let out = s.orq(&["storage", "maintain"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     assert!(
         !s.data_file("runs/old-run/events.jsonl").exists(),
         "{}",
-        text(&out)
+        printed(&out)
     );
     let stamp: u64 = std::fs::read_to_string(s.data_file("last-cleanup"))
         .unwrap()
@@ -315,9 +238,9 @@ fn maintenance_runs_again_once_the_interval_has_passed() {
 #[test]
 fn a_cleanup_time_that_cannot_be_recorded_stops_maintenance_before_it_deletes_anything() {
     use std::os::unix::process::CommandExt;
-    let s = Sandbox::new("norecord");
+    let s = Sandbox::new("orq-maintain", "norecord");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     // Create the database and lock first, so that only writing the cleanup time can hit the limit.
     assert!(s.orq(&["storage", "status"]).status.success());
     std::fs::write(s.data_file("prune.lock"), "").unwrap();
@@ -338,25 +261,25 @@ fn a_cleanup_time_that_cannot_be_recorded_stops_maintenance_before_it_deletes_an
         });
     }
     let out = command.output().unwrap();
-    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!out.status.success(), "{}", printed(&out));
     assert!(
-        text(&out).contains("cannot record the cleanup time"),
+        printed(&out).contains("cannot record the cleanup time"),
         "{}",
-        text(&out)
+        printed(&out)
     );
     assert!(
         s.data_file("runs/old-run/events.jsonl").exists(),
         "{}",
-        text(&out)
+        printed(&out)
     );
     assert!(!s.data_file("last-cleanup").exists());
 }
 
 #[test]
 fn disabled_maintenance_creates_no_storage_directories() {
-    let s = Sandbox::new("nodirs");
+    let s = Sandbox::new("orq-maintain", "nodirs");
     let out = s.orq(&["storage", "maintain"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     for dir in ["data", "state", "cache"] {
         assert!(
             !s.home.join(dir).exists(),
@@ -367,9 +290,9 @@ fn disabled_maintenance_creates_no_storage_directories() {
 
 #[test]
 fn a_cleanup_time_longer_than_the_limit_is_refused_not_truncated() {
-    let s = Sandbox::new("longstamp");
+    let s = Sandbox::new("orq-maintain", "longstamp");
     s.config(ON);
-    s.failed_run("old-run");
+    s.old_run("old-run");
     // A valid, long-expired time followed by junk past the 64-byte read limit.
     std::fs::write(
         s.data_file("last-cleanup"),
@@ -377,6 +300,6 @@ fn a_cleanup_time_longer_than_the_limit_is_refused_not_truncated() {
     )
     .unwrap();
     let out = s.orq(&["storage", "maintain"]);
-    assert!(!out.status.success(), "{}", text(&out));
+    assert!(!out.status.success(), "{}", printed(&out));
     assert!(s.data_file("runs/old-run/events.jsonl").exists());
 }

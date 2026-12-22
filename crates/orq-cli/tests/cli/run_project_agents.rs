@@ -5,12 +5,13 @@
 //! none for a checkout whose path is not UTF-8; a broken machine default stops only a run that uses it.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_core::project_settings::{ProjectAgent, ProjectSettings, SaveOutcome};
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_core::project_settings::{ProjectAgent, ProjectSettings};
+use orq_test_support::{git, write_ledger, GitFixture, LedgerEntry};
+
+use crate::run_active_limit::{roots, save};
+use crate::support::{agent_script, github, orq_in, printed, text, World};
 
 const MACHINE: &str = r#"
 [models.opus]
@@ -34,34 +35,8 @@ fn home(tag: &str) -> PathBuf {
     home
 }
 
-fn roots(home: &Path) -> StorageRoots {
-    let base = home.to_path_buf();
-    StorageRoots::resolve(&|name| match name {
-        "XDG_DATA_HOME" => Some(base.join("data").display().to_string()),
-        "XDG_CONFIG_HOME" => Some(base.join("config").display().to_string()),
-        "XDG_STATE_HOME" => Some(base.join("state").display().to_string()),
-        "XDG_CACHE_HOME" => Some(base.join("cache").display().to_string()),
-        _ => None,
-    })
-    .unwrap()
-}
-
-fn save(home: &Path, repo: &Path, settings: &ProjectSettings) {
-    let roots = roots(home);
-    roots.create_all().unwrap();
-    let mut store = Store::open(&roots.database()).unwrap();
-    let root = std::fs::canonicalize(repo).unwrap();
-    let revision = store.project_settings(&root).unwrap().revision;
-    assert!(matches!(
-        store
-            .save_project_settings(&root, revision, settings)
-            .unwrap(),
-        SaveOutcome::Saved { .. }
-    ));
-}
-
 fn check(repo: &Path, home: &Path, extra: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+    orq_in(home)
         .args(["run", "--repo"])
         .arg(repo)
         .args([
@@ -74,28 +49,17 @@ fn check(repo: &Path, home: &Path, extra: &[&str]) -> Output {
             "--check",
         ])
         .args(extra)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
         .output()
         .unwrap()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 /// A repository with one pending feature and an `origin` a run could open its review on.
 fn repo() -> GitFixture {
     let repo = GitFixture::new();
-    let added = Command::new("git")
-        .arg("-C")
-        .arg(repo.root())
-        .args(["remote", "add", "origin", "git@github.com:o/r.git"])
-        .status()
-        .unwrap();
-    assert!(added.success());
+    git(
+        repo.root(),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     repo
 }
@@ -348,9 +312,9 @@ fn a_checkout_whose_path_is_not_utf8_has_no_project_agents_and_still_runs() {
     let repo = home.join(std::ffi::OsStr::from_bytes(b"repo-\xff"));
     std::fs::create_dir_all(&repo).unwrap();
     std::fs::write(repo.join("README.md"), "fixture\n").unwrap();
-    git_ok(&repo, &["init", "--quiet"]);
-    git_ok(&repo, &["add", "README.md"]);
-    git_ok(
+    git(&repo, &["init", "--quiet"]);
+    git(&repo, &["add", "README.md"]);
+    git(
         &repo,
         &[
             "-c",
@@ -363,7 +327,7 @@ fn a_checkout_whose_path_is_not_utf8_has_no_project_agents_and_still_runs() {
             "initial",
         ],
     );
-    git_ok(
+    git(
         &repo,
         &["remote", "add", "origin", "git@github.com:o/r.git"],
     );
@@ -417,77 +381,19 @@ fn a_machine_config_that_is_not_toml_fails_the_run_with_the_reason() {
     assert!(!output.stderr.is_empty());
 }
 
-fn git_ok(dir: &Path, args: &[&str]) {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        text(&output.stderr)
-    );
-}
-
-fn stub(dir: &Path, name: &str, target: &Path) {
-    let path = dir.join(name);
-    std::fs::write(
-        &path,
-        format!("#!/bin/sh\nexec '{}' \"$@\"\n", target.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
 #[test]
 fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
-    use orq_orchestrator::{RoleProfile, RunStore};
-    use orq_test_support::{FakeAgent, FakeProvider};
-    const PR_URL: &str = "https://github.example/o/r/pull/7";
+    use orq_orchestrator::RoleProfile;
+    use orq_test_support::FakeAgent;
 
     let claude = FakeAgent::builder()
         .write_file("claude.txt", "c\n")
         .commit("feat: claude")
         .build();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git_ok(repo.root(), &["branch", "-M", "main"]);
-    git_ok(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git_ok(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let home = home("launch");
-    let ssh = home.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build();
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    stub(&bin, "claude", claude.path());
-    let mut dirs = vec![bin, provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let w = World::new("orq-run-project-agents", "launch").with_provider(github().build());
+    write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    std::fs::write(w.config.join("orq/config.toml"), MACHINE).unwrap();
+    agent_script(&w.base.join("bin/claude"), "", &claude);
 
     let implementer = ProjectAgent {
         effort: Some("low".into()),
@@ -498,8 +404,8 @@ fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
         ..agent("pi", "vendor/project")
     };
     save(
-        &home,
-        repo.root(),
+        &w.base,
+        w.repo.root(),
         &ProjectSettings {
             implementer: Some(implementer),
             reviewer: Some(reviewer),
@@ -507,34 +413,19 @@ fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
         },
     );
 
-    let out = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .output()
-        .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}\n{}",
-        text(&out.stdout),
-        text(&out.stderr)
-    );
+    let out = w.orq(&[
+        "run",
+        "--repo",
+        w.repo.root().to_str().unwrap(),
+        "--feature",
+        "COM-01",
+        "--remote",
+        "origin",
+        "--target",
+        "main",
+        "--no-ci-check",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
 
     let args = claude
         .first_run()
@@ -552,9 +443,7 @@ fn a_run_that_names_no_agents_starts_the_project_s_agents_with_their_effort() {
         "{args:?}"
     );
 
-    let store = RunStore::new(&home.join("state/orq"));
-    let run_id = store.run_ids().unwrap().remove(0);
-    let profiles = store.load(&run_id).unwrap().profiles;
+    let profiles = w.store().load(&w.only_run()).unwrap().profiles;
     let expected = |harness: &str, model: &str, thinking: &str| RoleProfile {
         harness: harness.into(),
         model: model.into(),

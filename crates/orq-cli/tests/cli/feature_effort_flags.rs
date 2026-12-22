@@ -1,10 +1,13 @@
 //! `orq feature add/edit --effort <level> --model <model>`: set on the entry, printed, and checked against
 //! the project's implementer harness.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use orq_test_support::GitFixture;
+use orq_test_support::{write_executable, GitFixture};
+
+use crate::support::{ledger, ledger_text, path_with, real_program, stderr};
 
 /// A config home whose implementer profile is `profile` (a `[models.impl]` table body).
 fn config_home(tag: &str, profile: &str) -> PathBuf {
@@ -20,14 +23,14 @@ fn config_home(tag: &str, profile: &str) -> PathBuf {
     home
 }
 
-fn claude_home(tag: &str) -> PathBuf {
+pub(crate) fn claude_home(tag: &str) -> PathBuf {
     config_home(
         tag,
         "harness = \"claude\"\nmodel = \"opus\"\nthinking = \"medium\"\n",
     )
 }
 
-fn feature(repo: &Path, home: &Path, verb: &str, args: &[&str]) -> Output {
+pub(crate) fn feature(repo: &Path, home: &Path, verb: &str, args: &[&str]) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["feature", verb, "--repo"])
         .arg(repo)
@@ -36,15 +39,6 @@ fn feature(repo: &Path, home: &Path, verb: &str, args: &[&str]) -> Output {
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
-}
-
-fn ledger(repo: &Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(repo.join(".tdd-features.json")).unwrap())
-        .unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
 #[test]
@@ -80,11 +74,10 @@ fn edit_changes_the_effort_and_an_empty_model_clears_it() {
 struct PiWorld {
     repo: GitFixture,
     home: PathBuf,
-    path: String,
+    path: OsString,
 }
 
 fn pi_world(tag: &str, body: Option<&str>) -> PiWorld {
-    use std::os::unix::fs::PermissionsExt;
     let repo = GitFixture::new();
     let home = config_home(
         tag,
@@ -94,18 +87,12 @@ fn pi_world(tag: &str, body: Option<&str>) -> PiWorld {
     std::fs::create_dir_all(&bin).unwrap();
     let path = match body {
         Some(body) => {
-            let pi = bin.join("pi");
-            std::fs::write(&pi, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())
+            write_executable(&bin.join("pi"), &format!("#!/bin/sh\n{body}\n"));
+            path_with(&[bin])
         }
         None => {
-            let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-                .map(|dir| dir.join("git"))
-                .find(|git| git.is_file())
-                .expect("git on the path");
-            std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
-            bin.display().to_string()
+            std::os::unix::fs::symlink(real_program("git"), bin.join("git")).unwrap();
+            bin.into_os_string()
         }
     };
     PiWorld { repo, home, path }
@@ -125,10 +112,6 @@ impl PiWorld {
             .env_remove("TDD_FEATURES_PATH")
             .output()
             .unwrap()
-    }
-
-    fn ledger_text(&self) -> Option<String> {
-        std::fs::read_to_string(self.repo.root().join(".tdd-features.json")).ok()
     }
 }
 
@@ -162,7 +145,7 @@ fn a_pi_model_is_refused_when_pi_cannot_list_its_models_and_nothing_is_written()
         let w = pi_world(tag, body);
         let added = w.feature("add", "a", &["--effort", "high"]);
         assert!(added.status.success(), "{tag}: {}", stderr(&added));
-        let before = w.ledger_text();
+        let before = ledger_text(w.repo.root());
 
         for (verb, name) in [("add", "b"), ("edit", "a")] {
             let begun = std::time::Instant::now();
@@ -178,7 +161,8 @@ fn a_pi_model_is_refused_when_pi_cannot_list_its_models_and_nothing_is_written()
                 "{tag} {verb}: refused after {:?}",
                 begun.elapsed()
             );
-            assert_eq!(w.ledger_text(), before, "{tag} {verb}: nothing written");
+            let after = ledger_text(w.repo.root());
+            assert_eq!(after, before, "{tag} {verb}: nothing written");
         }
     }
 }
@@ -239,7 +223,7 @@ fn an_effort_or_model_claude_does_not_take_is_refused_at_add_and_edit() {
         &["--name", "a", "--model", "claude-opus-5-5"],
     );
     assert!(added.status.success(), "{}", stderr(&added));
-    let before = std::fs::read_to_string(repo.root().join(".tdd-features.json")).unwrap();
+    let before = ledger_text(repo.root());
     let edit = feature(
         repo.root(),
         &home,
@@ -252,8 +236,5 @@ fn an_effort_or_model_claude_does_not_take_is_refused_at_add_and_edit() {
         "{}",
         stderr(&edit)
     );
-    assert_eq!(
-        std::fs::read_to_string(repo.root().join(".tdd-features.json")).unwrap(),
-        before
-    );
+    assert_eq!(ledger_text(repo.root()), before);
 }

@@ -2,42 +2,17 @@
 //! gate (verify), its fix sessions and the review run, the ledger shows it `awaiting_delivery`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{write_ledger, FakeAgent, LedgerEntry};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
+use crate::support::{
+    agent_script, committing_agent, github, path_with, printed, status_of, stderr, text, World,
+};
 
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-    /// Where the gate copies the ledger as it finds it.
-    seen: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+/// Where the gate copies the ledger as it finds it.
+fn seen(w: &World) -> PathBuf {
+    w.base.join("seen.json")
 }
 
 /// The status the ledger at `path` records for `name`.
@@ -50,10 +25,6 @@ fn status_in(path: &Path, name: &str) -> String {
         .find(|e| e["featureName"] == name)
         .unwrap();
     entry["status"].as_str().unwrap().to_string()
-}
-
-fn status_of(repo: &Path, name: &str) -> String {
-    status_in(&repo.join(".tdd-features.json"), name)
 }
 
 /// How the gate and the gate's fix sessions behave.
@@ -80,72 +51,26 @@ fn plain_gate(exit: i32) -> Gate {
 /// `pending` feature `completed` in the main ledger, as the TDD workflow does when the session
 /// finishes, before it runs `agent`, and the `gate`.
 fn world(tag: &str, agent: &FakeAgent, entries: &[LedgerEntry], gate: Gate) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-verify-held-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("config/orq")).unwrap();
-    std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
+    let w = World::new("orq-run-verify-held", tag);
+    let ledger = write_ledger(w.repo.root(), entries);
+    let marking = format!(
+        "LEDGER='{ledger}'\ncase \"$*\" in *'local gate failed'*) {fix}; exit 0;; esac\nsed -i 's/\"pending\"/\"completed\"/' \"$LEDGER\"",
+        ledger = ledger.display(),
+        fix = gate.fix,
     );
-    let ssh = root.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(repo.root(), entries);
-    let ledger = repo.root().join(".tdd-features.json");
-    let claude = root.join("bin/claude");
-    std::fs::write(
-        &claude,
-        format!(
-            "#!/bin/sh\nLEDGER='{ledger}'\ncase \"$*\" in *'local gate failed'*) {fix}; exit 0;; esac\nsed -i 's/\"pending\"/\"completed\"/' \"$LEDGER\"\nexec '{agent}' \"$@\"\n",
-            ledger = ledger.display(),
-            fix = gate.fix,
-            agent = agent.path().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let seen = root.join("seen.json");
+    agent_script(&w.base.join("bin/claude"), &marking, agent);
     let body = format!(
         "LEDGER='{}'; SEEN='{}'; COUNT='{}'; {}",
         ledger.display(),
-        seen.display(),
-        root.join("gate-runs").display(),
+        seen(&w).display(),
+        w.base.join("gate-runs").display(),
         gate.body
     );
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        format!(
-            "gate = [\"sh\", \"-c\", {}]\nexplain_failures = false\n",
-            serde_json::to_string(&body).unwrap()
-        ),
-    )
-    .unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: root.join("state"),
-        config: root.join("config"),
-        ssh,
-        bin: root.join("bin"),
-        seen,
-    }
+    w.run_settings(&format!(
+        "gate = [\"sh\", \"-c\", {}]\nexplain_failures = false\n",
+        serde_json::to_string(&body).unwrap()
+    ));
+    w
 }
 
 fn single(tag: &str, agent: &FakeAgent, gate: Gate) -> World {
@@ -160,37 +85,13 @@ fn single(tag: &str, agent: &FakeAgent, gate: Gate) -> World {
     )
 }
 
-fn committing_agent() -> FakeAgent {
-    FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build()
-}
-
-fn github() -> FakeProvider {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build()
-}
-
-fn run(w: &World, provider: &FakeProvider, which: &[&str]) -> Output {
-    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+fn run(w: &World, which: &[&str]) -> Output {
+    let provider = github().build();
+    w.orq(&path_with(&[w.base.join("bin"), provider.bin_dir()]))
         .args(["run", "--repo"])
         .arg(w.repo.root())
         .args(which)
         .args(["--remote", "origin", "--target", "main", "--no-ci-check"])
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
@@ -201,19 +102,14 @@ fn a_feature_the_session_completed_awaits_delivery_while_verify_runs() {
     let agent = committing_agent();
     let w = single("verify", &agent, plain_gate(0));
 
-    let output = run(&w, &github(), &["--feature", "COM-01"]);
+    let output = run(&w, &["--feature", "COM-01"]);
 
-    assert!(
-        w.seen.exists(),
-        "the gate ran: {}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
-    );
+    assert!(seen(&w).exists(), "the gate ran: {}", printed(&output));
     assert_eq!(
-        status_in(&w.seen, "COM-01"),
+        status_in(&seen(&w), "COM-01"),
         "awaiting_delivery",
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
 }
 
@@ -222,13 +118,12 @@ fn a_delivered_run_completes_the_feature_after_verify() {
     let agent = committing_agent();
     let w = single("delivered", &agent, plain_gate(0));
 
-    let output = run(&w, &github(), &["--feature", "COM-01"]);
+    let output = run(&w, &["--feature", "COM-01"]);
 
     assert!(
         text(&output.stdout).contains("state: review_ready"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(status_of(w.repo.root(), "COM-01"), "completed");
     assert_eq!(
@@ -243,19 +138,18 @@ fn a_run_whose_verify_fails_leaves_the_feature_awaiting_delivery() {
     let agent = committing_agent();
     let w = single("verify-fails", &agent, plain_gate(1));
 
-    let output = run(&w, &github(), &["--feature", "COM-01"]);
+    let output = run(&w, &["--feature", "COM-01"]);
 
     assert!(
         text(&output.stdout).contains("failed"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-01"),
         "awaiting_delivery",
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-02"),
@@ -277,21 +171,21 @@ fn a_group_feature_the_session_completed_still_counts_for_the_group() {
         plain_gate(0),
     );
 
-    let output = run(&w, &github(), &["--group", "COM-01,COM-02"]);
+    let output = run(&w, &["--group", "COM-01,COM-02"]);
 
-    let said = format!("{}\n{}", text(&output.stdout), text(&output.stderr));
+    let said = printed(&output);
     assert!(!said.contains("ended before"), "{said}");
     assert!(
         text(&output.stdout).contains("state: review_ready"),
         "{said}"
     );
     assert_eq!(
-        status_in(&w.seen, "COM-01"),
+        status_in(&seen(&w), "COM-01"),
         "awaiting_delivery",
         "held while verify ran"
     );
     assert_eq!(
-        status_in(&w.seen, "COM-02"),
+        status_in(&seen(&w), "COM-02"),
         "awaiting_delivery",
         "held while verify ran"
     );
@@ -316,18 +210,17 @@ fn a_feature_a_gate_fix_session_completed_awaits_delivery_when_the_gate_runs_aga
         gate,
     );
 
-    let output = run(&w, &github(), &["--feature", "COM-01"]);
+    let output = run(&w, &["--feature", "COM-01"]);
 
     assert!(
-        w.seen.exists(),
-        "the gate ran again: {}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        seen(&w).exists(),
+        "the gate ran again: {}",
+        printed(&output)
     );
     assert_eq!(
-        status_in(&w.seen, "COM-01"),
+        status_in(&seen(&w), "COM-01"),
         "awaiting_delivery",
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
 }

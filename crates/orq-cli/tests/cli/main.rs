@@ -101,6 +101,7 @@ mod session_added_features;
 mod snapshots_cli;
 mod storage_cli;
 mod storage_maintenance;
+mod support;
 mod switch_never_shares_session_ids;
 mod tdd_edit_guard;
 mod ui_command_retired;

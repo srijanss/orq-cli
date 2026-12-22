@@ -4,146 +4,43 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{
+    process_temp_dir, sandboxed_command, write_ledger, FakeAgent, GitFixture, LedgerEntry,
+};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
-
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// The status the repository's ledger records for `name`.
-fn status_of(repo: &Path, name: &str) -> String {
-    let ledger: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    let entry = ledger
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["featureName"] == name)
-        .unwrap();
-    entry["status"].as_str().unwrap().to_string()
-}
+use crate::support::{
+    agent_script, committing_agent, github, path_with, printed, project_id, status_of, stderr,
+    text, World,
+};
 
 /// A repository with a pushed `main` and a pending COM-01 next to an in-progress COM-02, and a
 /// `claude` that marks COM-01 `in_progress` in the main ledger, as the TDD server does when the
 /// agent starts the feature, before it runs `agent`.
 fn world(tag: &str, agent: &FakeAgent) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-reopen-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("config/orq")).unwrap();
-    std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let ssh = root.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(
-        repo.root(),
+    let w = World::new("orq-run-reopen", tag);
+    let ledger = write_ledger(
+        w.repo.root(),
         &[
             LedgerEntry::new("COM-01", "pending"),
             LedgerEntry::new("COM-02", "in_progress"),
         ],
     );
-    let ledger = repo.root().join(".tdd-features.json");
-    let claude = root.join("bin/claude");
-    std::fs::write(
-        &claude,
-        format!(
-            "#!/bin/sh\nsed -i 's/\"pending\"/\"in_progress\"/' '{ledger}'\nexec '{agent}' \"$@\"\n",
-            ledger = ledger.display(),
-            agent = agent.path().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: root.join("state"),
-        config: root.join("config"),
-        ssh,
-        bin: root.join("bin"),
-    }
+    let marking = format!(
+        "sed -i 's/\"pending\"/\"in_progress\"/' '{}'",
+        ledger.display()
+    );
+    agent_script(&w.base.join("bin/claude"), &marking, agent);
+    w
 }
 
-fn github() -> FakeProvider {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build()
-}
-
-fn run(w: &World, provider: &FakeProvider) -> Output {
-    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(w.repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
+fn run(w: &World) -> Output {
+    let provider = github().build();
+    let path = path_with(&[w.base.join("bin"), provider.bin_dir()]);
+    w.run_feature(&path, "COM-01")
+        .arg("--no-ci-check")
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
@@ -154,19 +51,18 @@ fn reopen_a_run_that_ends_blocked_without_a_commit_puts_its_feature_back_to_pend
     let agent = FakeAgent::builder().build();
     let w = world("no-commit", &agent);
 
-    let output = run(&w, &github());
+    let output = run(&w);
 
     assert!(
         text(&output.stdout).contains("blocked"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-01"),
         "pending",
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-02"),
@@ -178,19 +74,15 @@ fn reopen_a_run_that_ends_blocked_without_a_commit_puts_its_feature_back_to_pend
 /// A run that delivers its commits completes the feature its agent left `in_progress`.
 #[test]
 fn reopen_a_run_that_delivered_its_commit_completes_its_feature() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world("committed", &agent);
 
-    let output = run(&w, &github());
+    let output = run(&w);
 
     assert!(
         text(&output.stdout).contains("state: review_ready"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(status_of(w.repo.root(), "COM-01"), "completed");
     assert_eq!(
@@ -203,12 +95,7 @@ fn reopen_a_run_that_delivered_its_commit_completes_its_feature() {
 /// A failing run with `explain_failures` off, so no explainer session starts after it.
 fn failing_world(tag: &str, agent: &FakeAgent) -> World {
     let w = world(tag, agent);
-    std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        w.repo.root().join(".orq/run.toml"),
-        "explain_failures = false\n",
-    )
-    .unwrap();
+    w.run_settings("explain_failures = false\n");
     w
 }
 
@@ -217,19 +104,18 @@ fn reopen_a_run_that_fails_without_a_commit_puts_its_feature_back_to_pending() {
     let agent = FakeAgent::builder().exit_code(3).build();
     let w = failing_world("failed-no-commit", &agent);
 
-    let output = run(&w, &github());
+    let output = run(&w);
 
     assert!(
         text(&output.stdout).contains("failed"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-01"),
         "pending",
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
     assert_eq!(status_of(w.repo.root(), "COM-02"), "in_progress");
 }
@@ -243,13 +129,12 @@ fn reopen_a_run_that_fails_after_committing_leaves_its_feature_in_progress() {
         .build();
     let w = failing_world("failed-committed", &agent);
 
-    let output = run(&w, &github());
+    let output = run(&w);
 
     assert!(
         text(&output.stdout).contains("failed"),
-        "{}\n{}",
-        text(&output.stdout),
-        text(&output.stderr)
+        "{}",
+        printed(&output)
     );
     assert_eq!(
         status_of(w.repo.root(), "COM-01"),
@@ -271,17 +156,6 @@ fn event(kind: &str) -> Event {
         occurred_at: "2026-11-02T10:00:00Z".into(),
         payload: serde_json::json!({}),
     }
-}
-
-/// The id `orq` files the runs of `repo` under.
-fn project_id(repo: &Path) -> String {
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["project", "inspect", "--cwd"])
-        .arg(repo)
-        .output()
-        .unwrap();
-    let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    project["id"].as_str().unwrap().to_string()
 }
 
 struct Discard {
@@ -311,8 +185,7 @@ fn record(run_id: &str, project_id: &str, branch: &str, worktree: PathBuf) -> Ru
 /// A blocked run-1 of COM-01, filed under the project of a repository whose ledger has COM-01 and
 /// COM-02 in progress and COM-03 completed. `with_worktree` false leaves the run without a worktree.
 fn blocked_run(tag: &str, with_worktree: bool) -> Discard {
-    let home = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-reopen-{}-{tag}", std::process::id()));
+    let home = process_temp_dir().join(format!("orq-run-reopen-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let repo = GitFixture::new();
     write_ledger(
@@ -344,7 +217,7 @@ fn blocked_run(tag: &str, with_worktree: bool) -> Discard {
 }
 
 fn discard(d: &Discard, repo: &Path) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
+    sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "discard", "run-1", "--yes", "--repo"])
         .arg(repo)
         .env("XDG_STATE_HOME", &d.home)
@@ -359,7 +232,7 @@ fn reopen_discarding_a_blocked_run_puts_its_feature_back_to_pending() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(status_of(d.repo.root(), "COM-01"), "pending");
     assert_eq!(
         status_of(d.repo.root(), "COM-02"),
@@ -382,7 +255,7 @@ fn reopen_discarding_with_another_repository_leaves_that_ledger_alone() {
 
     let output = discard(&d, other.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(other.root(), "COM-01"),
         "in_progress",
@@ -412,7 +285,7 @@ fn reopen_discarding_leaves_a_feature_another_run_now_holds_in_progress() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "in_progress",
@@ -440,7 +313,7 @@ fn reopen_discarding_a_run_whose_feature_the_agent_marked_completed_puts_it_back
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "pending",
@@ -489,7 +362,7 @@ fn reopen_discarding_an_old_run_leaves_a_feature_a_later_run_completed() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "completed",
@@ -510,7 +383,7 @@ fn reopen_discarding_a_later_run_reopens_a_feature_an_older_run_also_worked_on()
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "pending",
@@ -542,16 +415,16 @@ fn reopen_discarding_leaves_a_completed_feature_when_another_run_cannot_be_read(
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "completed",
         "a run that cannot be read may be the one that finished it"
     );
     assert!(
-        text(&output.stderr).contains("stay completed"),
+        stderr(&output).contains("stay completed"),
         "{}",
-        text(&output.stderr)
+        stderr(&output)
     );
 }
 
@@ -563,7 +436,7 @@ fn reopen_discarding_counts_a_run_started_in_the_same_second_as_later() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "completed",
@@ -592,7 +465,7 @@ fn reopen_discarding_counts_a_run_without_events_as_later() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "completed",
@@ -660,7 +533,7 @@ fn reopen_discarding_a_group_keeps_only_the_member_a_later_run_took() {
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "COM-01"),
         "pending",
@@ -694,7 +567,7 @@ fn reopen_discarding_an_old_run_leaves_a_fix_feature_the_run_resuming_it_carried
 
     let output = discard(&d, d.repo.root());
 
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(
         status_of(d.repo.root(), "FIX-01"),
         "in_progress",

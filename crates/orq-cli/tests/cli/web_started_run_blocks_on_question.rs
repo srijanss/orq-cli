@@ -1,21 +1,21 @@
 //! A session that asks a question has nobody to answer it: the run ends blocked with the question,
 //! and the person answers it on the web with Resume and an answer.
 
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_executable, write_ledger, FakeAgent, FakeProvider, LedgerEntry};
 
-use super::unattended_queue_run::{ask, feature_agent, run, text, world};
+use super::unattended_queue_run::{ask, run, world};
+use crate::support::{committing_agent, github, path_with, real_program, stderr, text, World};
 
 #[test]
 fn an_unattended_run_whose_session_asks_a_question_ends_blocked_with_it() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world("asks", &agent, &ask("Which cache should I use?"), "OK");
 
     let output = run(&w, &["--unattended"]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("asked a question in an unattended run: Which cache should I use?"),
@@ -27,12 +27,12 @@ fn an_unattended_run_whose_session_asks_a_question_ends_blocked_with_it() {
 /// question its session asks ends it blocked, as a queue run's does.
 #[test]
 fn a_run_started_without_the_unattended_flag_whose_session_asks_a_question_ends_blocked_with_it() {
-    let agent = feature_agent();
+    let agent = committing_agent();
     let w = world("web-asks", &agent, &ask("Which cache should I use?"), "OK");
 
     let output = run(&w, &[]);
 
-    let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+    let (stdout, stderr) = (text(&output.stdout), stderr(&output));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("asked a question in an unattended run: Which cache should I use?"),
@@ -44,13 +44,18 @@ fn a_run_started_without_the_unattended_flag_whose_session_asks_a_question_ends_
 /// task: the implement session runs `on_implement` then commits feature.txt; a gate-fix session runs
 /// `on_gate_fix`; a rebase-fix session `on_rebase_fix`; a CI-fix session `on_ci_fix`. Each snippet
 /// runs in the worktree. The session that sends a push notification does nothing. The gate is a
-/// shell command, each run of it counted in `home/gates`.
+/// shell command, each run of it counted in `base/gates`.
 struct Sessions {
-    repo: GitFixture,
-    remote: PathBuf,
-    home: PathBuf,
-    ssh: PathBuf,
+    world: World,
     agent: FakeAgent,
+}
+
+impl std::ops::Deref for Sessions {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.world
+    }
 }
 
 #[derive(Default)]
@@ -61,70 +66,19 @@ struct Snippets<'a> {
     on_ci_fix: &'a str,
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
 fn sessions(tag: &str, gate: &str, snippets: Snippets) -> Sessions {
-    let agent = feature_agent();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let home = orq_test_support::process_temp_dir()
-        .join(format!("orq-session-question-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("config/orq")).unwrap();
-    std::fs::create_dir_all(home.join("bin")).unwrap();
-    let ssh = home.join("ssh");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
-    let gate = format!("echo run >> '{}'; {gate}", home.join("gates").display());
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        format!(
-            "explain_failures = false\ngate = [\"sh\", \"-c\", {}]\n",
-            serde_json::to_string(&gate).unwrap()
-        ),
-    )
-    .unwrap();
+    let world = World::new("orq-session-question", tag);
+    write_ledger(world.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    std::fs::create_dir_all(world.base.join("bin")).unwrap();
+    let gates = world.base.join("gates");
+    let gate = format!("echo run >> '{}'; {gate}", gates.display());
+    world.run_settings(&format!(
+        "explain_failures = false\ngate = [\"sh\", \"-c\", {}]\n",
+        serde_json::to_string(&gate).unwrap()
+    ));
     let w = Sessions {
-        repo,
-        remote,
-        home,
-        ssh,
-        agent,
+        world,
+        agent: committing_agent(),
     };
     w.harness(snippets);
     w
@@ -133,8 +87,8 @@ fn sessions(tag: &str, gate: &str, snippets: Snippets) -> Sessions {
 impl Sessions {
     /// Writes the `claude` that runs `snippets`, replacing the one before.
     fn harness(&self, snippets: Snippets) {
-        executable(
-            &self.home.join("bin/claude"),
+        write_executable(
+            &self.base.join("bin/claude"),
             &format!(
                 "#!/bin/sh\ncase \"$*\" in\n*'--tools PushNotification'*) exit 0;;\n*'local gate failed'*)\n{on_gate_fix}\nexit 0;;\n*\"The rebase of this run's branch onto\"*)\n{on_rebase_fix}\nexit 0;;\n*'CI failed'*)\n{on_ci_fix}\nexit 0;;\nesac\n{on_implement}\nexec '{agent}' \"$@\"\n",
                 on_gate_fix = snippets.on_gate_fix,
@@ -153,19 +107,10 @@ fn orq(w: &Sessions, forge: Option<&FakeProvider>, args: &[&str]) -> Output {
 }
 
 fn orq_command(w: &Sessions, forge: Option<&FakeProvider>) -> Command {
-    let mut dirs = vec![w.home.join("bin")];
+    let mut dirs = vec![w.base.join("bin")];
     dirs.extend(forge.map(FakeProvider::bin_dir));
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command
-        .env("XDG_CONFIG_HOME", w.home.join("config"))
-        .env("XDG_DATA_HOME", w.home.join("data"))
-        .env("XDG_STATE_HOME", w.home.join("state"))
-        .env("XDG_CACHE_HOME", w.home.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("TDD_FEATURES_PATH");
+    let mut command = w.orq(&path_with(&dirs));
+    command.env_remove("TDD_FEATURES_PATH");
     command
 }
 
@@ -193,7 +138,7 @@ fn merge_locally(w: &Sessions) -> Output {
 }
 
 fn gate_runs(w: &Sessions) -> usize {
-    std::fs::read_to_string(w.home.join("gates"))
+    std::fs::read_to_string(w.base.join("gates"))
         .unwrap_or_default()
         .lines()
         .count()
@@ -222,7 +167,7 @@ fn a_gate_fix_session_that_asks_a_question_ends_the_run_blocked_with_it_before_t
 
     let out = merge_locally(&w);
 
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let (stdout, stderr) = (text(&out.stdout), stderr(&out));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr
@@ -258,7 +203,7 @@ fn an_investigate_session_that_asks_a_question_ends_the_run_blocked_with_it_not_
 
     let out = merge_locally(&w);
 
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let (stdout, stderr) = (text(&out.stdout), stderr(&out));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("asked a question in an unattended run: Which log should I read?"),
@@ -273,7 +218,7 @@ fn a_rebase_fix_session_that_asks_a_question_ends_the_run_blocked_with_it_before
         ask("Should I keep their feature.txt?")
     );
     let w = sessions("rebase-fix", "true", Snippets::default());
-    let moved = w.home.join("moved");
+    let moved = w.base.join("moved");
     let root = w.repo.root().display().to_string();
     // Once, while the run works, another change gives feature.txt other contents on the local main.
     let local_main_takes_feature = format!(
@@ -288,7 +233,7 @@ fn a_rebase_fix_session_that_asks_a_question_ends_the_run_blocked_with_it_before
 
     let out = merge_locally(&w);
 
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let (stdout, stderr) = (text(&out.stdout), stderr(&out));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("asked a question in an unattended run: Should I keep their feature.txt?"),
@@ -317,18 +262,11 @@ fn a_ci_fix_session_that_asks_a_question_ends_the_run_blocked_with_it_and_its_fi
             ..Snippets::default()
         },
     );
-    let url = "https://github.example/o/r/pull/7";
     let check = |conclusion: &str| {
         format!("{{\"total_count\":1,\"check_runs\":[{{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"{conclusion}\"}}]}}\n")
     };
     // CI is red for the run's branch, and green for anything pushed after it.
-    let forge = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{url}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{url}\"}}\n"),
-        )
+    let forge = github()
         .reply_once(&["api"], &check("failure"))
         .reply_once(&["api"], &check("success"))
         .reply(
@@ -354,7 +292,7 @@ fn a_ci_fix_session_that_asks_a_question_ends_the_run_blocked_with_it_and_its_fi
         ],
     );
 
-    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    let (stdout, stderr) = (text(&out.stdout), stderr(&out));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
     assert!(
         stderr.contains("asked a question in an unattended run: Should I skip the flaky check?"),
@@ -381,17 +319,13 @@ impl Drop for Served {
 fn a_run_the_queue_starts_with_pull_target_before_runs_on_fetches_its_target_once() {
     let w = sessions("queue-pull", "true", Snippets::default());
     // A `git` that logs where it runs and its arguments, ahead of the real one.
-    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|dir| dir.join("git"))
-        .find(|git| git.is_file())
-        .expect("git on PATH");
-    let log = w.home.join("git.log");
-    executable(
-        &w.home.join("bin/git"),
+    let log = w.base.join("git.log");
+    write_executable(
+        &w.base.join("bin/git"),
         &format!(
             "#!/bin/sh\nprintf '%s %s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
             log.display(),
-            real.display()
+            real_program("git").display()
         ),
     );
     let forge = FakeProvider::builder()
@@ -403,7 +337,7 @@ fn a_run_the_queue_starts_with_pull_target_before_runs_on_fetches_its_target_onc
         Some(&forge),
         &["queue", "add", "COM-01", "--repo", repo],
     );
-    assert!(queued.status.success(), "{}", text(&queued.stderr));
+    assert!(queued.status.success(), "{}", stderr(&queued));
 
     let mut serve = orq_command(&w, Some(&forge));
     serve
