@@ -778,12 +778,19 @@ fn open_regular(file: &std::path::Path) -> Result<std::fs::File> {
     Ok(f)
 }
 
-/// Every event of the events file `file`; an error when it is not a regular file or a line of it is not an event.
-fn all_events(file: &std::path::Path) -> Result<Vec<orq_orchestrator::Event>> {
-    let text = std::io::read_to_string(open_regular(file)?)?;
-    text.lines()
+/// Every event of the events file `file`, and when it was last written as of the end of the read; an error when
+/// it is not a regular file or a line of it is not an event.
+fn all_events(
+    file: &std::path::Path,
+) -> Result<(Vec<orq_orchestrator::Event>, std::time::SystemTime)> {
+    let f = open_regular(file)?;
+    let text = std::io::read_to_string(&f)?;
+    let written = f.metadata()?.modified()?;
+    let events = text
+        .lines()
         .map(|line| serde_json::from_str(line).map_err(Error::from))
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok((events, written))
 }
 
 /// How many bytes of `file` are whole lines: up to and with its last newline, so a line still being written
@@ -962,9 +969,13 @@ impl RunWatch {
             if !passed(since, STALLED_AFTER) || self.told.get(&run_id) == Some(&since) {
                 continue;
             }
-            let Ok(events) = all_events(&self.events_file(&run_id)) else {
+            let Ok((events, written)) = all_events(&self.events_file(&run_id)) else {
                 continue;
             };
+            // It moved since the look began, so its quiet time starts anew.
+            if written != last_event {
+                continue;
+            }
             match events.first() {
                 Some(first)
                     if orq_orchestrator::expected_to_move(
@@ -1365,5 +1376,21 @@ mod tests {
         });
         let quiet = told.recv_timeout(std::time::Duration::from_secs(20));
         assert_eq!(quiet, Ok(0), "the look opened the pipe and never came back");
+    }
+
+    #[test]
+    fn a_run_that_moves_during_a_look_is_quiet_only_from_then_on() {
+        let roots = roots("moved-during-look");
+        let events = started_run(&roots);
+        let mut watch = RunWatch::new(&roots);
+        watch.new_events(&roots);
+        let moved = std::time::SystemTime::now() + STALLED_AFTER;
+        let file = std::fs::File::options().append(true).open(&events).unwrap();
+        file.set_modified(moved).unwrap();
+        assert_eq!(watch.quiet_runs(&roots, moved).len(), 0);
+
+        watch.new_events(&roots);
+        assert_eq!(watch.quiet_runs(&roots, moved + STALLED_AFTER).len(), 1);
+        let _ = std::fs::remove_dir_all(roots.config.parent().unwrap());
     }
 }
