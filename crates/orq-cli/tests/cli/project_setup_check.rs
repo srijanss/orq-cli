@@ -196,22 +196,39 @@ fn canonical(path: &Path) -> String {
 
 #[test]
 fn a_setup_whose_adapter_passes_three_tests_says_ready() {
-    let fixture = Fixture::new();
+    let single: &[(&str, &str)] = &[("Cargo.toml", "[package]\nname = \"repo\"\n")];
+    let workspace: &[(&str, &str)] = &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/one/Cargo.toml", "[package]\nname = \"one\"\n"),
+        ("crates/one/tests/one.rs", "#[test]\nfn one_runs() {}\n"),
+        ("crates/two/Cargo.toml", "[package]\nname = \"two\"\n"),
+        ("crates/two/tests/two.rs", "#[test]\nfn two_runs() {}\n"),
+    ];
+    for (files, target) in [(single, "--tests"), (workspace, "--workspace --tests")] {
+        let fixture = Fixture::new();
+        let repo = GitFixture::new();
+        for (name, contents) in files {
+            write(repo.root(), name, contents);
+        }
+        let root = canonical(repo.root());
 
-    let (repo, out) = fixture.setup(&[], &result(3, 0, serde_json::json!([])));
+        let out = fixture.orq(
+            &["project", "setup", "--repo", root.as_str(), "--yes"],
+            &result(3, 0, serde_json::json!([])),
+        );
 
-    assert!(out.status.success(), "orq failed: {}", printed(&out));
-    let root = canonical(repo.root());
-    assert_eq!(
-        fixture.adapter_calls(),
-        vec![format!("{root}|run.sh --tests {root}")],
-        "the adapter runs once, on the crate's tests, in the repository"
-    );
-    let out = printed(&out);
-    assert!(
-        out.contains("ready: 3 tests passed through cargo-adapter"),
-        "{out}"
-    );
+        assert!(out.status.success(), "orq failed: {}", printed(&out));
+        assert_eq!(
+            fixture.adapter_calls(),
+            vec![format!("{root}|run.sh {target} {root}")],
+            "the adapter runs once, on every crate's tests, in the repository"
+        );
+        let out = printed(&out);
+        assert!(
+            out.contains("ready: 3 tests passed through cargo-adapter"),
+            "{out}"
+        );
+    }
 }
 
 #[test]
