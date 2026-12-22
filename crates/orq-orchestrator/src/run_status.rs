@@ -415,7 +415,10 @@ fn last_word_is_a_failed_stage(events: &[Event]) -> bool {
 }
 
 /// Whether the process the run's latest `run.launched` names is still `alive`; `None` when none is recorded.
-fn owner_alive(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> Option<bool> {
+pub(crate) fn owner_alive(
+    events: &[Event],
+    alive: &dyn Fn(u32, Option<u64>) -> bool,
+) -> Option<bool> {
     let launch = events
         .iter()
         .rev()
@@ -426,9 +429,4 @@ fn owner_alive(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> Op
         .get("start_ticks")
         .and_then(|ticks| ticks.as_u64());
     Some(alive(u32::try_from(pid).ok()?, start))
-}
-
-/// Whether the run's recorded process is known to be gone, so nothing it was doing can go on.
-pub(crate) fn owner_is_gone(events: &[Event]) -> bool {
-    owner_alive(events, &crate::interrupted::process_is_alive) == Some(false)
 }

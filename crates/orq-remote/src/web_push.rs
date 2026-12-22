@@ -959,7 +959,12 @@ impl RunWatch {
                 continue;
             };
             match events.first() {
-                Some(first) if orq_orchestrator::expected_to_move(&events) => {
+                Some(first)
+                    if orq_orchestrator::expected_to_move(
+                        &events,
+                        &orq_orchestrator::process_is_alive,
+                    ) =>
+                {
                     found.push(QuietRun {
                         git_project_id: first.project_id.clone(),
                         run_id,

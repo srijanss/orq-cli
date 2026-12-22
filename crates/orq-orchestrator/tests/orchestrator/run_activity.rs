@@ -76,9 +76,9 @@ fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
         let payload = serde_json::json!({ "pid": pid });
         support::event(&run_record("COM-02", "/w"), "run.launched", payload)
     };
-    let launched = launched_as(std::process::id());
-    // No process has this id.
-    let gone = launched_as(u32::MAX);
+    let alive = |pid: u32, _: Option<u64>| pid == 1;
+    let launched = launched_as(1);
+    let gone = launched_as(2);
     let working = event("stage.started", Some("implement"));
     let ci = event("stage.started", Some("ci"));
     let asked = event("run.needs_input", None);
@@ -172,7 +172,7 @@ fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
     ];
 
     for (what, events, moves) in cases {
-        assert_eq!(expected_to_move(&events), moves, "{what}");
+        assert_eq!(expected_to_move(&events, &alive), moves, "{what}");
     }
 }
 
