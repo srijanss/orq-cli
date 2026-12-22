@@ -177,8 +177,8 @@ pub use review_request::{
     ReviewPeople, ReviewRef, ReviewRequestOutcome,
 };
 pub use run_activity::{
-    activity_line, newest_log_tail, run_activity, step_lines, test_progress, test_total_line,
-    LogTail, RunActivity, TestProgress,
+    activity_line, expected_to_move, newest_log_tail, run_activity, step_lines, test_progress,
+    test_total_line, LogTail, RunActivity, TestProgress,
 };
 pub use run_list::{
     list_runs, list_runs_report, mark_merged_runs, work_is_on_target, RunList, RunListing,

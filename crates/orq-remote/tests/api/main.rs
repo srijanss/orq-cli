@@ -88,6 +88,7 @@ mod removed_routes;
 mod review_generated_at;
 mod review_refresher;
 mod review_stale_change;
+mod run_watchdog;
 mod serve_repairs_missing_reviews;
 mod serve_upgrade_under_runs;
 mod server;

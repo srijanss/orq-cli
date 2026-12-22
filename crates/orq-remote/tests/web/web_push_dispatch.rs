@@ -881,6 +881,12 @@ fn push_text_gives_each_kinds_title_body_and_page_to_a_signed_in_session_and_404
     let (title, _, path) = read("project=alpha&run=run-1&event=merged".into());
     assert!(title.contains("merged"), "{title}");
     assert_eq!(path, "/projects/alpha/reviews/run-1");
+    let (title, _, path) = read("project=alpha&run=run-1&event=stalled%3A1797937703000".into());
+    assert!(
+        title.contains("COM-01") && title.contains("stalled"),
+        "{title}"
+    );
+    assert_eq!(path, run_page);
     let (title, _, path) = read("project=alpha&event=queue_paused".into());
     assert!(
         title.contains("alpha") && title.contains("paused"),

@@ -794,11 +794,49 @@ fn whole_lines_len(file: &std::path::Path) -> u64 {
     0
 }
 
+/// How long a running run may record no event and write no log output before it is said to have stalled.
+const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+
+/// A run that should be moving and is not.
+pub(crate) struct QuietRun {
+    pub(crate) run_id: String,
+    /// The git project id its events name.
+    pub(crate) git_project_id: String,
+    /// When it last moved, which tells one quiet spell from the next.
+    pub(crate) since: std::time::SystemTime,
+}
+
+impl QuietRun {
+    /// What names this quiet spell, the same after a restart of the server.
+    pub(crate) fn spell(&self) -> String {
+        let since = self
+            .since
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        format!("stalled:{since}")
+    }
+}
+
+/// When any file of the run's log folder was last written. Links are not followed.
+fn last_output(roots: &StorageRoots, run: &str) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(orq_core::storage::run_log_dir(&roots.state, run))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .filter_map(|meta| meta.modified().ok())
+        .max()
+}
+
 /// Follows every run's `events.jsonl` from where it was when the watch began, reading only what was appended.
 pub struct RunWatch {
     runs: std::path::PathBuf,
     /// How far into each run's events have been read, in bytes.
     read: std::collections::HashMap<String, u64>,
+    /// The runs found not expected to move, each with how long its events were: only a new event changes that.
+    settled: std::collections::HashMap<String, u64>,
+    /// Since when each run was quiet when its stall was last dealt with.
+    told: std::collections::HashMap<String, std::time::SystemTime>,
 }
 
 impl RunWatch {
@@ -807,6 +845,8 @@ impl RunWatch {
         let mut watch = RunWatch {
             runs: roots.state.join("runs"),
             read: Default::default(),
+            settled: Default::default(),
+            told: Default::default(),
         };
         for run in orq_orchestrator::RunStore::new(&roots.state)
             .run_ids()
@@ -862,6 +902,58 @@ impl RunWatch {
             self.read.insert(run, from + end as u64 + 1);
         }
         found
+    }
+
+    /// The runs that should be moving but, at `now`, have been quiet for [`STALLED_AFTER`], less those whose
+    /// quiet spell was already [dealt with](Self::dealt_with). A run's events are read only once its files are
+    /// that old.
+    pub(crate) fn quiet_runs(
+        &mut self,
+        roots: &StorageRoots,
+        now: std::time::SystemTime,
+    ) -> Vec<QuietRun> {
+        let quiet = |since| {
+            now.duration_since(since)
+                .is_ok_and(|quiet| quiet >= STALLED_AFTER)
+        };
+        let store = orq_orchestrator::RunStore::new(&roots.state);
+        let mut found = Vec::new();
+        for run_id in store.run_ids().unwrap_or_default() {
+            let Ok(meta) = std::fs::metadata(self.events_file(&run_id)) else {
+                continue;
+            };
+            let Ok(last_event) = meta.modified() else {
+                continue;
+            };
+            if !quiet(last_event) || self.settled.get(&run_id) == Some(&meta.len()) {
+                continue;
+            }
+            let since = last_output(roots, &run_id).map_or(last_event, |at| at.max(last_event));
+            if !quiet(since) || self.told.get(&run_id) == Some(&since) {
+                continue;
+            }
+            let Ok(events) = store.events(&run_id) else {
+                continue;
+            };
+            match events.first() {
+                Some(first) if orq_orchestrator::expected_to_move(&events) => {
+                    found.push(QuietRun {
+                        git_project_id: first.project_id.clone(),
+                        run_id,
+                        since,
+                    })
+                }
+                _ => {
+                    self.settled.insert(run_id, meta.len());
+                }
+            }
+        }
+        found
+    }
+
+    /// Leaves `run`'s quiet spell out of the next looks.
+    pub(crate) fn dealt_with(&mut self, run: QuietRun) {
+        self.told.insert(run.run_id, run.since);
     }
 }
 

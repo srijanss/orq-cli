@@ -235,7 +235,7 @@ pub fn unanswered_need(store: &RunStore, run_id: &str) -> Result<Option<String>,
 }
 
 /// The run's latest need when nothing has answered it since.
-fn open_need(events: &[Event]) -> Option<&Event> {
+pub(crate) fn open_need(events: &[Event]) -> Option<&Event> {
     events
         .iter()
         .rev()

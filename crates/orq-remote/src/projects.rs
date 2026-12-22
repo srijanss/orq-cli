@@ -1166,30 +1166,39 @@ impl StoreProjects {
             .map(|project| project.id)
     }
 
-    /// One look at what runs recorded since the last: each event worth a notification is pushed, under its
-    /// project's id as the web shows it, off this thread. The handles give how many devices each reached.
+    /// One look at what runs recorded since the last: each event worth a notification is pushed, and so is each
+    /// run that stopped moving, under its project's id as the web shows it, off this thread. The handles give
+    /// how many devices each reached.
     pub fn push_round(
         &self,
         watch: &mut crate::web_push::RunWatch,
     ) -> Vec<crate::web_push::Sending> {
-        let mut web_ids: Option<std::collections::HashMap<String, String>> = None;
+        self.push_round_at(watch, std::time::SystemTime::now())
+    }
+
+    /// [`push_round`](Self::push_round), with how long a run has been quiet judged at `now`.
+    pub fn push_round_at(
+        &self,
+        watch: &mut crate::web_push::RunWatch,
+        now: std::time::SystemTime,
+    ) -> Vec<crate::web_push::Sending> {
+        // The projects are scanned once a look, and only when there is something to send.
+        let web_ids = std::cell::LazyCell::new(|| {
+            discover(&self.scan_root)
+                .into_iter()
+                .filter_map(|project| {
+                    Some((
+                        orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
+                        project.id,
+                    ))
+                })
+                .collect::<std::collections::HashMap<String, String>>()
+        });
         let mut sends = Vec::new();
         for event in watch.new_events(&self.roots) {
             let Some(kind) = crate::web_push::kind_of(&event) else {
                 continue;
             };
-            // The projects are scanned once a look, and only when there is something to send.
-            let web_ids = web_ids.get_or_insert_with(|| {
-                discover(&self.scan_root)
-                    .into_iter()
-                    .filter_map(|project| {
-                        Some((
-                            orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
-                            project.id,
-                        ))
-                    })
-                    .collect()
-            });
             let Some(project_id) = web_ids.get(&event.project_id) else {
                 continue;
             };
@@ -1201,6 +1210,23 @@ impl StoreProjects {
                 once: None,
             };
             sends.extend(crate::web_push::notify_later(&self.roots, push));
+        }
+        for quiet in watch.quiet_runs(&self.roots, now) {
+            if let Some(project_id) = web_ids.get(&quiet.git_project_id) {
+                let push = crate::web_push::Push {
+                    kind: "stalled",
+                    project_id: project_id.clone(),
+                    run_id: Some(quiet.run_id.clone()),
+                    event_id: Some(quiet.spell()),
+                    once: Some(quiet.spell()),
+                };
+                // A push dropped because too many wait is tried again at the next look.
+                let Some(sending) = crate::web_push::notify_later(&self.roots, push) else {
+                    continue;
+                };
+                sends.push(sending);
+            }
+            watch.dealt_with(quiet);
         }
         sends
     }
@@ -1263,6 +1289,13 @@ impl StoreProjects {
         }
         if event.starts_with("stale:") {
             return Ok(Some(push_text("review", true, &feature, None, review)));
+        }
+        if event.starts_with("stalled:") {
+            let page = PushPage::Run {
+                project: &project.id,
+                run,
+            };
+            return Ok(Some(push_text("stalled", false, &feature, None, page)));
         }
         let events = store
             .events(run)

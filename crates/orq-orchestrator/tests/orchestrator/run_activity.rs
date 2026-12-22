@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use orq_orchestrator::{activity_line, newest_log_tail, run_activity, Event, LogTail, RunPhase};
+use orq_orchestrator::{
+    activity_line, expected_to_move, newest_log_tail, run_activity, Event, LogTail, RunPhase,
+};
 
 use crate::support::{self, run_record, scratch};
 
@@ -62,6 +64,104 @@ fn between_stages_the_run_is_never_stuck_and_names_no_finished_stage() {
         "nothing runs between stages, so nothing can be stuck"
     );
     assert_eq!(activity.stage, None, "a finished stage is not repeated");
+}
+
+#[test]
+fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
+    let ended = |ending: &str| {
+        let payload = serde_json::json!({ "ending": ending });
+        support::event(&run_record("COM-02", "/w"), "run.completed", payload)
+    };
+    let launched = support::event(
+        &run_record("COM-02", "/w"),
+        "run.launched",
+        serde_json::json!({ "pid": std::process::id() }),
+    );
+    let working = event("stage.started", Some("implement"));
+    let ci = event("stage.started", Some("ci"));
+    let asked = event("run.needs_input", None);
+    let cases = [
+        ("working", vec![working.clone()], true),
+        (
+            "between stages",
+            vec![working.clone(), event("stage.completed", Some("implement"))],
+            true,
+        ),
+        (
+            "asked to pause, still working",
+            vec![working.clone(), event("run.pause_requested", None)],
+            true,
+        ),
+        (
+            "fixing a failed stage",
+            vec![launched, event("stage.failed", Some("verify"))],
+            true,
+        ),
+        (
+            "asked a person",
+            vec![working.clone(), asked.clone()],
+            false,
+        ),
+        (
+            "answered",
+            vec![working.clone(), asked, event("run.input_given", None)],
+            true,
+        ),
+        ("waiting for CI", vec![ci.clone()], false),
+        (
+            "waiting for CI again after a flaky job",
+            vec![ci.clone(), event("ci.flaky", Some("ci"))],
+            false,
+        ),
+        (
+            "past CI",
+            vec![ci.clone(), event("stage.completed", Some("ci"))],
+            true,
+        ),
+        (
+            "fixing CI",
+            vec![ci, event("stage.started", Some("ci_fix"))],
+            true,
+        ),
+        (
+            "paused",
+            vec![
+                working.clone(),
+                event("run.pause_requested", None),
+                event("run.paused", None),
+            ],
+            false,
+        ),
+        (
+            "failed",
+            vec![working.clone(), event("run.failed", None)],
+            false,
+        ),
+        (
+            "finished",
+            vec![working.clone(), ended("review_ready")],
+            false,
+        ),
+        ("blocked", vec![working.clone(), ended("blocked")], false),
+        (
+            "waiting for a review",
+            vec![working.clone(), ended("needs_review")],
+            false,
+        ),
+        (
+            "being accepted",
+            vec![
+                working,
+                ended("needs_review"),
+                event("run.accept_started", None),
+            ],
+            false,
+        ),
+    ];
+
+    for (what, events, moves) in cases {
+        assert_eq!(expected_to_move(&events), moves, "{what}");
+    }
 }
 
 #[test]
