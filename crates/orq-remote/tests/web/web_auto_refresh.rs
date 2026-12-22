@@ -47,6 +47,33 @@ fn a_loaded_list_asks_again_every_thirty_seconds_with_the_same_token_and_shows_t
 }
 
 #[test]
+fn an_all_projects_page_re_reads_every_projects_rows_and_keeps_them_while_it_waits() {
+    let queue = |held: Value| json!({"status": 200, "json": {"queue": {"entries": [{"feature": "COM-01", "state": "next", "run": null, "reason": null}], "count": 1, "paused": null, "held": held}, "remote_actions": true}});
+    let projects = web_deps::projects();
+    let mut slow = queue(Value::Null);
+    slow["hold"] = json!("fetch");
+    let Some(out) = web_deps::run(json!({
+        "url": "/queue",
+        "responses": [projects, queue(json!("Held: for now.")), slow, projects, projects],
+        "steps": web_deps::with_token(json!([{"tick": EVERY}, {"tick": EVERY}, {"release": 2}])),
+        "selectors": ["[data-queue-held]"],
+    })) else {
+        return;
+    };
+    let waiting = &out["frames"][3]["settled"];
+    assert_eq!(waiting["matches"]["[data-queue-held]"], 1, "{out}");
+    assert_eq!(waiting["skeletons"], 0, "{out}");
+    let urls = web_deps::urls(&out);
+    let reads = urls.iter().filter(|url| url.ends_with("/queue")).count();
+    assert_eq!(reads, 2, "a read under way is not doubled: {out}");
+    assert_eq!(
+        web_deps::settled(&out)["matches"]["[data-queue-held]"],
+        0,
+        "{out}"
+    );
+}
+
+#[test]
 fn an_open_report_is_re_read_too() {
     let detail = json!({"status": 200, "json": {"run_id": "run-1", "reported_head_sha": "abc1234", "observed_head_sha": "abc1234", "stale": false, "link": null, "summary": ["one"], "risks": [], "files": [], "tests": [], "rounds": [], "generated_at": null}});
     let Some(out) = run(

@@ -32,13 +32,10 @@ function checkedTime() {
   return new Date().toISOString().replace(/\.\d+Z$/, "Z");
 }
 
-export function Loaded({ token, path, loading, parse, draw, reloads = 0, header = null, back = "/dashboard" }) {
-  const [state, setState] = useState({ kind: "loading", data: null });
+// A count that goes up about every 30 seconds, and as soon as the tab is shown again, to ask once
+// more; a hidden tab is left alone, and so is a request still waiting (`busy`). Leaving the page stops it.
+export function useAutoRefresh(busy) {
   const [attempt, setAttempt] = useState(0);
-  // True while a request of this page is waiting, so a refresh never starts on top of it.
-  const busy = useRef(false);
-  // About every 30 seconds, and as soon as the tab is shown again, ask once more; a hidden tab or a
-  // request still waiting is left alone. Leaving the page stops it.
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState === "visible" && !busy.current) setAttempt((count) => count + 1);
@@ -50,6 +47,14 @@ export function Loaded({ token, path, loading, parse, draw, reloads = 0, header 
       document.removeEventListener("visibilitychange", refresh);
     };
   }, []);
+  return [attempt, setAttempt];
+}
+
+export function Loaded({ token, path, loading, parse, draw, reloads = 0, header = null, back = "/dashboard" }) {
+  const [state, setState] = useState({ kind: "loading", data: null });
+  // True while a request of this page is waiting, so a refresh never starts on top of it.
+  const busy = useRef(false);
+  const [attempt, setAttempt] = useAutoRefresh(busy);
   useEffect(() => {
     let current = true;
     busy.current = true;

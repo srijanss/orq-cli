@@ -1,14 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { get } from "../api.js";
+import { useAutoRefresh } from "./loaded.jsx";
 
 // Reads one list from every readable project side by side; toRows turns a project's parsed reply
 // into rows, and a project that cannot be read is counted (and named in `failed`) rather than shown.
+// It reads again with each automatic refresh, keeping the rows it has until the new ones arrive.
 export function useEveryProject({ token, projects, reloads, part, parse, toRows }) {
   const [state, setState] = useState({ loading: true, rows: [], read: 0, unread: 0, failed: [] });
+  const busy = useRef(false);
+  const [attempt] = useAutoRefresh(busy);
   const readable = projects.filter((project) => project.available !== false);
   const key = readable.map((project) => project.id).join("\n");
   useEffect(() => {
     let current = true;
+    busy.current = true;
     const controller = new AbortController();
     (async () => {
       const results = await Promise.all(readable.map(async (project) => {
@@ -23,6 +28,7 @@ export function useEveryProject({ token, projects, reloads, part, parse, toRows 
         }
       }));
       if (!current) return;
+      busy.current = false;
       if (results.includes("signed-out")) return;
       const read = results.filter((rows) => rows !== null);
       const failed = readable.filter((project, at) => results[at] === null).map((project) => project.id);
@@ -32,6 +38,6 @@ export function useEveryProject({ token, projects, reloads, part, parse, toRows 
       current = false;
       controller.abort();
     };
-  }, [token, key, reloads, part]);
+  }, [token, key, reloads, part, attempt]);
   return state;
 }
