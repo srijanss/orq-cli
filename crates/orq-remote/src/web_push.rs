@@ -778,6 +778,14 @@ fn open_regular(file: &std::path::Path) -> Result<std::fs::File> {
     Ok(f)
 }
 
+/// Every event of the events file `file`; an error when it is not a regular file or a line of it is not an event.
+fn all_events(file: &std::path::Path) -> Result<Vec<orq_orchestrator::Event>> {
+    let text = std::io::read_to_string(open_regular(file)?)?;
+    text.lines()
+        .map(|line| serde_json::from_str(line).map_err(Error::from))
+        .collect()
+}
+
 /// How many bytes of `file` are whole lines: up to and with its last newline, so a line still being written
 /// is read in full once it ends. Read back from the end a block at a time; 0 when there is none.
 fn whole_lines_len(file: &std::path::Path) -> u64 {
@@ -941,7 +949,6 @@ impl RunWatch {
     ) -> Vec<QuietRun> {
         use orq_orchestrator::RunPhase;
         let passed = |since, time| now.duration_since(since).is_ok_and(|passed| passed >= time);
-        let store = orq_orchestrator::RunStore::new(&roots.state);
         let mut found = Vec::new();
         for (run_id, last_event) in std::mem::take(&mut self.written) {
             let put_off = self.put_off.get(&run_id);
@@ -955,7 +962,7 @@ impl RunWatch {
             if !passed(since, STALLED_AFTER) || self.told.get(&run_id) == Some(&since) {
                 continue;
             }
-            let Ok(events) = store.events(&run_id) else {
+            let Ok(events) = all_events(&self.events_file(&run_id)) else {
                 continue;
             };
             match events.first() {
@@ -1316,5 +1323,47 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(roots.config.parent().unwrap());
         }
+    }
+
+    /// Makes a run that started a stage just now; its events file.
+    fn started_run(roots: &StorageRoots) -> PathBuf {
+        let run = roots.state.join("runs/run-1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("run.json"), "{}").unwrap();
+        let events = run.join("events.jsonl");
+        let started = orq_orchestrator::Event {
+            schema_version: 1,
+            event_id: "run-1-0".into(),
+            run_id: "run-1".into(),
+            project_id: "alpha".into(),
+            feature_id: "COM-01".into(),
+            kind: "stage.started".into(),
+            stage: Some("implement".into()),
+            attempt: 1,
+            occurred_at: "2026-12-01T10:00:00Z".into(),
+            payload: serde_json::json!({}),
+        };
+        let line = serde_json::to_string(&started).unwrap();
+        std::fs::write(&events, line + "\n").unwrap();
+        events
+    }
+
+    #[test]
+    fn events_replaced_by_a_pipe_during_a_look_do_not_hold_it_up() {
+        let roots = roots("swapped-pipe");
+        let events = started_run(&roots);
+        let mut watch = RunWatch::new(&roots);
+        watch.new_events(&roots);
+        std::fs::remove_file(&events).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&events).status();
+        assert!(made.unwrap().success());
+
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let now = std::time::SystemTime::now() + STALLED_AFTER;
+            let _ = tell.send(watch.quiet_runs(&roots, now).len());
+        });
+        let quiet = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(quiet, Ok(0), "the look opened the pipe and never came back");
     }
 }
