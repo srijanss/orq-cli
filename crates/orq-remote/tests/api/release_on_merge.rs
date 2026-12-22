@@ -669,6 +669,31 @@ fn a_release_that_is_off_or_a_review_delivery_does_nothing() {
 }
 
 #[test]
+fn the_queue_says_a_release_is_still_landing_until_it_has() {
+    let s = setup(
+        "queue-says-releasing",
+        replying(
+            Ok("{\"level\":\"patch\",\"reason\":\"r\"}".to_string()),
+            Duration::from_millis(1500),
+        ),
+        "auto",
+    );
+    let (run, _) = merged_with(&s, "fix: the thing");
+    let held = || support::queue(&s.roots, &provider(&s))["held"].clone();
+
+    let why = held();
+    let why = why.as_str().expect("the hold is named");
+    assert!(why.contains("release"), "{why}");
+
+    wait_for(&s, &run, "release.created").expect("the release landed");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !held().is_null() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(held(), Value::Null);
+}
+
+#[test]
 fn the_queue_starts_nothing_until_the_release_landed() {
     let s = setup(
         "queue-waits",

@@ -35,7 +35,7 @@ function queueName(entry) {
 function isQueue(queue) {
   const text = (value) => value === null || typeof value === "string";
   const wait = queue === null || typeof queue !== "object" ? null : queue.waiting_for_review ?? null;
-  return queue !== null && typeof queue === "object" && text(queue.paused) && Array.isArray(queue.entries)
+  return queue !== null && typeof queue === "object" && text(queue.paused) && text(queue.held ?? null) && Array.isArray(queue.entries)
     && (wait === null || (typeof wait === "object" && typeof wait.feature === "string" && text(wait.mr_url ?? null)))
     && queue.entries.every((entry) => entry !== null && typeof entry === "object" && typeof entry.feature === "string" && typeof entry.state === "string" && entry.state !== "" && text(entry.run ?? null) && text(entry.reason ?? null) && text(entry.mr_url ?? null));
 }
@@ -46,6 +46,11 @@ function QueueReviewWait({ queue }) {
   const wait = queue.waiting_for_review ?? null;
   if (wait === null) return null;
   return <p className="queue-waiting" data-queue-waiting-review><Icon name="clock" size={16} />{"Waiting for " + (typeof wait.label === "string" && !wait.label.startsWith("Start ") ? wait.label : wait.feature) + (typeof wait.mr_url === "string" ? "'s MR to merge" : "'s review")}</p>;
+}
+
+// Why the server is not starting the next entry, as it says it; only sent while something holds it.
+function QueueHeld({ reason }) {
+  return <p className="queue-waiting" data-queue-held><Icon name="clock" size={16} />{reason}</p>;
 }
 
 // What one queue entry's row holds, on a project's queue and on the all-projects one: its marker on the
@@ -222,7 +227,7 @@ export function QueueView({ data, control, projectId, push = null }) {
         </QueuePausedBanner>
       ) : (
         <div className="queue-head">
-          {(queue.waiting_for_review ?? null) !== null ? <QueueReviewWait queue={queue} /> : <p className="muted">{queue.entries.length === 0 ? "Nothing is queued." : "The server starts the next feature when the project's limits and queue hours allow."}</p>}
+          {(queue.waiting_for_review ?? null) !== null ? <QueueReviewWait queue={queue} /> : typeof queue.held === "string" ? <QueueHeld reason={queue.held} /> : <p className="muted">{queue.entries.length === 0 ? "Nothing is queued." : "The server starts the next feature when the project's limits and queue hours allow."}</p>}
           {control !== null ? <button type="button" data-queue-pause disabled={busy} onClick={() => change("pause", {})}><Icon name="pause" size={16} />Pause</button> : null}
         </div>
       )}
@@ -309,6 +314,7 @@ function QueueGroup({ project, queue }) {
       {queue === null ? <p className="error-text" data-queue-group-error>The queue could not be read.</p> : null}
       {queue !== null && queue.paused !== null ? <QueuePausedBanner reason={queue.paused} projectId={project.id} /> : null}
       {queue !== null && queue.paused === null ? <QueueReviewWait queue={queue} /> : null}
+      {queue !== null && typeof queue.held === "string" ? <QueueHeld reason={queue.held} /> : null}
       {queue !== null && queue.entries.length > 0 ? (
         <ol className="queue-list">
           {queueRails(queue.entries).map((rail, index) => (

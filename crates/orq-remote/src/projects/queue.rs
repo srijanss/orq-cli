@@ -1301,7 +1301,8 @@ impl StoreProjects {
             return Ok(None);
         };
         let queue = self.read_queue(&root)?;
-        let wait = self.settings_of_git(&git)?.queue_wait_for_review;
+        let settings = self.settings_of_git(&git)?;
+        let wait = settings.queue_wait_for_review;
         let ledger = read_ledger(&orq_features::ledger_path(&git))?;
         let mut review = if self.roots.database().exists() {
             let store = Store::open(&self.roots.database()).map_err(|error| error.to_string())?;
@@ -1360,7 +1361,33 @@ impl StoreProjects {
         if let Some(unpushed) = super::cleanup::unpushed(&root) {
             answer["unpushed"] = unpushed;
         }
+        if queue.paused.is_none() && answer["waiting_for_review"].is_null() && has_next(&answer) {
+            if let Some(held) = self.held_reason(&root, settings.queue_hours.as_deref()) {
+                answer["held"] = json!(held);
+            }
+        }
         Ok(Some(answer))
+    }
+
+    /// Why the queue's next entry is not being started, when the queue page would not say otherwise.
+    fn held_reason(&self, root: &Path, hours: Option<&str>) -> Option<String> {
+        if let Some(server) = self.server.as_deref().filter(|s| s.restart_pending()) {
+            let runs = match server.status()["waiting_for"].as_u64().unwrap_or(0) {
+                1 => "1 run ends".to_string(),
+                count => format!("{count} runs end"),
+            };
+            return Some(format!("Held: orq serve restarts first, once {runs}."));
+        }
+        if after_merge::release_pending(root) {
+            return Some("Held: a merge's release is still landing.".to_string());
+        }
+        let hours = hours.filter(|hours| {
+            !orq_core::project_settings::within_queue_hours(hours, local_minute_of_day())
+        })?;
+        let start = hours.split('-').next().unwrap_or(hours);
+        Some(format!(
+            "Held: outside the queue hours; starts begin at {start}."
+        ))
     }
 
     /// Why a start of `feature` in project `git`, whose ledger is `ledger`, would wait in the queue
@@ -2064,6 +2091,13 @@ fn paused_reason(runs: &RunStore, run: &str) -> Option<&'static str> {
         };
     }
     None
+}
+
+/// Whether `answer`, a queue as [`queue_json_with`] shows it, calls an entry the next to start.
+fn has_next(answer: &Value) -> bool {
+    answer["entries"]
+        .as_array()
+        .is_some_and(|entries| entries.iter().any(|entry| entry["state"] == "next"))
 }
 
 /// [`queue_json`], with the entries whose run waits for a person's review (`review`: feature to its

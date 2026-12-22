@@ -98,6 +98,7 @@ mod web_pwa_build;
 mod web_queue_actions_design;
 mod web_queue_adopts_manual_run;
 mod web_queue_design;
+mod web_queue_held;
 mod web_queue_run_actions;
 mod web_react_asset;
 mod web_react_build;
