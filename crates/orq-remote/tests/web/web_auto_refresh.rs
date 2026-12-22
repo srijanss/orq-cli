@@ -273,6 +273,37 @@ fn a_refresh_that_reads_no_project_keeps_the_all_projects_list_with_its_search_a
 }
 
 #[test]
+fn a_refused_start_offers_no_other_action_when_a_refresh_moves_the_feature() {
+    const SELECTORS: [&str; 2] = ["[data-start]", "[data-promote]"];
+    let projects = web_deps::two_projects();
+    let beta = ledger(&[], true);
+    let Some(out) = web_deps::run(json!({
+        "url": "/features",
+        "responses": [
+            projects.clone(), ledger(&[("p1", "pending")], true), beta.clone(),
+            {"status": 409, "json": {"error": "p1 is already running"}},
+            ledger(&[("p1", "in_progress")], true), beta, projects,
+        ],
+        "steps": web_deps::with_token(json!([
+            {"swipe": "[data-feature-row=\"p1\"]", "dx": -90},
+            {"click": "[data-swipe-start=\"p1\"]"},
+            {"click": "[data-confirm]"},
+            {"tick": EVERY},
+        ])),
+        "selectors": SELECTORS,
+    })) else {
+        return;
+    };
+    let after = web_deps::last(&out);
+    assert_eq!(
+        SELECTORS.map(|s| web_deps::count(after, s)),
+        [0, 0],
+        "{out}"
+    );
+    assert!(web_deps::shows(after, "p1 is already running"), "{out}");
+}
+
+#[test]
 fn an_open_question_closes_when_a_refresh_finds_its_action_is_gone() {
     const SELECTORS: [&str; 2] = ["[data-confirm]", "[data-feature-row=\"p1\"]"];
     for (case, later) in [
