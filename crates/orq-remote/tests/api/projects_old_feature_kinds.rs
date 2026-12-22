@@ -1,46 +1,17 @@
 //! The frontend kinds an older orq kept in orq.db's `feature_kinds` table are ignored: the features and runs
 //! lists load as before and say no frontend/standard kind, and listing leaves the table and the database alone.
 
-use crate::web_deps;
+use crate::support::{
+    self, plain_provider, project_id, run_event, run_record, send, setup_with_actions as setup,
+    Setup,
+};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
 fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
+    let path = support::git_repo(root, name);
     std::fs::write(
         path.join(".tdd-features.json"),
         r#"[{"featureName":"page","status":"pending"},{"featureName":"engine","status":"draft"}]"#,
@@ -50,26 +21,7 @@ fn git_repo(root: &Path, name: &str) -> PathBuf {
 }
 
 fn get(s: &Setup, path: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "GET",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        b"",
-        &provider,
-    );
-    (r.status, r.body)
+    send(&s.roots, &plain_provider(s), "GET", path, b"")
 }
 
 /// Keeps `feature` of project alpha frontend in orq.db, as the removed `orq feature kind` of an older orq did.
@@ -87,37 +39,16 @@ fn old_frontend_row(s: &Setup, feature: &str) {
 }
 
 fn create_run(s: &Setup, repo: &Path, run: &str, feature: &str) {
-    use orq_orchestrator::{Event, RunRecord, RunStore};
-    let project = orq_git::project_id(&orq_git::resolve_project(repo).unwrap());
+    use orq_orchestrator::{RunRecord, RunStore};
     let runs = RunStore::new(&s.roots.state);
-    runs.create(&RunRecord {
-        run_id: run.into(),
-        project_id: project.clone(),
+    let record = RunRecord {
         feature_id: feature.into(),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-        delivery: Default::default(),
-    })
-    .unwrap();
-    runs.append_event(&Event {
-        schema_version: 1,
-        event_id: format!("{run}-1"),
-        run_id: run.into(),
-        project_id: project,
-        feature_id: feature.into(),
-        kind: "run.started".into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-20T10:00:00Z".into(),
-        payload: json!({}),
-    })
-    .unwrap();
+        ..run_record(repo, &project_id(repo), run)
+    };
+    runs.create(&record).unwrap();
+    let at = "2026-11-20T10:00:00Z";
+    runs.append_event(&run_event(&record, 1, "run.started", None, at, json!({})))
+        .unwrap();
 }
 
 /// The features listed, each with its `kind` field if it has one.

@@ -1,7 +1,9 @@
 //! A whole enrolment and sign-in over the socket, with a software authenticator.
 
+use crate::support::{roots_under, send_over_socket as send};
+
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 use orq_core::passkey_challenge::encode_b64url;
@@ -51,13 +53,7 @@ fn start_with(tag: &str, loopback_token: bool) -> (Server, StorageRoots) {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-remote-session-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     let state = Arc::new(ServerState {
         roots: roots.clone(),
         config: RemoteConfig {
@@ -78,35 +74,6 @@ fn start_with(tag: &str, loopback_token: bool) -> (Server, StorageRoots) {
     )
     .unwrap();
     (server, roots)
-}
-
-fn send(
-    addr: SocketAddr,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: &[u8],
-) -> (String, String, String) {
-    let mut stream = TcpStream::connect(addr).unwrap();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-        .unwrap();
-    let extra: String = headers
-        .iter()
-        .map(|(k, v)| format!("{k}: {v}\r\n"))
-        .collect();
-    let head = format!("{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n", body.len());
-    stream.write_all(head.as_bytes()).unwrap();
-    stream.write_all(body).unwrap();
-    let mut bytes = Vec::new();
-    let _ = stream.read_to_end(&mut bytes);
-    let text = String::from_utf8_lossy(&bytes).to_string();
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    (
-        head.lines().next().unwrap_or("").to_string(),
-        head.to_string(),
-        body.to_string(),
-    )
 }
 
 fn cbor_head(major: u8, n: u64) -> Vec<u8> {

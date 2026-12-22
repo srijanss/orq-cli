@@ -2,14 +2,8 @@
 //! --effort --model` do: each is checked against the harness of the implementer a run would use, and one sent
 //! empty is cleared.
 
-use crate::web_deps;
+use crate::support::{self, git_repo, plain_provider, setup_with_config, sha256, Setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
 /// This machine's settings: actions allowed, and an implementer on claude.
@@ -25,74 +19,14 @@ implementer = "opus"
 
 const LEDGER: &str = r#"[{"featureName":"f-one","status":"draft"}]"#;
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), CONFIG).unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
 fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    support::send(&s.roots, &plain_provider(s), method, path, body.as_bytes())
 }
 
 #[test]
 fn the_editor_reads_and_saves_the_effort_and_model_and_refuses_ones_the_implementer_does_not_take()
 {
-    let s = setup("effort-model");
+    let s = setup_with_config("effort-model", CONFIG);
     let alpha = git_repo(&s.scan, "alpha");
     let file = alpha.join(".tdd-features.json");
     std::fs::write(&file, LEDGER).unwrap();

@@ -1,43 +1,15 @@
 //! The projects the server lists: discovered under the scan root, each with counts read from the
 //! same storage the CLI writes, and a project that cannot be read shown as unavailable.
 
+use crate::support::{git_repo, project_id, roots_under, run_event, run_record};
 use crate::web_deps;
 
-use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use orq_core::remote_inbox::ProjectsProvider;
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 use orq_orchestrator::{RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    let status = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    path
-}
-
-fn roots(base: &Path) -> StorageRoots {
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    roots
-}
-
-fn id_of(path: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(path).unwrap())
-}
 
 fn entry<'a>(list: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
     list.as_array()
@@ -60,8 +32,8 @@ fn each_project_lists_its_id_name_and_counts_and_an_unreadable_one_is_unavailabl
     )
     .unwrap();
     std::fs::write(broken.join(".tdd-features.json"), "{ not json").unwrap();
-    let roots = roots(&base);
-    let busy_id = id_of(&busy);
+    let roots = roots_under(&base);
+    let busy_id = project_id(&busy);
 
     let store = Store::open(&roots.database()).unwrap();
     store
@@ -79,18 +51,8 @@ fn each_project_lists_its_id_name_and_counts_and_an_unreadable_one_is_unavailabl
         .unwrap();
     let runs = RunStore::new(&roots.state);
     let record = |run: &str, project: &str, feature: &str| RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: project.into(),
         feature_id: feature.into(),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: base.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..run_record(&base, project, run)
     };
     runs.create(&record("r1", &busy_id, "a")).unwrap();
     runs.create(&record("r2", "someone-else", "x")).unwrap();
@@ -127,7 +89,7 @@ fn a_run_record_that_cannot_be_read_makes_the_counts_untrustworthy_so_projects_a
     let base = web_deps::private_temp_dir("projects-corrupt-run");
     let scan = base.join("code");
     git_repo(&scan, "one");
-    let roots = roots(&base);
+    let roots = roots_under(&base);
     let corrupt = roots.state.join("runs").join("bad-run");
     std::fs::create_dir_all(&corrupt).unwrap();
     std::fs::write(corrupt.join("run.json"), "{ not json").unwrap();
@@ -141,8 +103,8 @@ fn only_reviews_still_awaiting_a_human_count_as_waiting() {
     let base = web_deps::private_temp_dir("projects-waiting");
     let scan = base.join("code");
     let repo = git_repo(&scan, "reviewed");
-    let roots = roots(&base);
-    let id = id_of(&repo);
+    let roots = roots_under(&base);
+    let id = project_id(&repo);
     let store = Store::open(&roots.database()).unwrap();
     let lifecycle = |head: &str, state, gate| ReviewLifecycle {
         provider: "github".into(),
@@ -222,26 +184,16 @@ fn every_project_gets_only_its_own_active_runs_when_several_projects_have_runs()
     let base = web_deps::private_temp_dir("projects-own-runs");
     let scan = base.join("code");
     let (one, two) = (git_repo(&scan, "one"), git_repo(&scan, "two"));
-    let roots = roots(&base);
+    let roots = roots_under(&base);
     let runs = RunStore::new(&roots.state);
     let mut n = 0;
-    for (project, count) in [(id_of(&one), 2), (id_of(&two), 3)] {
+    for (project, count) in [(project_id(&one), 2), (project_id(&two), 3)] {
         for _ in 0..count {
             n += 1;
             let run = format!("run-{n}");
             runs.create(&RunRecord {
-                run_id: run.clone(),
-                project_id: project.clone(),
                 feature_id: format!("f{n}"),
-                remote: String::new(),
-                provider: String::new(),
-                target_branch: "main".into(),
-                base_sha: "a".repeat(40),
-                branch: format!("orq/{run}"),
-                worktree: base.join(&run),
-                repository: String::new(),
-                profiles: Default::default(),
-                delivery: Default::default(),
+                ..run_record(&base, &project, &run)
             })
             .unwrap();
         }
@@ -282,7 +234,7 @@ fn a_ledger_that_is_a_link_a_pipe_or_far_too_large_makes_its_project_unavailable
     .unwrap();
     // A read that blocks on the pipe must fail the test, not hang it.
     let (sender, receiver) = std::sync::mpsc::channel();
-    let roots = roots(&base);
+    let roots = roots_under(&base);
     std::thread::spawn(move || {
         let _ = sender.send(StoreProjects::new(roots, scan).projects());
     });
@@ -296,52 +248,14 @@ fn a_ledger_that_is_a_link_a_pipe_or_far_too_large_makes_its_project_unavailable
     assert_eq!(entry(&list, "plain")["features"], 1, "{list}");
 }
 
-fn run_record(base: &Path, run: &str, project: &str) -> RunRecord {
-    RunRecord {
-        run_id: run.into(),
-        project_id: project.into(),
-        feature_id: format!("f-{run}"),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: base.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-        delivery: Default::default(),
-    }
-}
-
-fn event(
-    run: &str,
-    project: &str,
-    n: u32,
-    kind: &str,
-    payload: serde_json::Value,
-) -> orq_orchestrator::Event {
-    orq_orchestrator::Event {
-        schema_version: 1,
-        event_id: format!("{run}-{n}"),
-        run_id: run.into(),
-        project_id: project.into(),
-        feature_id: format!("f-{run}"),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-08T00:00:00Z".into(),
-        payload,
-    }
-}
-
 #[test]
 fn only_runs_that_are_running_or_pausing_count_as_active_and_a_bad_event_log_makes_projects_unavailable(
 ) {
     let base = web_deps::private_temp_dir("projects-events");
     let scan = base.join("code");
     let repo = git_repo(&scan, "evented");
-    let roots = roots(&base);
-    let id = id_of(&repo);
+    let roots = roots_under(&base);
+    let id = project_id(&repo);
     let runs = RunStore::new(&roots.state);
     let histories: [(&str, Vec<(&str, serde_json::Value)>); 4] = [
         ("r-running", vec![]),
@@ -365,9 +279,11 @@ fn only_runs_that_are_running_or_pausing_count_as_active_and_a_bad_event_log_mak
         ),
     ];
     for (run, history) in &histories {
-        runs.create(&run_record(&base, run, &id)).unwrap();
+        let record = run_record(&base, &id, run);
+        runs.create(&record).unwrap();
         for (n, (kind, payload)) in history.iter().enumerate() {
-            runs.append_event(&event(run, &id, n as u32, kind, payload.clone()))
+            let at = "2026-11-08T00:00:00Z";
+            runs.append_event(&run_event(&record, n, kind, None, at, payload.clone()))
                 .unwrap();
         }
     }
@@ -393,7 +309,7 @@ fn only_runs_that_are_running_or_pausing_count_as_active_and_a_bad_event_log_mak
 #[test]
 fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one() {
     let base = web_deps::private_temp_dir("projects-agent-options");
-    let without = StoreProjects::new(roots(&base), base.join("code"));
+    let without = StoreProjects::new(roots_under(&base), base.join("code"));
     assert_eq!(without.setting_options().unwrap(), None);
 
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -408,7 +324,7 @@ fn the_agent_options_come_from_the_source_given_found_once_and_none_without_one(
             ("pi".to_string(), vec!["gpt-5".to_string()]),
         ]
     };
-    let with = StoreProjects::new(roots(&base), base.join("code"))
+    let with = StoreProjects::new(roots_under(&base), base.join("code"))
         .with_agent_options(std::sync::Arc::new(source));
     let expected = leveled(
         serde_json::json!([{"harness": "claude", "models": ["opus", "sonnet"]}, {"harness": "pi", "models": ["gpt-5"]}]),
@@ -439,7 +355,7 @@ fn a_harness_found_with_no_models_is_asked_again_next_time_until_its_models_are_
             ("pi".to_string(), models),
         ]
     };
-    let with = StoreProjects::new(roots(&base), base.join("code"))
+    let with = StoreProjects::new(roots_under(&base), base.join("code"))
         .with_agent_options(std::sync::Arc::new(source));
     assert_eq!(
         with.setting_options().unwrap(),
@@ -473,7 +389,7 @@ fn each_harness_lists_the_effort_levels_it_takes_and_one_with_no_known_levels_li
             ("codex".to_string(), vec!["o4".to_string()]),
         ]
     };
-    let with = StoreProjects::new(roots(&base), base.join("code"))
+    let with = StoreProjects::new(roots_under(&base), base.join("code"))
         .with_agent_options(std::sync::Arc::new(source));
     let listed = with.setting_options().unwrap().unwrap();
     assert_eq!(

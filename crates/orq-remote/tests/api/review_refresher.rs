@@ -2,6 +2,8 @@
 //! at ten minutes ago or more, a review opened on the page is looked at when its last look is two
 //! minutes old, one look at a time; merged and closed reviews are not looked at again.
 
+use crate::support::roots_under;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -24,14 +26,7 @@ fn roots(tag: &str) -> StorageRoots {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-refresher-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    roots
+    roots_under(&base)
 }
 
 fn now() -> i64 {

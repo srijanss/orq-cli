@@ -3,72 +3,15 @@
 //! record (`implementer`, `reviewer`, `delivery`) and the `revision` it was read at; a null role is
 //! reset, so a run falls back again. The answer is the settings as read back.
 
-use crate::web_deps;
+use crate::support::{
+    self, git, git_repo_on_main as git_repo, plain_provider, setup_with_actions as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use orq_core::remote_audit;
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    std::fs::canonicalize(path).unwrap()
-}
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
     let options: Arc<orq_remote::projects::AgentOptionsSource> = Arc::new(|| {
@@ -80,26 +23,8 @@ fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
             ("pi".to_string(), vec!["kimi".to_string()]),
         ]
     });
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone()).with_agent_options(options);
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider,
-    );
-    (r.status, r.body)
+    let provider = plain_provider(s).with_agent_options(options);
+    support::send(&s.roots, &provider, method, path, body)
 }
 
 /// Saves `body`, with no run limit and no disk floor unless it names them.
@@ -174,16 +99,10 @@ fn a_reset_role_falls_back_again_a_stale_save_changes_nothing_and_a_linked_workt
     let s = setup("project-settings-save-reset");
     let alpha = git_repo(&s.scan, "alpha");
     let linked = s.scan.join("alpha-wt");
-    let out = Command::new("git")
-        .args(["worktree", "add", "-q", "-b", "side"])
-        .arg(&linked)
-        .current_dir(&alpha)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    let linked_path = linked.to_str().unwrap();
+    git(
+        &alpha,
+        &["worktree", "add", "-q", "-b", "side", linked_path],
     );
     let chosen = json!({"harness": "pi", "model": "kimi", "effort": "low"});
 

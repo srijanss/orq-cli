@@ -1,52 +1,24 @@
 //! The real provider maps a discovered project's id to the key its reviews are stored under, so the
 //! scoped review routes show that project's reports and no one else's.
 
-use crate::web_deps;
+use crate::support::{git_repo, plain_provider, project_id, send, setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, ProjectsProvider, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
+use orq_core::remote_inbox::ProjectsProvider;
 use orq_core::store::Store;
-use orq_remote::projects::StoreProjects;
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
-fn id_of(path: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(path).unwrap())
-}
 
 #[test]
 fn a_discovered_project_serves_its_own_reviews_and_an_unknown_id_is_not_found() {
-    let base = web_deps::private_temp_dir("review-scope");
-    let scan = base.join("code");
-    let alpha = git_repo(&scan, "alpha");
-    let beta = git_repo(&scan, "beta");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let s = setup("review-scope");
+    let roots = &s.roots;
+    let alpha = git_repo(&s.scan, "alpha");
+    let beta = git_repo(&s.scan, "beta");
     let report = serde_json::to_vec(&serde_json::json!({"status": "current", "summary": {"files_changed": 1, "added": 1, "deleted": 0}, "files": [], "tests": {"status": "passed", "commands": []}, "risks": [], "rounds": [], "gaps": []})).unwrap();
     let store = Store::open(&roots.database()).unwrap();
     store
         .save_review(
             &roots.data,
             "run-alpha",
-            &id_of(&alpha),
+            &project_id(&alpha),
             "fa",
             &"a".repeat(40),
             &report,
@@ -56,34 +28,15 @@ fn a_discovered_project_serves_its_own_reviews_and_an_unknown_id_is_not_found() 
         .save_review(
             &roots.data,
             "run-beta",
-            &id_of(&beta),
+            &project_id(&beta),
             "fb",
             &"b".repeat(40),
             &report,
         )
         .unwrap();
 
-    let provider = StoreProjects::new(roots.clone(), scan);
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let ask = |path: &str| {
-        let request = Request {
-            method: "GET",
-            path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let r = handle_with(
-            &roots,
-            &config,
-            "server-project",
-            "server",
-            &request,
-            &provider,
-        );
-        (r.status, r.body)
-    };
+    let provider = plain_provider(&s);
+    let ask = |path: &str| send(roots, &provider, "GET", path, b"");
 
     let (status, body) = ask("/api/projects/beta/reviews");
     assert_eq!(status, 200, "{body}");

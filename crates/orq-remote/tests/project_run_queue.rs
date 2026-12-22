@@ -7,17 +7,22 @@
 //! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
 //! in the process, which is safe only while no other test in the binary touches that variable.
 
+#[path = "api/support.rs"]
+mod support;
 mod web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::RunStore;
 use orq_remote::projects::{LaunchError, QueueRound, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
+
+use support::{git_repo_on_main, pairs, repo_run, write_ledger, NOON};
+
+/// When every event of these tests happened.
+const AT: &str = "2026-11-18T10:00:00Z";
 
 /// Starts a run the way `orq run` records one, or refuses with the reason it was given.
 struct Launcher {
@@ -52,15 +57,7 @@ struct Setup {
 }
 
 fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
         started: Mutex::default(),
@@ -68,7 +65,7 @@ fn setup(label: &str) -> Setup {
         meanwhile: Mutex::default(),
     });
     Setup {
-        scan: base.join("code"),
+        scan,
         roots,
         launcher,
     }
@@ -76,47 +73,9 @@ fn setup(label: &str) -> Setup {
 
 /// A repository `alpha` whose ledger holds `features` as (name, status, dependsOn).
 fn git_repo(s: &Setup, features: &[(&str, &str, &[&str])]) -> PathBuf {
-    let path = s.scan.join("alpha");
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let path = std::fs::canonicalize(path).unwrap();
+    let path = git_repo_on_main(&s.scan, "alpha");
     write_ledger(&path, features);
     path
-}
-
-fn write_ledger(repo: &Path, features: &[(&str, &str, &[&str])]) {
-    let ledger: Vec<Value> = features.iter().map(|(name, status, deps)| json!({"featureName": name, "dependsOn": deps, "status": status})).collect();
-    std::fs::write(
-        repo.join(".tdd-features.json"),
-        Value::Array(ledger).to_string(),
-    )
-    .unwrap();
 }
 
 fn provider(s: &Setup) -> StoreProjects {
@@ -124,25 +83,7 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 fn queue_add(s: &Setup, features: &[&str]) -> (u16, Value) {
@@ -156,38 +97,17 @@ fn queue_add(s: &Setup, features: &[&str]) -> (u16, Value) {
 
 /// The queue as the page reads it.
 fn queue(s: &Setup) -> Value {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"].clone()
+    support::queue(&s.roots, &provider(s))
 }
 
 /// Each entry's feature and state, in queue order.
 fn states(s: &Setup) -> Vec<(String, String)> {
-    queue(s)["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            (
-                e["feature"].as_str().unwrap().to_string(),
-                e["state"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .collect()
+    support::states(&queue(s))
 }
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -195,53 +115,18 @@ fn started(s: &Setup) -> Vec<String> {
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, AT);
 }
 
 /// A run of `feature` in the project at `repo`, started and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    let record = repo_run(repo, run, feature, "github", "a".repeat(40));
+    support::seed_run(state, &record, AT);
 }
 
 /// Ends `run` with `ending` (`merged`, `failed`, `blocked`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(
-        &RunStore::new(&s.roots.state),
-        run,
-        "run.completed",
-        json!({"ending": ending}),
-    );
+    support::end_run(&s.roots, run, ending, AT);
 }
 
 #[test]
@@ -949,18 +834,7 @@ fn event_in(s: &Setup, run: &str, kind: &str, stage: &str, payload: Value) {
     let store = RunStore::new(&s.roots.state);
     let record = store.load(run).unwrap();
     let n = store.events(run).unwrap().len();
-    let event = Event {
-        schema_version: 1,
-        event_id: format!("{run}-{n}"),
-        run_id: run.into(),
-        project_id: record.project_id.clone(),
-        feature_id: record.feature_id.clone(),
-        kind: kind.into(),
-        stage: Some(stage.into()),
-        attempt: 1,
-        occurred_at: "2026-11-18T10:00:00Z".into(),
-        payload,
-    };
+    let event = support::run_event(&record, n, kind, Some(stage), AT, payload);
     store.append_event(&event).unwrap();
 }
 

@@ -1,105 +1,16 @@
 //! Tasks a session left for a person in its finish marker are on the run page: the run carries each
 //! task (redacted) from its `session.tasks_for_you` events, once, in the order recorded.
 
-use crate::web_deps;
+use crate::support::{self, git_repo, plain_provider, read_ok, setup, Setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
 fn add_run(s: &Setup, run: &str, project: &str, events: &[(&str, Value)]) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    for (n, (kind, payload)) in events.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: Some("implement_and_review".into()),
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: payload.clone(),
-        };
-        store.append_event(&event).unwrap();
-    }
+    support::add_run(s, run, project, Some("implement_and_review"), events);
 }
 
 fn ask(s: &Setup, path: &str) -> Value {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "GET",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body
+    read_ok(&s.roots, &plain_provider(s), path)
 }
 
 #[test]

@@ -1,92 +1,18 @@
 //! The web's pickers offer the model profiles the popup's launch picker offers: those of this machine's
 //! config and the project's `.orq.toml`, with the implementer and reviewer the popup preselects.
 
-use crate::web_deps;
+use crate::support::{
+    self, git_repo_on_main as git_repo, plain_provider, setup_with_config as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
 
 const PROFILES: &str = "remote_actions = true\n\n[models.sonnet]\nharness = \"claude\"\nmodel = \"sonnet\"\n\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n\n[models.kimi]\nharness = \"pi\"\nmodel = \"kimi\"\n\n[implementer]\nharness = \"claude\"\nmodel = \"opus\"\n";
 
-fn setup(label: &str, config: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), config).unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    path
-}
-
 fn send(s: &Setup, path: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "GET",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &plain_provider(s), "GET", path, b"")
 }
 
 #[test]

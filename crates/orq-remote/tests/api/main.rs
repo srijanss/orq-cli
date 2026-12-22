@@ -8,8 +8,9 @@
 //! comment says so). In one binary, under `cargo test`'s threads, the four would race on it and every
 //! other test that starts a run would see the faked disk.
 
-// Shared helper, declared once. `web_deps` stays in the tests folder because the web test binary and
-// the four separate binaries use it too.
+// Shared helpers, declared once. `web_deps` stays in the tests folder because the web test binary and
+// the four separate binaries use it too; those four also declare `support`.
+mod support;
 #[path = "../web_deps/mod.rs"]
 mod web_deps;
 

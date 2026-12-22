@@ -1,27 +1,12 @@
 //! The server counts, per project, the runs that failed inside a stated time window, so the
 //! dashboard shows totals the server supplied and never counts anything itself.
 
+use crate::support::{git_repo, project_id, roots_under, run_record};
 use crate::web_deps;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
 use orq_core::remote_inbox::ProjectsProvider;
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::{Event, RunStore};
 use orq_remote::projects::StoreProjects;
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
 
 /// An event time `seconds` from now, in the `YYYY-MM-DDTHH:MM:SSZ` form events are written in.
 fn at(seconds: i64) -> String {
@@ -49,23 +34,6 @@ fn at(seconds: i64) -> String {
     )
 }
 
-fn record(base: &Path, run: &str, project: &str) -> RunRecord {
-    RunRecord {
-        run_id: run.into(),
-        project_id: project.into(),
-        feature_id: format!("f-{run}"),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: base.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-        delivery: Default::default(),
-    }
-}
-
 fn event(run: &str, project: &str, kind: &str, at: &str) -> Event {
     Event {
         schema_version: 1,
@@ -86,14 +54,8 @@ fn failed_runs_are_counted_only_inside_the_stated_window() {
     let base = web_deps::private_temp_dir("projects-attention");
     let scan = base.join("code");
     let repo = git_repo(&scan, "busy");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let id = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
+    let roots = roots_under(&base);
+    let id = project_id(&repo);
     let runs = RunStore::new(&roots.state);
     let history = [
         ("recent", "run.failed", at(-2 * 3_600)),
@@ -102,7 +64,7 @@ fn failed_runs_are_counted_only_inside_the_stated_window() {
         ("future", "run.failed", at(2 * 86_400)),
     ];
     for (run, kind, at) in &history {
-        runs.create(&record(&base, run, &id)).unwrap();
+        runs.create(&run_record(&base, &id, run)).unwrap();
         runs.append_event(&event(run, &id, kind, at)).unwrap();
     }
     let list = StoreProjects::new(roots, scan).projects().unwrap();
@@ -123,14 +85,8 @@ fn the_window_is_measured_from_the_event_that_failed_the_run() {
     let base = web_deps::private_temp_dir("projects-attention-failure-time");
     let scan = base.join("code");
     let repo = git_repo(&scan, "busy");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let id = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
+    let roots = roots_under(&base);
+    let id = project_id(&repo);
     let runs = RunStore::new(&roots.state);
     let none = serde_json::json!({});
     let recent = at(-3_600);
@@ -189,7 +145,7 @@ fn the_window_is_measured_from_the_event_that_failed_the_run() {
         ),
     ];
     for (run, history) in &histories {
-        runs.create(&record(&base, run, &id)).unwrap();
+        runs.create(&run_record(&base, &id, run)).unwrap();
         for (n, (kind, time, payload)) in history.iter().enumerate() {
             let mut e = event_with(run, &id, kind, time, payload.clone());
             e.event_id = format!("{run}-{n}");

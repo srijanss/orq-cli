@@ -2,72 +2,14 @@
 //! draft feature. The token (or a passkey session) reads the list; every change needs remote actions on and
 //! leaves one audit line.
 
-use crate::web_deps;
+use crate::support::{self, git_repo, plain_provider, setup_with_actions as setup, Setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-#[allow(dead_code)]
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
 
 fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
     // A provider made afresh for every request, as a restarted server would.
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &plain_provider(s), method, path, body.as_bytes())
 }
 
 fn post(s: &Setup, path: &str, body: Value) -> (u16, Value) {
@@ -408,28 +350,11 @@ fn an_item_edited_while_its_move_saves_the_draft_is_kept_and_the_move_says_so() 
         roots: s.roots.clone(),
         edited: id,
     };
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/todo/{id}/move");
-    let request = Request {
-        method: "POST",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
     let body = json!({"project": "alpha", "fields": {"name": "one"}, "version": item["version"]})
         .to_string();
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    assert_eq!(r.status, 409, "{}", r.body);
+    let (status, answer) = support::send(&s.roots, &provider, "POST", &path, body.as_bytes());
+    assert_eq!(status, 409, "{answer}");
     assert_eq!(
         names(&s),
         ["one, edited meanwhile"],

@@ -5,20 +5,23 @@
 //! the ledger alone, as before. Each round is driven here with a fake launcher, against a temporary
 //! project cloned from a bare origin.
 
+use crate::support::{
+    self, cloned_project, git, repo_run, roots_under, write_ledger, ClonedProject, NOON,
+};
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, QueueRound, RunLauncher, StoreProjects};
+use orq_orchestrator::RunStore;
+use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
+
+const AT: &str = "2026-11-19T10:00:00Z";
 
 /// Starts a run the way `orq run` records one: from the local target branch, as it is now.
 struct Launcher {
@@ -50,59 +53,28 @@ pub(super) struct Setup {
 /// ledger holds DEP-A completed and DEP-B, which depends on it, approved; DEP-B is queued.
 pub(super) fn setup(label: &str, delivery: Delivery) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
         started: Mutex::default(),
     });
-    let origin = base.join("origin.git");
-    git(
-        &base,
+    let ClonedProject {
+        scan, repo, forge, ..
+    } = cloned_project(&base);
+    write_ledger(
+        &repo,
         &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "main",
-            origin.to_str().unwrap(),
+            ("DEP-A", "completed", &[]),
+            ("DEP-B", "pending", &["DEP-A"]),
         ],
     );
-    let scan = base.join("code");
-    std::fs::create_dir_all(&scan).unwrap();
-    git(&scan, &["clone", "-q", origin.to_str().unwrap(), "alpha"]);
-    let repo = std::fs::canonicalize(scan.join("alpha")).unwrap();
-    git(&repo, &["checkout", "-q", "-b", "main"]);
-    std::fs::write(repo.join("README"), "start\n").unwrap();
-    std::fs::write(repo.join(".gitignore"), ".tdd-*.json\n.claude/\n").unwrap();
-    git(&repo, &["add", "README", ".gitignore"]);
-    git(&repo, &["commit", "-q", "-m", "start"]);
-    git(&repo, &["push", "-q", "origin", "main"]);
-    let forge = base.join("forge");
-    git(
-        &base,
-        &[
-            "clone",
-            "-q",
-            origin.to_str().unwrap(),
-            forge.to_str().unwrap(),
-        ],
-    );
-    let ledger = json!([{"featureName": "DEP-A", "dependsOn": [], "status": "completed"}, {"featureName": "DEP-B", "dependsOn": ["DEP-A"], "status": "pending"}]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
     let settings = ProjectSettings {
         delivery,
         max_active_runs: None,
         ..ProjectSettings::default()
     };
-    let mut store = Store::open(&roots.database()).unwrap();
-    store.save_project_settings(&repo, 0, &settings).unwrap();
+    support::save_settings(&roots, &repo, &settings);
     let s = Setup {
         scan,
         roots,
@@ -110,13 +82,7 @@ pub(super) fn setup(label: &str, delivery: Delivery) -> Setup {
         repo,
         forge,
     };
-    let (status, body) = send(
-        &s,
-        "POST",
-        "/api/projects/alpha/queue",
-        json!({"features": ["DEP-B"]}).to_string().as_bytes(),
-    );
-    assert_eq!(status, 200, "{body}");
+    support::queue_features(&s.roots, &provider(&s), &["DEP-B"]);
     s
 }
 
@@ -125,32 +91,12 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 pub(super) fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// DEP-B's entry as the queue page reads it.
 pub(super) fn entry_b(s: &Setup) -> Value {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"]["entries"]
+    support::queue(&s.roots, &provider(s))["entries"]
         .as_array()
         .unwrap()
         .iter()
@@ -161,10 +107,7 @@ pub(super) fn entry_b(s: &Setup) -> Value {
 
 /// One round of the queue at noon, with no restart pending.
 pub(super) fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
 pub(super) fn started(s: &Setup) -> Vec<String> {
@@ -172,43 +115,13 @@ pub(super) fn started(s: &Setup) -> Vec<String> {
 }
 
 pub(super) fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-19T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, AT);
 }
 
 /// A run of `feature` in the project at `repo`, started from the local `main` and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "refs/heads/main"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    let base = git(repo, &["rev-parse", "refs/heads/main"]);
+    support::seed_run(state, &repo_run(repo, run, feature, "gitlab", base), AT);
 }
 
 /// A run `run` of DEP-A, going.
@@ -218,12 +131,7 @@ pub(super) fn run_a(s: &Setup, run: &str) {
 
 /// Ends `run` with `ending` (`merged`, `review_ready`, `failed`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(
-        &RunStore::new(&s.roots.state),
-        run,
-        "run.completed",
-        json!({"ending": ending}),
-    );
+    support::end_run(&s.roots, run, ending, AT);
 }
 
 /// DEP-A's run `run` commits its work on its branch and pushes it. The head's sha.
@@ -279,31 +187,6 @@ pub(super) fn merge_on_origin(s: &Setup, run: &str) {
         ],
     );
     git(&s.forge, &["push", "-q", "origin", "main"]);
-}
-
-/// Runs git in `dir` and gives back what it printed, trimmed.
-pub(super) fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 #[test]

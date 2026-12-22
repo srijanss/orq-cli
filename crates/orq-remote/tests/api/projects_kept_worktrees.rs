@@ -1,11 +1,11 @@
 //! The kept worktrees of every project the server scans, for the web's Storage card: listed grouped by
 //! project, deleted one at a time or all the merged ones at once, behind the same gates as a storage prune.
 
-use std::collections::BTreeMap;
+use crate::support::{git, roots_under, run_event, run_record};
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use orq_core::passkey_register::PasskeyHost;
@@ -17,29 +17,6 @@ use orq_remote::projects::StoreProjects;
 use orq_remote::{Server, ServerState};
 use serde_json::{json, Value};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 struct World {
     roots: StorageRoots,
     code: PathBuf,
@@ -49,13 +26,7 @@ fn world(tag: &str) -> World {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-remote-kept-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let code = base.join("code");
     std::fs::create_dir_all(&code).unwrap();
@@ -101,34 +72,19 @@ impl World {
         }
         let store = RunStore::new(&self.roots.state);
         let record = RunRecord {
-            delivery: Default::default(),
-            run_id: run.into(),
-            project_id: format!("key-{run}"),
             feature_id: branch.trim_start_matches("fix--").replace('/', "-"),
             remote: "origin".into(),
             provider: "github".into(),
-            target_branch: "main".into(),
             base_sha: git(repo, &["rev-parse", "main"]),
             branch: branch.into(),
             worktree: path.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record(&self.code, &format!("key-{run}"), run)
         };
         store.create(&record).unwrap();
-        store
-            .append_event(&Event {
-                schema_version: 1,
-                event_id: format!("{run}-1"),
-                run_id: run.into(),
-                project_id: record.project_id.clone(),
-                feature_id: record.feature_id.clone(),
-                kind: "worktree.kept".into(),
-                stage: Some("cleanup".into()),
-                attempt: 1,
-                occurred_at: "2026-11-16T00:00:00Z".into(),
-                payload: json!({ "worktree": path, "reason": "kept", "run_succeeded": true }),
-            })
-            .unwrap();
+        let payload = json!({ "worktree": path, "reason": "kept", "run_succeeded": true });
+        let at = "2026-11-16T00:00:00Z";
+        let kept = run_event(&record, 1, "worktree.kept", Some("cleanup"), at, payload);
+        store.append_event(&kept).unwrap();
         path
     }
 

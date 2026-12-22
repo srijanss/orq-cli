@@ -1,108 +1,31 @@
 //! The run page's data names a failed Accept's log and the tests it failed, each with its output, and a failed
 //! verify gate's failure carries the same list, all redacted.
 
-use crate::web_deps;
+use crate::support::{
+    plain_provider, project_id, read_ok, run_event, run_record, setup_with_project as setup, Setup,
+};
 
-use std::path::PathBuf;
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::RunStore;
 use serde_json::{json, Value};
 
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-    project: String,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let scan = base.join("code");
-    let repo = scan.join("alpha");
-    std::fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .status()
-        .unwrap()
-        .success());
-    let project = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
-    Setup {
-        scan,
-        roots,
-        project,
-    }
-}
-
+/// A run with the given events, each `(kind, stage, payload)`, a second apart.
 fn add_run(s: &Setup, run: &str, events: &[(&str, Option<&str>, Value)]) {
     let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
+    let record = run_record(&s.scan, &project_id(&s.scan.join("alpha")), run);
+    store.create(&record).unwrap();
     for (n, (kind, stage, payload)) in events.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: stage.map(String::from),
-            attempt: 1,
-            occurred_at: format!("2026-11-01T10:00:0{n}Z"),
-            payload: payload.clone(),
-        };
-        store.append_event(&event).unwrap();
+        let at = format!("2026-11-01T10:00:0{n}Z");
+        store
+            .append_event(&run_event(&record, n, kind, *stage, &at, payload.clone()))
+            .unwrap();
     }
 }
 
 fn run_page(s: &Setup, run: &str) -> Value {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/projects/alpha/runs/{run}");
-    let request = Request {
-        method: "GET",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body
+    read_ok(&s.roots, &plain_provider(s), &path)
 }
 
 fn failed_tests() -> Value {

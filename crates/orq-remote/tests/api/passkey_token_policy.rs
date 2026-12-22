@@ -1,6 +1,8 @@
 //! Where the access token still works once passkey sign-in is on: to enrol the first passkey, and on
 //! a direct local connection unless that is switched off. Everything else needs a session.
 
+use crate::support::roots_under;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -8,7 +10,6 @@ use std::sync::Arc;
 use orq_core::passkey_register::PasskeyHost;
 use orq_core::passkey_routes::PasskeyAuth;
 use orq_core::remote_inbox::{ProjectsProvider, RemoteConfig};
-use orq_core::storage::StorageRoots;
 use orq_remote::{Server, ServerState};
 
 const TOKEN: &str = "passkey-policy-test-token-0123456789ab";
@@ -25,15 +26,8 @@ fn start(tag: &str, loopback_token: bool) -> Server {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-remote-policy-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
     let state = Arc::new(ServerState {
-        roots,
+        roots: roots_under(&base),
         config: RemoteConfig {
             token: TOKEN.to_string(),
         },

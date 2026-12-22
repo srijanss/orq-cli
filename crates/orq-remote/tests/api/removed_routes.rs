@@ -5,13 +5,13 @@
 //! and the Frontend switch's kind action. The Audit page and its API are gone too; the action log is still
 //! written. The quick-fix lane's push-and-watch-CI action is gone with the lane.
 
+use crate::support::{git_repo, roots_under};
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::Command;
 use std::sync::Arc;
 
 use orq_core::remote_inbox::RemoteConfig;
-use orq_core::storage::StorageRoots;
 use orq_remote::projects::StoreProjects;
 use orq_remote::{Server, ServerState};
 
@@ -50,22 +50,9 @@ fn start(tag: &str) -> Server {
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     let scan = base.join("code");
-    let repo = scan.join("alpha");
-    std::fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .status()
-        .unwrap()
-        .success());
+    git_repo(&scan, "alpha");
     let state = Arc::new(ServerState {
         roots: roots.clone(),
         config: RemoteConfig {

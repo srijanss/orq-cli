@@ -1,7 +1,7 @@
 //! Over the socket an action's JSON body reaches the handler: `{}` acts, any other body is refused
 //! before the action runs, and a body over the cap is refused as too large, never cut short.
 
-use crate::web_deps;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use orq_core::remote_inbox::{
     ProjectsProvider, RemoteConfig, RunControl, RunControlOutcome, MAX_ACTION_BODY,
 };
-use orq_core::storage::StorageRoots;
 use orq_remote::{Server, ServerState};
 
 const TOKEN: &str = "action-body-transport-token-0123";
@@ -54,17 +53,8 @@ fn post(addr: SocketAddr, path: &str, body: &[u8]) -> (String, String) {
 }
 
 fn start() -> (Server, Arc<Mutex<Vec<String>>>) {
-    let base = web_deps::private_temp_dir("action-body");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let state = Arc::new(ServerState {
-        roots,
+        roots: support::setup_with_actions("action-body").roots,
         config: RemoteConfig {
             token: TOKEN.to_string(),
         },

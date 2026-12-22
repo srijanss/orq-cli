@@ -1,115 +1,24 @@
 //! Switching a paused run's model from the web goes through the orchestrator's own request, the way the
 //! popup's Switch model does: only to a profile the popup's picker offers, and only for a paused run.
 
-use crate::web_deps;
+use crate::support::{
+    add_run_of_kinds as add_run, git_repo, plain_provider, project_id, send, setup_with_config,
+    Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::RunStore;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
 fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(
-        roots.config_file(),
+    setup_with_config(
+        label,
         "remote_actions = true\n\n[models.opus]\nharness = \"claude\"\nmodel = \"opus\"\n",
     )
-    .unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
-fn project_id(repo: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
-}
-
-fn add_run(s: &Setup, run: &str, project: &str, kinds: &[&str]) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    for (n, kind) in kinds.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: json!({}),
-        };
-        store.append_event(&event).unwrap();
-    }
 }
 
 fn switch(s: &Setup, project: &str, run: &str, body: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/projects/{project}/runs/{run}/model");
-    let request = Request {
-        method: "POST",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
+    send(&s.roots, &plain_provider(s), "POST", &path, body.as_bytes())
 }
 
 fn events(s: &Setup, run: &str) -> Vec<(String, Value)> {

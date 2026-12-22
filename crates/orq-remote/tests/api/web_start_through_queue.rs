@@ -2,18 +2,16 @@
 //! the front of the queue, and the queue starts it at once when the run limits and the disk allow,
 //! otherwise it waits there first, saying why. Driven with a fake launcher.
 
-use crate::web_deps;
+use crate::support::{self, git, git_repo_on_main, repo_run, write_ledger, NOON};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, LaunchProfiles, RemoteConfig, Request};
+use orq_core::remote_inbox::LaunchProfiles;
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, QueueRound, RunLauncher, StoreProjects};
+use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
 /// Starts a run the way `orq run` records one, and remembers what it started.
@@ -66,39 +64,27 @@ struct Setup {
 /// A project `alpha` with three approved features, COM-01, COM-02 and COM-03, COM-03 depending on
 /// COM-02, of which `queued` are queued in that order; at most two runs active.
 fn setup(label: &str, queued: &[&str]) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
         started: Mutex::default(),
         refusing: Mutex::default(),
     });
-    let scan = base.join("code");
-    let path = scan.join("alpha");
-    std::fs::create_dir_all(&path).unwrap();
-    git(&path, &["init", "-q", "-b", "main"]);
-    git(&path, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    let repo = std::fs::canonicalize(path).unwrap();
-    let ledger = json!([
-        {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
-        {"featureName": "COM-02", "dependsOn": [], "status": "pending"},
-        {"featureName": "COM-03", "dependsOn": ["COM-02"], "status": "pending"}
-    ]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
+    let repo = git_repo_on_main(&scan, "alpha");
+    write_ledger(
+        &repo,
+        &[
+            ("COM-01", "pending", &[]),
+            ("COM-02", "pending", &[]),
+            ("COM-03", "pending", &["COM-02"]),
+        ],
+    );
     let settings = ProjectSettings {
         delivery: Delivery::Review,
         max_active_runs: Some(2),
         ..ProjectSettings::default()
     };
-    let mut store = Store::open(&roots.database()).unwrap();
-    store.save_project_settings(&repo, 0, &settings).unwrap();
+    support::save_settings(&roots, &repo, &settings);
     let s = Setup {
         scan,
         roots,
@@ -106,39 +92,17 @@ fn setup(label: &str, queued: &[&str]) -> Setup {
         repo,
     };
     if !queued.is_empty() {
-        let (status, body) = send(
-            &s,
-            "POST",
-            "/api/projects/alpha/queue",
-            json!({ "features": queued }).to_string().as_bytes(),
-        );
-        assert_eq!(status, 200, "{body}");
+        support::queue_features(&s.roots, &provider(&s), queued);
     }
     s
 }
 
+fn provider(s: &Setup) -> StoreProjects {
+    StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone())
+}
+
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let provider =
-        StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// The web's Start on `feature`, with `body`: the status and the reply.
@@ -153,9 +117,10 @@ fn start(s: &Setup, feature: &str, body: Value) -> (u16, Value) {
 
 /// The queue's entries as the page reads them, in queue order.
 fn entries(s: &Setup) -> Vec<Value> {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"]["entries"].as_array().unwrap().clone()
+    support::queue(&s.roots, &provider(s))["entries"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -164,59 +129,9 @@ fn started(s: &Setup) -> Vec<String> {
 
 /// A run of `feature` in the project at `repo`, started and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "HEAD"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-0"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: "stage.started".into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload: json!({}),
-        })
-        .unwrap();
-}
-
-/// Runs git in `repo` and gives back what it printed, trimmed.
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    let record = repo_run(repo, run, feature, "gitlab", head);
+    support::seed_run(state, &record, "2026-11-18T10:00:00Z");
 }
 
 #[test]
@@ -353,9 +268,9 @@ fn queued_first(s: &Setup, reply: &Value) -> String {
 
 /// Why the queue is paused, if it is.
 fn paused(s: &Setup) -> Option<String> {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"]["paused"].as_str().map(String::from)
+    support::queue(&s.roots, &provider(s))["paused"]
+        .as_str()
+        .map(String::from)
 }
 
 #[test]
@@ -430,12 +345,7 @@ fn a_group_start_waiting_at_the_run_limit_is_started_by_the_queue_as_one_group_r
     let mut store = Store::open(&s.roots.database()).unwrap();
     store.save_project_settings(&s.repo, 1, &settings).unwrap();
 
-    StoreProjects::new(s.roots.clone(), s.scan.clone())
-        .with_launcher(s.launcher.clone())
-        .queue_round(&QueueRound {
-            minute_of_day: 12 * 60,
-            restart_pending: false,
-        });
+    provider(&s).queue_round(&NOON);
 
     assert_eq!(started(&s), ["COM-02+COM-03"], "one group run, in order");
     let entries = entries(&s);

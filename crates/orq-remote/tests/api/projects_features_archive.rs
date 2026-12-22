@@ -2,72 +2,22 @@
 //! under the data directory, both need remote actions and leave an audit line, and the archive is read back
 //! as a read-only list.
 
-use crate::web_deps;
+use crate::support::{self, git_repo, plain_provider, send, setup_with_actions, Setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
 fn setup(label: &str, actions: bool) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
     if actions {
-        std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    }
-    Setup {
-        scan: base.join("code"),
-        roots,
+        setup_with_actions(label)
+    } else {
+        support::setup(label)
     }
 }
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
-fn call(s: &Setup, method: &'static str, path: &str, body: &[u8]) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider,
-    );
-    (r.status, r.body)
+fn call(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+    send(&s.roots, &plain_provider(s), method, path, body)
 }
 
 /// 105 completed features c000..c104 and a pending one that depends on the oldest.

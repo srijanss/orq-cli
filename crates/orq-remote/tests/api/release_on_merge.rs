@@ -4,21 +4,18 @@
 //! target, and the after-merge commands then run at it. Driven here with a fake launcher, a fake agent
 //! and fake release commands against a temporary project.
 
+use crate::support::{self, git, queue_features, repo_run, roots_under, NOON};
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{
-    LaunchError, QueueRound, ReleaseAgent, ResumeRequest, RunLauncher, StoreProjects,
-};
+use orq_remote::projects::{LaunchError, ReleaseAgent, ResumeRequest, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
 struct Launcher {
@@ -106,13 +103,7 @@ fn setup_delivering(
     delivery: Delivery,
 ) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
@@ -166,15 +157,7 @@ fn setup_delivering(
         repo,
         marks,
     };
-    let (status, body) = send(
-        &s,
-        "POST",
-        "/api/projects/alpha/queue",
-        json!({"features": ["COM-01", "COM-02"]})
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(status, 200, "{body}");
+    queue_features(&s.roots, &provider(&s), &["COM-01", "COM-02"]);
     s
 }
 
@@ -184,116 +167,27 @@ fn provider(s: &Setup) -> StoreProjects {
         .with_release_agent(s.agent.clone())
 }
 
-fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+fn round(s: &Setup) {
+    provider(s).queue_round(&NOON);
 }
 
-fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
-}
+const EVENT_TIME: &str = "2026-11-19T10:00:00Z";
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-19T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, EVENT_TIME);
 }
 
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str, delivery: Delivery) {
-    let store = RunStore::new(state);
+    let base = git(repo, &["rev-parse", "refs/heads/main"]);
     let record = RunRecord {
         delivery,
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "refs/heads/main"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..repo_run(repo, run, feature, "gitlab", base)
     };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    support::seed_run(state, &record, EVENT_TIME);
 }
 
 fn wait_for(s: &Setup, run: &str, kind: &str) -> Option<Event> {
-    let store = RunStore::new(&s.roots.state);
-    let until = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(found) = store
-            .events(run)
-            .unwrap()
-            .into_iter()
-            .rev()
-            .find(|e| e.kind == kind)
-        {
-            return Some(found);
-        }
-        if Instant::now() > until {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    support::wait_for(&s.roots, run, kind)
 }
 
 /// Starts COM-01, lets a round see it going, and lands its merge as a commit of `subject` on main; the
@@ -325,12 +219,7 @@ fn merged_with(s: &Setup, subject: &str) -> (String, String) {
 }
 
 fn events_of(s: &Setup, run: &str, kind: &str) -> Vec<Event> {
-    RunStore::new(&s.roots.state)
-        .events(run)
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == kind)
-        .collect()
+    support::events_of(&s.roots, run, kind)
 }
 
 /// Waits long enough for something that would have happened to have done so.

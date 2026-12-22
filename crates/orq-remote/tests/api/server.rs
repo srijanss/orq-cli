@@ -1,3 +1,5 @@
+use crate::support::roots_under;
+
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
@@ -16,13 +18,7 @@ fn state_with_roots(tag: &str) -> (Arc<ServerState>, StorageRoots) {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-remote-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     let state = Arc::new(ServerState {
         roots: roots.clone(),
         config: RemoteConfig {

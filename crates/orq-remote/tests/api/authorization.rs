@@ -1,9 +1,10 @@
+use crate::support::roots_under;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 
 use orq_core::remote_inbox::RemoteConfig;
-use orq_core::storage::StorageRoots;
 use orq_remote::{refusal_line, Server, ServerState};
 
 const TOKEN: &str = "authorization-test-token-0123456789";
@@ -12,15 +13,8 @@ fn start(tag: &str) -> Server {
     let base = orq_test_support::process_temp_dir()
         .join(format!("orq-remote-auth-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
     let state = Arc::new(ServerState {
-        roots,
+        roots: roots_under(&base),
         config: RemoteConfig {
             token: TOKEN.to_string(),
         },

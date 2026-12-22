@@ -1,14 +1,13 @@
 //! `/api/projects` over HTTP: answered from the provider the server was started with, only after the
 //! token check, and absent when the server has no provider.
 
-use crate::web_deps;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 
 use orq_core::remote_inbox::{ProjectsProvider, RemoteConfig};
-use orq_core::storage::StorageRoots;
 use orq_remote::{Server, ServerState};
 
 const TOKEN: &str = "test-token-value";
@@ -21,16 +20,8 @@ impl ProjectsProvider for Fixed {
 }
 
 fn state() -> Arc<ServerState> {
-    let base = web_deps::private_temp_dir("projects-route");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
     Arc::new(ServerState {
-        roots,
+        roots: support::setup("projects-route").roots,
         config: RemoteConfig {
             token: TOKEN.to_string(),
         },

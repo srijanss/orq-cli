@@ -1,95 +1,26 @@
 //! The run page's endpoint includes the delivery review stored with the run, redacted, and nothing of
 //! one for a run that has none (the setting off).
 
-use crate::web_deps;
+use crate::support::{
+    self, plain_provider, project_id, read_ok, setup_with_project as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::project_settings::Delivery;
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
+use orq_core::remote_inbox::{RemoteConfig, Request};
 use orq_core::review_lifecycle::ReviewLifecycle;
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore, DELIVERY_REVIEW_FILE};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::{RunStore, DELIVERY_REVIEW_FILE};
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-    project: String,
+fn alpha_id(s: &Setup) -> String {
+    project_id(&s.scan.join("alpha"))
 }
 
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let scan = base.join("code");
-    let alpha = git_repo(&scan, "alpha");
-    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
-    Setup {
-        scan,
-        roots,
-        project,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
+/// A run in its delivery review, with `review` as what that stored, if anything.
 fn add_run(s: &Setup, run: &str, review: Option<&Value>) {
-    add_run_delivering(s, run, review, Delivery::default());
-}
-
-fn add_run_delivering(s: &Setup, run: &str, review: Option<&Value>, delivery: Delivery) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery,
-        })
-        .unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-0"),
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            kind: "stage.started".into(),
-            stage: Some("delivery_review".into()),
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: json!({}),
-        })
-        .unwrap();
+    let events = [("stage.started", json!({}))];
+    support::add_run(s, run, &alpha_id(s), Some("delivery_review"), &events);
     if let Some(review) = review {
-        store
+        RunStore::new(&s.roots.state)
             .write_run_file(
                 run,
                 DELIVERY_REVIEW_FILE,
@@ -100,27 +31,8 @@ fn add_run_delivering(s: &Setup, run: &str, review: Option<&Value>, delivery: De
 }
 
 fn run_page(s: &Setup, run: &str) -> Value {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/projects/alpha/runs/{run}");
-    let request = Request {
-        method: "GET",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body["run"].clone()
+    read_ok(&s.roots, &plain_provider(s), &path)["run"].clone()
 }
 
 #[test]
@@ -270,7 +182,7 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
             .save_review(
                 &s.roots.data,
                 run,
-                &s.project,
+                &alpha_id(&s),
                 &format!("f-{run}"),
                 &"a".repeat(40),
                 &serde_json::to_vec(&report).unwrap(),

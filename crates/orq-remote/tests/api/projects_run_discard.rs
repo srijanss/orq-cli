@@ -1,153 +1,18 @@
 //! The web's Discard and Clear ask the orchestrator what the popup asks: what would go with the branch,
 //! then discard the run, putting its features back to pending unless its work is on the target branch.
 
-use crate::web_deps;
+use crate::support::{
+    self, add_checkout_run as add_run, git, git_repo_on_main as git_repo, plain_provider,
+    run_event, setup_with_actions as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::RunStore;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    git(&path, &["init", "-q", "-b", "main"]);
-    git(&path, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    path
-}
-
-fn project_id(repo: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
-}
-
-/// A run of `repo` whose worktree is a real checkout of its own branch, one commit ahead of main.
-fn add_run(s: &Setup, repo: &Path, run: &str, kinds: &[&str]) {
-    let project = project_id(repo);
-    let base = git(repo, &["rev-parse", "HEAD"]);
-    let worktree = repo.join(".claude").join("worktrees").join(run);
-    let branch = format!("orq/{run}");
-    git(
-        repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            &branch,
-            worktree.to_str().unwrap(),
-        ],
-    );
-    git(
-        &worktree,
-        &[
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            &format!("work of {run}"),
-        ],
-    );
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: base,
-            branch,
-            worktree,
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    for (n, kind) in kinds.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.clone(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: format!("2026-11-01T10:00:0{n}Z"),
-            payload: json!({}),
-        };
-        store.append_event(&event).unwrap();
-    }
-}
-
 fn send(s: &Setup, method: &str, path: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &plain_provider(s), method, path, b"")
 }
 
 fn gone(s: &Setup, run: &str) -> bool {
@@ -305,22 +170,12 @@ fn the_reply_for_a_kept_worktree_says_which_file_kept_it() {
 fn continue_run(s: &Setup, from: &str, later: &str) {
     let store = RunStore::new(&s.roots.state);
     let mut record = store.load(from).unwrap();
-    let feature = record.feature_id.clone();
     record.run_id = later.into();
     store.create(&record).unwrap();
-    let event = Event {
-        schema_version: 1,
-        event_id: format!("{later}-0"),
-        run_id: later.into(),
-        project_id: record.project_id.clone(),
-        feature_id: feature,
-        kind: "run.started".into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-01T11:00:00Z".into(),
-        payload: json!({}),
-    };
-    store.append_event(&event).unwrap();
+    let at = "2026-11-01T11:00:00Z";
+    store
+        .append_event(&run_event(&record, 0, "run.started", None, at, json!({})))
+        .unwrap();
 }
 
 #[test]

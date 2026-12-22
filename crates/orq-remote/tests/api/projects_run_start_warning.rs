@@ -1,15 +1,12 @@
 //! A start the launcher has a warning about, such as the local target branch having commits its remote does
 //! not, still starts, and the reply carries the warning so the page can show it. A start without one says nothing more.
 
-use crate::web_deps;
+use crate::support::{git_repo, plain_provider, send, setup_with_actions, write_ledger};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::Arc;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
+use orq_remote::projects::{LaunchError, RunLauncher};
 use serde_json::{json, Value};
 
 const WARNING: &str = "main has 2 commits origin/main does not; the run starts from main with them, and its review carries them too";
@@ -28,57 +25,15 @@ impl RunLauncher for Launcher {
     }
 }
 
-fn setup(label: &str) -> (PathBuf, StorageRoots) {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let scan = base.join("code");
-    let path = scan.join("alpha");
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    std::fs::write(
-        path.join(".tdd-features.json"),
-        json!([{"featureName": "ready", "dependsOn": [], "status": "pending"}]).to_string(),
-    )
-    .unwrap();
-    (scan, roots)
-}
-
 fn start(label: &str, warning: Option<&str>) -> (u16, Value) {
-    let (scan, roots) = setup(label);
+    let s = setup_with_actions(label);
+    write_ledger(&git_repo(&s.scan, "alpha"), &[("ready", "pending", &[])]);
     let launcher = Arc::new(Launcher {
         warning: warning.map(str::to_string),
     });
-    let provider = StoreProjects::new(roots.clone(), scan).with_launcher(launcher);
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "POST",
-        path: "/api/projects/alpha/features/ready/runs",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
+    let provider = plain_provider(&s).with_launcher(launcher);
+    let path = "/api/projects/alpha/features/ready/runs";
+    send(&s.roots, &provider, "POST", path, b"")
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Each review row and report carries the time the report was generated, read from the stored report.
 
-use crate::web_deps;
+use crate::support;
 
 use orq_core::remote_inbox::{handle, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
@@ -33,14 +33,7 @@ fn report(extra: Value) -> Vec<u8> {
 #[test]
 fn the_list_and_the_detail_carry_when_the_report_was_generated_or_null_when_it_says_nothing_usable()
 {
-    let base = web_deps::private_temp_dir("generated-at");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = support::setup("generated-at").roots;
     let store = Store::open(&roots.database()).unwrap();
     store
         .save_review(
@@ -102,14 +95,7 @@ fn the_list_and_the_detail_carry_when_the_report_was_generated_or_null_when_it_s
 
 #[test]
 fn a_report_that_cannot_be_read_as_a_report_and_an_older_head_give_null_not_another_reports_time() {
-    let base = web_deps::private_temp_dir("generated-at-selection");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = support::setup("generated-at-selection").roots;
     let store = Store::open(&roots.database()).unwrap();
     // The same run reported at two heads: the older report's time must not stand in for the newer one's.
     store

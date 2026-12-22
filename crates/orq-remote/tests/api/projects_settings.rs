@@ -2,9 +2,7 @@
 //! read-only, behind the same checks. Only fields known to be harmless leave the server; anything
 //! else in the config file, secrets and credential paths included, never does.
 
-use crate::web_deps;
-
-use std::path::PathBuf;
+use crate::support::{self, plain_provider};
 
 use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
@@ -12,19 +10,11 @@ use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
 fn setup(label: &str, config: Option<&str>) -> (StoreProjects, StorageRoots) {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
+    let s = match config {
+        Some(text) => support::setup_with_config(label, text),
+        None => support::setup(label),
     };
-    roots.create_all().unwrap();
-    if let Some(text) = config {
-        std::fs::write(roots.config_file(), text).unwrap();
-    }
-    let scan: PathBuf = base.join("code");
-    (StoreProjects::new(roots.clone(), scan), roots)
+    (plain_provider(&s), s.roots)
 }
 
 fn ask(

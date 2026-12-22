@@ -5,119 +5,48 @@
 //! Its own test binary, not a module of tests/api: its disk floor test sets ORQ_TEST_FREE_DISK_BYTES
 //! in the process, which is safe only while no other test in the binary touches that variable.
 
+#[path = "api/support.rs"]
+mod support;
 mod web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
+use orq_orchestrator::{RunRecord, RunStore};
+use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-#[derive(Default)]
-struct Launcher {
-    started: Mutex<Vec<String>>,
-    resumed: Mutex<Vec<String>>,
-}
+use support::{git_repo_on_main, repo_run, write_pending, NotingLauncher};
 
-impl RunLauncher for Launcher {
-    fn start(&self, _repo: &Path, feature: &str) -> Result<String, LaunchError> {
-        self.started.lock().unwrap().push(feature.to_string());
-        Ok("run-new".into())
-    }
-
-    fn resume(&self, _repo: &Path, run: &str) -> Result<String, LaunchError> {
-        self.resumed.lock().unwrap().push(run.to_string());
-        Ok("run-resumed".into())
-    }
-}
+/// When every event of these tests happened.
+const AT: &str = "2026-11-18T10:00:00Z";
 
 struct Setup {
     scan: PathBuf,
     roots: StorageRoots,
-    launcher: Arc<Launcher>,
+    launcher: Arc<NotingLauncher>,
 }
 
 fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
     Setup {
-        scan: base.join("code"),
+        scan,
         roots,
-        launcher: Arc::new(Launcher::default()),
+        launcher: Arc::default(),
     }
 }
 
 fn git_repo(s: &Setup, name: &str) -> PathBuf {
-    let path = s.scan.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let ledger = json!([
-        {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
-        {"featureName": "COM-02", "dependsOn": [], "status": "pending"}
-    ]);
-    std::fs::write(path.join(".tdd-features.json"), ledger.to_string()).unwrap();
-    std::fs::canonicalize(path).unwrap()
+    let path = git_repo_on_main(&s.scan, name);
+    write_pending(&path, &["COM-01", "COM-02"]);
+    path
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
     let provider =
         StoreProjects::new(s.roots.clone(), s.scan.clone()).with_launcher(s.launcher.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider, method, path, body)
 }
 
 fn save(s: &Setup, revision: u64, max_active_runs: Value, min_free_disk_gb: Value) -> (u16, Value) {
@@ -143,21 +72,7 @@ fn listed(s: &Setup) -> Value {
 }
 
 fn event(store: &RunStore, record: &RunRecord, kind: &str, payload: Value) {
-    let n = store.events(&record.run_id).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{}-{n}", record.run_id),
-            run_id: record.run_id.clone(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, &record.run_id, kind, payload, AT);
 }
 
 /// A run of COM-02 in the project at `repo`, started and still running: active.
@@ -167,24 +82,9 @@ fn running_run(s: &Setup, repo: &Path) -> (RunStore, RunRecord) {
 
 /// A run of `feature` in the project at `repo`, started.
 fn seeded_run(s: &Setup, repo: &Path, run_id: &str, feature: &str) -> (RunStore, RunRecord) {
-    let store = RunStore::new(&s.roots.state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run_id}"),
-        worktree: repo.join(".claude/worktrees").join(run_id),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, &record, "stage.started", json!({}));
-    (store, record)
+    let record = repo_run(repo, run_id, feature, "github", "a".repeat(40));
+    support::seed_run(&s.roots.state, &record, AT);
+    (RunStore::new(&s.roots.state), record)
 }
 
 #[test]

@@ -1,14 +1,11 @@
 //! Starting a run from the web asks the ledger first, with the CLI's own eligibility rule, and only then the launcher.
 
-use crate::web_deps;
+use crate::support::{git_repo, provider_with, send, setup_with_actions as setup, Setup};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::{LaunchError, RunLauncher, StoreProjects};
+use orq_remote::projects::{LaunchError, RunLauncher};
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -30,63 +27,15 @@ impl RunLauncher for Launcher {
     }
 }
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
 fn project(s: &Setup, name: &str, ledger: Value) -> PathBuf {
-    let path = s.scan.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
+    let path = git_repo(&s.scan, name);
     std::fs::write(path.join(".tdd-features.json"), ledger.to_string()).unwrap();
     path
 }
 
 fn start(s: &Setup, launcher: Option<&Arc<Launcher>>, path: &str) -> (u16, Value) {
-    let mut provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    if let Some(launcher) = launcher {
-        provider = provider.with_launcher(launcher.clone());
-    }
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "POST",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
+    let provider = provider_with(s, launcher);
+    send(&s.roots, &provider, "POST", path, b"")
 }
 
 #[test]
