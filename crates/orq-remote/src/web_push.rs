@@ -766,12 +766,24 @@ pub fn push_text(
     }
 }
 
+/// Opens `file` to read it, when it is a regular file: opening anything else, such as a pipe, must not wait.
+fn open_regular(file: &std::path::Path) -> Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)?;
+    if !f.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(f)
+}
+
 /// How many bytes of `file` are whole lines: up to and with its last newline, so a line still being written
 /// is read in full once it ends. Read back from the end a block at a time; 0 when there is none.
 fn whole_lines_len(file: &std::path::Path) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: u64 = 64 * 1024;
-    let Ok(mut f) = std::fs::File::open(file) else {
+    let Ok(mut f) = open_regular(file) else {
         return 0;
     };
     let Ok(mut end) = f.metadata().map(|meta| meta.len()) else {
@@ -887,7 +899,7 @@ impl RunWatch {
                 continue;
             }
             let mut bytes = Vec::new();
-            let read = std::fs::File::open(&file).and_then(|mut f| {
+            let read = open_regular(&file).and_then(|mut f| {
                 f.seek(SeekFrom::Start(from))?;
                 f.take(len - from).read_to_end(&mut bytes)
             });

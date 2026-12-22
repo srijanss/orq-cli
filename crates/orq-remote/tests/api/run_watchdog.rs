@@ -169,7 +169,6 @@ fn a_run_whose_events_are_a_pipe_does_not_hold_up_the_news_of_another() {
     let mut record = RunStore::new(&w.s.roots.state).load(RUN).unwrap();
     record.run_id = "run-0".into();
     support::seed_run(&w.s.roots.state, &record, "2026-12-01T10:00:00Z");
-    let mut watch = RunWatch::new(&w.s.roots);
     let events = w.s.roots.state.join("runs/run-0/events.jsonl");
     std::fs::remove_file(&events).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&events).status();
@@ -177,10 +176,11 @@ fn a_run_whose_events_are_a_pipe_does_not_hold_up_the_news_of_another() {
 
     let (tell, told) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let mut watch = RunWatch::new(&w.s.roots);
         let _ = tell.send(w.sent_at(&mut watch, 46));
     });
     let sent = told.recv_timeout(Duration::from_secs(20));
-    assert_eq!(sent, Ok(1), "the look opened the pipe and never came back");
+    assert_eq!(sent, Ok(1), "the watch opened the pipe and never came back");
 }
 
 #[test]
