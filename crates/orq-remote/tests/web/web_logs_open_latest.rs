@@ -103,3 +103,38 @@ fn scrolling_up_keeps_the_lines_in_view_while_the_log_grows_past_them() {
     assert!(!shown.iter().any(|t| t == "line 712"), "{shown:?}");
     assert_eq!((count(frame, FOLLOWING), top(frame)), (0, 0), "{out}");
 }
+
+#[test]
+fn a_paused_log_counts_the_lines_that_arrive_past_its_page_and_jumps_to_them() {
+    // The same page as the log grows from 710 lines to 713: only the total says so.
+    let of = |start: usize, next: Value, total: usize| {
+        let mut reply = page(start, next);
+        reply["json"]["total"] = json!(total);
+        reply
+    };
+    let mut responses = log_replies(
+        "stage.log",
+        &[of(700, Value::Null, 710), of(703, Value::Null, 713)],
+    );
+    let replies = responses.as_array_mut().unwrap();
+    replies.push(of(700, json!("710"), 713));
+    replies.push(of(703, Value::Null, 713));
+    let Some(out) = run(
+        LOG,
+        responses,
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}, {"click": "[data-jump-latest]"}]),
+    ) else {
+        return;
+    };
+    let shows = |frame: usize, want: &str| texts(&out["frames"][frame]).iter().any(|t| t == want);
+    let jumped = &out["frames"][4];
+    assert_eq!(
+        (
+            shows(3, "3 new lines"),
+            shows(4, "line 712"),
+            count(jumped, FOLLOWING),
+            top(jumped)
+        ),
+        (true, true, 1, 70)
+    );
+}

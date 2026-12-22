@@ -10,7 +10,7 @@ function parseLogFiles(data) {
 }
 
 function parseLogPage(data) {
-  const ok = data && typeof data.name === "string" && Array.isArray(data.lines) && data.lines.every((line) => typeof line === "string") && (data.next_cursor === null || (typeof data.next_cursor === "string" && LINE_CURSOR.test(data.next_cursor))) && typeof data.truncated === "boolean" && (data.start === undefined || (Number.isInteger(data.start) && data.start >= 0));
+  const ok = data && typeof data.name === "string" && Array.isArray(data.lines) && data.lines.every((line) => typeof line === "string") && (data.next_cursor === null || (typeof data.next_cursor === "string" && LINE_CURSOR.test(data.next_cursor))) && typeof data.truncated === "boolean" && (data.start === undefined || (Number.isInteger(data.start) && data.start >= 0)) && (data.total === undefined || (Number.isInteger(data.total) && data.total >= 0));
   return ok ? data : null;
 }
 
@@ -148,7 +148,7 @@ function LogLines({ shown, total, ended = true, follow = true, onFollow = () => 
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK;
     // The bottom of a page with more after it is not the log's end, so reaching it does not follow.
     onFollow(atBottom.current && ended);
-    if (atBottom.current) setSeen(total);
+    if (atBottom.current && ended) setSeen(total);
   };
   const toLatest = () => {
     const el = box.current;
@@ -170,7 +170,7 @@ function LogLines({ shown, total, ended = true, follow = true, onFollow = () => 
       else atBottom.current = false;
       return;
     }
-    if (atBottom.current) {
+    if (atBottom.current && ended) {
       box.current.scrollTop = box.current.scrollHeight;
       setSeen(total);
     } else {
@@ -206,7 +206,8 @@ function LogLines({ shown, total, ended = true, follow = true, onFollow = () => 
 }
 
 // The page to draw. The latest lines move on as the log grows, so while Follow is off a reply that
-// starts further on is not drawn: the lines in view are asked for again by where they start.
+// starts further on is not drawn: the lines in view are asked for again by where they start. Only
+// its count of the log's lines is taken.
 function HeldPage({ page, follow, onSlide, ...rest }) {
   const held = useRef(page);
   const slid = !follow && page.start > held.current.start;
@@ -214,7 +215,7 @@ function HeldPage({ page, follow, onSlide, ...rest }) {
   useEffect(() => {
     if (slid) onSlide(held.current.start);
   }, [slid]);
-  return <LogPage page={held.current} follow={follow} {...rest} />;
+  return <LogPage page={slid ? { ...held.current, total: page.total } : held.current} follow={follow} {...rest} />;
 }
 
 // The level select's words: "Level: All", then each level by name.
@@ -223,7 +224,7 @@ const LEVEL_WORDS = { error: "Error", warn: "Warn", info: "Info", debug: "Debug"
 // One page of a log's already-redacted lines, drawn as plain text under one filter bar: search, level,
 // the pager, then Follow live and Download. Each line keeps its number in the file while filtered.
 function LogPage({ page, filters: { text, setText, level, setLevel }, follow, onFollow, pager: { at, onPrev, onNext, onLatest }, marked = null }) {
-  const { lines, next_cursor: next, truncated, start = Number(at || 0) } = page;
+  const { lines, next_cursor: next, truncated, start = Number(at || 0), total = start + lines.length } = page;
   const turn = (on) => (on ? onLatest(next !== null) : onFollow(false));
   const prev = start > 0 ? () => onPrev(start) : null;
   const wanted = text.toLowerCase();
@@ -256,7 +257,7 @@ function LogPage({ page, filters: { text, setText, level, setLevel }, follow, on
       </div>
       {lines.length === 0 ? <p>This log has no more lines.</p> : null}
       {lines.length > 0 && shown.length === 0 ? <p>No lines match the filter.</p> : null}
-      <LogLines shown={shown} total={start + lines.length} ended={next === null} follow={follow} onFollow={turn} marked={mark} numbers={kept.map(([, at]) => at)} />
+      <LogLines shown={shown} total={total} ended={next === null} follow={follow} onFollow={turn} marked={mark} numbers={kept.map(([, at]) => at)} />
       <p className="log-count">{shown.length + " of " + lines.length + " lines"}</p>
       {truncated && next === null ? <p>The log was cut short: only its first part is shown.</p> : null}
     </>

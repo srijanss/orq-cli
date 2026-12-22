@@ -3981,7 +3981,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             None
         };
         Ok(Some(
-            serde_json::json!({"name": file, "lines": page, "start": skip, "next_cursor": next, "truncated": truncated}),
+            serde_json::json!({"name": file, "lines": page, "start": skip, "total": total, "next_cursor": next, "truncated": truncated}),
         ))
     }
 

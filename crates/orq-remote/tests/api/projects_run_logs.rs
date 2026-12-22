@@ -118,6 +118,8 @@ fn the_latest_page_holds_the_last_lines_and_says_how_many_lines_come_before_them
     // A page asked for by its cursor says where it starts too.
     let (_, earlier) = get(&s, "/api/projects/alpha/runs/r1/logs/gate.log/after/200");
     assert_eq!(earlier["start"], 200, "{earlier}");
+    // And how many lines the log has, so a page held still can count what arrives past it.
+    assert_eq!(earlier["total"], 1200, "{earlier}");
     // A log shorter than a page is all of it.
     let (_, short) = get(&s, "/api/projects/alpha/runs/r1/logs/push.log/after/latest");
     assert_eq!(
