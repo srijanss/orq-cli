@@ -70,34 +70,31 @@ fn scrolling_up_pauses_following_and_counts_the_new_lines() {
 }
 
 #[test]
-fn a_log_opened_at_the_top_is_not_following_until_the_viewer_reaches_the_bottom() {
+fn a_log_taller_than_its_box_opens_at_its_end_and_follows() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(12)]),
         json!([{"submit": TOKEN}, {"tick": EVERY}]),
     ) else {
         return;
     };
+    assert_eq!(top(&out["frames"][1]), 70, "{out}");
     let frame = &out["frames"][2];
-    assert_eq!(
-        top(frame),
-        0,
-        "it was never scrolled, so it is not moved: {out}"
-    );
-    assert!(says(frame, "2 new lines"), "{:?}", texts(frame));
+    assert_eq!(top(frame), 90, "{out}");
+    assert!(!waiting(frame), "{:?}", texts(frame));
 }
 
 #[test]
 fn one_new_line_is_singular() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(11)]),
-        json!([{"submit": TOKEN}, {"tick": EVERY}]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}]),
     ) else {
         return;
     };
     assert!(
-        says(&out["frames"][2], "1 new line"),
+        says(&out["frames"][3], "1 new line"),
         "{:?}",
-        texts(&out["frames"][2])
+        texts(&out["frames"][3])
     );
 }
 
@@ -105,14 +102,14 @@ fn one_new_line_is_singular() {
 fn jump_to_latest_scrolls_to_the_bottom_clears_the_count_and_follows_again() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(13), page(15)]),
-        json!([{"submit": TOKEN}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}]),
     ) else {
         return;
     };
-    let jumped = &out["frames"][3];
+    let jumped = &out["frames"][4];
     assert_eq!(top(jumped), 100, "{out}");
     assert!(!waiting(jumped), "{:?}", texts(jumped));
-    assert_eq!(top(&out["frames"][4]), 120, "following again: {out}");
+    assert_eq!(top(&out["frames"][5]), 120, "following again: {out}");
 }
 
 #[test]

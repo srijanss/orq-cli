@@ -244,7 +244,7 @@ fn on_a_small_phone_a_full_iso_time_leaves_the_text_room_without_scrolling_sidew
         web_chromium::get("/api/projects/alpha/runs/run-1", run_page()),
         web_chromium::get("/api/projects/alpha/runs/run-1/logs", files()),
         web_chromium::get(
-            "/api/projects/alpha/runs/run-1/logs/implement.log",
+            "/api/projects/alpha/runs/run-1/logs/implement.log/after/latest",
             page(lines, Value::Null),
         ),
     ];

@@ -55,7 +55,7 @@ fn the_logs_tab_lists_the_files_with_their_sizes_and_opens_the_first_without_lea
         format!("Bearer {TOKEN}")
     );
     assert_eq!(
-        out["requests"][4]["url"], "/api/projects/alpha/runs/run-1/logs/implement.log",
+        out["requests"][4]["url"], "/api/projects/alpha/runs/run-1/logs/implement.log/after/latest",
         "{out}"
     );
     let t = texts(&out["frames"][2]);
@@ -261,13 +261,13 @@ fn every_file_name_the_server_lists_can_be_opened() {
     };
     assert_eq!(
         urls(&out)[4],
-        "/api/projects/alpha/runs/run-1/logs/my%20build%20%C3%A9.log",
+        "/api/projects/alpha/runs/run-1/logs/my%20build%20%C3%A9.log/after/latest",
         "{out}"
     );
     assert!(texts(&out["frames"][2]).iter().any(|x| x == "ok"), "{out}");
     assert_eq!(
         urls(&out)[5],
-        "/api/projects/alpha/runs/run-1/logs/a%2Bb%20(1).log",
+        "/api/projects/alpha/runs/run-1/logs/a%2Bb%20(1).log/after/latest",
         "{out}"
     );
     assert!(

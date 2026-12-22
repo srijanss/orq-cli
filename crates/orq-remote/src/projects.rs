@@ -3914,10 +3914,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if !plain(file) {
             return Ok(None);
         }
-        let skip: usize = match after {
-            None => 0,
+        // `None` here is the last page, where it starts being known once the log is read.
+        let skip: Option<usize> = match after {
+            None => Some(0),
+            Some("latest") => None,
             Some(cursor) => match cursor.parse() {
-                Ok(lines) => lines,
+                Ok(lines) => Some(lines),
                 Err(_) => return Ok(None),
             },
         };
@@ -3935,7 +3937,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = match slot.as_ref().filter(|known| {
-            after.is_some()
+            // Opening a log, at its start or its end, reads it afresh.
+            after.is_some_and(|cursor| cursor != "latest")
                 && known.path == path
                 && known.len == len
                 && known.modified == modified
@@ -3967,6 +3970,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         drop(slot);
         let (text, truncated) = snapshot;
         let total = text.lines().count();
+        let skip = skip.unwrap_or_else(|| total.saturating_sub(LOG_PAGE));
         if skip > total {
             return Ok(None);
         }
@@ -3977,7 +3981,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             None
         };
         Ok(Some(
-            serde_json::json!({"name": file, "lines": page, "next_cursor": next, "truncated": truncated}),
+            serde_json::json!({"name": file, "lines": page, "start": skip, "next_cursor": next, "truncated": truncated}),
         ))
     }
 

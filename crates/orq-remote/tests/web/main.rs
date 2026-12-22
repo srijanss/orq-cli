@@ -65,6 +65,7 @@ mod web_lists_label_states;
 mod web_log_filter_export;
 mod web_log_scroll_follow;
 mod web_logs_design;
+mod web_logs_open_latest;
 mod web_long_words_layout;
 mod web_machine_run_limit;
 mod web_mobile_tabbar;

@@ -101,6 +101,33 @@ fn a_long_log_is_paged_by_line_and_a_secret_spanning_lines_is_removed_wherever_t
 }
 
 #[test]
+fn the_latest_page_holds_the_last_lines_and_says_how_many_lines_come_before_them() {
+    let s = setup("logs-latest");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "r1", &project_id(&alpha));
+    let text: String = (0..1200).map(|n| format!("line {n}\n")).collect();
+    log(&s, "r1", "gate.log", &text);
+    log(&s, "r1", "push.log", "pushed\n");
+
+    let (status, latest) = get(&s, "/api/projects/alpha/runs/r1/logs/gate.log/after/latest");
+    assert_eq!(status, 200, "{latest}");
+    assert_eq!(latest["start"], 700);
+    assert_eq!(latest["lines"].as_array().unwrap().len(), 500);
+    assert_eq!(latest["lines"][499], "line 1199");
+    assert_eq!(latest["next_cursor"], Value::Null);
+    // A page asked for by its cursor says where it starts too.
+    let (_, earlier) = get(&s, "/api/projects/alpha/runs/r1/logs/gate.log/after/200");
+    assert_eq!(earlier["start"], 200, "{earlier}");
+    // A log shorter than a page is all of it.
+    let (_, short) = get(&s, "/api/projects/alpha/runs/r1/logs/push.log/after/latest");
+    assert_eq!(
+        (&short["start"], &short["lines"]),
+        (&json!(0), &json!(["pushed"])),
+        "{short}"
+    );
+}
+
+#[test]
 fn only_the_runs_own_plain_log_files_are_served_to_a_valid_token() {
     let s = setup("logs-scope");
     let alpha = git_repo(&s.scan, "alpha");

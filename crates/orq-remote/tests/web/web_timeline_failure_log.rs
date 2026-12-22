@@ -374,7 +374,7 @@ fn an_error_near_the_start_opens_the_first_page_and_a_failure_without_a_line_ope
         "{out}"
     );
     assert!(
-        urls(&out).contains(&format!("{API}/logs/verify.log")),
+        urls(&out).contains(&format!("{API}/logs/verify.log/after/latest")),
         "{:?}",
         urls(&out)
     );
@@ -415,7 +415,11 @@ fn a_failure_without_a_log_keeps_the_plain_logs_link_and_shows_no_excerpt() {
     );
     assert_eq!(count(&out["frames"][1], "[data-step-excerpt]"), 0, "{out}");
     assert_eq!(out["frames"][2]["settled"]["path"], RUN, "{out}");
-    assert_eq!(urls(&out)[4], format!("{API}/logs/implement.log"), "{out}");
+    assert_eq!(
+        urls(&out)[4],
+        format!("{API}/logs/implement.log/after/latest"),
+        "{out}"
+    );
     assert_eq!(
         count(
             &out["frames"][2],
@@ -456,7 +460,11 @@ fn the_logs_tab_opens_the_latest_failures_log_rather_than_the_first_file() {
     ) else {
         return;
     };
-    assert_eq!(urls(&out)[4], format!("{API}/logs/verify.log"), "{out}");
+    assert_eq!(
+        urls(&out)[4],
+        format!("{API}/logs/verify.log/after/latest"),
+        "{out}"
+    );
     assert_eq!(out["frames"][2]["settled"]["path"], RUN, "{out}");
 
     // A latest failure whose log is not listed leaves the first file.
@@ -469,7 +477,11 @@ fn the_logs_tab_opens_the_latest_failures_log_rather_than_the_first_file() {
     ) else {
         return;
     };
-    assert_eq!(urls(&out)[4], format!("{API}/logs/implement.log"), "{out}");
+    assert_eq!(
+        urls(&out)[4],
+        format!("{API}/logs/implement.log/after/latest"),
+        "{out}"
+    );
 }
 
 #[test]
