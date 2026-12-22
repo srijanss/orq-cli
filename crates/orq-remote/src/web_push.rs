@@ -847,6 +847,8 @@ pub struct RunWatch {
     runs: std::path::PathBuf,
     /// How far into each run's events have been read, in bytes.
     read: std::collections::HashMap<String, u64>,
+    /// When each run's events were last written, as the latest [`new_events`](Self::new_events) saw them.
+    written: Vec<(String, std::time::SystemTime)>,
     /// When each quiet run that could not be told about was last looked into: it is not expected to move, or
     /// its project could not be seen. A new event needs no earlier look, as it starts the quiet time anew.
     put_off: std::collections::HashMap<String, std::time::SystemTime>,
@@ -862,6 +864,7 @@ impl RunWatch {
         let mut watch = RunWatch {
             runs: roots.state.join("runs"),
             read: Default::default(),
+            written: Default::default(),
             put_off: Default::default(),
             settled: Default::default(),
             told: Default::default(),
@@ -884,14 +887,20 @@ impl RunWatch {
     pub fn new_events(&mut self, roots: &StorageRoots) -> Vec<orq_orchestrator::Event> {
         use std::io::{Read, Seek, SeekFrom};
         let mut found = Vec::new();
+        self.written.clear();
         for run in orq_orchestrator::RunStore::new(&roots.state)
             .run_ids()
             .unwrap_or_default()
         {
             let file = self.events_file(&run);
-            let Ok(len) = std::fs::metadata(&file).map(|meta| meta.len()) else {
+            // Opening anything but a regular file, such as a pipe, could wait forever.
+            let Some(meta) = std::fs::metadata(&file).ok().filter(|meta| meta.is_file()) else {
                 continue;
             };
+            if let Ok(at) = meta.modified() {
+                self.written.push((run.clone(), at));
+            }
+            let len = meta.len();
             let from = self.read.get(&run).copied().unwrap_or(0);
             if len <= from {
                 // A log that shrank was rewritten: what it holds now was seen in some form already.
@@ -923,8 +932,8 @@ impl RunWatch {
     }
 
     /// The runs that should be moving but, at `now`, have been quiet for [`STALLED_AFTER`], less those whose
-    /// quiet spell was already [dealt with](Self::dealt_with). A run's events are read only once its files are
-    /// that old.
+    /// quiet spell was already [dealt with](Self::dealt_with). Goes over the runs the latest
+    /// [`new_events`](Self::new_events) saw, once; a run's events are read only once its files are that old.
     pub(crate) fn quiet_runs(
         &mut self,
         roots: &StorageRoots,
@@ -934,15 +943,7 @@ impl RunWatch {
         let passed = |since, time| now.duration_since(since).is_ok_and(|passed| passed >= time);
         let store = orq_orchestrator::RunStore::new(&roots.state);
         let mut found = Vec::new();
-        for run_id in store.run_ids().unwrap_or_default() {
-            // Opening anything but a regular file, such as a pipe, could wait forever.
-            let Some(last_event) = std::fs::metadata(self.events_file(&run_id))
-                .ok()
-                .filter(|meta| meta.is_file())
-                .and_then(|meta| meta.modified().ok())
-            else {
-                continue;
-            };
+        for (run_id, last_event) in std::mem::take(&mut self.written) {
             let put_off = self.put_off.get(&run_id);
             if !passed(last_event, STALLED_AFTER)
                 || put_off.is_some_and(|at| !passed(*at, LOOK_AGAIN_AFTER))
