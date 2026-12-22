@@ -571,11 +571,26 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          - Give only findings with a file, a line and a reason.\n\
          - A finding's \"severity\" is your own judgement of that finding, with its area's severity as \
          a guide: a small point in a critical area is not critical.\n\
-         - A finding's \"action\": \"fix now\" when it must be fixed before anyone relies on the change \
-         (a real failure users will meet), \"new feature\" when it is worth its own follow-up change but \
-         not urgent, \"optional\" when it is a nice-to-have, \"no action\" when it is only worth knowing. \
-         Its \"why\" says why that action in one sentence (e.g. \"a 500 for any user who ...\" or \"only \
-         if the template changes later\").\n\
+         - A finding's \"action\": \"fix now\" when it must be fixed before anyone relies on the change, \
+         \"new feature\" when it is worth its own follow-up change but not urgent, \"optional\" when it \
+         is a nice-to-have or unlikely to be met, \"no action\" when it is only worth knowing. Its \
+         \"why\" says why that action in one sentence (e.g. \"a 500 for any user who ...\" or \"only if \
+         the template changes later\").\n\
+         - \"fix now\" is for a problem that someone would plausibly meet in normal use of what the run \
+         changed, or one that loses or corrupts data, leaks a secret, lets someone in, or moves money \
+         wrongly. For these risks, being rare is no reason to lower it.\n\
+         - Normal use includes ordinary trouble: a slow or dropped connection, a restart, a wrong \
+         entry, a double click.\n\
+         - A state that needs several unlikely things at once, a damaged or hand-edited file, or a \
+         size or load far from what the project shows is \"optional\", or \"new feature\" when it is \
+         worth its own change (the risks above excepted).\n\
+         - A difference from the spec is judged the same way: it is not \"fix now\" only because the \
+         spec says otherwise. The main behaviour the spec asks for not working is \"fix now\".\n\
+         - A missing or weak test alone is not \"fix now\", unless it guards one of the risks above.\n\
+         - A \"fix now\" finding's \"why\" says how a person gets there in normal use, or which risk it \
+         is.\n\
+         - When you are unsure how likely a problem is, say so in its \"why\". Still report it: report \
+         every finding, whatever its action.\n\
          - \"recommendation\" is \"fix now\" only when a finding is \"fix now\"; \"keep, fix later\" when \
          the worst finding is \"new feature\"; else \"keep\".\n\
          - \"where_to_look\" names the 3-5 places in the diff a person should read even with no \
