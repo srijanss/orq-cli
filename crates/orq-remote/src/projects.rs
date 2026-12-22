@@ -1212,21 +1212,23 @@ impl StoreProjects {
             sends.extend(crate::web_push::notify_later(&self.roots, push));
         }
         for quiet in watch.quiet_runs(&self.roots, now) {
-            if let Some(project_id) = web_ids.get(&quiet.git_project_id) {
-                let push = crate::web_push::Push {
-                    kind: "stalled",
-                    project_id: project_id.clone(),
-                    run_id: Some(quiet.run_id.clone()),
-                    event_id: Some(quiet.spell()),
-                    once: Some(quiet.spell()),
-                };
-                // A push dropped because too many wait is tried again at the next look.
-                let Some(sending) = crate::web_push::notify_later(&self.roots, push) else {
-                    continue;
-                };
+            // The project may be back later, as when its checkout is on a disk not mounted yet.
+            let Some(project_id) = web_ids.get(&quiet.git_project_id) else {
+                watch.put_off(quiet.run_id, now);
+                continue;
+            };
+            let push = crate::web_push::Push {
+                kind: "stalled",
+                project_id: project_id.clone(),
+                run_id: Some(quiet.run_id.clone()),
+                event_id: Some(quiet.spell()),
+                once: Some(quiet.spell()),
+            };
+            // A push dropped because too many wait is tried again at the next look.
+            if let Some(sending) = crate::web_push::notify_later(&self.roots, push) {
                 sends.push(sending);
+                watch.dealt_with(quiet);
             }
-            watch.dealt_with(quiet);
         }
         sends
     }

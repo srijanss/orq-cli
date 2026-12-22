@@ -796,6 +796,8 @@ fn whole_lines_len(file: &std::path::Path) -> u64 {
 
 /// How long a running run may record no event and write no log output before it is said to have stalled.
 const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+/// How long a quiet run that could not be told about is left alone, so its events are not read at every look.
+const LOOK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// A run that should be moving and is not.
 pub(crate) struct QuietRun {
@@ -833,8 +835,9 @@ pub struct RunWatch {
     runs: std::path::PathBuf,
     /// How far into each run's events have been read, in bytes.
     read: std::collections::HashMap<String, u64>,
-    /// The runs found not expected to move, each with how long its events were: only a new event changes that.
-    settled: std::collections::HashMap<String, u64>,
+    /// When each quiet run that could not be told about was last looked into: it is not expected to move, or
+    /// its project could not be seen. A new event needs no earlier look, as it starts the quiet time anew.
+    put_off: std::collections::HashMap<String, std::time::SystemTime>,
     /// Since when each run was quiet when its stall was last dealt with.
     told: std::collections::HashMap<String, std::time::SystemTime>,
 }
@@ -845,7 +848,7 @@ impl RunWatch {
         let mut watch = RunWatch {
             runs: roots.state.join("runs"),
             read: Default::default(),
-            settled: Default::default(),
+            put_off: Default::default(),
             told: Default::default(),
         };
         for run in orq_orchestrator::RunStore::new(&roots.state)
@@ -912,24 +915,23 @@ impl RunWatch {
         roots: &StorageRoots,
         now: std::time::SystemTime,
     ) -> Vec<QuietRun> {
-        let quiet = |since| {
-            now.duration_since(since)
-                .is_ok_and(|quiet| quiet >= STALLED_AFTER)
-        };
+        let passed = |since, time| now.duration_since(since).is_ok_and(|passed| passed >= time);
         let store = orq_orchestrator::RunStore::new(&roots.state);
         let mut found = Vec::new();
         for run_id in store.run_ids().unwrap_or_default() {
-            let Ok(meta) = std::fs::metadata(self.events_file(&run_id)) else {
+            let Ok(last_event) =
+                std::fs::metadata(self.events_file(&run_id)).and_then(|meta| meta.modified())
+            else {
                 continue;
             };
-            let Ok(last_event) = meta.modified() else {
-                continue;
-            };
-            if !quiet(last_event) || self.settled.get(&run_id) == Some(&meta.len()) {
+            let put_off = self.put_off.get(&run_id);
+            if !passed(last_event, STALLED_AFTER)
+                || put_off.is_some_and(|at| !passed(*at, LOOK_AGAIN_AFTER))
+            {
                 continue;
             }
             let since = last_output(roots, &run_id).map_or(last_event, |at| at.max(last_event));
-            if !quiet(since) || self.told.get(&run_id) == Some(&since) {
+            if !passed(since, STALLED_AFTER) || self.told.get(&run_id) == Some(&since) {
                 continue;
             }
             let Ok(events) = store.events(&run_id) else {
@@ -943,12 +945,15 @@ impl RunWatch {
                         since,
                     })
                 }
-                _ => {
-                    self.settled.insert(run_id, meta.len());
-                }
+                _ => self.put_off(run_id, now),
             }
         }
         found
+    }
+
+    /// Leaves the quiet run `run_id` out of the looks for a while.
+    pub(crate) fn put_off(&mut self, run_id: String, now: std::time::SystemTime) {
+        self.put_off.insert(run_id, now);
     }
 
     /// Leaves `run`'s quiet spell out of the next looks.

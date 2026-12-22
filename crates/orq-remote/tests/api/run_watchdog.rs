@@ -151,6 +151,19 @@ fn a_quiet_run_notifies_once_a_spell_and_not_again_after_a_serve_restart() {
 }
 
 #[test]
+fn a_run_quiet_while_its_project_cannot_be_seen_notifies_once_it_can() {
+    let w = Watched::new("watchdog-unseen");
+    let mut watch = RunWatch::new(&w.s.roots);
+    let (repo, away) = (w.s.scan.join("alpha"), w.s.roots.state.join("alpha-away"));
+    std::fs::rename(&repo, &away).unwrap();
+    assert_eq!(w.sent_at(&mut watch, 46), 0, "no project to name");
+
+    std::fs::rename(&away, &repo).unwrap();
+    assert_eq!(w.sent_at(&mut watch, 60), 1);
+    assert_eq!(w.sent_at(&mut watch, 75), 0, "the same spell");
+}
+
+#[test]
 fn a_run_not_expected_to_move_never_notifies_until_it_goes_on() {
     let w = Watched::new("watchdog-waiting");
     let mut watch = RunWatch::new(&w.s.roots);
