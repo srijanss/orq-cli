@@ -11,15 +11,16 @@ use orq_core::remote_inbox::ServerControl;
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-/// A server that waits for `2` runs to end before it restarts, while `pending`.
+/// A server that waits for `runs` runs to end before it restarts, while `pending`.
 #[derive(Default)]
 struct Server {
     pending: AtomicBool,
+    runs: usize,
 }
 
 impl ServerControl for Server {
     fn status(&self) -> Value {
-        json!({"restart_pending": self.restart_pending(), "waiting_for": 2})
+        json!({"restart_pending": self.restart_pending(), "waiting_for": self.runs})
     }
 
     fn restart_when_idle(&self) -> Result<usize, String> {
@@ -53,7 +54,10 @@ fn held(s: &Setup, provider: &StoreProjects) -> Value {
 #[test]
 fn a_pending_restart_is_named_with_the_runs_it_waits_for_until_it_is_dropped() {
     let s = queued("held-restart");
-    let server = Arc::new(Server::default());
+    let server = Arc::new(Server {
+        runs: 2,
+        ..Server::default()
+    });
     server.pending.store(true, Ordering::SeqCst);
     let provider = support::plain_provider(&s).with_server(server.clone());
 
@@ -63,6 +67,18 @@ fn a_pending_restart_is_named_with_the_runs_it_waits_for_until_it_is_dropped() {
 
     server.pending.store(false, Ordering::SeqCst);
     assert_eq!(held(&s, &provider), Value::Null);
+}
+
+/// Its releases still owed, or its own tick, can keep a restart pending with no run left.
+#[test]
+fn a_pending_restart_with_no_run_left_does_not_count_runs() {
+    let s = queued("held-restart-no-run");
+    let server = Arc::new(Server::default());
+    server.pending.store(true, Ordering::SeqCst);
+
+    let why = held(&s, &support::plain_provider(&s).with_server(server));
+    let why = why.as_str().expect("the hold is named");
+    assert!(why.contains("restart") && !why.contains('0'), "{why}");
 }
 
 /// The server's local time `ahead` hours from now, as `HH:MM`; the queue reads its hours in local time.

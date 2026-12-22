@@ -1372,11 +1372,13 @@ impl StoreProjects {
     /// Why the queue's next entry is not being started, when the queue page would not say otherwise.
     fn held_reason(&self, root: &Path, hours: Option<&str>) -> Option<String> {
         if let Some(server) = self.server.as_deref().filter(|s| s.restart_pending()) {
-            let runs = match server.status()["waiting_for"].as_u64().unwrap_or(0) {
-                1 => "1 run ends".to_string(),
-                count => format!("{count} runs end"),
+            // "Up to": past its `restart_max_wait` a restart waits only for some of the active runs.
+            let waiting = match server.status()["waiting_for"].as_u64().unwrap_or(0) {
+                0 => String::new(),
+                1 => ", waiting for up to 1 run".to_string(),
+                count => format!(", waiting for up to {count} runs"),
             };
-            return Some(format!("Held: orq serve restarts first, once {runs}."));
+            return Some(format!("Held: orq serve restarts first{waiting}."));
         }
         if after_merge::release_pending(root) {
             return Some("Held: a merge's release is still landing.".to_string());
