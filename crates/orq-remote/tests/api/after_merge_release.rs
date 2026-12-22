@@ -3,7 +3,7 @@
 //! when a release commit already follows it on the target, recorded as not ran with that release. Driven
 //! here with a fake agent and fake commands against a temporary project; nothing is queued.
 
-use crate::support::{self, git, repo_run, roots_under, seed_run, NOON};
+use crate::support::{self, git, repo_run, seed_run, NOON};
 use crate::web_deps;
 
 use std::io::Write;
@@ -42,9 +42,15 @@ struct Setup {
     marks: PathBuf,
 }
 
-/// The setup made under `base`, as another process finds it there.
+/// The setup made under `base`, as another process finds it there. It only names the folders: the
+/// restarted server takes `base` from its environment and must create nothing there.
 fn setup_at(base: &Path) -> Setup {
-    let roots = roots_under(base);
+    let roots = StorageRoots {
+        data: base.join("data"),
+        config: base.join("config"),
+        state: base.join("state"),
+        cache: base.join("cache"),
+    };
     let scan = base.join("code");
     Setup {
         base: base.to_path_buf(),
@@ -61,6 +67,7 @@ fn setup_at(base: &Path) -> Setup {
 fn setup(label: &str, run_toml: &str) -> Setup {
     let base = std::fs::canonicalize(web_deps::private_temp_dir(label)).unwrap();
     let mut s = setup_at(&base);
+    s.roots.create_all().unwrap();
     std::fs::write(s.roots.config_file(), "remote_actions = true\n").unwrap();
     std::fs::create_dir_all(&s.repo).unwrap();
     std::fs::create_dir_all(&s.marks).unwrap();
