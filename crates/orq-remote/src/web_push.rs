@@ -919,8 +919,11 @@ impl RunWatch {
         let store = orq_orchestrator::RunStore::new(&roots.state);
         let mut found = Vec::new();
         for run_id in store.run_ids().unwrap_or_default() {
-            let Ok(last_event) =
-                std::fs::metadata(self.events_file(&run_id)).and_then(|meta| meta.modified())
+            // Opening anything but a regular file, such as a pipe, could wait forever.
+            let Some(last_event) = std::fs::metadata(self.events_file(&run_id))
+                .ok()
+                .filter(|meta| meta.is_file())
+                .and_then(|meta| meta.modified().ok())
             else {
                 continue;
             };

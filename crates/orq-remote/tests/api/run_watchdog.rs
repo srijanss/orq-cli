@@ -164,6 +164,26 @@ fn a_run_quiet_while_its_project_cannot_be_seen_notifies_once_it_can() {
 }
 
 #[test]
+fn a_run_whose_events_are_a_pipe_does_not_hold_up_the_news_of_another() {
+    let w = Watched::new("watchdog-pipe");
+    let mut record = RunStore::new(&w.s.roots.state).load(RUN).unwrap();
+    record.run_id = "run-0".into();
+    support::seed_run(&w.s.roots.state, &record, "2026-12-01T10:00:00Z");
+    let mut watch = RunWatch::new(&w.s.roots);
+    let events = w.s.roots.state.join("runs/run-0/events.jsonl");
+    std::fs::remove_file(&events).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&events).status();
+    assert!(made.unwrap().success());
+
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(w.sent_at(&mut watch, 46));
+    });
+    let sent = told.recv_timeout(Duration::from_secs(20));
+    assert_eq!(sent, Ok(1), "the look opened the pipe and never came back");
+}
+
+#[test]
 fn a_run_not_expected_to_move_never_notifies_until_it_goes_on() {
     let w = Watched::new("watchdog-waiting");
     let mut watch = RunWatch::new(&w.s.roots);
