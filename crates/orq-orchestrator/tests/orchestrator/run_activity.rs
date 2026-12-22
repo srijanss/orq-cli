@@ -72,11 +72,13 @@ fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
         let payload = serde_json::json!({ "ending": ending });
         support::event(&run_record("COM-02", "/w"), "run.completed", payload)
     };
-    let launched = support::event(
-        &run_record("COM-02", "/w"),
-        "run.launched",
-        serde_json::json!({ "pid": std::process::id() }),
-    );
+    let launched_as = |pid: u32| {
+        let payload = serde_json::json!({ "pid": pid });
+        support::event(&run_record("COM-02", "/w"), "run.launched", payload)
+    };
+    let launched = launched_as(std::process::id());
+    // No process has this id.
+    let gone = launched_as(u32::MAX);
     let working = event("stage.started", Some("implement"));
     let ci = event("stage.started", Some("ci"));
     let asked = event("run.needs_input", None);
@@ -94,7 +96,17 @@ fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
         ),
         (
             "fixing a failed stage",
-            vec![launched, event("stage.failed", Some("verify"))],
+            vec![launched.clone(), event("stage.failed", Some("verify"))],
+            true,
+        ),
+        (
+            "its live process waiting for CI",
+            vec![launched, ci.clone()],
+            false,
+        ),
+        (
+            "waiting for CI with its process gone, and the time limit with it",
+            vec![gone, ci.clone()],
             true,
         ),
         (

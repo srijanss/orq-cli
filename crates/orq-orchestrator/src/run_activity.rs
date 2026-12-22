@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use crate::needs_input::open_need;
-use crate::run_status::{summarize_live_run, summarize_run, RunPhase};
+use crate::run_status::{owner_is_gone, summarize_live_run, summarize_run, RunPhase};
 use crate::store::Event;
 
 /// A look at the newest log of a run.
@@ -65,7 +65,8 @@ pub fn run_activity(events: &[Event], log: Option<&LogTail>, stuck_after: Durati
 }
 
 /// Whether the run is one that should be getting on by itself: it has not ended or stopped, and waits
-/// neither for a person's answer nor for CI, which has a time limit of its own.
+/// neither for a person's answer nor for CI, which has a time limit of its own. That limit is kept by the
+/// run's process: with the process gone, nothing waits for CI any more.
 pub fn expected_to_move(events: &[Event]) -> bool {
     let running = matches!(
         summarize_live_run(events).phase,
@@ -75,7 +76,8 @@ pub fn expected_to_move(events: &[Event]) -> bool {
         .iter()
         .rev()
         .find(|e| e.kind.starts_with("stage."))
-        .is_some_and(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("ci"));
+        .is_some_and(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("ci"))
+        && !owner_is_gone(events);
     running && !waits_for_ci && open_need(events).is_none()
 }
 

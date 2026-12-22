@@ -384,7 +384,7 @@ pub fn summarize_run_with(
     let mut summary = summarize_run(events);
     if summary.phase == RunPhase::Failed
         && last_word_is_a_failed_stage(events)
-        && owner_alive(events, alive)
+        && owner_alive(events, alive) == Some(true)
     {
         summary.phase = RunPhase::Running;
         summary.reason = None;
@@ -414,28 +414,21 @@ fn last_word_is_a_failed_stage(events: &[Event]) -> bool {
         .is_some_and(|event| event.kind == "stage.failed")
 }
 
-/// Whether the process the run's latest `run.launched` names is still `alive`.
-fn owner_alive(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> bool {
-    let Some(launch) = events
+/// Whether the process the run's latest `run.launched` names is still `alive`; `None` when none is recorded.
+fn owner_alive(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> Option<bool> {
+    let launch = events
         .iter()
         .rev()
-        .find(|event| event.kind == "run.launched")
-    else {
-        return false;
-    };
-    let Some(pid) = launch
+        .find(|event| event.kind == "run.launched")?;
+    let pid = launch.payload.get("pid").and_then(|pid| pid.as_u64())?;
+    let start = launch
         .payload
-        .get("pid")
-        .and_then(|pid| pid.as_u64())
-        .and_then(|pid| u32::try_from(pid).ok())
-    else {
-        return false;
-    };
-    alive(
-        pid,
-        launch
-            .payload
-            .get("start_ticks")
-            .and_then(|ticks| ticks.as_u64()),
-    )
+        .get("start_ticks")
+        .and_then(|ticks| ticks.as_u64());
+    Some(alive(u32::try_from(pid).ok()?, start))
+}
+
+/// Whether the run's recorded process is known to be gone, so nothing it was doing can go on.
+pub(crate) fn owner_is_gone(events: &[Event]) -> bool {
+    owner_alive(events, &crate::interrupted::process_is_alive) == Some(false)
 }
