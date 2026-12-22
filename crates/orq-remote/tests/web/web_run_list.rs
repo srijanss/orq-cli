@@ -1,44 +1,21 @@
 //! The run list the page draws from the inbox list endpoint, checked by running
 //! the page script under node against scripted replies.
 
-use crate::web_deps;
+use crate::web_deps::{self, texts as frame_texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const STALE_MARKER: &str = "stale, may be out of date";
 
-/// The harness output, or None when node is not installed.
+/// The harness output, or None when the web deps are missing.
 fn run(reviews: Value) -> Option<Value> {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"responses": [{"status": 200, "json": {"reviews": reviews}}], "steps": [{"submit": TOKEN}]});
-    if !web_deps::ready() {
-        return None;
-    }
-    match crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string()) {
-        Ok(output) => {
-            assert!(
-                output.status.success(),
-                "the harness failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: node is not installed");
-            None
-        }
-        Err(error) => panic!("cannot run node: {error}"),
-    }
+    web_deps::run(
+        json!({"responses": [{"status": 200, "json": {"reviews": reviews}}], "steps": [{"submit": TOKEN}]}),
+    )
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    out["frames"][1]["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str().map(str::to_string))
-        .collect()
+    frame_texts(&out["frames"][1])
 }
 
 fn review(feature: &str, status: &str, stale: bool) -> Value {
@@ -138,19 +115,11 @@ fn a_malformed_inbox_keeps_the_token_and_offers_a_retry_instead_of_asking_to_sig
 
 #[test]
 fn a_reply_that_is_not_json_keeps_the_token_too() {
-    let dir = env!("CARGO_MANIFEST_DIR");
     let scenario =
         json!({"responses": [{"status": 200, "badjson": true}], "steps": [{"submit": TOKEN}]});
-    if !web_deps::ready() {
-        return;
-    }
-    let Ok(output) =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-    else {
+    let Some(out) = web_deps::run(scenario) else {
         return;
     };
-    assert!(output.status.success());
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(
         out["frames"][1]["settled"]["inputs"]
             .as_array()

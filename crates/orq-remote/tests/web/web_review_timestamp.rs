@@ -1,41 +1,16 @@
 //! Each review row and the report show when the report was generated, as a plain readable time.
 
-use crate::web_deps;
+use crate::web_deps::{self, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": "/reviews", "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(json!({"url": "/reviews", "responses": responses, "steps": steps}))
 }
 
 fn list(times: [Value; 3]) -> Value {
     let row = |id: &str, at: &Value| json!({"run_id": id, "feature": format!("feature-{id}"), "status": "ready", "stale": false, "generated_at": at});
     json!({"status": 200, "json": {"reviews": [row("a", &times[0]), row("b", &times[1]), row("c", &times[2])]}})
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 // The first time on the page that is not the header's last-updated time.

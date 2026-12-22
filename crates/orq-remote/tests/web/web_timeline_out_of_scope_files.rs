@@ -3,19 +3,14 @@
 //! file once, in the order recorded; closing hides them again; and it stays open while new events arrive.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, texts};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const TOGGLE: &str = "[data-step-undeclared-toggle]";
 const OPENED: &str = "[data-step-undeclared-toggle][aria-expanded=\"true\"]";
 const CLOSED: &str = "[data-step-undeclared-toggle][aria-expanded=\"false\"]";
 const FILES: &str = "[data-step-undeclared]";
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
 
 fn page(events: Value) -> Value {
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "completed", "stage": "implement_and_review", "started_at": "2026-11-16T15:05:49Z", "updated_at": "2026-11-16T15:35:11Z"});
@@ -23,22 +18,10 @@ fn page(events: Value) -> Value {
 }
 
 fn open_run(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": responses, "steps": all, "selectors": [TOGGLE, OPENED, CLOSED, FILES, ".run-step [data-step-undeclared-toggle]"]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let all = web_deps::with_token(steps);
+    web_deps::run(
+        json!({"url": "/projects/alpha/orchestrations/run-1", "responses": responses, "steps": all, "selectors": [TOGGLE, OPENED, CLOSED, FILES, ".run-step [data-step-undeclared-toggle]"]}),
+    )
 }
 
 fn event(id: &str, kind: &str, files: Option<Value>) -> Value {
@@ -65,22 +48,6 @@ fn three_named() -> Vec<Value> {
 
 fn frame(out: &Value, at: usize) -> &Value {
     &out["frames"][at]
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 #[test]

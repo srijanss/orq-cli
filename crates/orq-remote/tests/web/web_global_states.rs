@@ -1,40 +1,15 @@
 //! The states every page can be in besides "ready": loading, disconnected, failed, not found.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as shown, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(json!({"responses": responses, "steps": steps}))
 }
 
 fn list() -> Value {
     json!({"status": 200, "json": {"reviews": [{"run_id": "run-1", "feature": "alpha", "status": "approved", "stale": false}]}})
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 #[test]

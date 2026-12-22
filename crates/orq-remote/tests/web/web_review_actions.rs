@@ -3,33 +3,15 @@
 //! head the person read; a run merged locally says so instead of linking a provider; and the list
 //! shows only what is still waiting until Status: All is chosen.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as shown, ok, posts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn ok(body: Value) -> Value {
-    json!({"status": 200, "json": body})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn list() -> Value {
@@ -44,26 +26,6 @@ fn detail(status: &str, merged: Option<&str>) -> Value {
     ok(
         json!({"stale": false, "freshness": "current", "link": "https://github.com/o/r/pull/1", "link_allowed": true, "status": status, "merged_locally": merged, "reported_head_sha": HEAD, "reviewed_head_sha": HEAD, "summary": ["adds the thing"], "risks": [], "files": [], "tests": [], "rounds": []}),
     )
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
 }
 
 #[test]

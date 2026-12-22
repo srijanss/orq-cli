@@ -1,12 +1,8 @@
 //! The React source builds, offline, to the bundle that is committed and served.
 
-use crate::web_deps;
+use crate::web_deps::{self, crate_dir};
 
 use std::path::{Path, PathBuf};
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
 
 fn sources() -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {

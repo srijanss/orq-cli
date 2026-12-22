@@ -1,32 +1,12 @@
 //! A project's Reviews tab: the review list and the report open under the project's own address
 //! and read the project's own endpoints.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as shown, two_projects as projects, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn list() -> Value {
@@ -38,16 +18,6 @@ fn list() -> Value {
 
 fn detail() -> Value {
     json!({"status": 200, "json": {"stale": false, "link": null, "summary": ["adds the thing"], "risks": [], "files": ["a.rs"], "tests": ["t"], "rounds": []}})
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 // The report request is made before the project list because a child's effect runs first.

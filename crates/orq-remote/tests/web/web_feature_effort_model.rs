@@ -1,44 +1,23 @@
 //! A draft's editor shows the implementer effort and model the feature asks for and edits them: a changed one
 //! is sent, one emptied is sent empty so the save clears it. A pending feature's editor offers them too.
 
-use crate::web_deps;
+use crate::web_deps::{ledger_feature as entry, no_runs, project_card, project_list, run, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 3] = [
     "[data-field-effort]",
     "[data-field-model]",
     "[data-field-description]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 /// The page of `feature` (whose fields are `fields`), with `steps` after signing in and opening Edit.
 fn edit(feature: &str, fields: Value, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    let entry = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     let ledger = json!({"status": 200, "json": {"features": [entry("sketch", "draft"), entry("next-one", "pending")], "remote_actions": true}});
-    let runs =
-        json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}});
-    let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 2, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
     let mut responses = vec![
         ledger,
-        runs,
-        projects,
+        no_runs(),
+        project_list(vec![project_card("alpha", 2)]),
         json!({"status": 200, "json": {"fields": fields, "version": "v1"}}),
     ];
     responses.extend(extra);

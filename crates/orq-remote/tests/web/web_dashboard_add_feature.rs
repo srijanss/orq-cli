@@ -4,11 +4,13 @@
 //! item with Move to project, Edit and Delete. A draft moved with "Queue once approved" says so on its page,
 //! with a Cancel.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, has, last, ledger_feature as feature, project_card, project_list, texts,
+    with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 11] = [
     ".stats > [data-stat-link=\"todos\"]",
     ".feature-modal [data-add-target]",
@@ -24,12 +26,11 @@ const SELECTORS: [&str; 11] = [
 ];
 
 fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("beta"), project("alpha")]}})
+    project_list(vec![project_card("beta", 1), project_card("alpha", 1)])
 }
 
 fn ledger(actions: bool) -> Value {
-    json!({"status": 200, "json": {"features": [{"name": "f1", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": actions}})
+    json!({"status": 200, "json": {"features": [feature("f1", "pending")], "remote_actions": actions}})
 }
 
 fn item(id: i64, name: &str, at: i64) -> Value {
@@ -41,44 +42,9 @@ fn todos(items: Vec<Value>, actions: bool) -> Value {
 }
 
 fn run(url: &str, responses: Vec<Value>, todo: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": url, "responses": responses, "todo": todo, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn has(frame: &Value, text: &str) -> bool {
-    texts(frame).iter().any(|t| t == text)
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    web_deps::run(
+        json!({"url": url, "responses": responses, "todo": todo, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 /// The POSTs the page sent, Todo and queue-wish ones included, as (url, body).
@@ -403,7 +369,6 @@ fn move_to_project_prefills_the_editor_and_can_ask_for_the_draft_to_be_queued_on
 
 #[test]
 fn a_draft_to_be_queued_once_approved_says_so_and_the_wish_can_be_cancelled() {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     let ledger = json!({"status": 200, "json": {"features": [feature("sketch", "draft")], "remote_actions": true}});
     let runs =
         json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}});

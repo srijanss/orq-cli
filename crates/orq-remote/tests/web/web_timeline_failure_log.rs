@@ -2,11 +2,10 @@
 //! opens that log at the error line, highlighted and not following. The Logs tab opened on its own starts
 //! at the latest failure's log, and the Events tab links a failure to its log too.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, quiet_stream as stream, texts, urls, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 const API: &str = "/api/projects/alpha/runs/run-1";
 
@@ -30,29 +29,9 @@ fn selectors() -> Vec<&'static str> {
 }
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors()});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn stream() -> Value {
-    json!({"status": 200, "stream": [], "end": "hold"})
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors()}),
+    )
 }
 
 fn timeline(events: Value) -> Value {
@@ -112,31 +91,6 @@ fn page_after_37() -> Value {
         })
         .collect();
     json!({"status": 200, "json": {"name": "verify.log", "lines": lines, "next_cursor": null, "truncated": false}})
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
-}
-
-fn urls(out: &Value) -> Vec<String> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["url"].as_str().unwrap_or("").to_string())
-        .collect()
 }
 
 #[test]

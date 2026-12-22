@@ -159,33 +159,13 @@ fn an_unknown_address_opens_the_app_as_not_found_from_a_link() {
 
 /// The texts the built page shows once signed in at `url`; None where node is not set up.
 fn texts_at(url: &str) -> Option<Vec<String>> {
-    if !crate::web_deps::ready() {
-        return None;
-    }
     let scenario = serde_json::json!({
         "url": url,
         "responses": [{"status": 200, "json": {"projects": [{"id": "app", "name": "app"}]}}],
         "steps": [{"submit": "token"}],
     });
-    let output = crate::web_deps::react_harness(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web/app.react.js"),
-        scenario.to_string(),
-    )
-    .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    Some(
-        out["frames"][1]["settled"]["texts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|text| text.as_str().unwrap().to_string())
-            .collect(),
-    )
+    let out = crate::web_deps::run(scenario)?;
+    Some(crate::web_deps::texts(&out["frames"][1]))
 }
 
 #[test]

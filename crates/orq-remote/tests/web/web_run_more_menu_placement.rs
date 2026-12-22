@@ -4,37 +4,12 @@
 //! when there is no room below, and never past the window's right edge. A phone keeps showing the actions in
 //! the row, so nothing is placed there.
 
-use crate::web_deps;
+use crate::web_deps::{last, projects, run, run_row as one, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const MENU: &str = ".run-more-menu";
 const TOGGLE: &str = "[data-run-more]";
-
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn one(id: &str, state: &str) -> Value {
-    json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
-}
 
 /// A rect for the harness: the box an element matching `selector` has on screen.
 fn rect(selector: &str, top: i64, left: i64, width: i64, height: i64) -> Value {
@@ -46,18 +21,12 @@ fn failed_row(rects: Vec<Value>, extra: Vec<Value>, steps: Vec<Value>) -> Option
     let body = json!({"runs": [one("r-fail", "failed")], "next_cursor": null, "total": 1, "running": 0, "remote_actions": true});
     let mut responses = vec![json!({"status": 200, "json": body}), projects()];
     responses.extend(extra);
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run(
-        json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": all, "viewport": {"width": 1280, "height": 800}, "rects": rects, "styles": [MENU, FLOAT], "selectors": [".run-more-menu .confirm", "[data-run-action-float] .confirm"]}),
+        json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": with_token(steps), "viewport": {"width": 1280, "height": 800}, "rects": rects, "styles": [MENU, FLOAT], "selectors": [".run-more-menu .confirm", "[data-run-action-float] .confirm"]}),
     )
 }
 
 const FLOAT: &str = "[data-run-action-float]";
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
 
 fn style(frame: &Value) -> String {
     style_of(frame, MENU)

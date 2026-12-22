@@ -4,7 +4,9 @@
 //! Cancel restart that sends POST /api/server/restart/cancel. With the token alone its button is disabled. A
 //! Start while a restart is pending asks "orq will restart after this run; start anyway?".
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, last, ledger_feature, posts, projects, run, shows as says, texts as shown, TOKEN,
+};
 
 use serde_json::{json, Value};
 
@@ -17,24 +19,6 @@ const SELECTORS: [&str; 4] = [
 ];
 const QUESTION: &str = "Restart orq once no run is active? It restarts into the installed orq.";
 const START_QUESTION: &str = "orq will restart after this run; start anyway?";
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn settings(on: bool, pending: bool, waiting: u64) -> Value {
     json!({"status": 200, "json": {
         "settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": on, "version": "v-1"},
@@ -48,40 +32,6 @@ fn as_session(responses: Value, steps: Value) -> Option<Value> {
         "auth_replies": {"/auth/passkeys": {"passkeys": [{"label": "phone", "id": "AAAAphoneID", "this_device": true}]}},
         "responses": responses, "steps": steps, "selectors": SELECTORS
     }))
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn says(frame: &Value, text: &str) -> bool {
-    shown(frame).iter().any(|t| t.contains(text))
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not asked for"))
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
 }
 
 #[test]
@@ -202,16 +152,12 @@ fn with_the_token_alone_restart_is_not_offered() {
 }
 
 fn ledger(pending: bool) -> Value {
-    let feature = json!({"name": "next-one", "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = ledger_feature("next-one", "pending");
     json!({"status": 200, "json": {"features": [feature], "remote_actions": true, "restart_pending": pending}})
 }
 
 fn runs() -> Value {
     json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}})
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
 }
 
 fn start_question(pending: bool) -> Option<Vec<String>> {

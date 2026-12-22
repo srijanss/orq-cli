@@ -2,26 +2,12 @@
 //! badge for an empty or unreadable list, none on the collapsed icon rail, and on a phone only a count of at most
 //! two digits. The count follows an add without a page reload, and the link's name reads it ("Todos, 3 items").
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, projects, todo_item as item, todos};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SIDEBAR_BADGE: &str = ".sidebar nav a[href=\"/todos\"] > .todo-count[data-todo-count]";
 const TAB_BADGE: &str = "nav.tabbar a[href=\"/todos\"] > .todo-count[data-todo-count]";
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha")]}})
-}
-
-fn item(id: i64) -> Value {
-    json!({"id": id, "name": format!("idea {id}"), "description": "", "created_at": id * 10, "updated_at": id * 10, "version": 1})
-}
-
-fn todos(count: i64) -> Value {
-    json!({"status": 200, "json": {"todos": (1..=count).rev().map(item).collect::<Vec<_>>(), "remote_actions": true}})
-}
 
 /// The Dashboard after signing in, with the Todo list answered by `todo` in turn; `phone` lays it out at phone width.
 fn run(phone: bool, todo: Vec<Value>, steps: Vec<Value>, selectors: Vec<String>) -> Option<Value> {
@@ -44,32 +30,10 @@ fn run_at(
     steps: Vec<Value>,
     selectors: Vec<String>,
 ) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": url, "phone": phone, "responses": responses, "todo": todo, "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not probed: {frame}"))
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    let all = web_deps::with_token(steps);
+    web_deps::run(
+        json!({"url": url, "phone": phone, "responses": responses, "todo": todo, "steps": all, "selectors": selectors}),
+    )
 }
 
 /// The badge reading `n` in the sidebar, and the Todos link named with it.

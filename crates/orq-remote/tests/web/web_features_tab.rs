@@ -1,33 +1,9 @@
 //! A project's Features tab: a filterable card list (state, stage, sort) with a project selector, and
 //! a detail page per feature, read from the project's own endpoints and drawn as text only.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, no_runs, texts as shown, two_projects as projects, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
-}
 
 fn feature(name: &str, status: &str, description: Value, depends_on: Value) -> Value {
     json!({"name": name, "description": description, "status": status, "depends_on": depends_on, "recorded_at": null})
@@ -42,26 +18,8 @@ fn ledger() -> Value {
     ]}})
 }
 
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn no_runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
-}
-
 fn runs_for(feature: &str) -> Value {
     json!({"status": 200, "json": {"runs": [{"run_id": "r-1", "feature": feature, "state": "running", "stage": "review", "started_at": "2026-01-02T00:00:00Z", "updated_at": "2026-01-03T00:00:00Z", "target_branch": "main"}], "next_cursor": null, "total": 1, "running": 1}})
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
 }
 
 const SELECTORS: [&str; 5] = [
@@ -77,20 +35,8 @@ fn page(url: &str, responses: Value, steps: Value) -> Option<Value> {
 }
 
 fn page_with_archive(url: &str, responses: Value, archived: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": url, "responses": responses, "archived": archived, "steps": steps, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(scenario)
 }
 
 #[test]
@@ -702,10 +648,6 @@ fn the_arrow_on_a_feature_returns_to_the_projects_features_and_there_is_no_all_f
 
 #[test]
 fn the_last_updated_time_sits_in_the_header_row_like_the_dashboard_and_not_under_the_list() {
-    if !web_deps::ready() {
-        return;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let sel = [
         ".page-header > .header-status > .connection",
         ".page-header > .header-status > .last-updated time",
@@ -724,15 +666,9 @@ fn the_last_updated_time_sits_in_the_header_row_like_the_dashboard_and_not_under
             _ => json!([ledger(), no_runs(), projects()]),
         };
         let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": sel});
-        let output =
-            crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-                .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let Some(out) = web_deps::run(scenario) else {
+            return;
+        };
         let frame = &out["frames"][1];
         for k in &sel[..3] {
             assert_eq!(count(frame, k), 1, "{url} {k}: {out}");

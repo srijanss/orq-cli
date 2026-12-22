@@ -3,11 +3,10 @@
 //! name and never wider than the card. Opened, it lists each test's name and output.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, quiet_stream as stream, texts};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 const TOGGLE: &str = "[data-step-failed-tests-toggle]";
 const OPENED: &str = "[data-step-failed-tests-toggle][aria-expanded=\"true\"]";
@@ -18,14 +17,6 @@ const OUTPUTS: &str = "[data-step-failed-test-output]";
 const MORE: &str = "[data-step-failed-tests-more]";
 const SECOND_LEVEL: &str = ".run-step details";
 const BANNER_LIST: &str = "[data-failed-tests]";
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn stream() -> Value {
-    json!({"status": 200, "stream": [], "end": "hold"})
-}
 
 fn run_header() -> Value {
     json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "failed", "stage": "verify", "started_at": null, "updated_at": null})
@@ -48,12 +39,7 @@ fn page(events: Value) -> Value {
 }
 
 fn open_run(events: Value, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
+    let all = web_deps::with_token(steps);
     let selectors = [
         TOGGLE,
         OPENED,
@@ -67,31 +53,7 @@ fn open_run(events: Value, steps: Vec<Value>) -> Option<Value> {
         "[data-step-failed-tests] .field-hint",
     ];
     let scenario = json!({"url": RUN, "responses": [page(events), projects(), stream()], "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::run(scenario)
 }
 
 fn one_test() -> Value {

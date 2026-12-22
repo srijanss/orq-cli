@@ -2,54 +2,33 @@
 //! by severity, the ones that do not apply collapsed.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, last, projects, with_token, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 /// The page of a run whose delivery review is `review` (none when null) after `steps`, with
 /// `selectors` counted; `None` when the web dependencies are not installed.
 fn page(review: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let mut run = json!({"run_id": "r-rev", "feature": "f-r-rev", "state": "needs_review", "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
     if !review.is_null() {
         run["delivery_review"] = review;
     }
-    let projects = json!({"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]});
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     let scenario = json!({
         "url": "/projects/alpha/orchestrations/r-rev",
         "responses": [
             {"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}},
-            {"status": 200, "json": projects},
+            projects(),
             {"status": 200, "stream": [], "end": "hold"},
             {"status": 202, "json": {"run": "r-rev"}},
         ],
-        "steps": all,
+        "steps": with_token(steps),
         "selectors": selectors,
     });
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    web_deps::run(scenario)
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    last(out)["settled"]["matches"][selector].as_u64().unwrap()
+    web_deps::count(last(out), selector)
 }
 
 /// The page's texts that are one of `wanted`, in page order.
@@ -314,9 +293,6 @@ fn an_unavailable_review_says_why_and_a_run_without_one_shows_nothing_of_it() {
 
 #[test]
 fn each_review_row_names_the_verdict_of_its_delivery_review_and_a_row_without_one_none() {
-    if !web_deps::ready() {
-        return;
-    }
     let verdicts = [
         json!("hold"),
         json!("check findings"),
@@ -338,16 +314,9 @@ fn each_review_row_names_the_verdict_of_its_delivery_review_and_a_row_without_on
     ];
     let scenario = json!({"url": "/reviews", "responses": [{"status": 200, "json": {"reviews": rows}}],
         "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
 
     assert_eq!(count(&out, selectors[0]), 4);
     assert_eq!(count(&out, selectors[1]), 1);

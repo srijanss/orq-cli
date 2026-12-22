@@ -3,11 +3,12 @@
 //! on the dashboard card and on the project's Queue page with a Retry that pulls again, and a run whose
 //! start could not pull its target saying so on its page.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, last, machine_settings, posted as posts, project_list, shows, texts,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 8] = [
     "[data-pull-target-before-runs]",
     "[data-project-pull-target]",
@@ -22,23 +23,8 @@ const WARNING: &str =
     "main not updated after !12 merged: main has 1 commit not on origin and origin has 1 not here";
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let all = web_deps::with_token(steps);
+    web_deps::run(json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS}))
 }
 
 fn project(queue: Value) -> Value {
@@ -46,44 +32,7 @@ fn project(queue: Value) -> Value {
 }
 
 fn projects(queue: Value) -> Value {
-    json!({"status": 200, "json": {"projects": [project(queue)]}})
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t.contains(wanted))
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<(String, Value)> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| {
-            (
-                r["url"].as_str().unwrap().to_string(),
-                serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap(),
-            )
-        })
-        .collect()
+    project_list(vec![project(queue)])
 }
 
 fn settings(pull: Option<bool>) -> Value {
@@ -127,7 +76,7 @@ fn settings_offer_pulling_the_target_on_by_default_and_save_sends_it_turned_off(
         texts(frame)
     );
 
-    let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let machine = machine_settings(true);
     let options =
         json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
     let ok = json!({"status": 200, "json": {"settings": {}}});

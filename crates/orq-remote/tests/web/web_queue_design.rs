@@ -5,11 +5,10 @@
 //! layout, at desktop and phone widths, and in both themes for the badge colours.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, last, settled, TOKEN};
+use web_chromium::rects;
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn entry(feature: &str, state: &str, reason: Value) -> Value {
     json!({"feature": feature, "state": state, "run": null, "reason": reason, "added_at": 1, "added_by": "web", "implementer": null, "reviewer": null})
@@ -35,40 +34,17 @@ fn every_state() -> Value {
 }
 
 fn jsdom(url: &str, responses: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settled(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors}),
+    )
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    settled(out)["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}: {out}"))
+    web_deps::count(last(out), selector)
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    settled(out)["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::texts(last(out))
 }
 
 fn project_json(id: &str) -> Value {
@@ -374,28 +350,6 @@ fn a_paused_queue_shows_a_banner_with_the_pause_icon_paused_its_reason_and_resum
 
 const LONG: &str = "queue-run-actions-review-resume-accept-and-merge-request";
 const ROWS: &str = "[data-queue-entry]";
-
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    left: i64,
-    top: i64,
-    right: i64,
-    bottom: i64,
-}
-
-fn rects(result: &Value, selector: &str) -> Vec<Rect> {
-    result["boxes"][selector]
-        .as_array()
-        .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
-        .iter()
-        .map(|b| Rect {
-            left: b["left"].as_i64().unwrap(),
-            top: b["top"].as_i64().unwrap(),
-            right: b["right"].as_i64().unwrap(),
-            bottom: b["bottom"].as_i64().unwrap(),
-        })
-        .collect()
-}
 
 fn project_queue(paused: Value) -> Value {
     queue(

@@ -5,15 +5,10 @@
 //! Todos and Reviews are a second row the handle slides in and out
 //! by a tap or a drag. It starts open where its marked tab must be in sight, and is remembered per browser.
 
-use crate::web_deps;
+use crate::web_cascade::css;
+use crate::web_deps::run_shell as shell;
 
 use serde_json::{json, Value};
-
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
 
 fn phone(css: &str) -> &str {
     let start = css.find("@media (max-width: 767px) {").unwrap();
@@ -25,23 +20,6 @@ fn rule<'a>(block: &'a str, selector: &str) -> &'a str {
         .find(selector)
         .unwrap_or_else(|| panic!("no rule for {selector}"));
     &block[start..start + block[start..].find('}').unwrap()]
-}
-
-fn shell(scenario: Value) -> Option<Value> {
-    web_deps::ready().then(|| {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let output = crate::web_deps::node()
-            .arg(format!("{dir}/tests/web_shell_run.mjs"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    })
 }
 
 const TABS: &str = "nav.tabbar a";

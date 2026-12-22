@@ -1,43 +1,16 @@
 //! The React page behaves like the page it replaces: the built bundle runs in jsdom against scripted replies.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts, report_links, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 /// The harness output, or None when node or the web-src dependencies are not installed.
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    if !web_deps::ready() {
-        return None;
-    }
-    let scenario = json!({"responses": responses, "steps": steps});
-    match crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string()) {
-        Ok(output) => {
-            assert!(
-                output.status.success(),
-                "the harness failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: node is not installed");
-            None
-        }
-        Err(error) => panic!("cannot run node: {error}"),
-    }
+    web_deps::run(json!({"responses": responses, "steps": steps}))
 }
 
 fn page(out: &Value, frame: usize) -> String {
-    out["frames"][frame]["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
+    joined_texts(&out["frames"][frame])
 }
 
 fn review(id: &str, feature: &str, status: &str, stale: bool) -> Value {
@@ -298,14 +271,4 @@ fn a_reviews_row_shows_the_recommendation_and_its_report_the_summary_an_old_revi
         shown.contains("Adds the export screen.") && shown.contains("The retry is still missing."),
         "{shown}"
     );
-}
-
-/// The links the report offers: every link on the page but the settings cog beside the project picker.
-fn report_links(frame: &Value) -> Vec<&Value> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|l| l["settings"] != true)
-        .collect()
 }

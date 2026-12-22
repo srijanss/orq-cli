@@ -1,6 +1,6 @@
 //! Tests on the page source: what the script is able to do with the token.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, machine_settings, run as harness, shows, TOKEN};
 
 use serde_json::{json, Value};
 
@@ -308,39 +308,12 @@ fn no_page_signs_out_or_fetches_by_hand_the_api_helpers_do() {
     );
 }
 
-/// The harness output for `scenario`, or None when node or the web-src dependencies are not installed.
-fn harness(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 /// Whether the last frame shows the token entry, with the one sign-in message.
 fn shows_the_token_entry(out: &Value) -> bool {
-    let settled = &out["frames"].as_array().unwrap().last().unwrap()["settled"];
-    let texts: Vec<&str> = settled["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect();
-    settled["inputs"].as_array().unwrap().len() == 1
-        && texts
-            .iter()
-            .any(|t| t.contains("Could not sign in. Check the token and try again."))
+    let frame = last(out);
+    frame["settled"]["inputs"].as_array().unwrap().len() == 1
+        && shows(frame, "Could not sign in. Check the token and try again.")
 }
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 #[test]
 fn a_401_on_a_page_read_or_an_action_shows_the_token_entry() {
@@ -349,7 +322,7 @@ fn a_401_on_a_page_read_or_an_action_shows_the_token_entry() {
         return;
     };
     assert!(shows_the_token_entry(&read), "a page read: {read}");
-    let settings = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let settings = machine_settings(true);
     let refused = json!({"status": 401, "json": {"error": "unauthorized"}});
     let steps =
         json!([{"submit": TOKEN}, {"click": "[data-actions-off]"}, {"click": "[data-confirm]"}]);

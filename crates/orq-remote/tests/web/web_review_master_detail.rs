@@ -1,39 +1,19 @@
 //! A project's Reviews page: with a report open, the list stays beside it on a wide screen and a
 //! phone shows the report alone with a Back button. One report component draws it either way.
 
-use crate::web_cascade;
-use crate::web_deps;
-
-use web_cascade::parse;
+use crate::web_cascade::{css, parse};
+use crate::web_deps::{self, joined_texts as shown, projects, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     run_with(url, responses, steps, json!([]))
 }
 
 fn run_with(url: &str, responses: Value, steps: Value, selectors: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors}),
+    )
 }
 
 fn list() -> Value {
@@ -45,20 +25,6 @@ fn list() -> Value {
 
 fn detail(summary: &str) -> Value {
     json!({"status": 200, "json": {"stale": false, "link": null, "summary": [summary], "risks": [], "files": ["a.rs"], "tests": ["t"], "rounds": []}})
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
-fn css() -> String {
-    web_cascade::css()
 }
 
 #[test]

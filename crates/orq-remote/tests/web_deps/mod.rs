@@ -5,8 +5,13 @@
 //! This is also the one place the tests start node: `node()` for a script of their own, and
 //! `react_harness()` for a scenario of tests/web_react_harness.mjs, which a harness server shared by
 //! the run's test processes answers.
+//!
+//! The helpers the web tests share are at the end: `run()` runs a scenario against the built page,
+//! `texts()`, `count()`, `posts()` and the others read what it gave back, and `projects()` and the
+//! others are replies many scenarios need.
 #![allow(dead_code)]
 
+use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -459,4 +464,251 @@ pub fn page_source() -> String {
         "the web source has no main.jsx"
     );
     orq_test_support::without_exports(&orq_test_support::web_source_text(&files))
+}
+
+/// The token a test types into the token form.
+pub const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
+
+pub fn crate_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+/// The JSON a harness printed; a harness that failed fails the test with what it said.
+fn printed(output: Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Runs `scenario` against the built page. None where the web tests skip.
+pub fn run(scenario: Value) -> Option<Value> {
+    ready().then(|| {
+        let bundle = crate_dir().join("web/app.react.js");
+        printed(react_harness(bundle, scenario.to_string()).unwrap())
+    })
+}
+
+/// Runs `scenario` with tests/web_shell_run.mjs. None where the web tests skip.
+pub fn run_shell(scenario: Value) -> Option<Value> {
+    ready().then(|| {
+        let script = crate_dir().join("tests/web_shell_run.mjs");
+        let output = node().arg(script).arg(scenario.to_string()).output();
+        printed(output.unwrap())
+    })
+}
+
+/// `steps` after typing the token.
+pub fn with_token(steps: impl Into<Value>) -> Vec<Value> {
+    let mut all = vec![json!({"submit": TOKEN})];
+    all.extend(steps.into().as_array().unwrap().iter().cloned());
+    all
+}
+
+pub fn last(out: &Value) -> &Value {
+    out["frames"].as_array().unwrap().last().unwrap()
+}
+
+/// What the page held once the last step settled.
+pub fn settled(out: &Value) -> &Value {
+    &last(out)["settled"]
+}
+
+fn strings(list: &Value) -> Vec<String> {
+    let list = list.as_array().unwrap().iter();
+    list.filter_map(|t| t.as_str()).map(String::from).collect()
+}
+
+pub fn texts(frame: &Value) -> Vec<String> {
+    strings(&frame["settled"]["texts"])
+}
+
+/// The frame's texts as one, with " | " between them.
+pub fn joined_texts(frame: &Value) -> String {
+    texts(frame).join(" | ")
+}
+
+/// Whether one of the frame's texts is exactly `text`.
+pub fn has(frame: &Value, text: &str) -> bool {
+    texts(frame).iter().any(|t| t == text)
+}
+
+/// Whether one of the frame's texts contains `wanted`.
+pub fn shows(frame: &Value, wanted: &str) -> bool {
+    texts(frame).iter().any(|t| t.contains(wanted))
+}
+
+pub fn buttons(frame: &Value) -> Vec<String> {
+    strings(&frame["settled"]["buttons"])
+}
+
+/// Each link of the frame: its address and its text.
+pub fn links(frame: &Value) -> Vec<(String, String)> {
+    let part = |link: &Value, name: &str| link[name].as_str().unwrap_or("").to_string();
+    let links = frame["settled"]["links"].as_array().unwrap().iter();
+    links.map(|l| (part(l, "href"), part(l, "text"))).collect()
+}
+
+/// How many elements `selector` matched; the scenario must list it in `selectors`.
+pub fn count(frame: &Value, selector: &str) -> u64 {
+    frame["settled"]["matches"][selector]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{selector} is not measured: {frame}"))
+}
+
+/// Whether the focus is on `selector`; the scenario must list it in `selectors`.
+pub fn focused(frame: &Value, selector: &str) -> bool {
+    frame["settled"]["focusMatches"][selector]
+        .as_bool()
+        .unwrap_or_else(|| panic!("{selector} is not measured: {frame}"))
+}
+
+/// The requests sent with `method` to an address that contains `part`.
+pub fn requests(out: &Value, method: &str, part: &str) -> Vec<Value> {
+    let sent = out["requests"].as_array().unwrap().iter();
+    sent.filter(|r| r["method"] == method && r["url"].as_str().unwrap().contains(part))
+        .cloned()
+        .collect()
+}
+
+pub fn posts(out: &Value) -> Vec<Value> {
+    requests(out, "POST", "")
+}
+
+/// Each POST's address and its body as JSON (null without one).
+pub fn posted(out: &Value) -> Vec<(String, Value)> {
+    let posted = |r: &Value| {
+        let body = serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap();
+        (r["url"].as_str().unwrap().to_string(), body)
+    };
+    posts(out).iter().map(posted).collect()
+}
+
+/// The POST requests to the /auth addresses.
+pub fn auth_posts(out: &Value) -> Vec<Value> {
+    let sent = out["authRequests"].as_array().unwrap().iter();
+    sent.filter(|r| r["method"] == "POST").cloned().collect()
+}
+
+/// The JSON a request sent.
+pub fn sent_body(request: &Value) -> Value {
+    serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
+}
+
+/// The links of the frame, without the Settings link every page has.
+pub fn report_links(frame: &Value) -> Vec<&Value> {
+    let links = frame["settled"]["links"].as_array().unwrap().iter();
+    links.filter(|l| l["settings"] != true).collect()
+}
+
+/// The address of every request, in order.
+pub fn urls(out: &Value) -> Vec<String> {
+    let sent = out["requests"].as_array().unwrap().iter();
+    sent.map(|r| r["url"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The reply 200 with `body`.
+pub fn ok(body: Value) -> Value {
+    json!({"status": 200, "json": body})
+}
+
+/// An event stream that sends nothing and stays open.
+pub fn quiet_stream() -> Value {
+    json!({"status": 200, "stream": [], "end": "hold"})
+}
+
+/// The reply of a project without runs.
+pub fn no_runs() -> Value {
+    ok(json!({"runs": [], "next_cursor": null, "total": 0, "running": 0}))
+}
+
+/// An available project with `features` features, no runs and nothing to review.
+pub fn project_card(id: &str, features: u64) -> Value {
+    json!({"id": id, "name": id, "available": true, "features": features, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24})
+}
+
+/// The projects reply that lists `cards`.
+pub fn project_list(cards: Vec<Value>) -> Value {
+    ok(json!({"projects": cards}))
+}
+
+/// The projects reply with one project, alpha, that has one feature.
+pub fn projects() -> Value {
+    project_list(vec![project_card("alpha", 1)])
+}
+
+/// The projects reply with alpha and beta, one feature each.
+pub fn two_projects() -> Value {
+    project_list(vec![project_card("alpha", 1), project_card("beta", 1)])
+}
+
+/// A feature of the ledger reply, without a description or dependencies.
+pub fn ledger_feature(name: &str, status: &str) -> Value {
+    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
+}
+
+/// A row of the runs reply, for the feature `f-<id>`.
+pub fn run_row(id: &str, state: &str) -> Value {
+    json!({"run_id": id, "feature": format!("f-{id}"), "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
+}
+
+pub fn todo_item(id: i64) -> Value {
+    json!({"id": id, "name": format!("idea {id}"), "description": "", "created_at": id * 10, "updated_at": id * 10, "version": 1})
+}
+
+/// The to-do reply with `count` items, the newest first.
+pub fn todos(count: i64) -> Value {
+    ok(
+        json!({"todos": (1..=count).rev().map(todo_item).collect::<Vec<_>>(), "remote_actions": true}),
+    )
+}
+
+/// The machine's settings reply with no agents chosen.
+pub fn machine_settings(remote_actions: bool) -> Value {
+    ok(
+        json!({"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": remote_actions, "version": "v-1"}}),
+    )
+}
+
+/// The Settings page signed in with a passkey, where `passkeys` are listed. `replies` and `failures`
+/// are what the other /auth addresses answer.
+pub fn passkey_settings(
+    passkeys: Value,
+    replies: Value,
+    failures: Value,
+    steps: Value,
+    selectors: &[&str],
+) -> Option<Value> {
+    let mut auth_replies = json!({"/auth/passkeys": {"passkeys": passkeys}});
+    for (path, reply) in replies.as_object().unwrap() {
+        auth_replies[path] = reply.clone();
+    }
+    run(json!({
+        "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
+        "auth_replies": auth_replies, "auth_failures": failures, "responses": [machine_settings(false)],
+        "steps": steps, "selectors": selectors
+    }))
+}
+
+/// The replies a log address needs: it opens the run's page on its Logs tab, so the run, the projects,
+/// its event stream and its file list come first, then the page. Every refresh after that asks for
+/// the page, the list and the run again, in that order.
+pub fn log_replies(name: &str, pages: &[Value]) -> Value {
+    let header = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "running", "stage": null, "started_at": null, "updated_at": null});
+    let run = ok(json!({"run": header, "events": [], "next_cursor": null}));
+    let files = ok(json!({"files": [{"name": name, "bytes": 9}]}));
+    let mut all = vec![
+        run.clone(),
+        projects(),
+        quiet_stream(),
+        files.clone(),
+        pages[0].clone(),
+    ];
+    for page in &pages[1..] {
+        all.extend([page.clone(), files.clone(), run.clone()]);
+    }
+    Value::Array(all)
 }

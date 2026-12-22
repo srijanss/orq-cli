@@ -2,49 +2,17 @@
 //! page lists them from the run's settings event, and the project's Settings page shows them and,
 //! while editing, takes one form per line and sends the list only when it changed.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as texts, last, machine_settings, posts, projects};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 2] = ["[data-session-allow]", "[data-session-allow-input]"];
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps.as_array().unwrap().iter().cloned());
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn texts(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    let steps = web_deps::with_token(steps);
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS}),
+    )
 }
 
 fn project_settings(allow: Value, revision: u64) -> Value {
@@ -57,22 +25,13 @@ fn project_settings(allow: Value, revision: u64) -> Value {
     }}})
 }
 
-fn machine_settings() -> Value {
-    json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}})
-}
-
 fn options() -> Value {
     json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus", "sonnet"], "efforts": ["low", "medium", "high"]}]}})
 }
 
 fn posted(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| serde_json::from_str(r["body"].as_str().unwrap()).unwrap())
-        .collect()
+    let body = |r: &Value| serde_json::from_str(r["body"].as_str().unwrap()).unwrap();
+    posts(out).iter().map(body).collect()
 }
 
 #[test]
@@ -110,7 +69,7 @@ fn the_settings_page_shows_the_allowed_commands_and_a_changed_list_is_sent_one_f
     let responses = json!([
         project_settings(json!(["npm run webpack"]), 3),
         projects(),
-        machine_settings(),
+        machine_settings(true),
         options(),
         ok,
         project_settings(json!(["npm run webpack", "uv lock"]), 4)
@@ -150,7 +109,7 @@ fn an_unchanged_list_is_not_sent_and_an_empty_one_says_none() {
     let responses = json!([
         project_settings(json!([]), 3),
         projects(),
-        machine_settings(),
+        machine_settings(true),
         options(),
         ok,
         project_settings(json!([]), 4)

@@ -4,11 +4,13 @@
 //! page's search, rows and pager do not touch.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{
+    count, has as shows, last, ledger_feature, no_runs as runs, project_card, project_list, run,
+    texts, with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 10] = [
     "[data-archived-toggle]",
     "[data-archived-page]",
@@ -22,37 +24,19 @@ const SELECTORS: [&str; 10] = [
     "[data-feature-row]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 2, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 2)])
 }
 
 fn features(count: usize) -> Value {
-    let features: Vec<Value> = (0..count).map(|i| json!({"name": format!("live-{i:02}"), "description": null, "status": "pending", "depends_on": [], "recorded_at": null})).collect();
+    let features: Vec<Value> = (0..count)
+        .map(|i| ledger_feature(&format!("live-{i:02}"), "pending"))
+        .collect();
     json!({"features": features, "remote_actions": true})
 }
 
 fn ledger(count: usize) -> Value {
     json!({"status": 200, "json": features(count)})
-}
-
-fn runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
 }
 
 /// `count` archived entries, old-00 up; the last of more than one is described apart from the others.
@@ -76,37 +60,13 @@ fn page(
     archived: Vec<Value>,
     steps: Vec<Value>,
 ) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run(
-        json!({"url": url, "responses": responses, "archived": archived, "steps": all, "selectors": SELECTORS}),
+        json!({"url": url, "responses": responses, "archived": archived, "steps": with_token(steps), "selectors": SELECTORS}),
     )
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 fn frames(out: &Value) -> &Vec<Value> {
     out["frames"].as_array().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    frames(out).last().unwrap()
-}
-
-fn shows(frame: &Value, text: &str) -> bool {
-    texts(frame).iter().any(|t| t == text)
 }
 
 #[test]

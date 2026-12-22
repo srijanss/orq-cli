@@ -1,16 +1,11 @@
 //! A run that ended shows its last step, cleanup, as finished: the Timeline gives it a tick and the Events
 //! tab a check, and both tabs give every step the same state. The event lists are copied from real runs.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const STATES: [&str; 4] = ["done", "failed", "current", "open"];
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
 
 /// Events as (kind, stage, attempt, time), numbered in order.
 fn events(list: &[(&str, Option<&str>, u32, &str)]) -> Value {
@@ -38,29 +33,10 @@ fn selectors() -> Vec<String> {
 }
 
 fn open_run(state: &str, events: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": state, "stage": "cleanup", "started_at": "2026-11-16T15:05:49Z", "updated_at": "2026-11-16T15:35:11Z"});
     let page = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null}});
-    let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": [{"submit": TOKEN}], "selectors": selectors()});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-    Some(out["frames"][1].clone())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
+    web_deps::run(scenario).map(|out| out["frames"][1].clone())
 }
 
 /// How many steps each tab gives each state: (Timeline, Events).
@@ -74,16 +50,6 @@ fn states(frame: &Value) -> Vec<(&'static str, u64, u64)> {
                 count(frame, &format!(".attempt[data-step={state}]")),
             )
         })
-        .collect()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
         .collect()
 }
 

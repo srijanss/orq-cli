@@ -2,11 +2,10 @@
 //! a whole number of minutes from 10 to 120 and holds Save back for any other, and Save sends it only when it
 //! changed. A project without a .tdd-config.json has none to show or edit.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, machine_settings, posts, texts, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 5] = [
     "[data-test-time-limit]",
     "[data-test-time-limit-invalid]",
@@ -16,51 +15,9 @@ const SELECTORS: [&str; 5] = [
 ];
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 fn project_settings(limit: Value, revision: u64) -> Value {
@@ -77,7 +34,7 @@ fn project_settings(limit: Value, revision: u64) -> Value {
 
 fn responses(limit: Value, after: Value) -> Vec<Value> {
     let listing = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 0, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
-    let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let machine = machine_settings(true);
     let options =
         json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
     let ok = json!({"status": 200, "json": {"settings": {}}});

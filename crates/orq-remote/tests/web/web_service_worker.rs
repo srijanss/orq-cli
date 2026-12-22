@@ -2,7 +2,7 @@
 //! new release is offered with an "Update available" banner instead of reloading by itself.
 //! Checked by running the built worker and the page's registration code under node.
 
-use crate::web_deps;
+use crate::web_deps::{self, count as shown, joined_texts as texts};
 
 use serde_json::{json, Value};
 
@@ -469,16 +469,6 @@ fn a_release_already_installing_when_the_page_registers_is_offered_once_it_insta
     }
 }
 
-fn texts(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
 #[test]
 fn the_page_shows_an_update_banner_with_a_reload_button_when_a_release_is_waiting() {
     let waiting = json!({"responses": [], "steps": [{"click": "button[data-update-reload]"}], "service_worker": {"secure": true, "waiting": true}});
@@ -534,10 +524,6 @@ fn prompt(steps: Vec<Value>, waiting: bool) -> Option<Value> {
     page(
         json!({"responses": [], "steps": steps, "selectors": PROMPT, "service_worker": {"secure": true, "waiting": waiting}}),
     )
-}
-
-fn shown(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
 }
 
 // The prompt floats over the page instead of taking a place in its layout: a scrim covers the page and a

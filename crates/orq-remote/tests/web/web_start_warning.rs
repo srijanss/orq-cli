@@ -1,43 +1,26 @@
 //! A start the server warns about, such as the local target branch having commits its remote does not,
 //! shows the warning beside the confirmation, by Start, Start with… or Start N marked.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, ledger_feature, no_runs as runs, project_card, project_list};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const WARNING: &str = "main has 2 commits origin/main does not; the run starts from main with them, and its review carries them too";
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": all, "selectors": ["[data-marked-result]"]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let all = web_deps::with_token(steps);
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": all, "selectors": ["[data-marked-result]"]}),
+    )
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 2, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 2)])
 }
 
 fn ledger() -> Value {
-    let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |name: &str| ledger_feature(name, "pending");
     json!({"status": 200, "json": {"features": [feature("next-one"), feature("other")], "remote_actions": true}})
-}
-
-fn runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
 }
 
 fn profiles() -> Value {
@@ -49,14 +32,7 @@ fn warned(run: &str) -> Value {
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    let frame = out["frames"].as_array().unwrap().last().unwrap();
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::texts(last(out))
 }
 
 #[test]

@@ -1,59 +1,26 @@
 //! A feature's description is markdown. Feature detail's Description tab draws it as formatted text,
 //! built into React elements by a small parser, so nothing in the text is ever interpreted as HTML.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, no_runs, projects, settled, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha")]}})
-}
 
 fn ledger(description: Value) -> Value {
     json!({"status": 200, "json": {"features": [{"name": "next-one", "description": description, "status": "pending", "depends_on": [], "recorded_at": null}]}})
 }
 
-fn no_runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
-}
-
 /// The feature's detail page in jsdom, counting `selectors` once the page has settled.
 fn detail(description: &str, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let scenario = json!({"url": "/projects/alpha/features/next-one", "responses": [ledger(json!(description)), no_runs(), projects()], "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settled(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+    web_deps::run(scenario)
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    settled(out)["matches"][selector].as_u64().unwrap()
+    web_deps::count(last(out), selector)
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    settled(out)["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::texts(last(out))
 }
 
 #[test]

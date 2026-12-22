@@ -1,18 +1,12 @@
 //! The Dashboard's first row: title and subtext on the left; the connection, the last-updated time
 //! and the refresh button together on the right of the same row.
 
-use crate::web_deps;
+use crate::web_deps::{self, TOKEN};
 
-use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
+use serde_json::json;
 
 #[test]
 fn title_subtext_connection_last_updated_and_refresh_share_one_header_row() {
-    if !web_deps::ready() {
-        return;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 2, "reviews_waiting": 3, "failed_runs": 0, "failed_window_hours": 24});
     let sel = json!([
         ".page-header > div > h1",
@@ -24,15 +18,9 @@ fn title_subtext_connection_last_updated_and_refresh_share_one_header_row() {
         "[data-refresh]"
     ]);
     let scenario = json!({"url": "/dashboard", "responses": [{"status": 200, "json": {"projects": [project]}}], "steps": [{"submit": TOKEN}], "selectors": sel});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
     let settled = &out["frames"][1]["settled"];
     let m = &settled["matches"];
     for k in [

@@ -224,6 +224,74 @@ pub struct Measured {
     pub unanswered: Vec<String>,
 }
 
+/// A measured box, in whole pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub left: i64,
+    pub top: i64,
+    pub right: i64,
+    pub bottom: i64,
+}
+
+/// The boxes measured for `selector`, which a `{"boxes": selector}` step asked for.
+pub fn rects(result: &Value, selector: &str) -> Vec<Rect> {
+    result["boxes"][selector]
+        .as_array()
+        .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
+        .iter()
+        .map(|b| Rect {
+            left: b["left"].as_i64().unwrap(),
+            top: b["top"].as_i64().unwrap(),
+            right: b["right"].as_i64().unwrap(),
+            bottom: b["bottom"].as_i64().unwrap(),
+        })
+        .collect()
+}
+
+/// Measures the boxes of `measured` once `steps` ran and `shown` is there, on a page that must not
+/// scroll sideways or run past the screen.
+pub fn measure_fitting(
+    chromium: &Path,
+    width: u32,
+    url: &str,
+    replies: &[Reply],
+    mut steps: Vec<Value>,
+    shown: &str,
+    measured: &[&str],
+) -> Value {
+    steps.push(json!({"wait": shown}));
+    steps.extend(measured.iter().map(|s| json!({"boxes": s})));
+    let out = measure(chromium, width, url, replies, Value::Array(steps.clone()));
+    let result = out.result;
+    assert!(
+        result.get("error").is_none(),
+        "{width} px, steps {steps:?}: {result}\nunanswered: {:?}",
+        out.unanswered
+    );
+    assert!(
+        result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
+        "{width} px: the page scrolls sideways: {result}"
+    );
+    assert_eq!(
+        result["offenders"],
+        json!([]),
+        "{width} px: text runs past the screen: {result}"
+    );
+    result
+}
+
+pub fn overlap(a: Rect, b: Rect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Whether `inner` lies within `outer`, at least `inset` from its left and right edges.
+pub fn inside(inner: Rect, outer: Rect, inset: i64) -> bool {
+    inner.left >= outer.left + inset
+        && inner.right <= outer.right - inset
+        && inner.top >= outer.top
+        && inner.bottom <= outer.bottom
+}
+
 /// Opens `path` at `width` x 800 with `replies`, runs `steps` (each `{"click": selector, "text"?: text}`,
 /// `{"wait": selector, "text"?: text}`, `{"type": selector, "value": text}` filling a field, `{"lines":
 /// selector, "text": text}`, `{"boxes": selector}`, `{"styles": selector, "props": [css property, ...]}` or

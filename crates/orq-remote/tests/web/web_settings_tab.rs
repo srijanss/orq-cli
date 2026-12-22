@@ -1,30 +1,12 @@
 //! The global Settings page: the run settings from `/api/settings`, drawn as text.
 //! Signed in with the token and with no settings version, nothing on it can change a setting.
 
-use crate::web_deps;
+use crate::web_deps::{run as run_scenario, texts as shown, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
     run_scenario(json!({"url": url, "responses": responses, "steps": steps}))
-}
-
-fn run_scenario(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
 }
 
 fn settings() -> Value {
@@ -33,16 +15,6 @@ fn settings() -> Value {
         "reviewer": {"harness": "pi", "model": "<b>gpt</b>", "effort": null},
         "models": [{"name": "opus", "harness": "claude", "model": "opus", "effort": null}]
     }}})
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 #[test]

@@ -4,11 +4,13 @@
 //! Edit, while remote actions are on, offers the machine's options with the machine default as each
 //! role's first choice, and Save asks, then sends the whole record with the revision it was read at; a stale revision shows the server's reason and offers Reload.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, last, machine_settings, posts, sent_body as body, texts as shown,
+    two_projects as projects, with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const URL: &str = "/projects/alpha/settings";
 const SELECTORS: [&str; 12] = [
     "[data-project-settings-edit]",
@@ -26,28 +28,9 @@ const SELECTORS: [&str; 12] = [
 ];
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps.as_array().unwrap().iter().cloned());
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": URL, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(
+        json!({"url": URL, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 /// The alpha project's settings: its own implementer, the reviewer left to the machine, and `delivery`.
@@ -61,20 +44,6 @@ fn project_settings(delivery: &str, revision: u64) -> Value {
         "delivery": delivery,
         "revision": revision
     }}})
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
 }
 
 #[test]
@@ -111,34 +80,11 @@ fn a_projects_settings_page_shows_its_agents_the_machine_default_for_an_unset_ro
     );
 }
 
-/// The machine's settings as /api/settings gives them, with remote actions `on`.
-fn machine_settings(on: bool) -> Value {
-    json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": on, "version": "v-1"}}})
-}
-
 fn options() -> Value {
     json!({"status": 200, "json": {"options": [
         {"harness": "claude", "models": ["opus", "sonnet"], "efforts": ["low", "medium", "high"]},
         {"harness": "pi", "models": ["kimi", "glm"]}
     ]}})
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
-}
-
-fn body(request: &Value) -> Value {
-    serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
 }
 
 #[test]

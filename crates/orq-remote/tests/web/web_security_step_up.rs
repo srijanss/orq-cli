@@ -3,7 +3,7 @@
 //! and an answer is redacted in the audit log. All over the socket with a software authenticator and a clock
 //! the test moves.
 
-use crate::web_deps;
+use crate::web_deps::{last, run as page, texts};
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -939,23 +939,6 @@ fn every_risky_action_needs_a_recent_step_up_and_gets_past_it_after_one() {
     }
 }
 
-/// The page, in jsdom: a scenario for tests/web_react_harness.mjs, and what it saw and sent.
-fn page(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn server_settings(pending: bool) -> Value {
     json!({"status": 200, "json": {
         "settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"},
@@ -979,14 +962,7 @@ fn settings_page(responses: Value, steps: Value, dismissed: bool) -> Option<Valu
 }
 
 fn page_texts(out: &Value) -> Vec<String> {
-    let frame = out["frames"].as_array().unwrap().last().unwrap();
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    texts(last(out))
 }
 
 #[test]

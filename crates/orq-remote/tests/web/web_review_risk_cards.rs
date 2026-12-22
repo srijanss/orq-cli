@@ -2,11 +2,10 @@
 //! has a permalink) and the claim and reasoning as Markdown; open risks first by severity, then fixed ones.
 //! A payload carrying only the `risks` lines keeps today's list.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 6] = [
     "[data-risk-card]",
     "[data-risk-severity]",
@@ -17,20 +16,7 @@ const SELECTORS: [&str; 6] = [
 ];
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"responses": responses, "steps": steps, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "the harness failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
+    web_deps::run(json!({"responses": responses, "steps": steps, "selectors": SELECTORS}))
 }
 
 fn list() -> Value {
@@ -60,24 +46,6 @@ fn open(detail: Value) -> Option<Value> {
         json!([list(), detail]),
         json!([{"submit": TOKEN}, {"click": "button[data-open-run]", "index": 0}]),
     )
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 fn position(all: &[String], needle: &str) -> usize {

@@ -7,7 +7,7 @@ use crate::web_chromium;
 
 use serde_json::{json, Value};
 use std::path::Path;
-use web_chromium::{get, measure, Reply};
+use web_chromium::{get, inside, measure_fitting, overlap, rects, Reply};
 
 const URL: &str = "/projects/demo/settings";
 const CARD: &str = "[data-queue-settings]";
@@ -41,68 +41,14 @@ fn replies(hours: Value, stop: bool) -> Vec<Reply> {
     ]
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    left: i64,
-    top: i64,
-    right: i64,
-    bottom: i64,
-}
-
-fn rects(result: &Value, selector: &str) -> Vec<Rect> {
-    result["boxes"][selector]
-        .as_array()
-        .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
-        .iter()
-        .map(|b| Rect {
-            left: b["left"].as_i64().unwrap(),
-            top: b["top"].as_i64().unwrap(),
-            right: b["right"].as_i64().unwrap(),
-            bottom: b["bottom"].as_i64().unwrap(),
-        })
-        .collect()
-}
-
-fn overlap(a: Rect, b: Rect) -> bool {
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-}
-
-/// `inner` lies inside `outer`, shrunk by `inset` on the left and right.
-fn inside(inner: Rect, outer: Rect, inset: i64) -> bool {
-    inner.left >= outer.left + inset
-        && inner.right <= outer.right - inset
-        && inner.top >= outer.top
-        && inner.bottom <= outer.bottom
-}
-
 fn load(
     chromium: &Path,
     width: u32,
     replies: &[Reply],
-    mut steps: Vec<Value>,
+    steps: Vec<Value>,
     measured: &[&str],
 ) -> Value {
-    steps.push(json!({"wait": CARD}));
-    for selector in measured {
-        steps.push(json!({"boxes": selector}));
-    }
-    let out = measure(chromium, width, URL, replies, Value::Array(steps.clone()));
-    let result = out.result;
-    assert!(
-        result.get("error").is_none(),
-        "{width} px, steps {steps:?}: {result}\nunanswered: {:?}",
-        out.unanswered
-    );
-    assert!(
-        result["scrollWidth"].as_u64() <= result["clientWidth"].as_u64(),
-        "{width} px: the page scrolls sideways: {result}"
-    );
-    assert_eq!(
-        result["offenders"],
-        json!([]),
-        "{width} px: text runs past the screen: {result}"
-    );
-    result
+    measure_fitting(chromium, width, URL, replies, steps, CARD, measured)
 }
 
 fn assert_viewing(chromium: &Path, width: u32, hours: Value, stop: bool, shown: [&str; 2]) {

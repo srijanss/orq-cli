@@ -2,11 +2,10 @@
 //! button, which Escape or Close shuts without adding anything. Its question stays in the popup. On a phone the
 //! form opens in the page, under the toolbar, as before.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, ledger_feature, posts, projects, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 5] = [
     ".feature-modal > .feature-modal-box[role=dialog][aria-modal=true] .feature-editor-fields [data-field-name]",
     ".feature-modal-box > .feature-modal-head > button[data-modal-close]",
@@ -16,11 +15,7 @@ const SELECTORS: [&str; 5] = [
 ];
 
 fn ledger() -> Value {
-    json!({"status": 200, "json": {"features": [{"name": "f1", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}})
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    json!({"status": 200, "json": {"features": [ledger_feature("f1", "pending")], "remote_actions": true}})
 }
 
 fn run(steps: Vec<Value>) -> Option<Value> {
@@ -28,26 +23,8 @@ fn run(steps: Vec<Value>) -> Option<Value> {
 }
 
 fn run_with(selectors: &[&str], steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(), projects()], "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
+    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(), projects()], "steps": web_deps::with_token(steps), "selectors": selectors});
+    web_deps::run(scenario)
 }
 
 #[test]
@@ -159,16 +136,15 @@ fn the_name_box_says_live_which_character_is_refused_and_save_waits_until_it_is_
 }
 
 fn ledger_with(names: &[&str]) -> Value {
-    let features: Vec<Value> = names.iter().map(|name| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null})).collect();
+    let features: Vec<Value> = names
+        .iter()
+        .map(|name| ledger_feature(name, "pending"))
+        .collect();
     json!({"status": 200, "json": {"features": features, "remote_actions": true}})
 }
 
 /// Opens Add feature, types `typed` into the name, and (when `confirm`) presses Add and confirms.
 fn typed_name(typed: &str, confirm: bool) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let mut steps = vec![
         json!({"submit": TOKEN}),
         json!({"click": "[data-feature-add]"}),
@@ -180,15 +156,7 @@ fn typed_name(typed: &str, confirm: bool) -> Option<Value> {
     }
     let added = json!({"status": 200, "json": {"feature": "added"}});
     let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger_with(&["f1", "done-one"]), projects(), added, ledger_with(&["f1", "done-one"])], "steps": steps, "selectors": [PROBLEM, SAVE_OFF, "[data-saved-as]", ".confirm-question"]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(scenario)
 }
 
 fn saved_as(frame: &Value) -> Option<String> {
@@ -201,15 +169,10 @@ fn saved_as(frame: &Value) -> Option<String> {
 }
 
 fn posted_name(out: &Value) -> Option<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["method"] == "POST")
-        .map(|r| {
-            let body: Value = serde_json::from_str(r["body"].as_str().unwrap()).unwrap();
-            body["fields"]["name"].clone()
-        })
+    posts(out).first().map(|r| {
+        let body: Value = serde_json::from_str(r["body"].as_str().unwrap()).unwrap();
+        body["fields"]["name"].clone()
+    })
 }
 
 #[test]

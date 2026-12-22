@@ -3,7 +3,7 @@
 //! "Built, awaiting delivery" on the Features page and the feature's page, with no Start or Queue.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, count, ledger_feature as feature, no_runs, texts, TOKEN};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -104,7 +104,6 @@ fn the_features_api_returns_a_feature_awaiting_delivery_with_the_branch_and_run_
 
 // The page in jsdom, fed what a fake server answers, as the features page tests are.
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const LABEL: &str = "Built, awaiting delivery";
 const CHIP: &str = "[data-feature-state='awaiting_delivery']";
 const SELECTORS: [&str; 8] = [
@@ -119,29 +118,13 @@ const SELECTORS: [&str; 8] = [
 ];
 
 fn harness(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS}),
+    )
 }
 
 fn projects() -> Value {
     json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 1, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn feature(name: &str, status: &str) -> Value {
-    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
 }
 
 /// A ledger with actions on: `built` awaits delivery on run-7-1's branch, beside one feature in each other state.
@@ -150,22 +133,6 @@ fn ledger() -> Value {
     built["held_on"] = json!("fix--built");
     built["held_by"] = json!("run-7-1");
     json!({"status": 200, "json": {"features": [feature("done", "completed"), built, feature("busy", "in_progress"), feature("next", "pending")], "remote_actions": true}})
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} was not measured"))
 }
 
 #[test]
@@ -209,10 +176,6 @@ fn the_features_page_shows_a_feature_awaiting_delivery_with_its_chip_filters_to_
         "{:?}",
         texts(filtered)
     );
-}
-
-fn no_runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
 }
 
 #[test]

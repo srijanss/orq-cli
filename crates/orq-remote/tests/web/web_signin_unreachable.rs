@@ -1,18 +1,14 @@
 //! The sign-in page when the server cannot be reached: it says so and offers Retry, instead of a
 //! token field that cannot work without the server.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as shown, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const UNREACHABLE: &str =
     "Can't reach orq. Check that this device is connected to Tailscale, then try again.";
 
 fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let mut scenario = scenario;
     scenario["token"] = json!(TOKEN);
     if scenario.get("responses").is_none() {
@@ -21,26 +17,7 @@ fn run(scenario: Value) -> Option<Value> {
     if scenario.get("steps").is_none() {
         scenario["steps"] = json!([]);
     }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
+    web_deps::run(scenario)
 }
 
 fn buttons(frame: &Value) -> Vec<String> {

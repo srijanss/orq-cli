@@ -1,11 +1,12 @@
 //! The Todo list has its own page at /todos, reached from the sidebar and the phone tab bar right after
 //! Dashboard. The Dashboard keeps only the Todos tile, which counts the items and opens /todos.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, has, last, projects, run_shell as shell, texts, todo_item as item, todos,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 13] = [
     ".todo-item",
     ".todo-item [data-todo-move]",
@@ -23,19 +24,6 @@ const SELECTORS: [&str; 13] = [
 ];
 const ADD: &str = "[data-todos-add]";
 
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha")]}})
-}
-
-fn item(id: i64) -> Value {
-    json!({"id": id, "name": format!("idea {id}"), "description": "", "created_at": id * 10, "updated_at": id * 10, "version": 1})
-}
-
-fn todos(count: i64) -> Value {
-    json!({"status": 200, "json": {"todos": (1..=count).rev().map(item).collect::<Vec<_>>(), "remote_actions": true}})
-}
-
 fn run(url: &str, todo: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     run_with(url, vec![projects()], todo, steps)
 }
@@ -47,55 +35,10 @@ fn run_with(
     todo: Vec<Value>,
     steps: Vec<Value>,
 ) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": url, "responses": responses, "todo": todo, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn shell(scenario: Value) -> Option<Value> {
-    web_deps::ready().then(|| {
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let output = crate::web_deps::node()
-            .arg(format!("{dir}/tests/web_shell_run.mjs"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    })
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn has(frame: &Value, text: &str) -> bool {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t == text)
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    let all = web_deps::with_token(steps);
+    web_deps::run(
+        json!({"url": url, "responses": responses, "todo": todo, "steps": all, "selectors": SELECTORS}),
+    )
 }
 
 #[test]
@@ -277,15 +220,6 @@ fn refresh_reads_the_todo_list_again_and_recovers_after_a_failed_read() {
     let refreshed = last(&out);
     assert_eq!(count(refreshed, SELECTORS[0]), 3, "{out}");
     assert!(!has(refreshed, "The Todo list could not be read."), "{out}");
-}
-
-fn texts(frame: &Value) -> Vec<&str> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect()
 }
 
 #[test]

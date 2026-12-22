@@ -5,6 +5,7 @@
 //! 390 wide, light and dark.
 
 use crate::web_chromium;
+use crate::web_deps::ledger_feature;
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -18,7 +19,7 @@ fn projects(count: usize) -> Value {
 }
 
 fn ledger() -> Value {
-    let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |name: &str| ledger_feature(name, "pending");
     json!({"features": [feature("f1"), feature("f2")], "remote_actions": true, "start_blocked": null})
 }
 

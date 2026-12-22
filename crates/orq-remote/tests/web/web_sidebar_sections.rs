@@ -1,72 +1,15 @@
 //! The sidebar always offers Features, Orchestrations, Queue and Reviews. With no project chosen each one
 //! lists the items of every project, grouped under the project's name.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, ledger_feature as feature, run_shell as shell, texts as shown, two_projects as projects,
+    urls, TOKEN,
+};
 
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
-
-fn shell(scenario: Value) -> Option<Value> {
-    web_deps::ready().then(|| {
-        let output = crate::web_deps::node()
-            .arg(crate_dir().join("tests/web_shell_run.mjs"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    })
-}
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let dir = crate_dir();
-    let output =
-        crate::web_deps::react_harness(dir.join("web/app.react.js"), scenario.to_string()).unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn urls(out: &Value) -> Vec<String> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["url"].as_str())
-        .map(String::from)
-        .collect()
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 #[test]
@@ -96,7 +39,8 @@ fn without_a_project_the_sidebar_still_offers_features_orchestrations_and_review
 
 #[test]
 fn the_all_projects_features_page_lists_every_projects_ledger_in_one_table() {
-    let ledger = |name: &str| json!({"status": 200, "json": {"features": [{"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null}]}});
+    let ledger =
+        |name: &str| json!({"status": 200, "json": {"features": [feature(name, "pending")]}});
     let Some(out) = run(
         "/features",
         json!([projects(), ledger("alpha-feature"), ledger("beta-feature")]),
@@ -199,7 +143,7 @@ fn the_all_projects_reviews_page_reads_the_whole_inbox_once_and_names_each_rows_
 
 #[test]
 fn a_project_that_cannot_be_read_says_so_and_the_others_still_show() {
-    let ledger = json!({"status": 200, "json": {"features": [{"name": "beta-feature", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}]}});
+    let ledger = json!({"status": 200, "json": {"features": [feature("beta-feature", "pending")]}});
     let Some(out) = run(
         "/features",
         json!([projects(), {"status": 500, "json": {}}, ledger]),

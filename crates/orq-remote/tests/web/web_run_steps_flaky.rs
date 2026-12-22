@@ -2,25 +2,16 @@
 //! on the Timeline; opening it names each test with the retry it passed on. A gate with none shows no
 //! such line.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, texts, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const TOGGLE: &str = "[data-step-flaky-toggle]";
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
 
 /// The run page after signing in and then each of `steps`: every frame, the first being the sign-in.
 fn open_run_with(events: Value, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "completed", "stage": "verify", "started_at": "2026-11-16T15:05:49Z", "updated_at": "2026-11-16T15:35:11Z"});
     let page = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null}});
-    let dir = env!("CARGO_MANIFEST_DIR");
     let selectors = [
         "[data-step-flaky]",
         ".run-step [data-step-flaky]",
@@ -28,39 +19,12 @@ fn open_run_with(events: Value, steps: Vec<Value>) -> Option<Value> {
         "[data-step-flaky-toggle][aria-expanded=\"false\"]",
         "[data-step-flaky-toggle][aria-expanded=\"true\"]",
     ];
-    let all: Vec<Value> = std::iter::once(json!({"submit": TOKEN}))
-        .chain(steps)
-        .collect();
-    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": with_token(steps), "selectors": selectors});
+    web_deps::run(scenario)
 }
 
 fn open_run(events: Value) -> Option<Value> {
     open_run_with(events, vec![json!({"click": TOGGLE})]).map(|out| out["frames"][2].clone())
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
 }
 
 fn verify_events(flaky: Option<Value>) -> Value {
@@ -130,9 +94,6 @@ const RERUN: &str = "[data-step-rerun-toggle]";
 
 /// The run page with a re-run note on its verify step, its selectors counted, after signing in and `steps`.
 fn open_rerun(flaky: Value, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let events = json!([
         {"event_id": "e0", "kind": "stage.started", "stage": "verify", "attempt": 2, "occurred_at": "2026-11-16T15:27:21Z"},
         {"event_id": "e1", "kind": "gate.flaky", "stage": "verify", "attempt": 2, "occurred_at": "2026-11-16T15:35:07Z", "flaky": flaky},
@@ -140,26 +101,14 @@ fn open_rerun(flaky: Value, steps: Vec<Value>) -> Option<Value> {
     ]);
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "completed", "stage": "verify", "started_at": "2026-11-16T15:05:49Z", "updated_at": "2026-11-16T15:35:11Z"});
     let page = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null}});
-    let dir = env!("CARGO_MANIFEST_DIR");
     let selectors = [
         ".run-flaky-note",
         RERUN,
         "[data-step-rerun-toggle][aria-expanded=\"false\"]",
         "[data-step-rerun-toggle][aria-expanded=\"true\"]",
     ];
-    let all: Vec<Value> = std::iter::once(json!({"submit": TOKEN}))
-        .chain(steps)
-        .collect();
-    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": with_token(steps), "selectors": selectors});
+    web_deps::run(scenario)
 }
 
 #[test]

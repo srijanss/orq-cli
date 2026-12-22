@@ -2,11 +2,13 @@
 //! archived feature's page is read-only, and "Archive completed (M)" shows only with actions on and over 200
 //! completed features; it asks with the dry-run counts, then posts the real archive.
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, last, ledger_feature, no_runs as runs, posts, project_card, project_list, run, texts,
+    with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 7] = [
     "[data-archived-toggle]",
     "[data-archived-search]",
@@ -17,29 +19,15 @@ const SELECTORS: [&str; 7] = [
     "[data-start]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 2, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 2)])
 }
 
 fn ledger(completed: usize, actions: bool) -> Value {
-    let mut features: Vec<Value> = (0..completed).map(|i| json!({"name": format!("done-{i}"), "description": null, "status": "completed", "depends_on": [], "recorded_at": null})).collect();
-    features.push(json!({"name": "next-one", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}));
+    let mut features: Vec<Value> = (0..completed)
+        .map(|i| ledger_feature(&format!("done-{i}"), "completed"))
+        .collect();
+    features.push(ledger_feature("next-one", "pending"));
     json!({"status": 200, "json": {"features": features, "remote_actions": actions}})
 }
 
@@ -48,48 +36,14 @@ fn archived() -> Value {
     json!({"status": 200, "json": {"archived": [entry("old-alpha"), entry("old-beta"), entry("old-gamma")]}})
 }
 
-fn runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
-}
-
 fn page(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     // The archive read is scripted apart from the other replies; the archive action's reply has a count, not a list.
     let (archived, responses): (Vec<Value>, Vec<Value>) = responses
         .into_iter()
         .partition(|r| r["json"]["archived"].is_array() || r["archive_read"] == true);
     run(
-        json!({"url": url, "responses": responses, "archived": archived, "steps": all, "selectors": SELECTORS}),
+        json!({"url": url, "responses": responses, "archived": archived, "steps": with_token(steps), "selectors": SELECTORS}),
     )
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
 }
 
 #[test]

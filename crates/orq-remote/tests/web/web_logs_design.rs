@@ -5,48 +5,25 @@
 //! measured in a real headless Chromium for the contrast.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, last, ok, settled, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const FILE: &str = "/projects/alpha/orchestrations/run-1/logs/implement.log";
 
 fn jsdom(url: &str, responses: Value, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settled(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors}),
+    )
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    settled(out)["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}: {out}"))
+    web_deps::count(last(out), selector)
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    settled(out)["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(|t| t.trim().to_string())
-        .collect()
+    let texts = web_deps::texts(last(out)).into_iter();
+    texts.map(|t| t.trim().to_string()).collect()
 }
 
 fn projects() -> Value {
@@ -64,10 +41,6 @@ fn files() -> Value {
 
 fn page(lines: Value, next: Value) -> Value {
     json!({"name": "implement.log", "lines": lines, "next_cursor": next, "truncated": false})
-}
-
-fn ok(body: Value) -> Value {
-    json!({"status": 200, "json": body})
 }
 
 // A log address opens the run's page on its Logs tab: the run, the projects, its event stream and its

@@ -1,33 +1,14 @@
 //! Text written by agents, commits and logs is untrusted: every page draws it literally and
 //! makes no element, and a provider URL that is not plain https without credentials is no link.
 
-use crate::web_deps;
+use crate::web_deps::{self, projects, report_links, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const HOSTILE: &str = "<img src=x onerror=alert(1)><script>alert(2)</script><b>bold</b>";
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha")]}})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn literal_and_inert(out: &Value, frame: usize, surface: &str) {
@@ -130,14 +111,4 @@ fn a_review_report_is_literal_and_only_plain_https_links_are_offered() {
         };
         assert!(report_links(&out["frames"][2]).is_empty(), "{bad}: {out}");
     }
-}
-
-/// The links the report offers: every link on the page but the settings cog beside the project picker.
-fn report_links(frame: &Value) -> Vec<&Value> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|l| l["settings"] != true)
-        .collect()
 }

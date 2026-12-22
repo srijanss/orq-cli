@@ -1,26 +1,14 @@
 //! The dashboard tells of serve's pending restart: how many runs it waits for and since when, from
 //! the `server` notice of the projects listing.
 
-use crate::web_deps;
+use crate::web_deps::{self, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn dashboard(server: Value, selectors: Value) -> Value {
-    let dir = env!("CARGO_MANIFEST_DIR");
     let project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 2, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
     let scenario = json!({"url": "/dashboard", "responses": [{"status": 200, "json": {"projects": [project], "server": server}}], "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-    out["frames"][1]["settled"].clone()
+    web_deps::run(scenario).unwrap()["frames"][1]["settled"].clone()
 }
 
 #[test]

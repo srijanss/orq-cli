@@ -2,11 +2,12 @@
 //! is a muted "Resumed", and its page links to the run that continues it, which links back. A page left
 //! open on a run that gets resumed loses its actions on its next read.
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, last, links, projects, quiet_stream, run, run_row, texts, with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const ACTIONS: [&str; 5] = [
     "[data-resume]",
     "[data-discard]",
@@ -16,28 +17,8 @@ const ACTIONS: [&str; 5] = [
 ];
 const EVERY: u64 = 30_000;
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
 fn one(id: &str, state: &str, links: Value) -> Value {
-    let mut row = json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
+    let mut row = run_row(id, state);
     for (key, value) in links.as_object().unwrap() {
         row[key] = value.clone();
     }
@@ -47,18 +28,12 @@ fn one(id: &str, state: &str, links: Value) -> Value {
 fn detail(run: Value, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let id = run["run_id"].as_str().unwrap().to_string();
     let body = json!({"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}});
-    let mut responses = vec![
-        body,
-        projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
-    ];
+    let mut responses = vec![body, projects(), quiet_stream()];
     responses.extend(extra);
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run_page(
         &format!("/projects/alpha/orchestrations/{id}"),
         responses,
-        all,
+        with_token(steps),
     )
 }
 
@@ -68,39 +43,8 @@ fn run_page(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value
     )
 }
 
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
 fn actions(frame: &Value) -> u64 {
-    ACTIONS
-        .iter()
-        .map(|sel| frame["settled"]["matches"][sel].as_u64().unwrap())
-        .sum()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn links(frame: &Value) -> Vec<(String, String)> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| {
-            (
-                l["href"].as_str().unwrap_or("").to_string(),
-                l["text"].as_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect()
+    ACTIONS.iter().map(|sel| count(frame, sel)).sum()
 }
 
 #[test]

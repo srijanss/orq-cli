@@ -1,44 +1,24 @@
 //! Once a feature is started from the web, by Start, Start with… or Start N marked, the confirmation links
 //! to the new run's orchestration page so it can be opened straight away.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, links, no_runs as runs, project_card, project_list};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 2] = ["[data-open-run]", "[data-marked-result]"];
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let all = web_deps::with_token(steps);
+    web_deps::run(json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS}))
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 2, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 2)])
 }
 
 fn ledger() -> Value {
     let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
     json!({"status": 200, "json": {"features": [feature("next-one"), feature("other")], "remote_actions": true}})
-}
-
-fn runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
 }
 
 fn profiles() -> Value {
@@ -49,27 +29,10 @@ fn started(run: &str) -> Value {
     json!({"status": 202, "json": {"run": run}})
 }
 
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
 fn run_links(frame: &Value) -> Vec<(String, String)> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|l| {
-            l["href"]
-                .as_str()
-                .unwrap_or("")
-                .contains("/orchestrations/")
-        })
-        .map(|l| {
-            (
-                l["href"].as_str().unwrap().to_string(),
-                l["text"].as_str().unwrap_or("").to_string(),
-            )
-        })
+    links(frame)
+        .into_iter()
+        .filter(|(href, _)| href.contains("/orchestrations/"))
         .collect()
 }
 

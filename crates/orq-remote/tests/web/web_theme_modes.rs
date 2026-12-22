@@ -1,27 +1,9 @@
 //! The theme has three modes (light, system, dark) in one pill, the choice is kept on this device
 //! and restored on the next visit, and "system" follows the device setting.
 
-use crate::web_deps;
+use crate::web_deps::{run, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
 
 #[test]
 fn the_pill_holds_a_sun_a_monitor_and_a_moon_and_starts_on_system() {

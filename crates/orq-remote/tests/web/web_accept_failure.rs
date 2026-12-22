@@ -2,11 +2,10 @@
 //! open), links to the Accept's full log and keeps the end of the output collapsed below; with no test named the
 //! end of the output shows open. A failed verify gate on the timeline keeps its failing tests behind a closed line.
 
-use crate::web_deps;
+use crate::web_deps::{count, last, projects, run, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 12] = [
     "[data-accept-failure]",
     "[data-accept-failure] [data-failed-test]",
@@ -22,26 +21,6 @@ const SELECTORS: [&str; 12] = [
     ".run-step [data-failed-test]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
 fn failed_run(failure: Value) -> Value {
     json!({"run_id": "r-rev", "feature": "f-r-rev", "state": "needs_review", "stage": null, "started_at": null, "updated_at": null, "target_branch": "main", "accept_failure": failure})
 }
@@ -54,24 +33,6 @@ fn detail(run: Value, events: Value) -> Value {
         json!({"status": 200, "stream": [], "end": "hold"}),
     ];
     self::run(json!({"url": "/projects/alpha/orchestrations/r-rev", "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS})).unwrap_or(Value::Null)
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 const LONG_NAME: &str = "orq-remote::ui_status_filter_names_and_a_very_long_module_path::unknown_statuses_are_listed_in_the_filter_after_the_known_ones";

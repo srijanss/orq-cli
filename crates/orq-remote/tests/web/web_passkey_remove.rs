@@ -3,7 +3,7 @@
 //! session's CSRF token and reads the list again. The row this session signed in with says "This device",
 //! and removing it signs the page out. A refusal shows the server's reason.
 
-use crate::web_deps;
+use crate::web_deps::{auth_posts as posts, count, last, passkey_settings, texts as shown};
 
 use serde_json::{json, Value};
 
@@ -15,67 +15,9 @@ const SELECTORS: [&str; 5] = [
     "[data-passkey-rename]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settings() -> Value {
-    json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}}})
-}
-
-fn passkeys() -> Value {
-    json!({"passkeys": [{"label": "phone", "id": "AAAAphoneID", "this_device": true}, {"label": "laptop", "id": "BBBBlaptopID", "this_device": false}]})
-}
-
 fn as_session(replies: Value, failures: Value, steps: Value) -> Option<Value> {
-    let mut auth_replies = json!({"/auth/passkeys": passkeys()});
-    for (path, reply) in replies.as_object().unwrap() {
-        auth_replies[path] = reply.clone();
-    }
-    run(json!({
-        "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
-        "auth_replies": auth_replies, "auth_failures": failures, "responses": [settings()], "steps": steps, "selectors": SELECTORS
-    }))
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["authRequests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
+    let passkeys = json!([{"label": "phone", "id": "AAAAphoneID", "this_device": true}, {"label": "laptop", "id": "BBBBlaptopID", "this_device": false}]);
+    passkey_settings(passkeys, replies, failures, steps, &SELECTORS)
 }
 
 const LAPTOP: &str = "/auth/passkeys/BBBBlaptopID/remove";

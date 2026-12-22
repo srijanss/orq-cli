@@ -4,11 +4,11 @@
 //! their project under the name and an empty list says "No features in any project yet."; with no project
 //! readable, Orchestrations shows only the banner; a queue group counts only the entries still waiting.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, has as shows, last, ledger_feature as feature, project_list, texts, with_token,
+};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 const SELECTORS: &[&str] = &[
     "[data-feature-row=\"a1\"] [data-feature-project=\"alpha\"]",
@@ -18,23 +18,9 @@ const SELECTORS: &[&str] = &[
 ];
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 fn project(id: &str) -> Value {
@@ -42,11 +28,7 @@ fn project(id: &str) -> Value {
 }
 
 fn projects(ids: &[&str]) -> Value {
-    json!({"status": 200, "json": {"projects": ids.iter().map(|id| project(id)).collect::<Vec<_>>()}})
-}
-
-fn feature(name: &str, status: &str) -> Value {
-    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
+    project_list(ids.iter().map(|id| project(id)).collect())
 }
 
 fn ledger(features: Vec<Value>) -> Value {
@@ -63,30 +45,6 @@ fn a_run(id: &str, feature: &str, state: &str) -> Value {
 
 fn unreadable() -> Value {
     json!({"status": 500, "json": {}})
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} is not measured"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t == wanted)
 }
 
 #[test]

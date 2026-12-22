@@ -4,11 +4,13 @@
 //! the same Promote N and Start N as a wide screen. Done, a successful action or a change of filter, state or
 //! page clears the marks and leaves the mode.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, last, ledger_feature as feature, posts, project_card, project_list, texts,
+    with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 17] = [
     "[data-select-mode]",
     "[data-select-mode][aria-pressed=\"true\"]",
@@ -29,10 +31,6 @@ const SELECTORS: [&str; 17] = [
     "tr.feature[aria-selected]",
 ];
 
-fn feature(name: &str, status: &str) -> Value {
-    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
-}
-
 fn ledger_of(features: Vec<Value>) -> Value {
     json!({"status": 200, "json": {"features": features, "remote_actions": true}})
 }
@@ -47,7 +45,7 @@ fn ledger() -> Value {
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 4)])
 }
 
 fn run_with(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
@@ -55,40 +53,12 @@ fn run_with(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
 }
 
 fn run_on(phone: bool, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": "/projects/alpha/features", "phone": phone, "viewport": if phone { json!({"width": 390, "height": 844}) } else { json!({"width": 1280, "height": 800}) }, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    let scenario = json!({"url": "/projects/alpha/features", "phone": phone, "viewport": if phone { json!({"width": 390, "height": 844}) } else { json!({"width": 1280, "height": 800}) }, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS});
+    web_deps::run(scenario)
 }
 
 fn run(steps: Vec<Value>) -> Option<Value> {
     run_with(vec![ledger(), projects()], steps)
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 // A finger tap on the row's link: a real click event, which the harness's stubbed link click() would not send.
@@ -141,20 +111,6 @@ fn select_shows_the_marks_and_tapping_two_rows_marks_both_without_opening_them()
         "the bar counts the selection: {out}"
     );
     assert!(texts(&frames[4]).iter().any(|t| t == "2 selected"), "{out}");
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
 }
 
 #[test]
@@ -483,9 +439,6 @@ fn a_promote_with_one_refusal_reports_both_refreshes_and_leaves_selection_mode()
 // so the list keeps the sheet's measured height free below its last row rather than a fixed guess.
 #[test]
 fn the_list_reserves_the_sheets_measured_height_below_its_last_row_while_selecting() {
-    if !web_deps::ready() {
-        return;
-    }
     let dir = env!("CARGO_MANIFEST_DIR");
     let steps = vec![
         json!({"submit": TOKEN}),
@@ -495,15 +448,9 @@ fn the_list_reserves_the_sheets_measured_height_below_its_last_row_while_selecti
         select(),
     ];
     let scenario = json!({"url": "/projects/alpha/features", "phone": true, "viewport": {"width": 390, "height": 844}, "responses": [ledger(), projects()], "steps": steps, "selectors": SELECTORS, "styles": [".feature-list"], "rects": [{"selector": ".marked-actions", "top": 520, "left": 0, "width": 390, "height": 212}]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
     let style = |frame: &Value| {
         frame["settled"]["styles"][".feature-list"]
             .as_str()
@@ -530,10 +477,6 @@ fn sheet(height: u64) -> Value {
 // shrinks again; the list's reservation follows each resize, and the watch ends with selection mode.
 #[test]
 fn the_reserved_height_follows_the_sheet_as_it_grows_and_shrinks_and_the_watch_ends_on_done() {
-    if !web_deps::ready() {
-        return;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let profiles = json!({"status": 200, "json": {"profiles": ["haiku", "opus", "sonnet"], "implementer": "opus", "reviewer": "sonnet"}});
     let steps = vec![
         json!({"submit": TOKEN}),
@@ -546,15 +489,9 @@ fn the_reserved_height_follows_the_sheet_as_it_grows_and_shrinks_and_the_watch_e
         select(),
     ];
     let scenario = json!({"url": "/projects/alpha/features", "phone": true, "resize_observer": true, "viewport": {"width": 390, "height": 844}, "responses": [ledger(), projects(), profiles], "steps": steps, "selectors": SELECTORS, "styles": [".feature-list"], "rects": sheet(160)});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
     let style = |i: usize| {
         out["frames"][i]["settled"]["styles"][".feature-list"]
             .as_str()

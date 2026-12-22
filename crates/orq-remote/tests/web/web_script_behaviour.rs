@@ -1,36 +1,9 @@
 //! Runs the page script (`web/app.react.js`) under node with a fake page and a
 //! scripted `fetch`, and checks what it actually does with the token.
 
-use crate::web_deps;
+use crate::web_deps::{joined_texts as shown, run, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-/// The harness output, or None when node is not installed.
-fn run(scenario: Value) -> Option<Value> {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    if !web_deps::ready() {
-        return None;
-    }
-    let output = match crate::web_deps::react_harness(
-        format!("{dir}/web/app.react.js"),
-        scenario.to_string(),
-    ) {
-        Ok(output) => output,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: node is not installed");
-            return None;
-        }
-        Err(error) => panic!("cannot run node: {error}"),
-    };
-    assert!(
-        output.status.success(),
-        "the harness failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
-}
 
 #[test]
 fn a_typed_token_is_sent_once_as_a_bearer_header_on_a_get_to_the_inbox_and_the_field_is_emptied() {
@@ -86,17 +59,6 @@ fn an_empty_or_blank_entry_sends_nothing() {
 }
 
 const NEXT_TOKEN: &str = "second-token-0123456789abcdef0123456789";
-
-/// The texts shown on a settled frame, as one string.
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
 
 fn assert_asks_again(frame: &Value, what: &str) -> String {
     let inputs = frame["settled"]["inputs"].as_array().unwrap();

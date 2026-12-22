@@ -1,11 +1,10 @@
 //! A start that is held back shows its reason once: under the actions row on a feature's page, and once in
 //! the Features list's selection bar. A free start shows no note.
 
-use crate::web_deps;
+use crate::web_deps::{self, ledger_feature as feature, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const REASON: &str = "alpha already has 1 active run (run-seed, COM-02): wait for it to finish, or raise the limit in project settings";
 
 fn project(blocked: Value) -> Value {
@@ -13,7 +12,6 @@ fn project(blocked: Value) -> Value {
 }
 
 fn ledger(blocked: Value) -> Value {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     json!({"features": [feature("p1", "pending"), feature("p2", "pending"), feature("sketch", "draft")], "remote_actions": true, "start_blocked": blocked})
 }
 
@@ -22,27 +20,13 @@ fn no_runs() -> Value {
 }
 
 fn jsdom(url: &str, responses: Vec<Value>, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors}),
+    )
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    out["frames"].as_array().unwrap().last().unwrap()["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}: {out}"))
+    web_deps::count(web_deps::last(out), selector)
 }
 
 const DETAIL: [&str; 6] = [

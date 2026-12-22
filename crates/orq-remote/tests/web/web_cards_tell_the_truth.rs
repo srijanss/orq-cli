@@ -2,11 +2,11 @@
 //! the Todos tile opens its list, project cards read the same with and without a run limit, the Passkeys card
 //! says when it is loading or empty, and the passkey prompt sits in the page where it can be put off.
 
-use crate::web_deps;
+use crate::web_deps::{
+    machine_settings, project_list, run as harness, settled as last, with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn project(fields: Value) -> Value {
     let mut project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 1, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24, "queue": {"count": 3, "paused": false, "waiting_for_review": null}});
@@ -17,37 +17,15 @@ fn project(fields: Value) -> Value {
 }
 
 fn projects(project: Value) -> Value {
-    json!({"status": 200, "json": {"projects": [project]}})
-}
-
-/// The page drawn by `scenario`, or None without node.
-fn harness(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string()).unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    project_list(vec![project])
 }
 
 /// The Dashboard with one `project`, then `steps` after signing in.
 fn dashboard(project: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     let filler = json!({"status": 200, "json": {}});
     harness(
-        json!({"url": "/dashboard", "responses": [projects(project), filler, filler, filler], "steps": all, "selectors": selectors}),
+        json!({"url": "/dashboard", "responses": [projects(project), filler, filler, filler], "steps": with_token(steps), "selectors": selectors}),
     )
-}
-
-fn last(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
 }
 
 fn count(frame: &Value, selector: &str) -> u64 {
@@ -139,7 +117,7 @@ fn the_third_slot_is_always_queued_and_waiting_reviews_are_a_badge() {
 
 /// Settings, signed in with a passkey session; `extra`'s keys are added to the scenario.
 fn settings(extra: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    let reply = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}}});
+    let reply = machine_settings(false);
     let mut scenario = json!({"url": "/settings", "responses": [reply], "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"}, "steps": steps, "selectors": selectors});
     for (key, value) in extra.as_object().unwrap() {
         scenario[key] = value.clone();
