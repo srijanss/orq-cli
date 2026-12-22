@@ -82,7 +82,7 @@ fn a_pending_restart_with_no_run_left_does_not_count_runs() {
 }
 
 /// The server's local time `ahead` hours from now, as `HH:MM`; the queue reads its hours in local time.
-fn local_time_in(ahead: u32) -> String {
+pub(crate) fn local_time_in(ahead: u32) -> String {
     let now = std::process::Command::new("date")
         .arg("+%H:%M")
         .output()

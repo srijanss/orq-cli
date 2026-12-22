@@ -216,6 +216,41 @@ fn a_start_its_runner_refuses_on_the_project_limit_waits_for_a_slot() {
 }
 
 #[test]
+fn a_stale_slot_wait_does_not_hide_why_the_next_start_is_held() {
+    let s = setup("qrlr-stale-wait-held", "");
+    let alpha = git_repo(&s, "alpha", &["A-01"], Some(1));
+    queue_add(&s, "alpha", &["A-01"]);
+    round(&s);
+    seed_run(&s.roots.state, &alpha, "run-other", "OTHER");
+    refuse(&s, &run_of(&s, "A-01"), orq_orchestrator::RunLimit::Project);
+    round(&s);
+    event(
+        &RunStore::new(&s.roots.state),
+        "run-other",
+        "run.completed",
+        json!({"ending": "merged"}),
+    );
+    // The slot is free, but the queue's hours are now over: no round gets as far as the limit.
+    let hours = format!(
+        "{}-{}",
+        crate::queue_held_status::local_time_in(2),
+        crate::queue_held_status::local_time_in(3)
+    );
+    let settings = ProjectSettings {
+        queue_hours: Some(hours),
+        ..ProjectSettings::default()
+    };
+    orq_core::store::Store::open(&s.roots.database())
+        .unwrap()
+        .save_project_settings(&alpha, 1, &settings)
+        .unwrap();
+
+    let q = queue(&s, "alpha");
+    let why = q["held"].as_str().unwrap_or_default();
+    assert!(why.contains("queue hours"), "{q}");
+}
+
+#[test]
 fn a_start_its_runner_refuses_on_the_machine_limit_waits_for_a_slot() {
     let s = setup("qrlr-refused-machine", "[runs]\nmax_active = 1\n");
     git_repo(&s, "alpha", &["A-01"], None);

@@ -2095,11 +2095,15 @@ fn paused_reason(runs: &RunStore, run: &str) -> Option<&'static str> {
     None
 }
 
-/// Whether `answer`, a queue as [`queue_json_with`] shows it, calls an entry the next to start.
+/// Whether `answer`, a queue as [`queue_json_with`] shows it, has an entry that only a hold on the
+/// whole queue may keep from starting: the next one, or one shown waiting for a slot, which stays so
+/// shown after the slot frees for as long as no round gets to start it.
 fn has_next(answer: &Value) -> bool {
-    answer["entries"]
-        .as_array()
-        .is_some_and(|entries| entries.iter().any(|entry| entry["state"] == "next"))
+    answer["entries"].as_array().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry["state"] == "next" || entry["reason"] == LIMIT_WAIT_REASON)
+    })
 }
 
 /// [`queue_json`], with the entries whose run waits for a person's review (`review`: feature to its

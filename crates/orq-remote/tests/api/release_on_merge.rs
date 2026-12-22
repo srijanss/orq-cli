@@ -674,7 +674,8 @@ fn the_queue_says_a_release_is_still_landing_until_it_has() {
         "queue-says-releasing",
         replying(
             Ok("{\"level\":\"patch\",\"reason\":\"r\"}".to_string()),
-            Duration::from_millis(1500),
+            // Long enough that a loaded machine still reads the queue while the release is pending.
+            Duration::from_secs(5),
         ),
         "auto",
     );
