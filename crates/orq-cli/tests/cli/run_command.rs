@@ -839,6 +839,16 @@ fn printed_run_id(output: &Output) -> String {
         .to_string()
 }
 
+/// The pull warnings the run recorded.
+fn pull_warnings(w: &World, run_id: &str) -> Vec<serde_json::Value> {
+    let events = w.store().events(run_id).unwrap();
+    events
+        .into_iter()
+        .filter(|event| event.kind == "target.pull_warning")
+        .map(|event| event.payload)
+        .collect()
+}
+
 /// The `(feature, head_sha)` rows of the review index for `run_id`.
 fn review_rows(w: &World, run_id: &str) -> Vec<(String, String)> {
     let conn = rusqlite::Connection::open(w.base.join("data/orq/orq.db")).unwrap();
@@ -964,7 +974,7 @@ fn manual_start_pull_fast_forwards_the_target_and_the_run_starts_from_it() {
         "{}",
         stderr(&output)
     );
-    assert!(w.payloads_of("target.pull_warning").is_empty());
+    assert!(pull_warnings(&w, &run_id).is_empty());
 }
 
 /// A target that cannot be fast-forwarded does not stop a manual start: the run starts from the
@@ -986,7 +996,7 @@ fn manual_start_pull_that_cannot_fast_forward_starts_from_the_local_target_with_
         "{}",
         stderr(&output)
     );
-    let warnings = w.payloads_of("target.pull_warning");
+    let warnings = pull_warnings(&w, &run_id);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0]["outcome"], "diverged", "{warnings:?}");
     let message = warnings[0]["message"].as_str().unwrap();
@@ -1007,13 +1017,13 @@ fn manual_start_pull_is_left_out_of_a_merge_local_run() {
         &["--no-ci-check", "--delivery", "merge-local"],
     );
 
-    printed_run_id(&output);
+    let run_id = printed_run_id(&output);
     assert!(
         !main_has(&w, &upstream),
         "the merged-upstream commit was pulled into main: {}",
         stderr(&output)
     );
-    assert!(w.payloads_of("target.pull_warning").is_empty());
+    assert!(pull_warnings(&w, &run_id).is_empty());
 }
 
 /// Asserts the start left the local `main` where it was, with `upstream` not pulled into it, and
@@ -1030,8 +1040,7 @@ fn assert_not_pulled(w: &World, output: &Output, before: &str, upstream: &str) {
         "the merged-upstream commit was pulled into main: {}",
         stderr(output)
     );
-    printed_run_id(output);
-    assert!(w.payloads_of("target.pull_warning").is_empty());
+    assert!(pull_warnings(w, &printed_run_id(output)).is_empty());
 }
 
 /// A project that turned pulling off starts from its local target as it is.

@@ -34,6 +34,7 @@ fn record(run_id: &str) -> RunRecord {
     );
     RunRecord {
         run_id: run_id.to_string(),
+        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
         remote: "git@github.com:acme/app.git".to_string(),
         profiles,
         ..run_record("COM-02", ".claude/worktrees/fix--COM-02")
