@@ -198,3 +198,20 @@ fn a_run_not_expected_to_move_never_notifies_until_it_goes_on() {
     w.event("run.completed", 700);
     assert_eq!(w.sent_at(&mut watch, 1500), 0, "finished");
 }
+
+#[test]
+fn a_finished_runs_events_are_not_read_again_until_their_file_changes() {
+    let w = Watched::new("watchdog-finished");
+    let mut watch = RunWatch::new(&w.s.roots);
+    let going = std::fs::read(w.events_file()).unwrap();
+    w.event("run.completed", 0);
+    assert_eq!(w.sent_at(&mut watch, 46), 0, "finished");
+
+    // Only a look that reads the file again could tell it now holds a run still going.
+    std::fs::write(w.events_file(), going).unwrap();
+    w.wrote(&w.events_file(), 0);
+    assert_eq!(w.sent_at(&mut watch, 100), 0, "read again for nothing");
+
+    w.wrote(&w.events_file(), 100);
+    assert_eq!(w.sent_at(&mut watch, 146), 1, "its file changed");
+}

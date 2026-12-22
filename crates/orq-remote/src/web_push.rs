@@ -838,6 +838,8 @@ pub struct RunWatch {
     /// When each quiet run that could not be told about was last looked into: it is not expected to move, or
     /// its project could not be seen. A new event needs no earlier look, as it starts the quiet time anew.
     put_off: std::collections::HashMap<String, std::time::SystemTime>,
+    /// When the events of each run found ended or stopped were last written: only another event sets it going.
+    settled: std::collections::HashMap<String, std::time::SystemTime>,
     /// Since when each run was quiet when its stall was last dealt with.
     told: std::collections::HashMap<String, std::time::SystemTime>,
 }
@@ -849,6 +851,7 @@ impl RunWatch {
             runs: roots.state.join("runs"),
             read: Default::default(),
             put_off: Default::default(),
+            settled: Default::default(),
             told: Default::default(),
         };
         for run in orq_orchestrator::RunStore::new(&roots.state)
@@ -915,6 +918,7 @@ impl RunWatch {
         roots: &StorageRoots,
         now: std::time::SystemTime,
     ) -> Vec<QuietRun> {
+        use orq_orchestrator::RunPhase;
         let passed = |since, time| now.duration_since(since).is_ok_and(|passed| passed >= time);
         let store = orq_orchestrator::RunStore::new(&roots.state);
         let mut found = Vec::new();
@@ -930,6 +934,7 @@ impl RunWatch {
             let put_off = self.put_off.get(&run_id);
             if !passed(last_event, STALLED_AFTER)
                 || put_off.is_some_and(|at| !passed(*at, LOOK_AGAIN_AFTER))
+                || self.settled.get(&run_id) == Some(&last_event)
             {
                 continue;
             }
@@ -948,7 +953,17 @@ impl RunWatch {
                         since,
                     })
                 }
-                _ => self.put_off(run_id, now),
+                // Still running by its events: what it waits for, such as CI, can end without another event.
+                _ if matches!(
+                    orq_orchestrator::summarize_run(&events).phase,
+                    RunPhase::Running | RunPhase::PauseRequested
+                ) =>
+                {
+                    self.put_off(run_id, now)
+                }
+                _ => {
+                    self.settled.insert(run_id, last_event);
+                }
             }
         }
         found
