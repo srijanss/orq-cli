@@ -200,6 +200,35 @@ fn a_run_not_expected_to_move_never_notifies_until_it_goes_on() {
 }
 
 #[test]
+fn a_stall_refused_because_too_many_pushes_wait_notifies_once_there_is_room() {
+    use orq_remote::web_push::{nothing_in_flight, notify_later, Push};
+    let w = Watched::new("watchdog-refused");
+    let mut watch = RunWatch::new(&w.s.roots);
+    // With the database held no push can be claimed, so the outbox fills up.
+    let held = rusqlite::Connection::open(w.s.roots.database()).unwrap();
+    held.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let filler = Push {
+        kind: "queue_paused",
+        project_id: "alpha".into(),
+        run_id: None,
+        event_id: None,
+        once: None,
+    };
+    while notify_later(&w.s.roots, filler.clone()).is_some() {}
+    let refused = w.projects.push_round_at(&mut watch, w.at(46));
+    assert!(refused.is_empty(), "no room for the stall");
+
+    held.execute_batch("COMMIT").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !nothing_in_flight(&w.s.roots) {
+        assert!(std::time::Instant::now() < deadline, "the outbox is stuck");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(w.sent_at(&mut watch, 47), 1);
+    assert_eq!(w.sent_at(&mut watch, 48), 0, "the same spell");
+}
+
+#[test]
 fn a_finished_runs_events_are_not_read_again_until_their_file_changes() {
     let w = Watched::new("watchdog-finished");
     let mut watch = RunWatch::new(&w.s.roots);
