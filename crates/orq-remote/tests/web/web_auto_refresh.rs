@@ -229,3 +229,75 @@ fn leaving_during_a_waiting_refresh_cancels_it_and_nothing_asks_again_afterwards
         "{out}"
     );
 }
+
+fn ledger(rows: &[(&str, &str)], actions: bool) -> Value {
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|(name, status)| web_deps::ledger_feature(name, status))
+        .collect();
+    json!({"status": 200, "json": {"features": rows, "remote_actions": actions}})
+}
+
+#[test]
+fn a_refresh_that_reads_no_project_keeps_the_all_projects_list_with_its_search_and_marks() {
+    const SELECTORS: [&str; 5] = [
+        "[data-feature-row=\"p1\"]",
+        "[data-feature-row=\"p2\"]",
+        "[data-feature-row=\"p3\"]",
+        "[data-mark=\"p1\"]:checked",
+        "[role=\"alert\"]",
+    ];
+    let projects = web_deps::two_projects();
+    let beta = ledger(&[("q1", "pending")], true);
+    let failed = json!({"reject": true});
+    let Some(out) = web_deps::run(json!({
+        "url": "/features",
+        "responses": [
+            projects.clone(), ledger(&[("p1", "pending"), ("p2", "pending")], true), beta.clone(),
+            failed.clone(), failed, projects.clone(),
+            ledger(&[("p1", "pending"), ("p3", "pending")], true), beta, projects,
+        ],
+        "steps": web_deps::with_token(json!([
+            {"set": "[data-feature-search]", "value": "p"},
+            {"click": "[data-mark=\"p1\"]"},
+            {"tick": EVERY},
+            {"tick": EVERY},
+        ])),
+        "selectors": SELECTORS,
+    })) else {
+        return;
+    };
+    let shown = |frame: usize| SELECTORS.map(|s| web_deps::count(&out["frames"][frame], s));
+    assert_eq!(shown(4), [1, 1, 0, 1, 1], "during the failure: {out}");
+    assert_eq!(shown(5), [1, 0, 1, 1, 0], "after the good read: {out}");
+}
+
+#[test]
+fn an_open_question_closes_when_a_refresh_finds_its_action_is_gone() {
+    const SELECTORS: [&str; 2] = ["[data-confirm]", "[data-feature-row=\"p1\"]"];
+    for (case, later) in [
+        ("actions switched off", ledger(&[("p1", "pending")], false)),
+        ("started elsewhere", ledger(&[("p1", "in_progress")], true)),
+    ] {
+        let projects = web_deps::two_projects();
+        let beta = ledger(&[], true);
+        let Some(out) = web_deps::run(json!({
+            "url": "/features",
+            "responses": [
+                projects.clone(), ledger(&[("p1", "pending")], true), beta.clone(),
+                later, beta, projects,
+            ],
+            "steps": web_deps::with_token(json!([
+                {"swipe": "[data-feature-row=\"p1\"]", "dx": -90},
+                {"click": "[data-swipe-start=\"p1\"]"},
+                {"tick": EVERY},
+            ])),
+            "selectors": SELECTORS,
+        })) else {
+            return;
+        };
+        let shown = |frame: usize| SELECTORS.map(|s| web_deps::count(&out["frames"][frame], s));
+        assert_eq!(shown(3), [1, 1], "{case}, asked: {out}");
+        assert_eq!(shown(4), [0, 1], "{case}: {out}");
+    }
+}

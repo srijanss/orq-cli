@@ -526,6 +526,15 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
   const controlOf = (feature) => (feature.control === undefined ? control : feature.control);
   const keyOf = (feature) => feature.projectId + "/" + feature.name;
   const markable = (feature) => controlOf(feature) !== null && (feature.status === "draft" || feature.status === "pending");
+  // A swiped row's question closes when a refresh finds its action gone: actions switched off, or the feature's
+  // state moved before anything was confirmed. Once confirmed it stays, to say what happened.
+  if (asking !== null) {
+    const feature = features.find((entry) => keyOf(entry) === asking.key);
+    if (feature === undefined || controlOf(feature) === null || (!asking.sent && feature.status !== asking.status)) setAsking(null);
+  }
+  const confirmed = (event) => {
+    if (event.target.closest("[data-confirm]")) setAsking((now) => (now === null ? null : { ...now, sent: true }));
+  };
   const groups = [...new Set(features.filter(markable).map((feature) => feature.projectId))].map((projectId) => {
     const own = features.filter((feature) => feature.projectId === projectId && markable(feature));
     const names = own.filter((feature) => marked.includes(keyOf(feature))).map((feature) => feature.name);
@@ -674,13 +683,13 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                   <td>
                     <span className="feature-state-cell">
                       <FeatureState status={feature.status} />
-                      {swiped === keyOf(feature) && markable(feature) ? <SwipeButton feature={feature} onPress={() => { setSwiped(null); setAsking(keyOf(feature)); }} /> : null}
+                      {swiped === keyOf(feature) && markable(feature) ? <SwipeButton feature={feature} onPress={() => { setSwiped(null); setAsking({ key: keyOf(feature), status: feature.status, sent: false }); }} /> : null}
                     </span>
                   </td>
                 </tr>
-                {asking === keyOf(feature) ? (
+                {asking?.key === keyOf(feature) && controlOf(feature) !== null ? (
                   <tr>
-                    <td colSpan={2} className="row-question"><FeatureAction feature={feature} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
+                    <td colSpan={2} className="row-question" onClickCapture={confirmed}><FeatureAction feature={feature} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
                   </tr>
                 ) : null}
                 </Fragment>
