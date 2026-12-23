@@ -143,6 +143,10 @@ fn pi_output(out: ChildStdout) -> Printed {
             if !line.ends_with(b"\n") {
                 let _ = out.skip_until(b'\n');
             }
+            // It may have been the model's last message: what came before it is not known to be the
+            // answer, and the tokens it used are not known.
+            answer = None;
+            used.push(None);
             continue;
         }
         match serde_json::from_slice::<Value>(&line) {

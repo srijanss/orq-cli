@@ -1275,16 +1275,34 @@ fn a_pi_session_far_over_the_answer_limit_still_gives_its_answer() {
 }
 
 #[test]
-fn what_pi_said_before_a_tool_call_is_not_the_answer_when_the_last_message_is_too_long_to_read() {
+fn what_pi_said_earlier_is_not_the_answer_when_a_later_event_is_too_long_to_read() {
     let calling = json!({"type": "message_end", "message": {
         "role": "assistant", "stopReason": "toolUse", "usage": pi_usage(1, 1, 1, 0.1),
         "content": [{"type": "text", "text": "Let me read it."}, {"type": "toolCall", "name": "read"}]}});
-    let last = pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1));
-    let mut reviewer = pi_events("last-too-long", &[vec![calling.to_string(), last]]);
+    let finished = pi_message("an earlier answer", pi_usage(1, 1, 1, 0.1));
+    for (tag, earlier) in [("calling", calling.to_string()), ("finished", finished)] {
+        let last = pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1));
+        let mut reviewer = pi_events(&format!("last-too-long-{tag}"), &[vec![earlier, last]]);
+
+        let answer = reviewer.review("the prompt").unwrap();
+
+        assert_eq!(answer.text.trim(), "the-answer", "{tag}: asked as text");
+    }
+}
+
+#[test]
+fn a_readable_answer_after_an_event_too_long_to_read_is_used_without_a_token_total() {
+    let events = vec![
+        pi_message("reading", pi_usage(1, 1, 1, 0.1)),
+        pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1)),
+        pi_message("the last answer", pi_usage(1, 1, 1, 0.1)),
+    ];
+    let mut reviewer = pi_events("too-long-between", &[events]);
 
     let answer = reviewer.review("the prompt").unwrap();
 
-    assert_eq!(answer.text.trim(), "the-answer", "asked for as plain text");
+    assert_eq!(answer.text, "the last answer");
+    assert_eq!(answer.usage, None);
 }
 
 #[test]
