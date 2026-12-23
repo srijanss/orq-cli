@@ -236,6 +236,8 @@ fn run_agent_logged(
             return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"))
         }
         Some(Printed::Failed(why)) => {
+            // Redacted before it is cut: part of a secret is not known for one.
+            let why = orq_core::redact::redact(&why);
             let why = cut(&why, INVALID_REASON_LIMIT);
             return Err(format!("the {role}'s model failed: {why}"));
         }

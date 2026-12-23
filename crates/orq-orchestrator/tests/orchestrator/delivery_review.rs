@@ -1283,6 +1283,28 @@ fn a_pi_whose_model_failed_gives_no_answer_and_says_why() {
 }
 
 #[test]
+fn a_secret_in_the_models_error_is_not_stored_even_when_the_error_is_cut_inside_it() {
+    let secret = "ghp_0123456789abcdefghij0123";
+    for padding in [0, 1000] {
+        let tag = format!("secret-error-{padding}");
+        let w = world(&tag);
+        let error = format!("{} refused {secret}", "x".repeat(padding));
+        let failed = json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [], "stopReason": "error", "errorMessage": error}});
+        let mut reviewer = pi_events(&tag, &[vec![failed.to_string()]]);
+
+        run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+        let stored = stored(&w).to_string();
+        let events = format!("{:?}", w.store.events("run-1").unwrap());
+        for kept in [stored, events] {
+            assert!(kept.contains("refused"), "{kept}");
+            assert!(!kept.contains("ghp_"), "{kept}");
+        }
+    }
+}
+
+#[test]
 fn a_good_answer_is_used_with_only_the_token_numbers_that_can_be_read() {
     let good = findings_only_answer("keep", json!([]));
     let pi = |usage: Value| ("pi", pi_message(&good, usage));
