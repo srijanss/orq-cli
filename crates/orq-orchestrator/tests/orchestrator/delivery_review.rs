@@ -1222,15 +1222,38 @@ fn pi_usage(input: u64, cached: u64, output: u64, cost: f64) -> Value {
         "totalTokens": input + cached + output, "cost": {"total": cost}})
 }
 
-/// A pi reviewer that prints the events of `sessions`, one session per time it is asked for them;
-/// asked without its (or claude's) JSON mode, it answers `the-answer` in plain text.
+/// The start of a reviewer's script: `json` is set when the arguments before the prompt, which is
+/// the last, hold the flag of `harness`'s own JSON mode and then `json`.
+fn json_mode_of(harness: &str) -> String {
+    let flag = match harness {
+        "pi" => "--mode",
+        "claude" => "--output-format",
+        other => panic!("no JSON mode for {other}"),
+    };
+    format!(
+        "json=\nwhile [ $# -gt 2 ]; do\n\
+         if [ \"$1\" = '{flag}' ] && [ \"$2\" = json ]; then json=yes; fi\nshift\ndone\n"
+    )
+}
+
+/// A pi reviewer that prints the events of `sessions`, as `json_session` does.
 fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
-    let (reviewer, dir) = pi_reviewer(
+    json_session("pi", tag, sessions)
+}
+
+/// A reviewer of `harness` that prints the lines of `sessions`, one session per time it is asked for
+/// them in its own JSON mode; asked without it, it answers `the-answer` in plain text.
+fn json_session(harness: &str, tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+    let (mut reviewer, dir) = pi_reviewer(
         tag,
-        "case \"$*\" in *'--mode json'*|*'--output-format json'*) ;; *) echo the-answer; exit;; esac\n\
-         echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
+        &format!(
+            "{}[ -n \"$json\" ] || {{ echo the-answer; exit; }}\n\
+             echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
+            json_mode_of(harness)
+        ),
         Duration::from_secs(30),
     );
+    reviewer.agent.harness = harness.to_string();
     for (n, events) in sessions.iter().enumerate() {
         let opening = json!({"type": "session", "version": 3});
         let lines = format!("{opening}\n{}\n", events.join("\n"));
@@ -1266,11 +1289,8 @@ fn what_pi_said_before_a_tool_call_is_not_the_answer_when_the_last_message_is_to
 
 #[test]
 fn a_pi_whose_events_hold_no_answer_is_asked_again_for_plain_text() {
-    let (mut reviewer, _dir) = pi_reviewer(
-        "unknown-events",
-        "case \"$*\" in *'--mode json'*) echo '{\"type\":\"other\"}';; *) echo the-answer;; esac\n",
-        Duration::from_secs(30),
-    );
+    let other = json!({"type": "other"}).to_string();
+    let mut reviewer = pi_events("unknown-events", &[vec![other]]);
 
     let answer = reviewer.review("the prompt").unwrap();
 
@@ -1364,8 +1384,7 @@ fn a_good_answer_is_used_with_only_the_token_numbers_that_can_be_read() {
     ];
     for (tag, (harness, printed), expected) in cases {
         let w = world(&format!("usage-{tag}"));
-        let mut reviewer = pi_events(&format!("usage-{tag}"), &[vec![printed]]);
-        reviewer.agent.harness = harness.to_string();
+        let mut reviewer = json_session(harness, &format!("usage-{tag}"), &[vec![printed]]);
 
         run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
 
