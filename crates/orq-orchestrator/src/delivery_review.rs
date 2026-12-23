@@ -905,7 +905,8 @@ fn second_look(
     Some(stored)
 }
 
-/// The findings the second look judges, each with its number, and the features they are judged by.
+/// The findings the second look judges, each with its number, and the features they are judged by. The
+/// findings are redacted: the second agent may be another provider's model than the reviewer.
 fn second_look_sections(
     request: &DeliveryReviewRequest,
     review: &Value,
@@ -919,9 +920,11 @@ fn second_look_sections(
             finding
         })
         .collect();
+    let findings = format!("{:#}", Value::Array(findings));
+    let findings = orq_core::redact::redact_bytes(findings.as_bytes());
     format!(
-        "\n# Findings\n\n{:#}\n\n# Features\n\n{}\n",
-        Value::Array(findings),
+        "\n# Findings\n\n{}\n\n# Features\n\n{}\n",
+        String::from_utf8_lossy(&findings),
         request.spec
     )
 }

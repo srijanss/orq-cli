@@ -1319,6 +1319,23 @@ fn the_second_agent_is_given_the_fix_now_findings_the_features_and_the_diff() {
 }
 
 #[test]
+fn a_secret_the_reviewer_quotes_is_not_given_to_the_second_agent() {
+    let w = world("second-look-quoted-secret");
+    let quoted = "mine.txt holds ghp_0123456789abcdefghij0123";
+    let findings = json!([acted_finding("security", "high", "fix now", quoted)]);
+    let mut agents = FakeAgents {
+        reviewer: FakeReviewer::answering(vec![Ok(recommended_answer("fix now", findings))]),
+        second: FakeReviewer::answering(vec![]),
+    };
+
+    reviewed_detail(&w, &mut agents);
+
+    let asked = &agents.second.prompts[0];
+    assert!(asked.contains("mine.txt holds"), "{asked}");
+    assert!(!asked.contains("ghp_"), "{asked}");
+}
+
+#[test]
 fn a_secret_cut_by_the_reasons_length_limit_is_not_stored() {
     let w = world("second-look-secret");
     let reason = format!("{} ghp_0123456789abcdefghij0123", "a".repeat(1005));
