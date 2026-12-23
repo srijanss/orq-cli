@@ -218,26 +218,24 @@ fn message_text(message: &Value) -> String {
 }
 
 /// Runs the agent in `cwd`, in a process group of its own, and returns the answer `read` finds in
-/// what it printed (`None` when there is none); its errors go to `log`. Stopped, with everything it
-/// started, at `timeout`.
-fn run_agent_logged(
+/// what it printed (`None` when there is none); its errors are kept nowhere. Stopped, with
+/// everything it started, at `timeout`.
+fn run_agent(
     agent: &ReviewerAgent,
     role: &str,
     argv: &[String],
     cwd: &Path,
-    log: &Path,
     timeout: Duration,
     read: fn(ChildStdout) -> Printed,
 ) -> Result<Option<ReviewerAnswer>, String> {
     use std::os::unix::process::CommandExt;
-    let log = std::fs::File::create(log)
-        .map_err(|e| format!("the {role}'s log could not be made ({:?})", e.kind()))?;
     let mut child = Command::new(&agent.program)
         .args(argv)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(log)
+        // It can hold the provider's error, with a secret in it.
+        .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
@@ -374,7 +372,6 @@ pub trait DeliveryReviewer {
 pub struct AgentDeliveryReviewer {
     pub agent: ReviewerAgent,
     pub cwd: PathBuf,
-    pub log: PathBuf,
     pub timeout: Duration,
 }
 
@@ -397,12 +394,11 @@ impl DeliveryReviewer for AgentDeliveryReviewer {
         let asks: [(_, fn(ChildStdout) -> Printed); 2] =
             [(json_argv, json_output), (text_argv, text_output)];
         for (argv, read) in asks {
-            let answer = run_agent_logged(
+            let answer = run_agent(
                 &self.agent,
                 "delivery reviewer",
                 &argv,
                 &self.cwd,
-                &self.log,
                 self.timeout,
                 read,
             )?;

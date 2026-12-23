@@ -4365,7 +4365,7 @@ fn stages(
             &mut |reason| resolve_conflict(reason),
             &mut || check(),
             &mut || {
-                reviewed = match delivery_review(store, record, options, logs)? {
+                reviewed = match delivery_review(store, record, options)? {
                     Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
                         review.detail()
                     }
@@ -4638,7 +4638,7 @@ fn stages(
     let mut detail = None;
     if ready {
         // The final review of what the review request holds is reported with it and never blocks it.
-        if let Some(outcome) = delivery_review(store, record, options, logs)? {
+        if let Some(outcome) = delivery_review(store, record, options)? {
             detail = match outcome {
                 orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } => {
                     Some(format!("delivery review unavailable: {reason}"))
@@ -4696,7 +4696,6 @@ fn delivery_review(
     store: &RunStore,
     record: &RunRecord,
     options: &Options<'_>,
-    logs: &Path,
 ) -> Result<Option<orq_orchestrator::DeliveryReviewOutcome>, StoreError> {
     if !store
         .frozen_settings_or(&record.run_id, || frozen_settings(options))
@@ -4717,7 +4716,7 @@ fn delivery_review(
             .flat_map(|(_, files)| files)
             .collect(),
     };
-    let mut reviewer = delivery_reviewer(record, options, logs);
+    let mut reviewer = delivery_reviewer(record, options);
     orq_orchestrator::run_delivery_review(store, &record.run_id, &request, reviewer.as_mut())
         .map(Some)
 }
@@ -4735,7 +4734,6 @@ impl orq_orchestrator::DeliveryReviewer for Unstartable {
 fn delivery_reviewer(
     record: &RunRecord,
     options: &Options<'_>,
-    logs: &Path,
 ) -> Box<dyn orq_orchestrator::DeliveryReviewer> {
     let reviewer = &options.reviewer;
     let Some(program) = find_program(&reviewer.harness) else {
@@ -4755,7 +4753,6 @@ fn delivery_reviewer(
             thinking: reviewer.thinking.clone(),
         },
         cwd: record.worktree.clone(),
-        log: logs.join("delivery-review.log"),
         timeout: DELIVERY_REVIEW_TIMEOUT,
     })
 }

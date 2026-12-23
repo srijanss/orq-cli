@@ -592,7 +592,6 @@ fn the_projects_reviewer_agent_reviews_read_only() {
             thinking: None,
         },
         cwd: w.worktree.clone(),
-        log: bin.join("reviewer.log"),
         timeout: Duration::from_secs(30),
     };
 
@@ -736,7 +735,6 @@ fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReview
             thinking: Some("medium".to_string()),
         },
         cwd: dir.clone(),
-        log: dir.join("reviewer.log"),
         timeout,
     };
     (reviewer, dir)
@@ -1375,6 +1373,25 @@ fn the_text_of_the_models_error_is_never_stored() {
         assert!(kept.contains("401"), "{kept}");
         assert!(!kept.contains("Invalid API key"), "{kept}");
         assert!(!kept.contains("opaque-credential"), "{kept}");
+    }
+}
+
+#[test]
+fn what_a_failing_reviewer_prints_as_its_error_is_written_to_no_file() {
+    // The script holds the credential in two parts, so that only its output has the whole of it.
+    let (mut reviewer, dir) = pi_reviewer(
+        "secret-stderr",
+        "printf '401 Invalid API key: %s%s\\n' opaque- credential >&2\nexit 1\n",
+        Duration::from_secs(30),
+    );
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(!reason.contains("opaque-credential"), "{reason}");
+    for file in fs::read_dir(&dir).unwrap() {
+        let path = file.unwrap().path();
+        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+        assert!(!text.contains("opaque-credential"), "{path:?}: {text}");
     }
 }
 
