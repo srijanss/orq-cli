@@ -99,14 +99,26 @@ enum Printed {
     TooLong,
 }
 
-/// The answer in what claude printed in its JSON mode: the text of its result.
-fn claude_output(out: ChildStdout) -> Printed {
+/// All that was printed, or `None` when it is over the answer limit, where reading stops.
+fn capped_text(out: ChildStdout) -> Option<String> {
     let mut bytes = Vec::new();
     let _ = out.take(MAX_ANSWER + 1).read_to_end(&mut bytes);
-    if bytes.len() as u64 > MAX_ANSWER {
-        return Printed::TooLong;
+    (bytes.len() as u64 <= MAX_ANSWER).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The answer an agent asked for plain text printed: all of it, whatever it looks like.
+fn text_output(out: ChildStdout) -> Printed {
+    match capped_text(out) {
+        Some(text) => Printed::Answer(ReviewerAnswer { text, usage: None }),
+        None => Printed::TooLong,
     }
-    let out = String::from_utf8_lossy(&bytes).into_owned();
+}
+
+/// The answer in what claude printed in its JSON mode: the text of its result.
+fn claude_output(out: ChildStdout) -> Printed {
+    let Some(out) = capped_text(out) else {
+        return Printed::TooLong;
+    };
     let answer = out.lines().rev().find_map(|line| {
         let result: Value = serde_json::from_str(line.trim()).ok()?;
         let text = result["result"].as_str()?.to_string();
@@ -381,7 +393,10 @@ impl DeliveryReviewer for AgentDeliveryReviewer {
         let at = json_argv.len() - 1;
         json_argv.splice(at..at, [format, "json"].map(str::to_string));
         // Events orq cannot read cost the token numbers, not the review: it is asked for as text.
-        for argv in [json_argv, text_argv] {
+        let json_output = if claude { claude_output } else { pi_output };
+        let asks: [(_, fn(ChildStdout) -> Printed); 2] =
+            [(json_argv, json_output), (text_argv, text_output)];
+        for (argv, read) in asks {
             let answer = run_agent_logged(
                 &self.agent,
                 "delivery reviewer",
@@ -389,7 +404,7 @@ impl DeliveryReviewer for AgentDeliveryReviewer {
                 &self.cwd,
                 &self.log,
                 self.timeout,
-                if claude { claude_output } else { pi_output },
+                read,
             )?;
             if let Some(answer) = answer {
                 return Ok(answer);

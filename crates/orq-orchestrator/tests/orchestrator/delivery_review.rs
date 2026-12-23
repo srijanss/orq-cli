@@ -1317,6 +1317,21 @@ fn a_pi_whose_events_hold_no_answer_is_asked_again_for_plain_text() {
 }
 
 #[test]
+fn a_plain_text_answer_without_end_is_stopped_at_the_size_limit_though_it_starts_like_an_event() {
+    let body = format!(
+        "{}[ -z \"$json\" ] || {{ echo '{{\"type\":\"other\"}}'; exit; }}\n\
+         echo '{{\"type\":\"answer\"}}'\nexec yes {}\n",
+        json_mode_of("pi"),
+        "a".repeat(1000)
+    );
+    let (mut reviewer, _dir) = pi_reviewer("endless-text", &body, Duration::from_secs(20));
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("bytes"), "{reason}");
+}
+
+#[test]
 fn a_pi_whose_model_failed_gives_no_answer_and_only_the_status_of_its_error() {
     let cases = [
         ("status", "error", "429 slow down", "failed (status 429)"),
