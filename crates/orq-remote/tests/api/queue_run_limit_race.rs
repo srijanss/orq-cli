@@ -356,7 +356,7 @@ fn a_launched_run_with_no_record_and_no_refusal_still_fails_its_entry() {
     assert!(
         q["paused"]
             .as_str()
-            .is_some_and(|why| why.contains("cannot be read")),
+            .is_some_and(|why| why.contains("never started")),
         "stop on failure pauses the queue: {q}"
     );
     let failed = entry(&s, "alpha", "A-01");

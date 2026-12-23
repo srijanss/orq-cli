@@ -153,6 +153,7 @@ impl StoreProjects {
             return false;
         };
         let runs = RunStore::new(&self.roots.state);
+        let starting = Starting::of(&self.roots);
         let Ok(roots) = store.queued_projects() else {
             return false;
         };
@@ -169,12 +170,12 @@ impl StoreProjects {
                 .iter()
                 .any(|entry| match (&entry.run, entry.failed) {
                     (Some(run), false) => !matches!(
-                        settle(&store, &runs, run, None, wait),
+                        starting.settle(&store, &runs, run, None, wait),
                         Settled::Going | Settled::InReview(_)
                     ),
                     // A failed entry whose run recovered since is settled again at once.
                     (Some(run), true) => !matches!(
-                        settle(&store, &runs, run, None, wait),
+                        starting.settle(&store, &runs, run, None, wait),
                         Settled::Failed(_) | Settled::MrClosed
                     ),
                     _ => false,
@@ -207,11 +208,13 @@ impl StoreProjects {
         // The queued Accepts this round read as going, as (run, entry): each holds its slot for the whole
         // round, though its tests end partway through, and what they ended with is acted on next round.
         let mut accepts_going = Vec::new();
+        let starting = Starting::of(&self.roots);
         self.adopt_late(store, &runs, id, git, root)
             .map_err(failed)?;
         for entry in store.queue(root).map_err(failed)?.entries {
             let Some(run) = &entry.run else { continue };
             let mut run = run.clone();
+            starting.recorded(&runs, &run);
             // A start's run is named by its feature, as before the queue held other actions.
             let what = entry
                 .action
@@ -230,7 +233,7 @@ impl StoreProjects {
                     Some(root),
                     settings.queue_wait_for_review,
                 ),
-                _ => settle(
+                _ => starting.settle(
                     store,
                     &runs,
                     &run,
@@ -418,7 +421,7 @@ impl StoreProjects {
                 .iter()
                 .filter(|start| start.project == project_id)
                 .map(|start| (start.run.clone(), start.feature.clone()));
-            for going in started_here.chain(self.queued_accepts_going(&now, &runs)) {
+            for going in started_here.chain(self.queued_going(&now, &runs)) {
                 if !accepting.iter().any(|(run, _)| *run == going.0) {
                     accepting.push(going);
                 }
@@ -457,7 +460,7 @@ impl StoreProjects {
                         .map(|start| (start.project.clone(), start.run.clone()));
                     for going in held
                         .chain(this_round)
-                        .chain(self.machine_queued_accepts_going(store, &runs)?)
+                        .chain(self.machine_queued_going(store, &runs)?)
                     {
                         if !all.iter().any(|(_, run)| *run == going.1) {
                             all.push(going);
@@ -488,6 +491,7 @@ impl StoreProjects {
                     );
                     match self.start_queued_action(id, action) {
                         Ok(RunControlOutcome::Done(run)) => {
+                            starting.expect(&runs, &run, None);
                             store
                                 .queue_started(root, &entry.feature, &run)
                                 .map_err(failed)?;
@@ -569,6 +573,7 @@ impl StoreProjects {
                         Ok(RunStart::Started(run) | RunStart::StartedWithWarning { run, .. }) => {
                             // Removed while it started, the queue no longer follows the run, which
                             // goes on; removed and added again, the new entry follows this run.
+                            starting.expect(&runs, &run, None);
                             store
                                 .queue_started(root, &entry.feature, &run)
                                 .map_err(failed)?;
@@ -762,7 +767,7 @@ impl StoreProjects {
             .active_project_runs(&orq_git::project_id(git))
             .map_err(|error| format!("{error:?}"))?;
         let queue = store.queue(&root).map_err(failed)?;
-        for going in self.queued_accepts_going(&queue, &runs) {
+        for going in self.queued_going(&queue, &runs) {
             if !active.iter().any(|(run, _)| *run == going.0) {
                 active.push(going);
             }
@@ -847,28 +852,18 @@ impl StoreProjects {
         run: &str,
         by: StartedBy,
     ) -> std::io::Result<()> {
+        let starting = Starting::of(&self.roots);
+        starting.expect(runs, run, Some((feature, by)));
         store.queue_started(root, feature, run)?;
         match runs.load(run) {
             Ok(record) => {
-                let event = orq_orchestrator::Event {
-                    schema_version: 1,
-                    event_id: format!(
-                        "{run}-queue-adopted-{}",
-                        orq_orchestrator::feature_id(feature)
-                    ),
-                    run_id: run.to_string(),
-                    project_id: record.project_id.clone(),
-                    feature_id: record.feature_id.clone(),
-                    kind: ADOPTED_EVENT.to_string(),
-                    stage: None,
-                    attempt: 1,
-                    occurred_at: utc_now(),
-                    payload: json!({"feature": feature, "by": by.as_str()}),
-                };
-                if let Err(error) = runs.append_event(&event) {
-                    eprintln!("orq: cannot record that the queue took {run}: {error:?}");
-                }
+                let note = json!({"feature": feature, "by": by.as_str()});
+                append_adopted(runs, &record, note);
+                // Noted: nothing is left to write for it.
+                let _ = std::fs::remove_file(starting.0.join(run));
             }
+            // It notes itself once the record is there.
+            Err(orq_orchestrator::StoreError::NotFound(_)) => {}
             Err(error) => eprintln!("orq: cannot record that the queue took {run}: {error:?}"),
         }
         let now = std::time::SystemTime::now()
@@ -957,34 +952,37 @@ impl StoreProjects {
         }
     }
 
-    /// The runs of `queue`'s Accepts whose tests are running, as (run, entry) like the active runs.
-    fn queued_accepts_going(&self, queue: &RunQueue, runs: &RunStore) -> Vec<(String, String)> {
+    /// The runs of `queue` that hold a slot no run record shows: its Accepts whose tests are running
+    /// and the runs still starting, as (run, entry) like the active runs.
+    fn queued_going(&self, queue: &RunQueue, runs: &RunStore) -> Vec<(String, String)> {
+        let starting = Starting::of(&self.roots);
         queue
             .entries
             .iter()
-            .filter(|entry| {
-                matches!(
+            .filter(|entry| !entry.failed)
+            .filter_map(|entry| {
+                let run = entry.run.as_ref()?;
+                let accept = matches!(
                     entry.action,
                     Some(QueueAction {
                         kind: QueueKind::Accept,
                         ..
                     })
-                ) && !entry.failed
-            })
-            .filter_map(|entry| {
-                let run = entry.run.as_ref()?;
-                let accepting = self.being_accepted(run).is_some()
-                    || runs.events(run).is_ok_and(|events| {
-                        orq_orchestrator::summarize_run(&events).phase == RunPhase::Accepting
-                    });
-                accepting.then(|| (run.clone(), entry.feature.clone()))
+                );
+                let accepting = accept
+                    && (self.being_accepted(run).is_some()
+                        || runs.events(run).is_ok_and(|events| {
+                            orq_orchestrator::summarize_run(&events).phase == RunPhase::Accepting
+                        }));
+                (accepting || starting.still(runs, run))
+                    .then(|| (run.clone(), entry.feature.clone()))
             })
             .collect()
     }
 
-    /// The queued Accepts of every project's queue in `store` whose tests are running, as (project id,
-    /// run id) like the machine's active runs.
-    fn machine_queued_accepts_going(
+    /// [`Self::queued_going`] of every project's queue in `store`, as (project id, run id) like the
+    /// machine's active runs.
+    fn machine_queued_going(
         &self,
         store: &Store,
         runs: &RunStore,
@@ -994,7 +992,7 @@ impl StoreProjects {
             let queue = store
                 .queue(Path::new(&root))
                 .map_err(|error| error.to_string())?;
-            for (run, _) in self.queued_accepts_going(&queue, runs) {
+            for (run, _) in self.queued_going(&queue, runs) {
                 let project = runs
                     .load(&run)
                     .map_or_else(|_| String::new(), |record| record.project_id);
@@ -2591,6 +2589,137 @@ impl PullWarning {
         if names("remote", remote) && names("target", target) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+}
+
+/// How long a launched run may take to write its record before it counts as never started.
+const STARTING_LIMIT_SECS: i64 = 60;
+
+/// The runs a queue took or started before they wrote their record, each a file under the state
+/// root, which outlasts the server's restarts, holding the note to write on the run once it has one.
+struct Starting(std::path::PathBuf);
+
+impl Starting {
+    fn of(roots: &orq_core::storage::StorageRoots) -> Self {
+        Self(roots.state.join("queue-starting"))
+    }
+
+    /// Waits for `run`'s record, when it has none yet, with `note` to write on it then.
+    fn expect(&self, runs: &RunStore, run: &str, note: Option<(&str, StartedBy)>) {
+        if !unrecorded(runs, run) {
+            return;
+        }
+        let note = note.map(|(feature, by)| json!({"feature": feature, "by": by.as_str()}));
+        if let Err(error) = std::fs::create_dir_all(&self.0)
+            .and_then(|()| std::fs::write(self.0.join(run), json!(note).to_string()))
+        {
+            eprintln!("orq: cannot record that {run} is starting: {error}");
+        }
+    }
+
+    /// Whether `run` is one waited for that still has no record.
+    fn awaits(&self, runs: &RunStore, run: &str) -> bool {
+        self.0.join(run).exists() && unrecorded(runs, run)
+    }
+
+    /// Writes the note kept for `run` once its record is there, and stops waiting for it.
+    fn recorded(&self, runs: &RunStore, run: &str) {
+        let Ok(text) = std::fs::read_to_string(self.0.join(run)) else {
+            return;
+        };
+        let Ok(record) = runs.load(run) else { return };
+        let note: Value = serde_json::from_str(&text).unwrap_or_default();
+        if !note.is_null() {
+            append_adopted(runs, &record, note);
+        }
+        let _ = std::fs::remove_file(self.0.join(run));
+    }
+
+    /// Whether `run` is still starting: waited for, its process there and the limit not passed.
+    fn still(&self, runs: &RunStore, run: &str) -> bool {
+        if !self.awaits(runs, run) {
+            return false;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        now.saturating_sub(run_started_at(run).0) < STARTING_LIMIT_SECS && has_process(run)
+    }
+
+    /// [`settle`], for a run that may not have written its record yet: it is going while it is
+    /// still starting, and failed as never started after that.
+    fn settle(
+        &self,
+        store: &Store,
+        runs: &RunStore,
+        run: &str,
+        repo: Option<&Path>,
+        wait: bool,
+    ) -> Settled {
+        let settled = settle(store, runs, run, repo, wait);
+        // A refused start never writes a record: nothing is left to wait for.
+        if matches!(settled, Settled::LimitRefused) {
+            let _ = std::fs::remove_file(self.0.join(run));
+        }
+        if !matches!(settled, Settled::Failed(_)) || !self.awaits(runs, run) {
+            return settled;
+        }
+        if self.still(runs, run) {
+            return Settled::Going;
+        }
+        // Looked at again: it may have written its record, or its refusal, as its process ended.
+        match settle(store, runs, run, repo, wait) {
+            Settled::Failed(_) if self.awaits(runs, run) => {
+                Settled::Failed(Some("it never started".to_string()))
+            }
+            settled => settled,
+        }
+    }
+}
+
+/// Whether run `run` has no record.
+fn unrecorded(runs: &RunStore, run: &str) -> bool {
+    matches!(
+        runs.load(run),
+        Err(orq_orchestrator::StoreError::NotFound(_))
+    )
+}
+
+/// Whether a process names `run` as its run, as the detached runner of a launch does. Without a
+/// `/proc` to look in, one may.
+fn has_process(run: &str) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    let named = format!("\0--run-id\0{run}\0").into_bytes();
+    processes.flatten().any(|process| {
+        std::fs::read(process.path().join("cmdline"))
+            .is_ok_and(|line| line.windows(named.len()).any(|part| part == named))
+    })
+}
+
+/// Writes `record`'s run the `queue.adopted` event saying `note`: the feature it was taken for and
+/// where it was started.
+fn append_adopted(runs: &RunStore, record: &orq_orchestrator::RunRecord, note: Value) {
+    let run = &record.run_id;
+    let feature = note["feature"].as_str().unwrap_or_default();
+    let event = orq_orchestrator::Event {
+        schema_version: 1,
+        event_id: format!(
+            "{run}-queue-adopted-{}",
+            orq_orchestrator::feature_id(feature)
+        ),
+        run_id: run.clone(),
+        project_id: record.project_id.clone(),
+        feature_id: record.feature_id.clone(),
+        kind: ADOPTED_EVENT.to_string(),
+        stage: None,
+        attempt: 1,
+        occurred_at: utc_now(),
+        payload: note,
+    };
+    if let Err(error) = runs.append_event(&event) {
+        eprintln!("orq: cannot record that the queue took {run}: {error:?}");
     }
 }
 
