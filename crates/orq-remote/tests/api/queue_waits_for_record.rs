@@ -6,6 +6,7 @@ use crate::support::{self, git, git_repo_on_main, repo_run, write_ledger, NOON};
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
@@ -50,11 +51,13 @@ impl RunLauncher for Launcher {
             .unwrap()
             .as_secs();
         let mut runners = self.runners.lock().unwrap();
+        // Unique across the tests of this process: `has_process` looks at every process.
+        static SEQUENCE: AtomicU32 = AtomicU32::new(1);
         let run = format!(
             "run-{}-{}-{}",
             now - self.age,
             std::process::id(),
-            runners.len() + 1
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
         runners.push((run.clone(), self.alive.then(|| Runner::of(&run))));
         Ok(run)
@@ -176,6 +179,25 @@ fn a_run_still_starting_holds_its_slot() {
 
     assert_eq!(s.launcher.runners.lock().unwrap().len(), 1);
     assert_eq!(state(&s), ("running".to_string(), Value::Null));
+}
+
+#[test]
+fn a_run_still_starting_holds_the_machine_slot_against_a_web_start() {
+    let s = setup("record-machine", 2, 0, true);
+    std::fs::write(
+        s.roots.config_file(),
+        "remote_actions = true\n[runs]\nmax_active = 1\n",
+    )
+    .unwrap();
+    let beta = git_repo_on_main(&s.scan, "beta");
+    write_ledger(&beta, &[("COM-03", "pending", &[])]);
+    start(&s);
+
+    let path = "/api/projects/beta/features/COM-03/runs";
+    let (status, reply) = support::send(&s.roots, &provider(&s), "POST", path, b"{}");
+
+    assert_eq!(status, 202, "{reply}");
+    assert_eq!(s.launcher.runners.lock().unwrap().len(), 1, "{reply}");
 }
 
 #[test]

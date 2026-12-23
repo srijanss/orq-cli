@@ -760,7 +760,14 @@ impl StoreProjects {
         // Everything that can fail is read before the queue changes, so a failed read leaves it as it was.
         let runs = RunStore::new(&self.roots.state);
         let settings = self.settings_of_git(git)?;
-        let machine = self.machine_runs_now()?;
+        let mut machine = self.machine_runs_now()?;
+        if machine.limits.max_active.is_some() {
+            for going in self.machine_queued_going(&store, &runs)? {
+                if !machine.active.iter().any(|(_, run)| *run == going.1) {
+                    machine.active.push(going);
+                }
+            }
+        }
         let waits = LimitWaits::of(&self.roots, git);
         // The slots are counted as a round counts them: a queued Accept running its tests holds one.
         let mut active = runs
