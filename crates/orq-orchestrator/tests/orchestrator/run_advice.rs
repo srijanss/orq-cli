@@ -49,9 +49,12 @@ impl Adviser for FakeAdviser<'_> {
         (!self.investigates).then(|| AdviceBrief {
             specs: vec![(
                 "COM-02".into(),
-                "Write mine.txt. Accepted: no newline.".into(),
+                format!("Write mine.txt. Accepted: no newline. Not {SECRET}."),
             )],
-            ledger: vec![("known-gap".into(), "the gap everyone knows".into())],
+            ledger: vec![(
+                "known-gap".into(),
+                format!("the gap everyone knows, {SECRET}"),
+            )],
             usable_name: |name| !name.contains(' '),
         })
     }
@@ -367,7 +370,7 @@ fn a_secret_reaches_neither_the_session_nor_the_stored_advice() {
     .unwrap();
     let mut finding = open_leak();
     finding["claim"] = json!(format!("the file holds {SECRET}"));
-    let head = crate::support::head(&w.worktree);
+    let head = crate::support::commit_file(&w.worktree, "key.txt", SECRET, "key");
     write_review(&w.worktree, &w.base, &head, 3, &[finding]);
     end(&w, "failed", &format!("refused {SECRET}"));
     request_advice(&w.store, "run-1", None).unwrap();
@@ -379,7 +382,9 @@ fn a_secret_reaches_neither_the_session_nor_the_stored_advice() {
     let mut adviser = FakeAdviser::answering(answer);
     work(&w, &mut adviser);
 
-    assert!(adviser.prompts[0].contains("the file holds"));
+    for given in ["the file holds", "+++ b/key.txt", "Accepted: no newline."] {
+        assert!(adviser.prompts[0].contains(given), "{given}");
+    }
     assert!(!adviser.prompts[0].contains("ghp_"));
     assert!(!adviser.prompts[0].contains("ghij0123"));
     let advice = shown(&w).unwrap();
