@@ -304,13 +304,34 @@ fn a_run_resumed_or_discarded_meanwhile_ends_the_session_and_drops_its_answer() 
 }
 
 #[test]
+fn a_run_that_ends_again_meanwhile_keeps_the_request_of_its_new_ending() {
+    let w = world("ended-again-meanwhile");
+    end(&w, "blocked", "x");
+    request_advice(&w.store, "run-1", None).unwrap();
+    let mut adviser = FakeAdviser::answering(resume_answer()).while_it_works(|| {
+        end(&w, "failed", "the tests failed");
+        assert!(request_advice(&w.store, "run-1", None).unwrap());
+    });
+    work(&w, &mut adviser);
+    assert_eq!(shown(&w).unwrap()["status"], "working");
+
+    let mut next = FakeAdviser::answering(resume_answer());
+    assert!(work(&w, &mut next));
+    assert!(next.prompts[0].contains("the tests failed"));
+    assert_eq!(shown(&w).unwrap()["current"], true);
+}
+
+#[test]
 fn a_server_that_stops_leaves_the_request_for_the_next_one() {
     let w = world("server-stops");
     end(&w, "blocked", "x");
     request_advice(&w.store, "run-1", None).unwrap();
-    let mut adviser = FakeAdviser::answering(resume_answer());
-    advise_next(&w.store, &mut adviser, &|| true).unwrap();
+    let stopping = std::cell::Cell::new(false);
+    let mut stopped = FakeAdviser::answering(resume_answer()).while_it_works(|| stopping.set(true));
+    advise_next(&w.store, &mut stopped, &|| stopping.get()).unwrap();
+    assert_eq!(stopped.prompts.len(), 1);
     assert_eq!(shown(&w).unwrap()["status"], "working");
+    let mut adviser = FakeAdviser::answering(resume_answer());
     assert!(work(&w, &mut adviser));
     assert_eq!(shown(&w).unwrap()["status"], "advised");
 }

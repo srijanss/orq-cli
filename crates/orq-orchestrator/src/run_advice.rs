@@ -100,8 +100,37 @@ pub fn request_advice(
         return Ok(false);
     };
     let request = json!({"run_id": run_id, "ending": ending.event_id, "repo": repo});
+    let _requests = lock_requests(store)?;
     write(&file(store, WAITING, run_id)?, &request)?;
     Ok(true)
+}
+
+/// Held while a request is written, or read again and removed.
+fn lock_requests(store: &RunStore) -> Result<fs::File, StoreError> {
+    let lock = open_lock(store, ".requests")?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// The lock file `name`: let go when it is closed, and by the system if this process dies.
+fn open_lock(store: &RunStore, name: &str) -> Result<fs::File, StoreError> {
+    let dir = store.root().join(ADVICE_DIR);
+    fs::create_dir_all(&dir)?;
+    Ok(fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(name))?)
+}
+
+/// Removes `request`, but not one that took its place because the run ended again meanwhile.
+fn drop_request(store: &RunStore, run_id: &str, request: &Value) -> Result<(), StoreError> {
+    let _requests = lock_requests(store)?;
+    let path = file(store, WAITING, run_id)?;
+    match read(&path)? {
+        Some(now) if now["ending"] == request["ending"] => remove(&path),
+        _ => Ok(()),
+    }
 }
 
 /// Whether a run with these events ended in a way that is looked into: blocked, failed or needing review,
@@ -168,12 +197,8 @@ pub fn advise_next(
     if waiting.is_empty() {
         return Ok(false);
     }
-    // Held while the session works, and let go by the system if this process dies.
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(store.root().join(ADVICE_DIR).join(".working"))?;
+    // Held while the session works.
+    let lock = open_lock(store, ".working")?;
     if lock.try_lock().is_err() {
         return Ok(false);
     }
@@ -195,7 +220,7 @@ pub fn advise_next(
         match stands_at(store, &run_id, ending) {
             Ok(true) => {}
             Ok(false) => {
-                remove(&request_file)?;
+                drop_request(store, &run_id, &request)?;
                 continue;
             }
             // Its events may be being written.
@@ -212,15 +237,15 @@ pub fn advise_next(
             if stopping() {
                 return Ok(false);
             }
-            remove(&request_file)?;
+            drop_request(store, &run_id, &request)?;
             continue;
         };
         if matches!(stands_at(store, &run_id, ending), Ok(false)) {
-            remove(&request_file)?;
+            drop_request(store, &run_id, &request)?;
             return Ok(true);
         }
         write(&file(store, GIVEN, &run_id)?, &advice)?;
-        remove(&request_file)?;
+        drop_request(store, &run_id, &request)?;
         // Discarded while it was written: the discard found nothing to take.
         if matches!(store.load(&run_id), Err(StoreError::NotFound(_))) {
             remove(&file(store, GIVEN, &run_id)?)?;
