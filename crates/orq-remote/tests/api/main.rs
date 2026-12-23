@@ -53,6 +53,7 @@ mod projects_review_scope;
 mod projects_reviews_query;
 mod projects_route;
 mod projects_run_accept;
+mod projects_run_advice;
 mod projects_run_control;
 mod projects_run_discard;
 mod projects_run_failure_log;

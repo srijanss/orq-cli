@@ -8,6 +8,9 @@ use crate::implement::{next_event_id, now_rfc3339};
 use crate::run_status::{summarize_run, RunPhase};
 use crate::store::{Event, RunStore};
 
+/// Why a run its owner stopped failed.
+pub(crate) const STOPPED_BY_THE_USER: &str = "stopped by the user";
+
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const POLLS_PER_SIGNAL: u32 = 30;
 
@@ -144,7 +147,7 @@ pub fn stop_run(
             stage: None,
             attempt: 1,
             occurred_at: now_rfc3339(),
-            payload: serde_json::json!({ "reason": "stopped by the user" }),
+            payload: serde_json::json!({ "reason": STOPPED_BY_THE_USER }),
         })
         .map_err(|e| e.to_string())
 }

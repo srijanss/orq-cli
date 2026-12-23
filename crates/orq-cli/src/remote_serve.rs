@@ -497,7 +497,10 @@ fn run(args: &[OsString]) -> ExitCode {
         std::time::Duration::from_secs(5),
         move || orq_core::remote_inbox::ServerControl::restart_pending(&*hold),
     );
+    let advice_rounds = AdviceRounds::start(&state_roots.state);
     let stop = wait_for_stop(&restart);
+    // A session that looks into a run is ended, not waited for: the next server starts it again.
+    drop(advice_rounds);
     // In-flight requests finish and event streams close as the server stops.
     drop(queue_rounds);
     drop(push_rounds);
@@ -530,6 +533,57 @@ fn run(args: &[OsString]) -> ExitCode {
     let err = std::os::unix::process::CommandExt::exec(&mut command);
     let _ = std::fs::remove_file(&marker);
     fail(format!("cannot start {}: {err}", target.display()))
+}
+
+/// Looks into the runs that stopped, one at a time, for as long as it is kept.
+struct AdviceRounds {
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AdviceRounds {
+    fn start(state: &Path) -> Self {
+        use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let store = orq_orchestrator::RunStore::new(state);
+        let mut adviser = crate::pipeline::ImplementerAdviser {
+            store: orq_orchestrator::RunStore::new(state),
+        };
+        let thread = std::thread::spawn(move || {
+            let stopping = || !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
+            let mut said = String::new();
+            loop {
+                let wait = match orq_orchestrator::advise_next(&store, &mut adviser, &stopping) {
+                    Ok(true) => std::time::Duration::ZERO,
+                    Ok(false) => std::time::Duration::from_secs(5),
+                    Err(err) => {
+                        let why = format!("{err:?}");
+                        if why != said {
+                            eprintln!("orq serve: cannot look into the stopped runs: {why}");
+                            said = why;
+                        }
+                        std::time::Duration::from_secs(5)
+                    }
+                };
+                if !matches!(stopped.recv_timeout(wait), Err(RecvTimeoutError::Timeout)) {
+                    break;
+                }
+            }
+        });
+        AdviceRounds {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for AdviceRounds {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Snapshots orq.db now when the newest snapshot is over a day old, and checks again every hour for as

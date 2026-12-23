@@ -219,7 +219,7 @@ fn message_text(message: &Value) -> String {
 
 /// Runs the agent in `cwd`, in a process group of its own, and returns the answer `read` finds in
 /// what it printed (`None` when there is none); its errors are kept nowhere. Stopped, with
-/// everything it started, at `timeout`.
+/// everything it started, at `timeout` or once `stop` says so.
 fn run_agent(
     agent: &ReviewerAgent,
     role: &str,
@@ -227,6 +227,7 @@ fn run_agent(
     cwd: &Path,
     timeout: Duration,
     read: fn(ChildStdout) -> Printed,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<ReviewerAnswer>, String> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(&agent.program)
@@ -251,6 +252,7 @@ fn run_agent(
             Ok(Some(status)) => break Ok(status),
             // Not every agent ends when its output is closed at the cap.
             Ok(None) if matches!(printed, Some(Printed::TooLong)) => break Err(too_long()),
+            Ok(None) if stop() => break Err(format!("the {role} was stopped")),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => break Err(format!("the {role} did not answer within {timeout:?}")),
             Err(e) => {
@@ -349,7 +351,7 @@ impl TokenUsage {
 
     /// As stored with the review; nothing when the harness counted nothing. A cost of nothing is a
     /// harness that knows no price. No name says "token": `redact` blanks the value of one that does.
-    fn stored(self) -> Option<Value> {
+    pub(crate) fn stored(self) -> Option<Value> {
         if self.input == 0 && self.cached_input == 0 && self.output == 0 {
             return None;
         }
@@ -387,17 +389,27 @@ pub struct AgentDeliveryReviewer {
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        self.session("delivery reviewer", prompt)
+        self.session("delivery reviewer", prompt, &|| false)
     }
 
     fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        self.session("second agent", prompt)
+        self.session("second agent", prompt, &|| false)
     }
 }
 
 impl AgentDeliveryReviewer {
+    /// The same read-only session, to advise on a stopped run: ended early once `stop` says so.
+    pub fn advise(&self, prompt: &str, stop: &dyn Fn() -> bool) -> Result<ReviewerAnswer, String> {
+        self.session("adviser", prompt, stop)
+    }
+
     /// The answer of a session of the agent given `prompt`; why there is none calls it `role`.
-    fn session(&self, role: &str, prompt: &str) -> Result<ReviewerAnswer, String> {
+    fn session(
+        &self,
+        role: &str,
+        prompt: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<ReviewerAnswer, String> {
         let text_argv = agent_argv(&self.agent, prompt.to_string())
             .map_err(|_| format!("the {role} cannot use the {} harness", self.agent.harness))?;
         let claude = self.agent.harness == "claude";
@@ -411,7 +423,15 @@ impl AgentDeliveryReviewer {
         let asks: [(_, fn(ChildStdout) -> Printed); 2] =
             [(json_argv, json_output), (text_argv, text_output)];
         for (argv, read) in asks {
-            let answer = run_agent(&self.agent, role, &argv, &self.cwd, self.timeout, read)?;
+            let answer = run_agent(
+                &self.agent,
+                role,
+                &argv,
+                &self.cwd,
+                self.timeout,
+                read,
+                stop,
+            )?;
             if let Some(answer) = answer {
                 return Ok(answer);
             }
@@ -511,13 +531,13 @@ pub enum DeliveryReviewOutcome {
 }
 
 /// The final diff of a run: its merge base with the target branch, its head and the diff between.
-struct FinalDiff {
+pub(crate) struct FinalDiff {
     base_sha: String,
     head_sha: String,
-    diff: String,
+    pub(crate) diff: String,
 }
 
-fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
+pub(crate) fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
     let git = |args: &[&str]| -> Result<String, String> {
         let out = git_raw(&record.worktree, args).map_err(|e| e.to_string())?;
         if out.success {
@@ -720,7 +740,7 @@ const INPUT_FILE: &str = "delivery-review-input.md";
 const INVALID_REASON_LIMIT: usize = 1024;
 
 /// At most the first `limit` bytes of `text`, cut at a character boundary.
-fn cut(text: &str, limit: usize) -> &str {
+pub(crate) fn cut(text: &str, limit: usize) -> &str {
     let mut end = limit.min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;

@@ -123,6 +123,7 @@ mod web_review_risk_cards;
 mod web_review_timestamp;
 mod web_run_accept;
 mod web_run_accepting;
+mod web_run_advice;
 mod web_run_controls;
 mod web_run_discard;
 mod web_run_ending_reason;

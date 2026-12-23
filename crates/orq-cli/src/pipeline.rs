@@ -924,11 +924,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(err) = orq_orchestrator::record_group(&store, &record, &members) {
             let released = finish(&store);
             let message = format!("cannot record the features of the group: {err:?}");
-            if let Err(err) =
-                orq_orchestrator::record_run_completed(&store, &record, "failed", Some(&message))
-            {
-                eprintln!("orq: cannot record the end of {run_id}: {err:?}");
-            }
+            record_end(&store, &record, options, "failed", Some(&message));
             if let Err(lock) = released {
                 eprintln!("orq: the feature locks of {run_id} were not released: {lock:?}");
             }
@@ -1007,11 +1003,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(err) = orq_orchestrator::record_inherited_implement(&store, &record, from) {
             let released = finish(&store);
             let message = format!("cannot record that the agent session already finished: {err:?}");
-            if let Err(err) =
-                orq_orchestrator::record_run_completed(&store, &record, "failed", Some(&message))
-            {
-                eprintln!("orq: cannot record the end of {run_id}: {err:?}");
-            }
+            record_end(&store, &record, options, "failed", Some(&message));
             if let Err(lock) = released {
                 eprintln!("orq: the feature lock of {run_id} was not released: {lock:?}");
             }
@@ -1031,11 +1023,7 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
         if let Err(lock) = released {
             message.push_str(&format!("; the feature lock was not released: {lock:?}"));
         }
-        if let Err(err) =
-            orq_orchestrator::record_run_completed(&store, &record, "failed", Some(&message))
-        {
-            eprintln!("orq: cannot record the end of {run_id}: {err:?}");
-        }
+        record_end(&store, &record, options, "failed", Some(&message));
         announce(
             &settings,
             repo,
@@ -1152,14 +1140,8 @@ fn execute_run(options: &Options<'_>) -> Result<Report, StartError> {
     }
     // A paused run has not ended: its `run.paused` event is already recorded.
     if report.ending != Ending::Paused {
-        if let Err(err) = orq_orchestrator::record_run_completed(
-            &store,
-            &record,
-            report.ending.name(),
-            report.detail.as_deref(),
-        ) {
-            eprintln!("orq: cannot record the end of {}: {err:?}", report.run_id);
-        }
+        let ending = report.ending.name();
+        record_end(&store, &record, options, ending, report.detail.as_deref());
     }
     if report.ending == Ending::Failed && settings.explain_failures != Some(false) {
         explain_failure(
@@ -4769,6 +4751,95 @@ fn delivery_agent(
         cwd: record.worktree.clone(),
         timeout: DELIVERY_REVIEW_TIMEOUT,
     })
+}
+
+/// Records how a run ended, and asks for advice on an ending that gets any: the run does not wait for it, and
+/// ends the same without it. An investigate run gets none.
+fn record_end(
+    store: &RunStore,
+    record: &RunRecord,
+    options: &Options<'_>,
+    ending: &str,
+    reason: Option<&str>,
+) {
+    let run_id = &record.run_id;
+    if let Err(err) = orq_orchestrator::record_run_completed(store, record, ending, reason) {
+        eprintln!("orq: cannot record the end of {run_id}: {err:?}");
+        return;
+    }
+    let ledger = orq_features::ledger_path(options.project);
+    if investigate_feature(&ledger, options.features).is_some() {
+        return;
+    }
+    let repo = Some(options.project.root.as_path());
+    if let Err(err) = orq_orchestrator::request_advice(store, run_id, repo) {
+        eprintln!("orq: cannot ask for advice on {run_id}: {err:?}");
+    }
+}
+
+/// Looks into stopped runs for `orq serve`: a read-only session of each run's own implementer.
+pub(crate) struct ImplementerAdviser {
+    pub(crate) store: RunStore,
+}
+
+impl orq_orchestrator::Adviser for ImplementerAdviser {
+    fn brief(
+        &mut self,
+        record: &RunRecord,
+        checkout: &Path,
+    ) -> Option<orq_orchestrator::AdviceBrief> {
+        // The project's own ledger, as the run read it, not the copy a worktree may have.
+        let project = orq_git::resolve_project(checkout).ok();
+        let main = project.as_ref().and_then(orq_git::main_checkout_root);
+        let project = main
+            .and_then(|root| orq_git::resolve_project(&root).ok())
+            .or(project);
+        let ledger = project.map(|project| orq_features::ledger_path(&project));
+        let members = orq_orchestrator::run_members(&self.store, &record.run_id)
+            .unwrap_or_else(|_| vec![record.feature_id.clone()]);
+        let (mut specs, mut others) = (Vec::new(), Vec::new());
+        if let Some(ledger) = &ledger {
+            if investigate_feature(ledger, &members).is_some() {
+                return None;
+            }
+            specs = feature_specs(ledger, &members);
+            let mut entries = orq_features::load_ledger(ledger).unwrap_or_default();
+            // What is still to be done first: the list is cut at a length.
+            let done = orq_features::LedgerStatus::Known(orq_core::FeatureStatus::Completed);
+            entries.sort_by_key(|entry| entry.status == done);
+            others.extend(
+                entries
+                    .into_iter()
+                    .map(|entry| (entry.feature_name, entry.description.unwrap_or_default())),
+            );
+        }
+        Some(orq_orchestrator::AdviceBrief {
+            specs,
+            ledger: others,
+            usable_name: |name| orq_features::feature_name_problem(name).is_none(),
+        })
+    }
+
+    fn advise(
+        &mut self,
+        record: &RunRecord,
+        checkout: &Path,
+        prompt: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<orq_orchestrator::ReviewerAnswer, String> {
+        let implementer = record
+            .profiles
+            .get("implementer")
+            .ok_or("the run names no implementer")?;
+        let model = ResolvedModel {
+            harness: implementer.harness.clone(),
+            model: implementer.model.clone(),
+            thinking: implementer.thinking.clone(),
+        };
+        let mut agent = delivery_agent(record, "adviser", &model)?;
+        agent.cwd = checkout.to_path_buf();
+        agent.advise(prompt, stop)
+    }
 }
 
 /// Under `ORQ_TEST_SANDBOX=1` an agent outside the temporary directory (`TMPDIR`, else `/tmp`) is not

@@ -740,6 +740,56 @@ fn investigate_shown(events: &[orq_orchestrator::Event]) -> Option<serde_json::V
     Some(serde_json::json!({"report": orq_core::redact::redact(report), "drafts": drafts}))
 }
 
+/// A run's stored advice for its page, without what only orq needs, and whether the feature it suggests is in
+/// the ledger already (the page's Create draft, or a link to the draft).
+fn advice_shown(
+    mut advice: serde_json::Value,
+    ledger: &[orq_features::FeatureEntry],
+) -> serde_json::Value {
+    if let Some(fields) = advice.as_object_mut() {
+        for field in ["run_id", "project_id", "feature", "ending"] {
+            fields.remove(field);
+        }
+        if let Some(suggested) = fields.get_mut("suggested") {
+            let created = ledger
+                .iter()
+                .any(|entry| suggested["name"] == entry.feature_name.as_str());
+            suggested["created"] = created.into();
+        }
+    }
+    advice
+}
+
+/// The page of a run that was discarded, when its advice suggested a feature: only that is left of it.
+/// `key` is the project it is asked for.
+fn discarded_run_shown(
+    store: &orq_orchestrator::RunStore,
+    run: &str,
+    key: &str,
+    ledger: impl Fn() -> Vec<orq_features::FeatureEntry>,
+) -> Option<serde_json::Value> {
+    let advice = orq_orchestrator::run_advice(store, run).ok()??;
+    if advice["project_id"] != key || !advice["suggested"].is_object() {
+        return None;
+    }
+    let feature = advice["feature"].clone();
+    Some(serde_json::json!({
+        "run": {
+            "run_id": run,
+            "feature": feature,
+            "state": "discarded",
+            "stage": null,
+            "started_at": null,
+            "updated_at": null,
+            "target_branch": null,
+            "advice": advice_shown(advice, &ledger()),
+        },
+        "events": [],
+        "review_rounds": 0,
+        "next_cursor": null,
+    }))
+}
+
 /// Adds `missing_report` (why it could not be built) to a run's JSON when the run ended without its report.
 fn add_missing_report(
     row: &mut serde_json::Value,
@@ -4050,8 +4100,17 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             &orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?,
         );
         let store = orq_orchestrator::RunStore::new(&self.roots.state);
+        let project_ledger = || {
+            orq_git::resolve_project(&project.path)
+                .ok()
+                .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
+                .unwrap_or_default()
+        };
         let record = match store.load(run) {
             Ok(record) => record,
+            Err(StoreError::NotFound(_)) if after.is_none() => {
+                return Ok(discarded_run_shown(&store, run, &key, project_ledger));
+            }
             Err(StoreError::NotFound(_)) | Err(StoreError::InvalidRunId(_)) => return Ok(None),
             Err(error) => return Err(format!("run {run} is unreadable: {error:?}")),
         };
@@ -4201,10 +4260,11 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             if let Some(review) = delivery_review_shown(&self.roots, &store, run) {
                 shown["delivery_review"] = review;
             }
-            let ledger = orq_git::resolve_project(&project.path)
-                .ok()
-                .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
-                .unwrap_or_default();
+            let ledger = project_ledger();
+            // Advice that cannot be read leaves the page as it is without any.
+            if let Ok(Some(advice)) = orq_orchestrator::run_advice(&store, run) {
+                shown["advice"] = advice_shown(advice, &ledger);
+            }
             let entry = ledger
                 .iter()
                 .find(|entry| entry.feature_name == record.feature_id);

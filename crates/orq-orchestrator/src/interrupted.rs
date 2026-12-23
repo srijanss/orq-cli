@@ -45,6 +45,8 @@ pub fn reconcile_interrupted(
         occurred_at: now_rfc3339(),
         payload: serde_json::json!({ "reason": format!("interrupted: its process {pid} is gone") }),
     })?;
+    // The ending stands without it.
+    let _ = crate::run_advice::request_advice(store, run_id, None);
     Ok(true)
 }
 

@@ -126,13 +126,19 @@ function decisionOf(run) {
   return run.state === "blocked" && reason !== null && reason.startsWith("needs a decision:") ? reason : null;
 }
 
+// The answer the advice on how the run ended gives for resuming it, or null. Advice on an earlier ending has none.
+function suggestedAnswer(run) {
+  const advice = run.advice;
+  return advice !== null && typeof advice === "object" && advice.current === true && typeof advice.answer === "string" && advice.answer !== "" ? advice.answer : null;
+}
+
 export function RowActions({ run, control, menu = false }) {
   if (control === null || !RUN_ID.test(run.run_id)) return null;
   // Its tests are running in the worktree: nothing may change the run under them, so nothing is offered.
   if (run.state === "accepting") return <span className="run-actions muted" data-accept-busy>{"Accept, Review again, Resume and Discard wait: an accept is running"}</span>;
   // A run that needs review with no escalated review cannot be reviewed again: it takes an accept or discard.
   const noReviewAgain = cannotReviewAgain(run);
-  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} choices={[REVIEW_AGAIN_ANSWER]} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
+  const resume = RESUMABLE.includes(run.state) && !noReviewAgain ? <RunAction kind="resume" tone="primary" icon="rotate" answers={run.state !== "needs_review"} choices={[REVIEW_AGAIN_ANSWER]} suggested={suggestedAnswer(run)} decision={decisionOf(run)} label={run.state === "needs_review" ? "Review again" : "Resume"} question={(reply) => (typeof reply.next === "string" ? "Resume " + run.run_id + " from " + reply.next + "?" : null)} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume")} check={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/resume-check")} token={control.token} onDone={control.onDone} done={(next, reply, answered) => resumedNote(next, run.state === "needs_review" ? null : answered)} /> : null;
   const stop = run.state === "running" || run.state === "pause_requested" ? <RunAction kind="stop" label="Stop" tone="danger" icon="stop" question={"Stop " + run.run_id + "?" + (run.kind === "plan" ? " Claude stops drafting." : " Its process ends and it can be resumed later.")} path={controlPath(control, "runs/" + encodeURIComponent(run.run_id) + "/stop")} token={control.token} onDone={control.onDone} done={() => "Stopped."} /> : null;
   // A Draft with orq run has no worktree or branch to pause, resume, accept or discard: it can only be stopped.
   if (run.kind === "plan") return stop === null ? null : <span className="run-actions">{stop}</span>;
@@ -145,7 +151,7 @@ export function RowActions({ run, control, menu = false }) {
   const accept = acceptable(run) ? <RunAction kind="accept" label="Accept" tone="primary" icon="check" question={acceptQuestion} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={acceptDone} /> : null;
   // A merge-local run accepted before an accept merged such a run: the accept route merges it now.
   const mergeAccepted = run.state === "completed" && run.merge_pending === true ? <RunAction kind="merge-accepted" label={"Merge into " + target} tone="primary" icon="check" question={"Merge " + run.run_id + " into " + target + "? Its tests passed when it was accepted; they run again only if " + target + " moved since."} path={runPath(control, run.run_id, "accept")} token={control.token} onDone={control.onDone} done={() => "Merging " + run.run_id + " into " + target + "."} /> : null;
-  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
+  const queued = (kind, action, label, title, answers = false) => <RunAction kind={kind} label={label} icon="clock" answers={answers} suggested={answers ? suggestedAnswer(run) : null} question={"Queue " + title + " " + run.run_id + "? It starts when the project's limits and queue hours allow."} path={controlPath(control, "queue")} body={{ action, run: run.run_id }} token={control.token} onDone={control.onDone} done={() => "Queued " + title + " " + run.run_id + "."} />;
   const queueResume = !RESUMABLE.includes(run.state) || noReviewAgain ? null : queued("queue-run-resume", "resume", "Queue resume", run.state === "needs_review" ? "Review again" : "Resume", run.state !== "needs_review");
   const queueAccept = acceptable(run) ? queued("queue-run-accept", "accept", "Queue accept", "Accept") : null;
   const model = run.state === "paused" ? <ModelAction run={run} control={control} /> : null;

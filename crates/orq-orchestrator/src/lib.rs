@@ -42,6 +42,7 @@ mod review_events;
 mod review_observe;
 mod review_request;
 mod run_activity;
+mod run_advice;
 mod run_list;
 mod run_settings;
 mod run_status;
@@ -180,6 +181,7 @@ pub use run_activity::{
     activity_line, expected_to_move, newest_log_tail, run_activity, step_lines, test_progress,
     test_total_line, LogTail, RunActivity, TestProgress,
 };
+pub use run_advice::{advise_next, request_advice, run_advice, AdviceBrief, Adviser};
 pub use run_list::{
     list_runs, list_runs_report, mark_merged_runs, work_is_on_target, RunList, RunListing,
 };

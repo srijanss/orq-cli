@@ -199,6 +199,10 @@ impl RunStore {
         }
     }
 
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(crate) fn run_dir(&self, run_id: &str) -> Result<PathBuf, StoreError> {
         let valid = !run_id.is_empty()
             && !run_id.starts_with('.')
@@ -806,7 +810,8 @@ impl RunStore {
     }
 
     /// Delete everything the store keeps for a run: its folder, logs included, and the logs folder a
-    /// run written before logs moved into its folder has. Feature locks are not touched.
+    /// run written before logs moved into its folder has, and its advice but for a suggested feature.
+    /// Feature locks are not touched.
     pub fn remove_run(&self, run_id: &str) -> Result<(), StoreError> {
         let dir = self.run_dir(run_id)?;
         for path in [orq_core::storage::old_run_log_dir(&self.root, run_id), dir] {
@@ -816,6 +821,6 @@ impl RunStore {
                 Err(err) => return Err(err.into()),
             }
         }
-        Ok(())
+        crate::run_advice::run_removed(self, run_id)
     }
 }

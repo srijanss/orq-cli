@@ -10,7 +10,7 @@ import { RUN_ID, featureHref } from "../lib/paths.js";
 import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/runs.js";
 import { spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
-import { DeliveryReview } from "../components/delivery-review.jsx";
+import { DeliveryReview, Usage } from "../components/delivery-review.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
@@ -98,16 +98,77 @@ function InvestigateReport({ run, control, projectId }) {
           <h3>Suggested drafts</h3>
           <ul className="investigate-drafts">
             {drafts.map((draft) => (
-              <li key={draft.name} data-suggested-draft={draft.name}>
-                <strong>{draft.name}</strong>
-                <p>{draft.description}</p>
-                {control === null ? null : <CreateDraft draft={draft} runId={run.run_id} control={control} projectId={projectId} />}
-              </li>
+              <SuggestedDraft key={draft.name} draft={draft} runId={run.run_id} control={control} projectId={projectId} />
             ))}
           </ul>
         </>
       )}
     </div>
+  );
+}
+
+// One suggested draft of a list, with its "Create draft", or the link to it once the ledger has it.
+function SuggestedDraft({ draft, runId, control, projectId }) {
+  return (
+    <li data-suggested-draft={draft.name}>
+      <strong>{draft.name}</strong>
+      <p>{draft.description}</p>
+      {control === null && draft.created !== true ? null : <CreateDraft draft={draft} runId={runId} control={control} projectId={projectId} />}
+    </li>
+  );
+}
+
+// "Advice" under the reason a stopped run ended: what one read-only session made of it, or that it is still
+// working or gave none. It only advises: Resume opens with its answer, and its suggested feature is created as a
+// draft only by its button. Nothing for a run without advice.
+function Advice({ run, control, projectId }) {
+  const advice = run.advice;
+  if (advice === null || typeof advice !== "object") return null;
+  if (advice.status === "working") return <p className="muted" role="status" data-run-advice="working">Advice: a session is looking into why the run ended.</p>;
+  const text = (value) => typeof value === "string" && value !== "";
+  if (advice.status === "none") {
+    return advice.current === true ? <p className="muted" data-run-advice="none">{text(advice.reason) ? "There is no advice: " + advice.reason : "There is no advice."}</p> : null;
+  }
+  const draft = advice.suggested;
+  const suggested = draft !== null && typeof draft === "object" && text(draft.name) && typeof draft.description === "string";
+  const advised = advice.status === "advised" && text(advice.what_happened) && text(advice.recommendation) && text(advice.why);
+  if (!advised && !suggested) return null;
+  return (
+    <section className="investigate-report" data-run-advice={advice.status} aria-label="Advice">
+      <h3>Advice</h3>
+      {advised ? (
+        <>
+          {advice.current === true ? null : <p className="muted">This was about an earlier ending of the run.</p>}
+          <p style={{ whiteSpace: "pre-wrap" }}>{advice.what_happened}</p>
+          <p><strong data-advice-recommendation>{"Recommended: " + advice.recommendation}</strong></p>
+          <p style={{ whiteSpace: "pre-wrap" }}>{advice.why}</p>
+          {text(advice.answer) ? <blockquote data-advice-answer style={{ whiteSpace: "pre-wrap" }}>{advice.answer}</blockquote> : null}
+        </>
+      ) : null}
+      {suggested ? (
+        <>
+          <h3>Suggested feature</h3>
+          <ul className="investigate-drafts"><SuggestedDraft draft={draft} runId={run.run_id} control={control} projectId={projectId} /></ul>
+        </>
+      ) : null}
+      <Usage usage={advice.usage} label="Advice tokens" />
+    </section>
+  );
+}
+
+// What is left of a run that was discarded: the feature its advice suggested, which can still become a draft.
+function DiscardedRun({ run, listPath, control, projectId }) {
+  return (
+    <section className="card feature-detail run-detail" data-run-discarded>
+      <div className="feature-detail-head">
+        <button type="button" className="back-arrow" data-back="list" aria-label="Back to the runs" onClick={() => navigate(listPath)}><Icon name="arrowLeft" size={22} /></button>
+        <div className="feature-detail-title">
+          <h2>{run.feature}</h2>
+          <p className="muted">This run was discarded. Only the feature its advice suggested is left.</p>
+          <Advice run={run} control={control} projectId={projectId} />
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -133,7 +194,7 @@ function CreateDraft({ draft, runId, control, projectId }) {
     }
     setPhase("idle");
   };
-  if (phase === "created") {
+  if (phase === "created" || draft.created === true) {
     return <p role="status" data-draft-created>{projectId !== null ? <>Created draft <FeatureLink projectId={projectId} name={draft.name}>{draft.name}</FeatureLink>.</> : "Created draft " + draft.name + "."}</p>;
   }
   return (
@@ -841,6 +902,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
     drawn.current = all;
     return panels(all);
   };
+  if (run.state === "discarded") return <DiscardedRun run={run} listPath={listPath} control={control} projectId={projectId} />;
   return (
     <section className="card feature-detail run-detail">
       <div className="feature-detail-head">
@@ -851,6 +913,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
             <RunState state={run.state} />
           </div>
           <EndingReason run={run} events={events} />
+          <Advice run={run} control={control} projectId={projectId} />
           <DirtyCheckout run={run} />
           <TasksForYou run={run} />
           <AcceptNotes run={run} runPath={runPath} />

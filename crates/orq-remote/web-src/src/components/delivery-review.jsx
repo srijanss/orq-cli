@@ -63,7 +63,7 @@ function CleanAreas({ verdict, areas }) {
 }
 
 // The tokens used, named by `label`, and what they cost when that is known; nothing without the numbers.
-function Usage({ usage, label }) {
+export function Usage({ usage, label }) {
   if (usage === null || typeof usage !== "object") return null;
   const parts = [["input", "input"], ["cached_input", "cached input"], ["output", "output"]];
   if (!parts.every(([key]) => Number.isFinite(usage[key]))) return null;

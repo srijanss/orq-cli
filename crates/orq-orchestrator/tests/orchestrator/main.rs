@@ -82,6 +82,7 @@ mod review_events;
 mod review_observe;
 mod review_observe_failures;
 mod run_activity;
+mod run_advice;
 mod run_checkpoint_validity;
 mod run_env_event;
 mod run_group_store;

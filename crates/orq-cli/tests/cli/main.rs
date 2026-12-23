@@ -66,6 +66,7 @@ mod review_report_pair_consistency;
 mod review_report_storage_failures;
 mod review_resolution_cli;
 mod run_active_limit;
+mod run_advice;
 mod run_branch_prefix;
 mod run_check_flag;
 mod run_ci_fix_loop;
