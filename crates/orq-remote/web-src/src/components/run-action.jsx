@@ -68,6 +68,13 @@ export function RunAction({ kind, label, question, detail = null, path, check, t
   const [answer, setAnswer] = useState(null);
   // The suggestion last put in the field.
   const filled = useRef(null);
+  // A suggestion withdrawn or replaced while the question is open leaves the field: nobody has read the new one,
+  // so it is offered when the question opens next. What the owner typed stays.
+  useEffect(() => {
+    if (filled.current === null || suggested === filled.current) return;
+    if (answer === filled.current) setAnswer(null);
+    filled.current = null;
+  }, [suggested]);
   // Set once a blank answer to a decision was confirmed: the question asks again, and the next confirm sends.
   const [warned, setWarned] = useState(false);
   const field = answers ? (

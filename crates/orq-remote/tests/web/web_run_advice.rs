@@ -18,7 +18,8 @@ const SELECTORS: [&str; 7] = [
     "[data-resume]",
 ];
 
-fn page(state: &str, advice: Option<Value>, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
+/// The server's answer for the page of the run.
+fn answered(state: &str, advice: Option<Value>) -> Value {
     let mut row = one("r-block", state);
     if state == "blocked" {
         row["ending_reason"] = json!("the gate failed twice");
@@ -27,11 +28,11 @@ fn page(state: &str, advice: Option<Value>, extra: Vec<Value>, steps: Vec<Value>
         row["advice"] = advice;
     }
     let body = json!({"run": row, "events": [], "next_cursor": null, "remote_actions": true});
-    let mut responses = vec![
-        json!({"status": 200, "json": body}),
-        projects(),
-        quiet_stream(),
-    ];
+    json!({"status": 200, "json": body})
+}
+
+fn page(state: &str, advice: Option<Value>, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
+    let mut responses = vec![answered(state, advice), projects(), quiet_stream()];
     responses.extend(extra);
     run(
         json!({"url": "/projects/alpha/orchestrations/r-block", "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
@@ -116,6 +117,43 @@ fn resume_opens_with_the_advices_answer_and_sends_it_only_once_confirmed() {
         return;
     };
     assert_eq!(posts(&out), vec![(resume, json!({}))]);
+}
+
+#[test]
+fn a_suggested_answer_that_is_withdrawn_or_replaced_while_the_question_is_open_is_not_sent() {
+    let mut replaced = advised(true);
+    replaced["answer"] = json!("Fix that test.");
+    let typed = json!({"set": "[data-answer]", "value": "Mine."});
+    let cases = [
+        (
+            advised(true),
+            None,
+            json!({"answer": "Leave that test alone."}),
+        ),
+        (advised(false), None, json!({})),
+        (replaced, None, json!({})),
+        (advised(false), Some(typed), json!({"answer": "Mine."})),
+    ];
+    for (refreshed, change, body) in cases {
+        let mut steps = vec![json!({"click": "[data-resume]"})];
+        steps.extend(change);
+        steps.push(json!({"tick": 30000}));
+        steps.push(json!({"click": "[data-confirm]"}));
+        let Some(out) = page(
+            "blocked",
+            Some(advised(true)),
+            vec![
+                resume_check(),
+                answered("blocked", Some(refreshed.clone())),
+                json!({"status": 202, "json": {"run": "r-next"}}),
+            ],
+            steps,
+        ) else {
+            return;
+        };
+        let resume = "/api/projects/alpha/runs/r-block/resume".to_string();
+        assert_eq!(posts(&out), vec![(resume, body)], "{refreshed}: {out}");
+    }
 }
 
 #[test]
