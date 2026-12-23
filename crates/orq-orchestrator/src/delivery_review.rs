@@ -240,11 +240,17 @@ fn run_agent(
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
     let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || stdout.map(read));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(stdout.map_or(Printed::NoAnswer, read)));
+    let too_long = || format!("the {role}'s answer is over {MAX_ANSWER} bytes");
+    let mut printed = None;
     let deadline = Instant::now() + timeout;
     let status = loop {
+        printed = printed.or_else(|| receiver.try_recv().ok());
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
+            // Not every agent ends when its output is closed at the cap.
+            Ok(None) if matches!(printed, Some(Printed::TooLong)) => break Err(too_long()),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => break Err(format!("the {role} did not answer within {timeout:?}")),
             Err(e) => {
@@ -264,10 +270,8 @@ fn run_agent(
     }
     let status = status?;
     // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
-    let answer = match reader.join().ok().flatten() {
-        Some(Printed::TooLong) => {
-            return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"))
-        }
+    let answer = match printed.or_else(|| receiver.recv().ok()) {
+        Some(Printed::TooLong) => return Err(too_long()),
         Some(Printed::Failed(how)) => return Err(format!("the {role}'s model {how}")),
         Some(Printed::Answer(answer)) => Some(answer),
         Some(Printed::NoAnswer) | None => None,

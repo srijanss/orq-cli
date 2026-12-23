@@ -854,6 +854,8 @@ fn an_answer_without_end_is_stopped_at_the_size_limit() {
     for (tag, body) in [
         ("one-line", "exec tr '\\0' a < /dev/zero\n".to_string()),
         ("many-lines", format!("exec yes {line}\n")),
+        // It does not end when its output is closed.
+        ("lingers", format!("yes {line}\nexec sleep 300\n")),
     ] {
         let tag = format!("too-long-{tag}");
         let (mut reviewer, _dir) = pi_reviewer(&tag, &body, Duration::from_secs(20));
