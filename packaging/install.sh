@@ -156,7 +156,7 @@ IFS=, read -r -a PICKED <<<"$AGENTS"
 default_model() {
   case "$1" in
     claude) echo opus ;;
-    pi) echo openai/gpt-6-astra ;;
+    pi) echo openai/gpt-6.2-sol ;;
     *) echo "" ;;
   esac
 }
@@ -238,6 +238,23 @@ for src in "$HERE"/mcp/*/; do
   version="$(sed -n "s/^$name=//p" "$HERE/VERSIONS" 2>/dev/null || true)"
   MCP_PLAN="${MCP_PLAN:+$MCP_PLAN, }$name $(change "$(mcp_active "$name")" "$version")"
 done
+
+# Projects whose .mcpctl.toml takes an MCP from another folder than the one this installer refreshes: `mcpctl sync`
+# reads the folder named there, so those would stay on their old version. One "file: name" line each.
+MCP_HOME="$HOME/.local/share/orq/mcp-sources"
+projects_elsewhere() {
+  [ -d "$PROJECTS_DIR" ] || return 0
+  find "$PROJECTS_DIR" -maxdepth 4 \( -name node_modules -o -name worktrees -o -name .git \) -prune -o \
+    -name .mcpctl.toml -type f -print 2>/dev/null | sort | while IFS= read -r f; do
+    for src in "$HERE"/mcp/*/; do
+      n="$(basename "$src")"
+      awk -F'"' -v n="$n" -v want="$MCP_HOME/$n/current" -v f="$f" '
+        /^\[\[mcp\]\]/ { name = "" }
+        /^name *=/ { name = $2 }
+        /^source *=/ && name == n && $2 != want { print f ": " n }' "$f"
+    done
+  done
+}
 
 # --- the plan --------------------------------------------------------------------------------------------------
 echo
@@ -354,15 +371,34 @@ grep -qs 'HOME/bin' "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile" 2>/dev/null 
   todo "Add ~/bin to PATH: echo 'export PATH=\"\$HOME/bin:\$PATH\"' >> ~/.zshrc"
 
 step "MCP servers"
-MCP_HOME="$HOME/.local/share/orq/mcp-sources"
+# The catalog's source for MCP $1 (empty when it is not there), from mcpctl catalog list.
+catalog_source() {
+  mcpctl catalog list 2>/dev/null |
+    awk -v n="$1" '/^[^ ]/ { split($1, a, "@"); name = a[1] } /^  source: / && name == n { sub(/^  source: /, ""); print }'
+}
+# Offers MCP $1 to `mcpctl setup` from folder $2, in place of an older source of the same name.
+catalog_put() {
+  local was
+  was="$(catalog_source "$1")"
+  [ "$was" = "$(cd "$2" && pwd -P)" ] && return 0
+  if [ -n "$was" ]; then
+    mcpctl catalog remove "$1" >/dev/null || return 1
+    note "$1: the catalog used $was; now $2"
+  fi
+  mcpctl catalog add "$2" >/dev/null
+}
 for src in "$HERE"/mcp/*/; do
   name="$(basename "$src")"
   version="$(sed -n "s/^$name=//p" "$HERE/VERSIONS" 2>/dev/null || echo current)"
-  dest="$MCP_HOME/$name/$version"
-  if [ ! -d "$dest" ]; then
-    mkdir -p "$dest"
-    cp -R "$src". "$dest/"
-  fi
+  # One folder for every version, so a project set up from it follows each new package with `mcpctl sync`.
+  dest="$MCP_HOME/$name/current"
+  mkdir -p "$MCP_HOME/$name"
+  [ ! -d "$dest.new" ] || find "$dest.new" -maxdepth 0 -exec rm -r {} +
+  mkdir "$dest.new"
+  cp -R "$src". "$dest.new/"
+  [ ! -d "$dest" ] || find "$dest" -maxdepth 0 -exec rm -r {} +
+  mv "$dest.new" "$dest"
+  catalog_put "$name" "$dest" || note "$name: could not add it to the catalog; run: mcpctl catalog add $dest"
   # Installed versions never change, so one already there is only made active. Old versions stay installed.
   MCP_LIST="$(mcpctl list 2>/dev/null || true)"
   if mcp_has "$name" "$version"; then
@@ -377,12 +413,20 @@ for src in "$HERE"/mcp/*/; do
   fi
 done
 
+ELSEWHERE="$(projects_elsewhere)"
+if [ -n "$ELSEWHERE" ]; then
+  note "these projects take an MCP from another folder, so they do not follow this package:"
+  while IFS= read -r line; do note "  $line"; done <<<"$ELSEWHERE"
+  todo "In each .mcpctl.toml listed under 'MCP servers', set that MCP's source to $MCP_HOME/<name>/current"
+fi
+todo "mcpctl sync   in each project, then restart its open Claude sessions, to use the new MCP versions"
+
 # --- settings --------------------------------------------------------------------------------------------------
 CONFIG="$HOME/.config/orq/config.toml"
 if [ "$ROLE" = standalone ]; then
   step "orq settings"
   if [ -f "$CONFIG" ]; then
-    note "kept your $CONFIG (it already exists)"
+    note "kept your $CONFIG (it already exists); its models are not changed"
   else
     mkdir -p "$(dirname "$CONFIG")"
     cat >"$CONFIG" <<EOF
@@ -506,5 +550,9 @@ for a in "${PICKED[@]}"; do
 done
 echo "  gh auth login"
 echo "  glab auth login"
-[ "$ROLE" = node ] || echo "  orq web             open http://$LISTEN on this machine; orq made its sign-in token on first serve"
+if [ "$ROLE" != node ]; then
+  start_=""
+  [ "$AT_LOGIN" = yes ] || start_="run orq serve, then "
+  echo "  orq web             ${start_}open http://${LISTEN:-$LISTEN_DEFAULT} on this machine; orq makes its sign-in token on first serve"
+fi
 for t in ${TODO[@]+"${TODO[@]}"}; do echo "  $t"; done

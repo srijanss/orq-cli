@@ -34,6 +34,15 @@ Answers are saved to `~/.config/orq/install-answers` and are the defaults next t
 rerun can skip the questions: `./install.sh --yes`, or for example
 `./install.sh --role node --hub https://hub.example.ts.net --agents claude,pi --yes`. See `./install.sh --help`.
 
+## MCP versions in your projects
+
+The installer keeps the MCPs' sources in `~/.local/share/orq/mcp-sources/<name>/current`, refreshed by each package,
+and registers them in mcpctl's catalog. A project set up from there gets a new version with `mcpctl sync`, then a
+restart of its open Claude sessions. A project whose `.mcpctl.toml` names another folder keeps following that folder:
+the installer lists those and does not change them.
+
+An existing `~/.config/orq/config.toml` and the saved answers keep their models; change one on the web's Settings page.
+
 ## Joining a hub
 
 A node joins its hub with `orq node join <hub>` as the installer's last step, using the one-time code the hub shows
