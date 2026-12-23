@@ -297,6 +297,10 @@ fn accept_or_merge(
         Landing::MergeAccepted => check_accepted(store, run_id)?,
     };
     let head_before = git(&record.worktree, &["rev-parse", "HEAD"])?;
+    // Found now: a merge removes the worktree.
+    let repo = orq_git::resolve_project(&record.worktree)
+        .ok()
+        .and_then(|project| orq_git::main_checkout_root(&project));
     append(
         store,
         &record,
@@ -368,6 +372,10 @@ fn accept_or_merge(
         completed["log"] = log.to_string_lossy().into_owned().into();
     }
     append(store, &record, "run.completed", completed)?;
+    // The run is accepted whether or not it gets advice on the messages its sessions left.
+    if let Err(err) = crate::run_advice::request_advice(store, run_id, repo.as_deref()) {
+        eprintln!("orq: cannot ask for advice on {run_id}: {err:?}");
+    }
     Ok(said)
 }
 

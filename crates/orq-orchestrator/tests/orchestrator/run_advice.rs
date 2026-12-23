@@ -1,18 +1,23 @@
 //! A run that ended blocked, failed or needing review gets advice: one read-only session looks into why it
-//! ended and says what to do. It only advises, and the run's ending never waits for it.
+//! ended and says what to do. A run that ended well gets an answer to each message its sessions left for its
+//! owner. It only advises, and the run's ending never waits for it.
 
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    advise_next, discard_run, reconcile_interrupted, record_launch, record_run_completed,
-    request_advice, request_pause, run_advice, AdviceBrief, Adviser, AgentDeliveryReviewer,
-    ReviewerAgent, ReviewerAnswer, RunRecord, RunStore,
+    advise_next, discard_run, merge_into_base, reconcile_interrupted, record_launch,
+    record_run_completed, remove_merged_run, request_advice, request_pause, run_advice,
+    send_back_delivery_review, AdviceBrief, Adviser, AgentDeliveryReviewer, ReviewerAgent,
+    ReviewerAnswer, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
 };
 use serde_json::{json, Value};
 
-use crate::support::{append_event, open_leak, repo_world, write_review, RepoWorld as World};
+use crate::support::{
+    append_event, commit_file, git, open_leak, repo_world, write_review, RepoWorld as World,
+};
 
 const SECRET: &str = "ghp_0123456789abcdefghij0123";
 
@@ -161,8 +166,15 @@ fn run_logs(w: &World) -> std::path::PathBuf {
 #[test]
 fn endings_that_get_no_advice() {
     type Ending = fn(&World);
-    let cases: [(&str, Ending); 8] = [
+    let cases: [(&str, Ending); 10] = [
+        // They left no messages.
         ("review-ready", |w| end(w, "review_ready", "")),
+        ("merged", |w| end(w, "merged", "")),
+        ("plan-with-messages", |w| {
+            append_event(&w.store, "run-1", "plan.requested", json!({}));
+            leave(w, &[RENAME]);
+            end(w, "review_ready", "");
+        }),
         ("resumed", |w| {
             end(w, "failed", "x");
             append_event(
@@ -214,14 +226,17 @@ fn endings_that_get_no_advice() {
     }
 
     // Only the ledger tells an investigate run, so its request is dropped when its turn comes.
-    let w = world("investigate");
-    end(&w, "failed", "x");
-    request_advice(&w.store, "run-1", None).unwrap();
-    let mut adviser = FakeAdviser::answering(resume_answer());
-    adviser.investigates = true;
-    work(&w, &mut adviser);
-    assert!(adviser.prompts.is_empty());
-    assert_eq!(shown(&w), None);
+    for ending in ["failed", "review_ready"] {
+        let w = world(&format!("investigate-{ending}"));
+        leave(&w, &[RENAME]);
+        end(&w, ending, "x");
+        request_advice(&w.store, "run-1", None).unwrap();
+        let mut adviser = FakeAdviser::answering(resume_answer());
+        adviser.investigates = true;
+        work(&w, &mut adviser);
+        assert!(adviser.prompts.is_empty(), "{ending}");
+        assert_eq!(shown(&w), None, "{ending}");
+    }
 }
 
 #[test]
@@ -464,4 +479,354 @@ fn a_request_for_a_run_that_is_gone_is_dropped() {
     assert!(adviser.prompts.is_empty());
     let store: &RunStore = &w.store;
     assert_eq!(run_advice(store, "run-1").unwrap(), None);
+}
+
+const RENAME: &str = "The field `retries` may be named wrong.";
+const LIMIT: &str = "An empty limit is read as 0.";
+const TWICE: &str = "An empty limit is read as 0 in the import too.";
+const KEEP: &str = "Decide whether old rows are kept.";
+const DEPLOY: &str = "Set ORDERS_URL before the deploy.";
+
+/// A run delivered `delivery` whose session left `messages` for its owner, and whose delivery review has a
+/// finding: its page can send it back once it ends well.
+fn world_with_messages(tag: &str, delivery: Delivery, messages: &[&str]) -> World {
+    let w = repo_world("orq-run-advice", tag, delivery);
+    leave(&w, messages);
+    let review = json!({"status": "reviewed", "review": {"findings": [{"claim": "it is slow"}]}});
+    w.store
+        .write_run_file("run-1", DELIVERY_REVIEW_FILE, review.to_string().as_bytes())
+        .unwrap();
+    w
+}
+
+fn leave(w: &World, messages: &[&str]) {
+    append_event(
+        &w.store,
+        "run-1",
+        "session.tasks_for_you",
+        json!({ "tasks": messages }),
+    );
+}
+
+/// What a session says of the message `message`, with the fields of `more`.
+fn said(message: usize, recommendation: &str, more: Value) -> Value {
+    let mut said = json!({
+        "message": message,
+        "meaning": format!("meaning {message}"),
+        "recommendation": recommendation,
+        "why": format!("why {message}"),
+    });
+    for (field, value) in more.as_object().unwrap() {
+        said[field] = value.clone();
+    }
+    said
+}
+
+fn answers(messages: &[Value]) -> Value {
+    json!({
+        "messages": messages,
+        "suggested_features": [
+            {"name": "empty-limit", "description": "An empty limit is 0; it should be none."},
+            {"name": "known-gap", "description": "The ledger has this one."},
+        ],
+    })
+}
+
+/// Each message that has an answer, with what is recommended for it.
+fn recommended(advice: &Value) -> Vec<(&str, &str)> {
+    let given = advice["messages"].as_array().into_iter().flatten();
+    given
+        .map(|given| {
+            (
+                given["message"].as_str().unwrap(),
+                given["recommendation"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_finished_run_with_messages_gets_an_answer_for_each() {
+    let messages = [RENAME, LIMIT, TWICE, KEEP, DEPLOY];
+    let w = world_with_messages("messages", Delivery::Review, &messages);
+    end(&w, "review_ready", "");
+    assert!(request_advice(&w.store, "run-1", Some(&w.repo)).unwrap());
+    let working = shown(&w).unwrap();
+    assert_eq!(working["status"], "working");
+    assert_eq!(working["about"], "messages");
+
+    let mut adviser = FakeAdviser::answering(answers(&[
+        said(1, "send back", json!({"note": "Rename retries."})),
+        said(
+            2,
+            "new feature",
+            json!({"suggested_feature": "empty-limit"}),
+        ),
+        said(
+            3,
+            "new feature",
+            json!({"suggested_feature": "empty-limit"}),
+        ),
+        said(
+            4,
+            "your decision",
+            json!({"question": "Keep them?", "answer": "Yes.", "suggested_feature": "known-gap"}),
+        ),
+        said(5, "do it yourself", json!({"what_to_do": "Set it."})),
+    ]));
+    assert!(work(&w, &mut adviser));
+
+    let advice = shown(&w).unwrap();
+    assert_eq!(advice["status"], "advised", "{advice}");
+    assert_eq!(advice["about"], "messages");
+    assert_eq!(
+        recommended(&advice),
+        [
+            (RENAME, "send back"),
+            (LIMIT, "new feature"),
+            (TWICE, "new feature"),
+            (KEEP, "your decision"),
+            (DEPLOY, "do it yourself"),
+        ]
+    );
+    let given = &advice["messages"];
+    assert_eq!(given[0]["meaning"], "meaning 1");
+    assert_eq!(given[0]["why"], "why 1");
+    assert_eq!(given[0]["note"], "Rename retries.");
+    assert_eq!(given[3]["question"], "Keep them?");
+    assert_eq!(given[3]["answer"], "Yes.");
+    assert_eq!(given[4]["what_to_do"], "Set it.");
+    // Two messages about one problem share its feature, and one the ledger has is named, not suggested.
+    assert_eq!(given[1]["suggested"], "empty-limit");
+    assert_eq!(given[2]["suggested"], "empty-limit");
+    assert_eq!(given[3].get("suggested"), None);
+    assert_eq!(given[3]["covered_by"], "known-gap");
+    let suggested = advice["suggested_features"].as_array().unwrap();
+    assert_eq!(suggested.len(), 1, "{advice}");
+    assert_eq!(suggested[0]["name"], "empty-limit");
+
+    let prompt = &adviser.prompts[0];
+    for given in messages
+        .iter()
+        .chain(&["Accepted: no newline.", "known-gap", "+mine"])
+    {
+        assert!(prompt.contains(given), "{given} is not in {prompt}");
+    }
+    assert!(!work(&w, &mut adviser), "one ending is looked into once");
+}
+
+/// The answer that there is nothing to do about any of `messages` messages.
+fn nothing_to_do(messages: usize) -> Value {
+    let all: Vec<Value> = (1..=messages)
+        .map(|message| said(message, "nothing to do", json!({})))
+        .collect();
+    answers(&all)
+}
+
+#[test]
+fn a_finished_run_whose_messages_get_no_readable_answer_says_so_once() {
+    let cases = [
+        (
+            "messages-late",
+            Err("the adviser did not answer within 15s".to_string()),
+        ),
+        (
+            "messages-prose",
+            Ok("They are all fine, {really}.".to_string()),
+        ),
+        ("messages-none", Ok(answers(&[]).to_string())),
+        (
+            "messages-unknown",
+            Ok(answers(&[said(1, "merge it", json!({}))]).to_string()),
+        ),
+    ];
+    for (name, answer) in cases {
+        let w = world_with_messages(name, Delivery::Review, &[RENAME]);
+        end(&w, "review_ready", "");
+        request_advice(&w.store, "run-1", None).unwrap();
+        let mut adviser = FakeAdviser::answering("");
+        adviser.answer = answer;
+        assert!(work(&w, &mut adviser));
+
+        let advice = shown(&w).unwrap();
+        assert_eq!(advice["status"], "none", "{name}: {advice}");
+        assert_eq!(advice["about"], "messages", "{name}: {advice}");
+        assert!(advice["reason"].is_string(), "{name}: {advice}");
+        assert_eq!(advice.get("messages"), None, "{name}: {advice}");
+        assert!(!work(&w, &mut adviser), "{name} was tried again");
+    }
+}
+
+#[test]
+fn a_message_whose_answer_lacks_what_it_needs_is_left_out() {
+    let messages = [RENAME, LIMIT, TWICE, KEEP, DEPLOY];
+    let w = world_with_messages("messages-partial", Delivery::Review, &messages);
+    end(&w, "review_ready", "");
+    request_advice(&w.store, "run-1", None).unwrap();
+    let mut adviser = FakeAdviser::answering(answers(&[
+        said(1, "send back", json!({})),
+        said(2, "new feature", json!({"suggested_feature": "nobody"})),
+        said(3, "your decision", json!({"question": "Keep them?"})),
+        said(4, "nothing to do", json!({})),
+        said(4, "do it yourself", json!({"what_to_do": "Set it."})),
+        said(5, "do it yourself", json!({})),
+        said(9, "nothing to do", json!({})),
+    ]));
+    work(&w, &mut adviser);
+    let advice = shown(&w).unwrap();
+    assert_eq!(recommended(&advice), [(KEEP, "nothing to do")]);
+    assert_eq!(advice["suggested_features"], json!([]));
+}
+
+#[test]
+fn send_back_is_offered_only_when_the_page_can_send_the_run_back() {
+    type Before = fn(&World);
+    let cases: [(&str, Delivery, &str, Before, bool); 4] = [
+        (
+            "waits-for-review",
+            Delivery::Review,
+            "review_ready",
+            |_| {},
+            true,
+        ),
+        (
+            "merged-locally",
+            Delivery::MergeLocal,
+            "merged",
+            |_| {},
+            true,
+        ),
+        // Accepted, and not merged yet.
+        (
+            "to-be-merged",
+            Delivery::MergeLocal,
+            "review_ready",
+            |_| {},
+            false,
+        ),
+        (
+            "no-finding",
+            Delivery::Review,
+            "review_ready",
+            |w| {
+                let clean = json!({"status": "reviewed", "review": {"findings": []}}).to_string();
+                w.store
+                    .write_run_file("run-1", DELIVERY_REVIEW_FILE, clean.as_bytes())
+                    .unwrap();
+            },
+            false,
+        ),
+    ];
+    for (name, delivery, ending, before, offered) in cases {
+        let w = world_with_messages(name, delivery, &[RENAME, LIMIT]);
+        before(&w);
+        end(&w, ending, "");
+        request_advice(&w.store, "run-1", None).unwrap();
+        let mut adviser = FakeAdviser::answering(answers(&[
+            said(1, "send back", json!({"note": "Rename retries."})),
+            said(2, "nothing to do", json!({})),
+        ]));
+        work(&w, &mut adviser);
+        let option = "\"send back\"";
+        assert_eq!(adviser.prompts[0].contains(option), offered, "{name}");
+        let given = shown(&w).unwrap();
+        let sends_back = recommended(&given).contains(&(RENAME, "send back"));
+        assert_eq!(sends_back, offered, "{name}: {given}");
+    }
+}
+
+#[test]
+fn a_run_merged_and_without_its_worktree_gets_answers_from_its_diff() {
+    let w = world_with_messages("messages-merged", Delivery::MergeLocal, &[RENAME]);
+    merge_into_base(&w.store, "run-1").unwrap();
+    remove_merged_run(&w.store, "run-1").unwrap();
+    assert!(!w.worktree.exists());
+    end(&w, "merged", "");
+    assert!(request_advice(&w.store, "run-1", Some(&w.repo)).unwrap());
+    // Another run lands before the session's turn: that is not this run's work.
+    commit_file(&w.repo, "other.txt", "theirs\n", "other");
+    let mut adviser = FakeAdviser::answering(nothing_to_do(1));
+    assert!(work(&w, &mut adviser));
+    assert_eq!(
+        recommended(&shown(&w).unwrap()),
+        [(RENAME, "nothing to do")]
+    );
+    let prompt = &adviser.prompts[0];
+    assert!(prompt.contains("+mine"), "{prompt}");
+    assert!(!prompt.contains("+theirs"), "{prompt}");
+    assert!(!prompt.contains("may not hold"), "{prompt}");
+
+    // One that waits for review keeps its branch, which the project's checkout is not on.
+    let w = world_with_messages("messages-cleaned-up", Delivery::Review, &[RENAME]);
+    let worktree = w.worktree.to_str().unwrap();
+    git(&w.repo, &["worktree", "remove", "--force", worktree]);
+    end(&w, "review_ready", "");
+    request_advice(&w.store, "run-1", Some(&w.repo)).unwrap();
+    let mut adviser = FakeAdviser::answering(nothing_to_do(1));
+    work(&w, &mut adviser);
+    let prompt = &adviser.prompts[0];
+    assert!(prompt.contains("+mine"), "{prompt}");
+    assert!(prompt.contains("may not hold"), "{prompt}");
+}
+
+#[test]
+fn a_finished_run_sent_back_meanwhile_drops_its_answers_and_one_merged_meanwhile_keeps_them() {
+    let w = world_with_messages("messages-sent-back", Delivery::Review, &[RENAME]);
+    end(&w, "review_ready", "");
+    request_advice(&w.store, "run-1", None).unwrap();
+    let mut adviser = FakeAdviser::answering(nothing_to_do(1)).while_it_works(|| {
+        send_back_delivery_review(&w.store, "run-1", &[0], "").unwrap();
+    });
+    work(&w, &mut adviser);
+    assert_eq!(shown(&w), None);
+
+    let w = world_with_messages("messages-merged-later", Delivery::MergeLocal, &[RENAME]);
+    end(&w, "review_ready", "");
+    request_advice(&w.store, "run-1", Some(&w.repo)).unwrap();
+    let mut adviser = FakeAdviser::answering(nothing_to_do(1)).while_it_works(|| {
+        merge_into_base(&w.store, "run-1").unwrap();
+        remove_merged_run(&w.store, "run-1").unwrap();
+        end(&w, "merged", "");
+    });
+    work(&w, &mut adviser);
+    assert_eq!(shown(&w).unwrap()["status"], "advised");
+    assert!(
+        !request_advice(&w.store, "run-1", Some(&w.repo)).unwrap(),
+        "its messages have their advice"
+    );
+}
+
+#[test]
+fn a_secret_in_a_message_reaches_neither_the_session_nor_its_stored_answer() {
+    let message = format!("Rotate {SECRET} soon.");
+    let w = world_with_messages("messages-secret", Delivery::Review, &[&message]);
+    append_event(
+        &w.store,
+        "run-1",
+        "session.notes",
+        json!({"notes": format!("it used {SECRET}")}),
+    );
+    commit_file(&w.worktree, "key.txt", SECRET, "key");
+    end(&w, "review_ready", "");
+    request_advice(&w.store, "run-1", None).unwrap();
+    let secret = format!("it is {SECRET}");
+    let mut answer = answers(&[said(
+        1,
+        "your decision",
+        json!({"question": secret, "answer": secret, "suggested_feature": "empty-limit"}),
+    )]);
+    for field in ["meaning", "why"] {
+        answer["messages"][0][field] = json!(secret);
+    }
+    answer["suggested_features"][0]["description"] = json!(secret);
+    let mut adviser = FakeAdviser::answering(answer);
+    work(&w, &mut adviser);
+
+    for given in ["Rotate ", "it used ", "+++ b/key.txt"] {
+        assert!(adviser.prompts[0].contains(given), "{given}");
+    }
+    assert!(!adviser.prompts[0].contains("ghp_"));
+    let advice = shown(&w).unwrap();
+    assert_eq!(advice["status"], "advised");
+    assert!(!advice.to_string().contains("ghp_"), "{advice}");
 }

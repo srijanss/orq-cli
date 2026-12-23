@@ -740,21 +740,31 @@ fn investigate_shown(events: &[orq_orchestrator::Event]) -> Option<serde_json::V
     Some(serde_json::json!({"report": orq_core::redact::redact(report), "drafts": drafts}))
 }
 
-/// A run's stored advice for its page, without what only orq needs, and whether the feature it suggests is in
+/// A run's stored advice for its page, without what only orq needs, and whether each feature it suggests is in
 /// the ledger already (the page's Create draft, or a link to the draft).
 fn advice_shown(
     mut advice: serde_json::Value,
     ledger: &[orq_features::FeatureEntry],
 ) -> serde_json::Value {
+    let mark_created = |suggested: &mut serde_json::Value| {
+        let created = ledger
+            .iter()
+            .any(|entry| suggested["name"] == entry.feature_name.as_str());
+        suggested["created"] = created.into();
+    };
     if let Some(fields) = advice.as_object_mut() {
         for field in ["run_id", "project_id", "feature", "ending"] {
             fields.remove(field);
         }
         if let Some(suggested) = fields.get_mut("suggested") {
-            let created = ledger
-                .iter()
-                .any(|entry| suggested["name"] == entry.feature_name.as_str());
-            suggested["created"] = created.into();
+            mark_created(suggested);
+        }
+        if let Some(features) = fields.get_mut("suggested_features") {
+            features
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .for_each(mark_created);
         }
     }
     advice

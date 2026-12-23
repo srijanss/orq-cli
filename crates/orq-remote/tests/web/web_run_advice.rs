@@ -182,6 +182,167 @@ fn the_page_says_that_the_advice_is_being_worked_on_or_that_there_is_none() {
     }
 }
 
+/// The messages the finished run of the tests below left.
+const LEFT: [&str; 4] = [
+    "The old gap is still there.",
+    "The gap shows on the list too.",
+    "Set the key in production.",
+    "This one got no answer.",
+];
+
+/// The server's answer for the page of a finished run that left [`LEFT`], with `advice` on them and `review`.
+fn finished(advice: Value, review: Value) -> Value {
+    let mut reply = answered("completed", Some(advice));
+    let row = &mut reply["json"]["run"];
+    row["ending"] = json!("review_ready");
+    row["tasks_for_you"] = json!(LEFT);
+    row["delivery_review"] = review;
+    reply
+}
+
+/// The page of that run as `replies` give it one after the other, after `steps`.
+fn finished_page(replies: Vec<Value>, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
+    let mut replies = replies.into_iter();
+    let mut responses = vec![replies.next().unwrap(), projects(), quiet_stream()];
+    responses.extend(replies);
+    run(
+        json!({"url": "/projects/alpha/orchestrations/r-block", "responses": responses, "steps": with_token(steps), "selectors": selectors}),
+    )
+}
+
+/// Advice on [`LEFT`]: two messages share a feature, one is for the owner to do, one has no answer.
+fn answers() -> Value {
+    json!({
+        "status": "advised", "about": "messages", "current": true,
+        "usage": {"input": 1200, "cached_input": 800, "output": 90},
+        "messages": [
+            {"message": LEFT[0], "meaning": "An empty limit counts as 0.", "recommendation": "new feature", "why": "It is older than this run.", "suggested": "old-gap"},
+            {"message": LEFT[1], "meaning": "The list has it as well.", "recommendation": "new feature", "why": "It has the same cause.", "suggested": "old-gap"},
+            {"message": LEFT[2], "meaning": "The key is not set.", "recommendation": "do it yourself", "why": "It is outside the code.", "what_to_do": "Add the key to the settings."},
+        ],
+        "suggested_features": [{"name": "old-gap", "description": "It was there before.", "created": false}],
+    })
+}
+
+#[test]
+fn a_finished_runs_messages_get_their_answers_without_a_reload_and_a_draft_only_on_create_draft() {
+    let selectors = [
+        "[data-run-advice=\"working\"]",
+        "[data-task-for-you]",
+        "[data-task-for-you]:nth-child(1) [data-message-advice=\"new feature\"] [data-create-draft]",
+        "[data-task-for-you]:nth-child(2) [data-message-advice=\"new feature\"]",
+        "[data-task-for-you]:nth-child(3) [data-message-advice=\"do it yourself\"]",
+        "[data-message-advice]",
+        "[data-create-draft]",
+        "[data-draft-created]",
+    ];
+    let working = json!({"status": "working", "about": "messages"});
+    let refresh = json!({"tick": 30000});
+    let replies = || {
+        vec![
+            finished(working.clone(), Value::Null),
+            finished(answers(), Value::Null),
+        ]
+    };
+
+    let Some(out) = finished_page(replies()[..1].to_vec(), vec![], &selectors) else {
+        return;
+    };
+    let counts = |out: &Value| selectors.map(|selector| count(last(out), selector));
+    assert_eq!(counts(&out), [1, 4, 0, 0, 0, 0, 0, 0].map(|n| json!(n)));
+
+    let Some(out) = finished_page(replies(), vec![refresh.clone()], &selectors) else {
+        return;
+    };
+    let frame = last(&out);
+    assert_eq!(counts(&out), [0, 4, 1, 1, 1, 3, 1, 0].map(|n| json!(n)));
+    for text in LEFT.into_iter().chain([
+        "An empty limit counts as 0.",
+        "It has the same cause.",
+        "Add the key to the settings.",
+    ]) {
+        assert!(shows(frame, text), "{text}: {:?}", texts(frame));
+    }
+    let tokens = texts(frame).iter().any(|text| text.contains("1,200 input"));
+    assert!(tokens, "{:?}", texts(frame));
+    assert_eq!(posts(&out), vec![], "showing it creates nothing");
+
+    let mut replies = replies();
+    replies.push(json!({"status": 201, "json": {"feature": "old-gap"}}));
+    let create = json!({"click": "[data-create-draft]"});
+    let Some(out) = finished_page(replies, vec![refresh, create], &selectors) else {
+        return;
+    };
+    let draft = json!({"fields": {"name": "old-gap", "description": "It was there before."}, "from_run": "r-block"});
+    let features = "/api/projects/alpha/features".to_string();
+    assert_eq!(posts(&out), vec![(features, draft)]);
+    assert_eq!(count(last(&out), "[data-draft-created]"), json!(1), "{out}");
+}
+
+#[test]
+fn messages_without_advice_show_as_they_were_left_with_one_line_that_says_so() {
+    let advice = json!({"status": "none", "about": "messages", "reason": "the adviser timed out", "current": true});
+    let selectors = [
+        "[data-run-advice=\"none\"]",
+        "[data-task-for-you]",
+        "[data-message-advice]",
+    ];
+    let Some(out) = finished_page(vec![finished(advice, Value::Null)], vec![], &selectors) else {
+        return;
+    };
+    let counts = selectors.map(|selector| count(last(&out), selector));
+    assert_eq!(counts, [1, 4, 0].map(|n| json!(n)), "{out}");
+}
+
+#[test]
+fn a_send_back_note_goes_into_the_note_field_and_is_sent_only_once_confirmed() {
+    let review = |left: u64| {
+        json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": left}, "areas": [], "where_to_look": [],
+            "findings": [{"area": "correctness", "severity": "high", "file": "src/a.rs", "line": 3, "problem": "p", "failure_scenario": "f", "check": "c"}]})
+    };
+    let mut advice = answers();
+    advice["messages"][0] = json!({"message": LEFT[0], "meaning": "m", "recommendation": "send back", "why": "w", "note": "Treat an empty limit as none."});
+    let selectors = ["[data-use-note]", "[data-send-back-note]"];
+    let click = |on: &str| json!({"click": on});
+    let send = [
+        click("[data-send-back-finding=\"0\"]"),
+        click("[data-send-back]"),
+        click("[data-confirm]"),
+    ];
+    let typed = json!({"set": "[data-send-back-note]", "value": "Mine."});
+    let cases = [
+        (vec![], "Treat an empty limit as none."),
+        (vec![typed], "Mine.\nTreat an empty limit as none."),
+    ];
+    for (before, note) in cases {
+        let mut steps = before;
+        steps.push(click("[data-use-note]"));
+        let page = vec![finished(advice.clone(), review(2))];
+        let Some(out) = finished_page(page.clone(), steps.clone(), &selectors) else {
+            return;
+        };
+        assert_eq!(posts(&out), vec![], "putting it in the field sends nothing");
+
+        steps.extend(send.clone());
+        let mut replies = page;
+        replies.push(json!({"status": 202, "json": {"run": "r-next"}}));
+        let Some(out) = finished_page(replies, steps, &selectors) else {
+            return;
+        };
+        let to = "/api/projects/alpha/runs/r-block/send-back".to_string();
+        let sent = json!({"findings": [0], "note": note});
+        assert_eq!(posts(&out), vec![(to, sent)], "{out}");
+    }
+
+    // Without a Send back on the page there is no field to put it in.
+    let page = vec![finished(advice, review(0))];
+    let Some(out) = finished_page(page, vec![], &selectors) else {
+        return;
+    };
+    let counts = selectors.map(|selector| count(last(&out), selector));
+    assert_eq!(counts, [json!(0), json!(0)], "{out}");
+}
+
 #[test]
 fn a_suggested_feature_becomes_a_draft_only_on_create_draft_and_only_once() {
     let suggested = |created: bool| json!({"name": "old-gap", "description": "It was there before.", "created": created});

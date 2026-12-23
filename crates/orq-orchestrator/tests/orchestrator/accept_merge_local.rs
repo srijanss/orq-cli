@@ -8,8 +8,8 @@ use std::process::Command;
 
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, Event, RunPhase,
-    RunRecord, RunStore,
+    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, run_advice, Event,
+    RunPhase, RunRecord, RunStore,
 };
 
 use crate::support::{
@@ -109,6 +109,30 @@ fn an_accept_whose_branch_starts_at_the_target_tip_merges_and_cleans_up() {
 
 fn no_ledger(_: &str, _: &[String], _: &str) -> Result<Vec<String>, String> {
     Ok(Vec::new())
+}
+
+#[test]
+fn an_accepted_run_that_left_messages_waits_for_advice_on_them() {
+    for (tag, delivery) in [
+        ("messages-merged", Delivery::MergeLocal),
+        ("messages-ready", Delivery::Review),
+    ] {
+        let w = world(tag, delivery);
+        let left = serde_json::json!({ "tasks": ["Set ORDERS_URL."] });
+        w.store
+            .append_event(&event("session.tasks_for_you", left))
+            .unwrap();
+        accept_run_delivering(&w.store, "run-1", "web", &|_: &Path| Ok(()), &no_ledger).unwrap();
+
+        let advice = run_advice(&w.store, "run-1").unwrap();
+        let working = serde_json::json!({ "status": "working", "about": "messages" });
+        assert_eq!(advice, Some(working), "{tag}");
+        // Its session can work in the project's checkout once the worktree is gone.
+        let request = w.repo.parent().unwrap().join("state/run-advice/waiting");
+        let request = support::read_json(&request.join("run-1.json"));
+        let repo = Path::new(request["repo"].as_str().unwrap());
+        assert_eq!(repo.canonicalize().unwrap(), w.repo.canonicalize().unwrap());
+    }
 }
 
 /// A commit on `main` in the checkout, writing `file`.

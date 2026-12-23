@@ -91,6 +91,51 @@ fn the_run_endpoint_gives_the_advice_and_whether_its_suggested_feature_is_a_draf
 }
 
 #[test]
+fn the_run_endpoint_gives_each_answer_with_its_message_as_the_page_shows_it() {
+    let s = setup("run-advice-messages");
+    let secret = "ghp_0123456789abcdefghij0123";
+    let events = [
+        (
+            "session.tasks_for_you",
+            json!({"tasks": [format!("Rotate {secret}."), "An empty limit is 0."]}),
+        ),
+        ("run.completed", json!({"ending": "review_ready"})),
+    ];
+    let alpha = s.scan.join("alpha");
+    support::add_run(&s, "r-1", &project_id(&alpha), Some("implement"), &events);
+    assert!(request_advice(&store(&s), "r-1", Some(&alpha)).unwrap());
+    let working = json!({"status": "working", "about": "messages"});
+    assert_eq!(page(&s)["run"]["advice"], working);
+    let said = |message: usize| {
+        json!({
+            "message": message, "meaning": "It fails.", "recommendation": "new feature",
+            "why": "It is real.", "suggested_feature": "old-gap",
+        })
+    };
+    let mut answers = Answers(json!({
+        "messages": [said(1), said(2)],
+        "suggested_features": [{"name": "old-gap", "description": "It was there before."}],
+    }));
+    assert!(advise_next(&store(&s), &mut answers, &|| false).unwrap());
+
+    let run = page(&s)["run"].clone();
+
+    let answered: Vec<Value> = run["advice"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|answer| answer["message"].clone())
+        .collect();
+    assert_eq!(answered.len(), 2, "{run}");
+    assert_eq!(run["tasks_for_you"], json!(answered), "{run}");
+    assert!(!run.to_string().contains("ghp_"), "{run}");
+    let created = |run: &Value| run["advice"]["suggested_features"][0]["created"].clone();
+    assert_eq!(created(&run), false, "{run}");
+    write_ledger(&alpha, &[("old-gap", "draft", &[])]);
+    assert_eq!(created(&page(&s)["run"]), true);
+}
+
+#[test]
 fn a_discarded_run_still_gives_the_feature_its_advice_suggested_to_its_own_project_only() {
     let s = setup("run-advice-discarded");
     support::git_repo(&s.scan, "beta");

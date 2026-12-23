@@ -113,11 +113,19 @@ function Finding({ finding, title, index, choose }) {
   );
 }
 
+// The longest note a send back takes.
+export const NOTE_LIMIT = 2000;
+
+// How many more times the run of `review` can be sent back, or null when the review does not say.
+const sendsLeft = (review) => (review.send_back !== null && typeof review.send_back === "object" && Number.isInteger(review.send_back.left) ? review.send_back.left : null);
+
+// Whether the page of a run with `review` offers Send back: there are sends left, actions and findings to choose.
+export const offersSendBack = (review, control) => review.status !== "unavailable" && sendsLeft(review) > 0 && control !== null && Array.isArray(review.findings) && review.findings.length > 0;
+
 // Sends the run back to a session with the chosen findings (by their place in the review) and an optional
-// note, after asking; the run may be sent back `left` more times.
-function SendBack({ runId, control, chosen, left }) {
+// note, after asking; the run may be sent back `left` more times. The page keeps the note, as it can fill it in.
+function SendBack({ runId, control, chosen, left, note, setNote }) {
   const [phase, setPhase] = useState("idle");
-  const [note, setNote] = useState("");
   const [said, setSaid] = useState("");
   const findings = [...chosen].sort((a, b) => a - b);
   const send = async () => {
@@ -148,7 +156,7 @@ function SendBack({ runId, control, chosen, left }) {
       <p className="muted">{"Tick the findings to fix and send the run back to a session; it can be sent back " + times + "."}</p>
       <label className="field">
         <span>Note (optional)</span>
-        <textarea data-send-back-note rows={2} value={note} maxLength={2000} onChange={(event) => setNote(event.target.value)} />
+        <textarea data-send-back-note rows={2} value={note} maxLength={NOTE_LIMIT} onChange={(event) => setNote(event.target.value)} />
       </label>
       {phase === "idle" ? <button type="button" data-send-back disabled={findings.length === 0} onClick={() => { setSaid(""); setPhase("asking"); }}><Icon name="rotate" size={16} />Send back</button> : null}
       {phase === "asking" || phase === "sending" ? (
@@ -174,7 +182,7 @@ export function DeliverySummary({ summary, recommendation, reason, worth }) {
   );
 }
 
-export function DeliveryReview({ review, runId, control }) {
+export function DeliveryReview({ review, runId, control, note, setNote }) {
   if (review.status === "unavailable") {
     return (
       <section className="delivery-review" data-delivery-review aria-label="Delivery review">
@@ -182,10 +190,10 @@ export function DeliveryReview({ review, runId, control }) {
       </section>
     );
   }
-  return <Reviewed review={review} runId={runId} control={control} />;
+  return <Reviewed review={review} runId={runId} control={control} note={note} setNote={setNote} />;
 }
 
-function Reviewed({ review, runId, control }) {
+function Reviewed({ review, runId, control, note, setNote }) {
   const areas = Array.isArray(review.areas) ? review.areas : [];
   // Each finding keeps its place in the review, which a send back names, however the page orders them.
   const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
@@ -198,8 +206,8 @@ function Reviewed({ review, runId, control }) {
     else now.add(index);
     return now;
   });
-  const left = review.send_back !== null && typeof review.send_back === "object" && Number.isInteger(review.send_back.left) ? review.send_back.left : null;
-  const sending = left !== null && left > 0 && control !== null && found.length > 0;
+  const left = sendsLeft(review);
+  const sending = offersSendBack(review, control);
   const choose = sending ? { chosen, toggle } : null;
   const titles = new Map(areas.map((area) => [area.area, area.title]));
   const look = Array.isArray(review.where_to_look) ? review.where_to_look : [];
@@ -241,7 +249,7 @@ function Reviewed({ review, runId, control }) {
               <ul className="delivery-findings">{items.map(shownFinding)}</ul>
             </div>
           )) : <ul className="delivery-findings">{found.map(shownFinding)}</ul>}
-          {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} /> : null}
+          {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} note={note} setNote={setNote} /> : null}
           {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>
       ) : null}

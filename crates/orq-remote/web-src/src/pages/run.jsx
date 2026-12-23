@@ -10,7 +10,7 @@ import { RUN_ID, featureHref } from "../lib/paths.js";
 import { ACCEPTABLE, DELIVERED, endingReasonOf, isOrchestration } from "../lib/runs.js";
 import { spanText, validTime } from "../lib/time.js";
 import { CleanupCard } from "../components/cleanup-card.jsx";
-import { DeliveryReview, Usage } from "../components/delivery-review.jsx";
+import { DeliveryReview, NOTE_LIMIT, Usage, offersSendBack } from "../components/delivery-review.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
@@ -64,20 +64,77 @@ function ResumeAnswer({ run }) {
 
 // "For you" on a run whose sessions finished their work but left tasks only a person can do, as their finish
 // markers listed them; whatever state the run is in, they stay here. Entries that are not text are left out.
-function TasksForYou({ run }) {
+// Once the run ended well, a session looks into them: each answer shows under its message, and a message
+// without one shows alone. A feature several answers suggest shows with the first of them. `onNote` puts an
+// answer's note in the Send back field; null when the page has none.
+function TasksForYou({ run, control, projectId, note, onNote }) {
   const tasks = Array.isArray(run.tasks_for_you) ? run.tasks_for_you.filter((task) => typeof task === "string" && task !== "") : [];
   if (tasks.length === 0) return null;
+  const advice = isMessageAdvice(run.advice) ? run.advice : null;
+  const answers = listOf(advice?.messages).filter((answer) => answer !== null && typeof answer === "object");
+  const features = listOf(advice?.suggested_features).filter((feature) => feature !== null && typeof feature === "object" && isText(feature.name) && isText(feature.description));
+  const offered = new Set();
+  const shown = tasks.map((task) => {
+    const answer = answers.find((one) => one.message === task) ?? null;
+    const feature = features.find((one) => one.name === answer?.suggested) ?? null;
+    const first = feature !== null && !offered.has(feature.name);
+    if (first) offered.add(feature.name);
+    return { task, answer, feature, first };
+  });
   return (
     <div className="banner waiting-banner" role="status" data-tasks-for-you>
       <Icon name="alert" size={18} />
       <div>
         <strong>For you</strong>
+        {advice?.status === "working" ? <p className="muted" data-run-advice="working">Advice: a session is looking into these messages.</p> : null}
+        {advice?.status === "none" && advice.current === true ? <p className="muted" data-run-advice="none">{isText(advice.reason) ? "There is no advice: " + advice.reason : "There is no advice."}</p> : null}
         <ul className="tasks-for-you">
-          {tasks.map((task, at) => (
-            <li key={at} data-task-for-you>{task}</li>
+          {shown.map(({ task, answer, feature, first }, at) => (
+            <li key={at} data-task-for-you>
+              {task}
+              {answer === null ? null : (
+                <MessageAdvice answer={answer} projectId={projectId} note={note} onNote={onNote}>
+                  {feature === null ? null : first ? (
+                    <ul className="investigate-drafts"><SuggestedDraft draft={feature} runId={run.run_id} control={control} projectId={projectId} /></ul>
+                  ) : (
+                    <p className="muted">{"Suggested feature: " + feature.name + ", as above."}</p>
+                  )}
+                </MessageAdvice>
+              )}
+            </li>
           ))}
         </ul>
+        {advice === null ? null : <Usage usage={advice.usage} label="Advice tokens" />}
       </div>
+    </div>
+  );
+}
+
+const isText = (value) => typeof value === "string" && value !== "";
+
+// Whether a run's advice is on the messages it left, not on why it stopped.
+const isMessageAdvice = (advice) => advice !== null && typeof advice === "object" && advice.about === "messages";
+
+// The answer to one message: what it means, what is recommended and why, and what that recommendation needs.
+// `children` is the feature it suggests.
+function MessageAdvice({ answer, projectId, note, onNote, children }) {
+  const lines = { whiteSpace: "pre-wrap" };
+  return (
+    <div data-message-advice={answer.recommendation}>
+      <p style={lines}>{answer.meaning}</p>
+      <p><strong>{"Recommended: " + answer.recommendation}</strong></p>
+      <p style={lines}>{answer.why}</p>
+      {isText(answer.what_to_do) ? <p style={lines}>{answer.what_to_do}</p> : null}
+      {isText(answer.question) ? <p style={lines}>{"Question: " + answer.question}</p> : null}
+      {isText(answer.answer) ? <p style={lines}>{"Suggested answer: " + answer.answer}</p> : null}
+      {isText(answer.note) ? (
+        <>
+          <blockquote style={lines}>{answer.note}</blockquote>
+          {onNote === null ? null : <button type="button" className="secondary-button" data-use-note disabled={note.includes(answer.note)} onClick={() => onNote(answer.note)}>{note.includes(answer.note) ? "In the Send back note" : "Use as the Send back note"}</button>}
+        </>
+      ) : null}
+      {isText(answer.covered_by) ? <p>{"Already in the ledger: "}{projectId !== null ? <FeatureLink projectId={projectId} name={answer.covered_by}>{answer.covered_by}</FeatureLink> : answer.covered_by}</p> : null}
+      {children}
     </div>
   );
 }
@@ -120,10 +177,10 @@ function SuggestedDraft({ draft, runId, control, projectId }) {
 
 // "Advice" under the reason a stopped run ended: what one read-only session made of it, or that it is still
 // working or gave none. It only advises: Resume opens with its answer, and its suggested feature is created as a
-// draft only by its button. Nothing for a run without advice.
+// draft only by its button. Nothing for a run without advice, or with advice on its messages, which shows there.
 function Advice({ run, control, projectId }) {
   const advice = run.advice;
-  if (advice === null || typeof advice !== "object") return null;
+  if (advice === null || typeof advice !== "object" || isMessageAdvice(advice)) return null;
   if (advice.status === "working") return <p className="muted" role="status" data-run-advice="working">Advice: a session is looking into why the run ended.</p>;
   const text = (value) => typeof value === "string" && value !== "";
   if (advice.status === "none") {
@@ -874,6 +931,10 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
   const delivery = deliveryOf(run);
   const [tab, setTab] = useState(startTab);
   const [logsOpened, setLogsOpened] = useState(startTab === "logs");
+  // The Send back note, which an answer to a message can fill in: added to what is typed there already.
+  const [note, setNote] = useState("");
+  const addNote = (text) => setNote((was) => (was.trim() === "" ? text : was + "\n" + text).slice(0, NOTE_LIMIT));
+  const review = typeof run.delivery_review === "object" && run.delivery_review !== null ? run.delivery_review : null;
   const rounds = timeline.review_rounds;
   const live = next === null && follow !== null;
   const choose = (id) => {
@@ -915,7 +976,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <EndingReason run={run} events={events} />
           <Advice run={run} control={control} projectId={projectId} />
           <DirtyCheckout run={run} />
-          <TasksForYou run={run} />
+          <TasksForYou run={run} control={control} projectId={projectId} note={note} onNote={review !== null && offersSendBack(review, control) ? addNote : null} />
           <AcceptNotes run={run} runPath={runPath} />
           <MissingReport run={run} control={control} />
           <RowActions run={run} control={control} />
@@ -934,7 +995,7 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <RunImplementer run={run} />
         </div>
       </div>
-      {typeof run.delivery_review === "object" && run.delivery_review !== null ? <DeliveryReview review={run.delivery_review} runId={run.run_id} control={control} /> : null}
+      {review === null ? null : <DeliveryReview review={review} runId={run.run_id} control={control} note={note} setNote={setNote} />}
       <InvestigateReport run={run} control={control} projectId={projectId} />
       <div className="feature-tabs" role="tablist" aria-label="Run details">
         {RUN_TABS.map(([id, label]) => (

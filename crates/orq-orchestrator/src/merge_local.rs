@@ -198,8 +198,12 @@ fn move_base(store: &RunStore, record: &RunRecord) -> Result<MergeOutcome, Store
             }
         }
     }
-    let mut completed =
-        serde_json::json!({ "head_sha": head_sha, "target_branch": record.target_branch });
+    // With the base the run's diff can still be made once its worktree and branch are gone.
+    let mut completed = serde_json::json!({
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "target_branch": record.target_branch,
+    });
     if kept_dirty > 0 {
         completed["kept_dirty"] = kept_dirty.into();
     }

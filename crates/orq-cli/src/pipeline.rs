@@ -4777,7 +4777,7 @@ fn record_end(
     }
 }
 
-/// Looks into stopped runs for `orq serve`: a read-only session of each run's own implementer.
+/// Looks into stopped runs, and the messages finished runs left, for `orq serve`: a read-only session of each run's own implementer.
 pub(crate) struct ImplementerAdviser {
     pub(crate) store: RunStore,
 }

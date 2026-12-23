@@ -535,7 +535,7 @@ fn run(args: &[OsString]) -> ExitCode {
     fail(format!("cannot start {}: {err}", target.display()))
 }
 
-/// Looks into the runs that stopped, one at a time, for as long as it is kept.
+/// Looks into the runs that ended and wait for advice, one at a time, for as long as it is kept.
 struct AdviceRounds {
     stop: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -559,7 +559,7 @@ impl AdviceRounds {
                     Err(err) => {
                         let why = format!("{err:?}");
                         if why != said {
-                            eprintln!("orq serve: cannot look into the stopped runs: {why}");
+                            eprintln!("orq serve: cannot look into the runs that ended: {why}");
                             said = why;
                         }
                         std::time::Duration::from_secs(5)

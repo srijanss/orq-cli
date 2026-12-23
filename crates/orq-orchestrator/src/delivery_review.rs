@@ -538,15 +538,34 @@ pub(crate) struct FinalDiff {
 }
 
 pub(crate) fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
-    let git = |args: &[&str]| -> Result<String, String> {
-        let out = git_raw(&record.worktree, args).map_err(|e| e.to_string())?;
-        if out.success {
-            Ok(out.stdout)
-        } else {
-            Err(format!("git {} failed: {}", args[0], out.stderr.trim()))
-        }
-    };
-    let head_sha = git(&["rev-parse", "HEAD"])?.trim().to_string();
+    let (base_sha, head_sha) = final_commits(record, &record.worktree, "HEAD")?;
+    let diff = diff_between(&record.worktree, &base_sha, &head_sha)?;
+    Ok(FinalDiff {
+        base_sha,
+        head_sha,
+        diff,
+    })
+}
+
+/// What git prints for `args` in `dir`, or why it failed.
+fn git_said(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = git_raw(dir, args).map_err(|e| e.to_string())?;
+    if out.success {
+        Ok(out.stdout)
+    } else {
+        Err(format!("git {} failed: {}", args[0], out.stderr.trim()))
+    }
+}
+
+/// The commits the run's final diff is between: its merge base with the target branch, and `head`, as a
+/// checkout `dir` of its repository has them.
+pub(crate) fn final_commits(
+    record: &RunRecord,
+    dir: &Path,
+    head: &str,
+) -> Result<(String, String), String> {
+    let git = |args: &[&str]| git_said(dir, args);
+    let head_sha = git(&["rev-parse", head])?.trim().to_string();
     // A review request merges into the remote's target branch, which may be ahead of the local one;
     // a merge-local delivery lands on the local branch.
     let remote_target = format!("refs/remotes/{}/{}", record.remote, record.target_branch);
@@ -556,21 +575,24 @@ pub(crate) fn final_diff(record: &RunRecord) -> Result<FinalDiff, String> {
         _ => record.target_branch.as_str(),
     };
     let base_sha = git(&["merge-base", target, &head_sha])?.trim().to_string();
-    // The stored changes, with no diff driver or textconv filter of the repository run on them.
-    let diff = git(&[
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        // A deleted file shows as its header only: its removed text is not reviewed.
-        "--irreversible-delete",
-        &format!("{base_sha}..{head_sha}"),
-    ])?;
-    Ok(FinalDiff {
-        base_sha,
-        head_sha,
-        diff,
-    })
+    Ok((base_sha, head_sha))
+}
+
+/// The changes from `base_sha` to `head_sha`, with no diff driver or textconv filter of the repository run
+/// on them.
+pub(crate) fn diff_between(dir: &Path, base_sha: &str, head_sha: &str) -> Result<String, String> {
+    git_said(
+        dir,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            // A deleted file shows as its header only: its removed text is not reviewed.
+            "--irreversible-delete",
+            &format!("{base_sha}..{head_sha}"),
+        ],
+    )
 }
 
 /// The stages of the sessions that change a run's code after its in-run review.
@@ -661,7 +683,7 @@ fn fix_commits(
 const PROMPT_DIFF_LIMIT: usize = 64 * 1024;
 
 /// What the run's sessions left for the reviewer: their notes and their "For you" items.
-fn run_notes(events: &[Event]) -> (Vec<String>, Vec<String>) {
+pub(crate) fn run_notes(events: &[Event]) -> (Vec<String>, Vec<String>) {
     let mut notes = Vec::new();
     let mut tasks = Vec::new();
     for e in events {
