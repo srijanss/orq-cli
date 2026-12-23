@@ -128,15 +128,18 @@ fn pi_output(out: ChildStdout) -> Printed {
     let (mut answer, mut plain) = (None, Vec::new());
     // Of each message: a message is one request to the model.
     let mut used = Vec::new();
-    let (mut events, mut over) = (false, false);
+    let mut events = false;
     loop {
         let mut line = Vec::new();
         let read = (&mut out).take(MAX_ANSWER + 1).read_until(b'\n', &mut line);
         if !matches!(read, Ok(read) if read > 0) {
             break;
         }
+        // Plain text stops at the limit: only a session's events are read past it.
+        if !events && (plain.len() + line.len()) as u64 > MAX_ANSWER {
+            return Printed::TooLong;
+        }
         if line.len() as u64 > MAX_ANSWER {
-            over = true;
             if !line.ends_with(b"\n") {
                 let _ = out.skip_until(b'\n');
             }
@@ -161,7 +164,8 @@ fn pi_output(out: ChildStdout) -> Printed {
                     used.push(TokenUsage::of_pi(&message["usage"]));
                 }
             }
-            _ if (plain.len() + line.len()) as u64 > MAX_ANSWER => over = true,
+            // Text among events is not the answer.
+            _ if events => {}
             _ => plain.extend(line),
         }
     }
@@ -169,7 +173,6 @@ fn pi_output(out: ChildStdout) -> Printed {
         Some(Ok(text)) => text,
         Some(Err(why)) => return Printed::Failed(why),
         None if events => return Printed::NoAnswer,
-        None if over => return Printed::TooLong,
         None => String::from_utf8_lossy(&plain).into_owned(),
     };
     let usage = TokenUsage::total(used);

@@ -851,16 +851,19 @@ fn a_reviewer_that_cannot_start_gives_no_answer() {
 }
 
 #[test]
-fn an_answer_over_the_size_limit_gives_no_answer() {
-    let (mut reviewer, _dir) = pi_reviewer(
-        "too-long",
-        "head -c 5000000 /dev/zero | tr '\\0' a\n",
-        Duration::from_secs(30),
-    );
+fn an_answer_without_end_is_stopped_at_the_size_limit() {
+    let line = "a".repeat(1000);
+    for (tag, body) in [
+        ("one-line", "exec tr '\\0' a < /dev/zero\n".to_string()),
+        ("many-lines", format!("exec yes {line}\n")),
+    ] {
+        let tag = format!("too-long-{tag}");
+        let (mut reviewer, _dir) = pi_reviewer(&tag, &body, Duration::from_secs(20));
 
-    let reason = review_error(&mut reviewer);
+        let reason = review_error(&mut reviewer);
 
-    assert!(reason.contains("bytes"), "{reason}");
+        assert!(reason.contains("bytes"), "{tag}: {reason}");
+    }
 }
 
 /// A finding in `area` the reviewer judged `severity`, with what to do about it.
