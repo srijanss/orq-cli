@@ -344,6 +344,29 @@ fn a_send_back_note_goes_into_the_note_field_and_is_sent_only_once_confirmed() {
 }
 
 #[test]
+fn answers_on_an_earlier_ending_say_so_and_offer_no_send_back_note() {
+    let review = json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": 2}, "areas": [], "where_to_look": [],
+        "findings": [{"area": "correctness", "severity": "high", "file": "src/a.rs", "line": 3, "problem": "p", "failure_scenario": "f", "check": "c"}]});
+    let selectors = [
+        "[data-advice-earlier]",
+        "[data-use-note]",
+        "[data-message-advice]",
+        "[data-create-draft]",
+    ];
+    for (current, counts) in [(true, [0, 1, 3, 1]), (false, [1, 0, 3, 1])] {
+        let mut advice = answers();
+        advice["current"] = json!(current);
+        advice["messages"][2] = json!({"message": LEFT[2], "meaning": "m", "recommendation": "send back", "why": "w", "note": "Set it."});
+        let page = vec![finished(advice, review.clone())];
+        let Some(out) = finished_page(page, vec![], &selectors) else {
+            return;
+        };
+        let shown = selectors.map(|selector| count(last(&out), selector));
+        assert_eq!(shown, counts.map(|n| json!(n)), "current: {current}: {out}");
+    }
+}
+
+#[test]
 fn a_suggested_feature_becomes_a_draft_only_on_create_draft_and_only_once() {
     let suggested = |created: bool| json!({"name": "old-gap", "description": "It was there before.", "created": created});
     let with_feature = |created: bool| {

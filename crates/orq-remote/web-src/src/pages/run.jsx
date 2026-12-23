@@ -81,6 +81,8 @@ function TasksForYou({ run, control, projectId, note, onNote }) {
     if (first) offered.add(feature.name);
     return { task, answer, feature, first };
   });
+  // The run was sent back, resumed or ended again since: its answers stay to read, but not to send back.
+  const earlier = advice?.current !== true && shown.some(({ answer }) => answer !== null);
   return (
     <div className="banner waiting-banner" role="status" data-tasks-for-you>
       <Icon name="alert" size={18} />
@@ -88,12 +90,13 @@ function TasksForYou({ run, control, projectId, note, onNote }) {
         <strong>For you</strong>
         {advice?.status === "working" ? <p className="muted" data-run-advice="working">Advice: a session is looking into these messages.</p> : null}
         {advice?.status === "none" && advice.current === true ? <p className="muted" data-run-advice="none">{isText(advice.reason) ? "There is no advice: " + advice.reason : "There is no advice."}</p> : null}
+        {earlier ? <p className="muted" data-advice-earlier>The advice below was about an earlier ending of the run.</p> : null}
         <ul className="tasks-for-you">
           {shown.map(({ task, answer, feature, first }, at) => (
             <li key={at} data-task-for-you>
               {task}
               {answer === null ? null : (
-                <MessageAdvice answer={answer} projectId={projectId} note={note} onNote={onNote}>
+                <MessageAdvice answer={answer} projectId={projectId} note={note} onNote={earlier ? null : onNote}>
                   {feature === null ? null : first ? (
                     <ul className="investigate-drafts"><SuggestedDraft draft={feature} runId={run.run_id} control={control} projectId={projectId} /></ul>
                   ) : (
