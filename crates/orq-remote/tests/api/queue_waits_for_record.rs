@@ -201,6 +201,32 @@ fn a_run_still_starting_holds_the_machine_slot_against_a_web_start() {
 }
 
 #[test]
+fn a_record_written_while_the_run_is_looked_at_is_not_a_failure() {
+    let s = setup("record-meanwhile", 2, 0, true);
+    let run = start(&s);
+    // The round reads for a refusal after it found no record: a pipe there holds it at that point.
+    let logs = s.roots.state.join("runs").join(&run).join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let pipe = logs.join(orq_orchestrator::LIMIT_REFUSAL_FILE);
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| round(&s));
+        // Opens once the round reads it.
+        let held = std::fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+        record(&s, &run);
+        std::fs::remove_file(&pipe).unwrap();
+        drop(held);
+    });
+
+    assert_eq!(state(&s), ("running".to_string(), Value::Null));
+}
+
+#[test]
 fn a_run_that_never_writes_a_record_fails_and_pauses_the_queue() {
     // Past the limit with its process still there, or young with its process gone.
     for (label, age, alive) in [

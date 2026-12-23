@@ -2668,7 +2668,8 @@ impl Starting {
         if matches!(settled, Settled::LimitRefused) {
             let _ = std::fs::remove_file(self.0.join(run));
         }
-        if !matches!(settled, Settled::Failed(_)) || !self.awaits(runs, run) {
+        // Not `awaits`: a record written since the run was looked at has it looked at again.
+        if !matches!(settled, Settled::Failed(_)) || !self.0.join(run).exists() {
             return settled;
         }
         if self.still(runs, run) {
