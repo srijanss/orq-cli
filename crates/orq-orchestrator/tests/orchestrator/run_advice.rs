@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    advise_next, discard_run, merge_into_base, reconcile_interrupted, record_launch,
-    record_run_completed, remove_merged_run, request_advice, request_pause, run_advice,
-    send_back_delivery_review, AdviceBrief, Adviser, AgentDeliveryReviewer, ReviewerAgent,
-    ReviewerAnswer, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
+    advise_next, cancel_send_back, discard_run, merge_into_base, reconcile_interrupted,
+    record_launch, record_run_completed, remove_merged_run, request_advice, request_pause,
+    run_advice, send_back_delivery_review, AdviceBrief, Adviser, AgentDeliveryReviewer,
+    ReviewerAgent, ReviewerAnswer, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
 };
 use serde_json::{json, Value};
 
@@ -794,6 +794,34 @@ fn a_finished_run_sent_back_meanwhile_drops_its_answers_and_one_merged_meanwhile
         !request_advice(&w.store, "run-1", Some(&w.repo)).unwrap(),
         "its messages have their advice"
     );
+}
+
+#[test]
+fn a_finished_run_whose_send_back_is_cancelled_still_gets_its_answers() {
+    for (name, while_it_works) in [("cancel-before", false), ("cancel-during", true)] {
+        let w = world_with_messages(name, Delivery::Review, &[RENAME]);
+        end(&w, "review_ready", "");
+        request_advice(&w.store, "run-1", None).unwrap();
+        let send_back = || {
+            send_back_delivery_review(&w.store, "run-1", &[0], "").unwrap();
+        };
+        let mut adviser = FakeAdviser::answering(nothing_to_do(1));
+        if while_it_works {
+            adviser = adviser.while_it_works(send_back);
+        } else {
+            send_back();
+        }
+        work(&w, &mut adviser);
+        assert_eq!(shown(&w), None, "{name}");
+
+        // Its resume was refused: the run waits on its review again.
+        cancel_send_back(&w.store, "run-1").unwrap();
+        assert!(
+            work(&w, &mut FakeAdviser::answering(nothing_to_do(1))),
+            "{name}"
+        );
+        assert_eq!(shown(&w).unwrap()["status"], "advised", "{name}");
+    }
 }
 
 #[test]

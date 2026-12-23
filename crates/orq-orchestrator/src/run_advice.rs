@@ -258,15 +258,37 @@ fn last_ending(events: &[Event]) -> Option<&Event> {
     )
 }
 
+/// Where a run stands, seen from one of its endings.
+#[derive(PartialEq)]
+enum Standing {
+    /// Still at that ending.
+    There,
+    /// Sent back from it, and its resume has not started: a cancel puts the run back there.
+    SentBack,
+    /// Resumed, discarded or ended again.
+    Gone,
+}
+
+fn standing(store: &RunStore, run_id: &str, ending: &Value) -> Result<Standing, StoreError> {
+    let events = match store.events(run_id) {
+        Ok(events) => events,
+        Err(StoreError::NotFound(_)) => return Ok(Standing::Gone),
+        Err(err) => return Err(err),
+    };
+    let moved_on = summarize_run(&events).resumed_as.is_some()
+        || last_ending(&events).is_none_or(|last| *ending != last.event_id);
+    Ok(if moved_on {
+        Standing::Gone
+    } else if sent_back_since_ending(&events) {
+        Standing::SentBack
+    } else {
+        Standing::There
+    })
+}
+
 /// Whether the run still stands at the ending `id`: it was not resumed, sent back, discarded or ended again.
 fn stands_at(store: &RunStore, run_id: &str, id: &Value) -> Result<bool, StoreError> {
-    match store.events(run_id) {
-        Ok(events) => Ok(summarize_run(&events).resumed_as.is_none()
-            && !sent_back_since_ending(&events)
-            && last_ending(&events).is_some_and(|ending| *id == ending.event_id)),
-        Err(StoreError::NotFound(_)) => Ok(false),
-        Err(err) => Err(err),
-    }
+    Ok(standing(store, run_id, id)? == Standing::There)
 }
 
 /// What the page of `run_id` says of its advice: `None` when it has none, `{"status": "working"}` while it is
@@ -320,14 +342,14 @@ pub fn advise_next(
             }
         };
         let ending = &request["ending"];
-        match stands_at(store, &run_id, ending) {
-            Ok(true) => {}
-            Ok(false) => {
+        match standing(store, &run_id, ending) {
+            Ok(Standing::There) => {}
+            Ok(Standing::Gone) => {
                 drop_request(store, &run_id, &request)?;
                 continue;
             }
-            // Its events may be being written.
-            Err(_) => continue,
+            // The send back may be cancelled, and its events may be being written.
+            Ok(Standing::SentBack) | Err(_) => continue,
         }
         // A run that cannot be read does not hold up the others.
         let Ok(record) = store.load(&run_id) else {
@@ -336,16 +358,23 @@ pub fn advise_next(
         let Ok(looked) = look_into(store, &record, &request, adviser, stopping) else {
             continue;
         };
-        let Some(advice) = looked else {
-            if stopping() {
-                return Ok(false);
+        let advice = match looked {
+            Looked::Found(advice) => advice,
+            Looked::GetsNone => {
+                drop_request(store, &run_id, &request)?;
+                continue;
             }
-            drop_request(store, &run_id, &request)?;
-            continue;
+            // The next look at the request drops it if the run has moved on.
+            Looked::Ended => return Ok(!stopping()),
         };
-        if matches!(stands_at(store, &run_id, ending), Ok(false)) {
-            drop_request(store, &run_id, &request)?;
-            return Ok(true);
+        match standing(store, &run_id, ending) {
+            Ok(Standing::Gone) => {
+                drop_request(store, &run_id, &request)?;
+                return Ok(true);
+            }
+            // Its answers are dropped, but a cancelled send back has the run looked into again.
+            Ok(Standing::SentBack) => return Ok(true),
+            Ok(Standing::There) | Err(_) => {}
         }
         write(&file(store, GIVEN, &run_id)?, &advice)?;
         drop_request(store, &run_id, &request)?;
@@ -378,15 +407,24 @@ fn waiting_runs(store: &RunStore) -> Result<Vec<String>, StoreError> {
     Ok(waiting.into_iter().map(|(_, run_id)| run_id).collect())
 }
 
-/// What is stored for the ending of `request`: the session's advice, or why there is none. `None` when
-/// nothing is to be stored: the run gets no advice, or the session was ended because `stopping` says so.
+/// What looking into a run came to.
+enum Looked {
+    /// What is stored for its ending: the session's advice, or why there is none.
+    Found(Value),
+    /// The run gets no advice after all.
+    GetsNone,
+    /// The session was ended early: the server stops, or the run no longer stood at its ending.
+    Ended,
+}
+
+/// Looks into the ending of `request` with one session of `adviser`.
 fn look_into(
     store: &RunStore,
     record: &RunRecord,
     request: &Value,
     adviser: &mut dyn Adviser,
     stopping: &dyn Fn() -> bool,
-) -> Result<Option<Value>, StoreError> {
+) -> Result<Looked, StoreError> {
     let mut advice = json!({
         "run_id": record.run_id,
         "project_id": record.project_id,
@@ -396,7 +434,7 @@ fn look_into(
     });
     let none = |mut advice: Value, reason: &str| {
         advice["reason"] = cut(&redact(reason), TEXT_LIMIT).into();
-        Ok(Some(advice))
+        Ok(Looked::Found(advice))
     };
     let repo = request["repo"].as_str().map(PathBuf::from);
     let Some(checkout) = [Some(record.worktree.clone()), repo]
@@ -407,7 +445,7 @@ fn look_into(
         return none(advice, "the run's worktree is gone");
     };
     let Some(brief) = adviser.brief(record, &checkout) else {
-        return Ok(None);
+        return Ok(Looked::GetsNone);
     };
     let events = store.events(&record.run_id)?;
     let summary = summarize_run(&events);
@@ -437,7 +475,7 @@ fn look_into(
     };
     let answer = match adviser.advise(record, &checkout, &prompt, &stop) {
         Ok(answer) => answer,
-        Err(_) if stopping() => return Ok(None),
+        Err(_) if stopping() || over.get() => return Ok(Looked::Ended),
         Err(reason) => return none(advice, &reason),
     };
     if let Some(usage) = answer.usage.and_then(TokenUsage::stored) {
@@ -453,7 +491,7 @@ fn look_into(
             for (field, value) in read {
                 advice[field] = value;
             }
-            Ok(Some(advice))
+            Ok(Looked::Found(advice))
         }
         Err(why) => none(advice, &format!("the answer could not be read: {why}")),
     }
