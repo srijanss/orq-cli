@@ -138,6 +138,22 @@ fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
 }
 
 #[test]
+fn the_run_endpoint_gives_the_tokens_the_delivery_review_used() {
+    let s = setup("delivery-review-usage");
+    let usage = json!({"input": 1200, "cached_input": 800, "output": 90, "cost_usd": 0.25});
+    add_run(
+        &s,
+        "r-1",
+        Some(&json!({"status": "reviewed", "usage": usage,
+            "review": {"verdict": "ready", "areas": [], "findings": [], "where_to_look": []}})),
+    );
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(shown["usage"], usage, "{shown}");
+}
+
+#[test]
 fn the_run_endpoint_names_the_commits_made_after_the_in_run_review() {
     let s = setup("delivery-review-fix-commits");
     let fixes = json!([{"sha": "c".repeat(40), "stage": "gate_fix", "subject": "fix the gate"}]);

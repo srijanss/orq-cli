@@ -4,9 +4,9 @@
 //! the review report, the web and the merge request read one source. A failure of the review itself
 //! is recorded as "review unavailable" and never fails the run.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::Delivery;
@@ -88,8 +88,103 @@ fn agent_argv(agent: &ReviewerAgent, prompt: String) -> Result<Vec<String>, Stri
     Ok(argv)
 }
 
-/// Runs the agent in `cwd`, in a process group of its own, and returns what it printed; its
-/// errors go to `log`. Stopped, with everything it started, at `timeout`.
+/// What an agent printed.
+enum Printed {
+    Answer(ReviewerAnswer),
+    /// Events, none of them an answer orq can read.
+    NoAnswer,
+    /// The model failed, and why.
+    Failed(String),
+    /// More than the answer limit.
+    TooLong,
+}
+
+/// The answer in what claude printed in its JSON mode: the text of its result.
+fn claude_output(out: ChildStdout) -> Printed {
+    let mut bytes = Vec::new();
+    let _ = out.take(MAX_ANSWER + 1).read_to_end(&mut bytes);
+    if bytes.len() as u64 > MAX_ANSWER {
+        return Printed::TooLong;
+    }
+    let out = String::from_utf8_lossy(&bytes).into_owned();
+    let answer = out.lines().rev().find_map(|line| {
+        let result: Value = serde_json::from_str(line.trim()).ok()?;
+        let text = result["result"].as_str()?.to_string();
+        let usage = TokenUsage::of_claude(&result);
+        (result["type"] == "result").then_some(ReviewerAnswer { text, usage })
+    });
+    Printed::Answer(answer.unwrap_or(ReviewerAnswer {
+        text: out,
+        usage: None,
+    }))
+}
+
+/// The answer in what pi printed in its JSON mode: one event per line, the answer being the text of
+/// the last finished assistant message. The events hold the whole session, with the files it read,
+/// so the answer limit is on a line, and a longer one is passed over. With no events at all, what
+/// was printed is the answer, as in its text mode.
+fn pi_output(out: ChildStdout) -> Printed {
+    let mut out = BufReader::new(out);
+    let (mut answer, mut plain) = (None, Vec::new());
+    // Of each message: a message is one request to the model.
+    let mut used = Vec::new();
+    let (mut events, mut over) = (false, false);
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut out).take(MAX_ANSWER + 1).read_until(b'\n', &mut line);
+        if !matches!(read, Ok(read) if read > 0) {
+            break;
+        }
+        if line.len() as u64 > MAX_ANSWER {
+            over = true;
+            if !line.ends_with(b"\n") {
+                let _ = out.skip_until(b'\n');
+            }
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&line) {
+            Ok(event) if event["type"].is_string() => {
+                events = true;
+                let message = &event["message"];
+                if event["type"] == "message_end" && message["role"] == "assistant" {
+                    // pi's JSON mode can end well although its model failed.
+                    answer = Some(match message["stopReason"].as_str() {
+                        Some("error" | "aborted") => {
+                            Err(message["errorMessage"].as_str().unwrap_or("").to_string())
+                        }
+                        _ => Ok(message_text(message)),
+                    });
+                    used.push(TokenUsage::of_pi(&message["usage"]));
+                }
+            }
+            _ if (plain.len() + line.len()) as u64 > MAX_ANSWER => over = true,
+            _ => plain.extend(line),
+        }
+    }
+    let text = match answer {
+        Some(Ok(text)) => text,
+        Some(Err(why)) => return Printed::Failed(why),
+        None if events => return Printed::NoAnswer,
+        None if over => return Printed::TooLong,
+        None => String::from_utf8_lossy(&plain).into_owned(),
+    };
+    let usage = TokenUsage::total(used);
+    Printed::Answer(ReviewerAnswer { text, usage })
+}
+
+/// The text parts of a pi message, without its thinking and tool calls.
+fn message_text(message: &Value) -> String {
+    let parts = message["content"].as_array().into_iter().flatten();
+    let texts: Vec<&str> = parts
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    texts.join("\n")
+}
+
+/// Runs the agent in `cwd`, in a process group of its own, and returns the answer `read` finds in
+/// what it printed (`None` when there is none); its errors go to `log`. Stopped, with everything it
+/// started, at `timeout`.
 fn run_agent_logged(
     agent: &ReviewerAgent,
     role: &str,
@@ -97,7 +192,8 @@ fn run_agent_logged(
     cwd: &Path,
     log: &Path,
     timeout: Duration,
-) -> Result<String, String> {
+    read: fn(ChildStdout) -> Printed,
+) -> Result<Option<ReviewerAnswer>, String> {
     use std::os::unix::process::CommandExt;
     let log = std::fs::File::create(log)
         .map_err(|e| format!("the {role}'s log could not be made ({:?})", e.kind()))?;
@@ -111,11 +207,7 @@ fn run_agent_logged(
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
     let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        stdout.map(|s| s.take(MAX_ANSWER + 1).read_to_end(&mut out));
-        out
-    });
+    let reader = std::thread::spawn(move || stdout.map(read));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
@@ -138,20 +230,105 @@ fn run_agent_logged(
         let _ = child.wait();
     }
     let status = status?;
-    let out = reader.join().unwrap_or_default();
     // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
-    if out.len() as u64 > MAX_ANSWER {
-        return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"));
-    }
+    let answer = match reader.join().ok().flatten() {
+        Some(Printed::TooLong) => {
+            return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"))
+        }
+        Some(Printed::Failed(why)) => {
+            let why = cut(&why, INVALID_REASON_LIMIT);
+            return Err(format!("the {role}'s model failed: {why}"));
+        }
+        Some(Printed::Answer(answer)) => Some(answer),
+        Some(Printed::NoAnswer) | None => None,
+    };
     if !status.success() {
         return Err(format!("the {role} failed ({status})"));
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(answer)
 }
 
-/// What a reviewer answered.
+/// What a reviewer answered, and the tokens it used, when its harness gave numbers that can be read.
 pub struct ReviewerAnswer {
     pub text: String,
+    pub usage: Option<TokenUsage>,
+}
+
+/// The tokens a reviewer used.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenUsage {
+    /// Input not read from the cache, with what was written to it.
+    input: u64,
+    cached_input: u64,
+    output: u64,
+    cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    /// The usage of one pi message.
+    fn of_pi(usage: &Value) -> Option<Self> {
+        let names = ["input", "cacheWrite", "cacheRead", "output"];
+        Self::read(usage, names, &usage["cost"]["total"])
+    }
+
+    /// The usage of a whole claude session, from its `result`.
+    fn of_claude(result: &Value) -> Option<Self> {
+        let names = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ];
+        Self::read(&result["usage"], names, &result["total_cost_usd"])
+    }
+
+    /// The numbers `usage` has under the names of its input, cache writes, cache reads and output;
+    /// `None` when one cannot be read. A harness that names no cache used none.
+    fn read(usage: &Value, names: [&str; 4], cost: &Value) -> Option<Self> {
+        let [input, written, cached, output] = names.map(|name| &usage[name]);
+        let or_none = |count: &Value| match count {
+            Value::Null => Some(0),
+            count => count.as_u64(),
+        };
+        Some(TokenUsage {
+            input: input.as_u64()?.saturating_add(or_none(written)?),
+            cached_input: or_none(cached)?,
+            output: output.as_u64()?,
+            cost_usd: cost.as_f64(),
+        })
+    }
+
+    /// All of `parts` added up. With one part unknown there is no total: the rest would be shown as
+    /// if it were all.
+    fn total(parts: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
+        let add = |sum: Option<Self>, part: Option<Self>| {
+            let (sum, part) = (sum?, part?);
+            Some(TokenUsage {
+                input: sum.input.saturating_add(part.input),
+                cached_input: sum.cached_input.saturating_add(part.cached_input),
+                output: sum.output.saturating_add(part.output),
+                cost_usd: sum.cost_usd.zip(part.cost_usd).map(|(a, b)| a + b),
+            })
+        };
+        parts.into_iter().reduce(add).flatten()
+    }
+
+    /// As stored with the review; nothing when the harness counted nothing. A cost of nothing is a
+    /// harness that knows no price. No name says "token": `redact` blanks the value of one that does.
+    fn stored(self) -> Option<Value> {
+        if self.input == 0 && self.cached_input == 0 && self.output == 0 {
+            return None;
+        }
+        let mut stored = json!({
+            "input": self.input,
+            "cached_input": self.cached_input,
+            "output": self.output,
+        });
+        if let Some(cost) = self.cost_usd.filter(|cost| *cost > 0.0) {
+            stored["cost_usd"] = json!(cost);
+        }
+        Some(stored)
+    }
 }
 
 /// The agent that reviews a delivery: given the prompt, its answer, or why there is none.
@@ -160,8 +337,8 @@ pub trait DeliveryReviewer {
 }
 
 /// The project's reviewer agent as a delivery reviewer: a one-shot, read-only session (read and
-/// search tools, never a write, edit or shell tool) in the run's worktree. A claude session answers
-/// in JSON, its answer the result's text.
+/// search tools, never a write, edit or shell tool) in the run's worktree. It answers in its
+/// harness's JSON mode, which also says the tokens used.
 pub struct AgentDeliveryReviewer {
     pub agent: ReviewerAgent,
     pub cwd: PathBuf,
@@ -171,40 +348,34 @@ pub struct AgentDeliveryReviewer {
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        let mut argv = agent_argv(&self.agent, prompt.to_string()).map_err(|_| {
+        let text_argv = agent_argv(&self.agent, prompt.to_string()).map_err(|_| {
             format!(
                 "the delivery reviewer cannot use the {} harness",
                 self.agent.harness
             )
         })?;
         let claude = self.agent.harness == "claude";
-        if claude {
-            // The prompt stays the last argument.
-            let at = argv.len() - 1;
-            argv.splice(at..at, ["--output-format".to_string(), "json".to_string()]);
+        let format = if claude { "--output-format" } else { "--mode" };
+        // The prompt stays the last argument.
+        let mut json_argv = text_argv.clone();
+        let at = json_argv.len() - 1;
+        json_argv.splice(at..at, [format, "json"].map(str::to_string));
+        // Events orq cannot read cost the token numbers, not the review: it is asked for as text.
+        for argv in [json_argv, text_argv] {
+            let answer = run_agent_logged(
+                &self.agent,
+                "delivery reviewer",
+                &argv,
+                &self.cwd,
+                &self.log,
+                self.timeout,
+                if claude { claude_output } else { pi_output },
+            )?;
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
         }
-        let out = run_agent_logged(
-            &self.agent,
-            "delivery reviewer",
-            &argv,
-            &self.cwd,
-            &self.log,
-            self.timeout,
-        )?;
-        if !claude {
-            return Ok(ReviewerAnswer { text: out });
-        }
-        let text = out
-            .lines()
-            .rev()
-            .find_map(|line| {
-                let result: Value = serde_json::from_str(line.trim()).ok()?;
-                (result["type"] == "result")
-                    .then(|| result["result"].as_str().map(str::to_string))
-                    .flatten()
-            })
-            .unwrap_or(out);
-        Ok(ReviewerAnswer { text })
+        Err("the delivery reviewer gave no answer".to_string())
     }
 }
 
@@ -468,7 +639,7 @@ fn listed(items: &[String]) -> String {
 const PROMPT_INPUT_LIMIT: usize = 32 * 1024;
 /// The run file the whole input besides the diff is written to, for an input too long for the prompt.
 const INPUT_FILE: &str = "delivery-review-input.md";
-/// How much of why an answer was invalid is kept: the retry quotes it and the run records it.
+/// How much of why there is no valid answer is kept: the retry quotes it and the run records it.
 const INVALID_REASON_LIMIT: usize = 1024;
 
 /// At most the first `limit` bytes of `text`, cut at a character boundary.
@@ -559,15 +730,17 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          {{\"summary\": \"<2-3 plain sentences: what the change does and whether it is safe to keep>\", \
          \"recommendation\": \"keep\" | \"keep, fix later\" | \"fix now\", \
          \"recommendation_reason\": \"<one sentence>\", \
-         \"areas\": [{{\"area\": \"<id>\", \"verdict\": \"ok\" | \"findings\" | \"not applicable\", \
-         \"checked\": \"<one line saying what you checked>\"}}], \
+         \"ok\": [\"<id>\"], \"not_applicable\": [\"<id>\"], \
          \"findings\": [{{\"area\": \"<id>\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \
          \"action\": \"fix now\" | \"new feature\" | \"optional\" | \"no action\", \
          \"why\": \"<one sentence on why that action>\", \"file\": \"<path>\", \
          \"line\": <number>, \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
          failure>\", \"check\": \"<what to check>\"}}], \
          \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}]}}\n\
-         - \"areas\" has one entry for each of: {ids}.\n\
+         - Account for each of these areas exactly once: {ids}. An area with a finding is in neither \
+         list. Of the others, \"ok\" names those you checked and found nothing in, and \
+         \"not_applicable\" those the change does not touch: ids only, no text. Give both lists, an \
+         empty one as [].\n\
          - Give only findings with a file, a line and a reason.\n\
          - A finding's \"severity\" is your own judgement of that finding, with its area's severity as \
          a guide: a small point in a critical area is not critical.\n\
@@ -642,30 +815,39 @@ pub fn run_delivery_review(
     }
     record_event(store, &record, "stage.started", json!({}))?;
     let mut fixes = Value::Null;
+    let mut usage = None;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
             fixes = stored_fixes(&input.fixes);
             let sections = bounded_sections(store, run_id, input_sections(request, &input))?;
             let asked = prompt(&record, &diff, &input, &sections);
-            let first = ask(reviewer, &asked);
+            let (first, used) = ask(reviewer, &asked);
             match first {
                 Err(Unanswered::Invalid(why)) => {
                     let again = format!(
                         "{asked}\n\nYour previous answer was not valid: {why}. Answer again with only the JSON object."
                     );
-                    ask(reviewer, &again)
+                    let (second, used_again) = ask(reviewer, &again);
+                    usage = TokenUsage::total([used, used_again]);
+                    second
                 }
-                first => first,
+                first => {
+                    usage = used;
+                    first
+                }
             }
         }
         Err(reason) => Err(Unanswered::Failed(reason)),
     };
-    let stored = json!({
+    let mut stored = json!({
         "base_sha": diff.base_sha,
         "head_sha": diff.head_sha,
         "diff_sha256": diff_sha256,
         "fix_commits": fixes,
     });
+    if let Some(usage) = usage.and_then(TokenUsage::stored) {
+        stored["usage"] = usage;
+    }
     finish(store, &record, stored, result, started)
 }
 
@@ -774,11 +956,18 @@ enum Unanswered {
     Invalid(String),
 }
 
-/// One question to the reviewer.
-fn ask(reviewer: &mut dyn DeliveryReviewer, prompt: &str) -> Result<Value, Unanswered> {
-    let answer = reviewer.review(prompt).map_err(Unanswered::Failed)?;
-    orq_core::review_report::parse_delivery_review(&answer.text)
-        .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()))
+/// One question to the reviewer: its review, and the tokens it used, when they are known.
+fn ask(
+    reviewer: &mut dyn DeliveryReviewer,
+    prompt: &str,
+) -> (Result<Value, Unanswered>, Option<TokenUsage>) {
+    let answer = match reviewer.review(prompt) {
+        Ok(answer) => answer,
+        Err(reason) => return (Err(Unanswered::Failed(reason)), None),
+    };
+    let review = orq_core::review_report::parse_delivery_review(&answer.text)
+        .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()));
+    (review, answer.usage)
 }
 
 fn outcome_of(stored: Value) -> DeliveryReviewOutcome {

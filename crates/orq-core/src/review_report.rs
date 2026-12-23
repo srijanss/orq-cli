@@ -357,43 +357,22 @@ fn non_empty(value: &Value) -> Option<String> {
 }
 
 /// A delivery reviewer's answer checked against the schema, as stored: every area with its verdict
-/// and what it checked; the findings, each with a place, a reason and its area's severity; at most
-/// five places to look; and the verdict, `hold` whenever a Critical finding stands, else
-/// `check findings` when any finding does, else `ready`. An answer outside the schema (a finding
-/// with no file, line, problem or failure scenario included), or one whose verdict or flagged areas
-/// its findings do not bear out, is an error saying what is wrong.
+/// (and what it checked, in an answer that describes each area); the findings, each with a place, a
+/// reason and its area's severity; at most five places to look; and the verdict, `hold` whenever a
+/// Critical finding stands, else `check findings` when any finding does, else `ready`. An answer
+/// outside the schema (a finding with no file, line, problem or failure scenario included), or one
+/// whose verdict or flagged areas its findings do not bear out, is an error saying what is wrong.
 ///
 /// An answer in the recommended form (a `recommendation`, or an `action` on a finding) instead keeps
 /// each finding's own severity, its action and why, the summary and the recommendation (see
 /// [`recommended_review`]); every finding then needs an action, and the verdict follows the recommendation.
 pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     let answer = answer_object(text).ok_or("the answer holds no JSON object")?;
-    let given = answer["areas"]
-        .as_array()
-        .ok_or("the answer has no \"areas\" list")?;
-    let mut areas = Vec::new();
-    for area in &DELIVERY_REVIEW_AREAS {
-        let judged = given
-            .iter()
-            .find(|a| a["area"] == area.id)
-            .ok_or_else(|| format!("the area {} is not judged", area.id))?;
-        let verdict = judged["verdict"].as_str().unwrap_or_default();
-        if !["ok", "findings", "not applicable"].contains(&verdict) {
-            return Err(format!(
-                "the area {} has the verdict {:?}, not ok, findings or not applicable",
-                area.id, judged["verdict"]
-            ));
-        }
-        let checked = non_empty(&judged["checked"])
-            .ok_or_else(|| format!("the area {} does not say what it checked", area.id))?;
-        areas.push(json!({
-            "area": area.id,
-            "title": area.title,
-            "severity": area.severity,
-            "verdict": verdict,
-            "checked": checked,
-        }));
-    }
+    let listed = answer.get("ok").is_some() || answer.get("not_applicable").is_some();
+    let areas = match answer["areas"].as_array() {
+        Some(given) if !listed => described_areas(given)?,
+        _ => listed_areas(&answer)?,
+    };
     let mut findings = Vec::new();
     let given_findings = answer["findings"]
         .as_array()
@@ -533,6 +512,89 @@ pub fn parse_delivery_review(text: &str) -> Result<Value, String> {
     Ok(review)
 }
 
+/// The areas of an answer that describes each of them, with its verdict and what was checked.
+fn described_areas(given: &[Value]) -> Result<Vec<Value>, String> {
+    let mut areas = Vec::new();
+    for area in &DELIVERY_REVIEW_AREAS {
+        let judged = given
+            .iter()
+            .find(|a| a["area"] == area.id)
+            .ok_or_else(|| format!("the area {} is not judged", area.id))?;
+        let verdict = judged["verdict"].as_str().unwrap_or_default();
+        if !["ok", "findings", "not applicable"].contains(&verdict) {
+            return Err(format!(
+                "the area {} has the verdict {:?}, not ok, findings or not applicable",
+                area.id, judged["verdict"]
+            ));
+        }
+        let checked = non_empty(&judged["checked"])
+            .ok_or_else(|| format!("the area {} does not say what it checked", area.id))?;
+        areas.push(json!({
+            "area": area.id,
+            "title": area.title,
+            "severity": area.severity,
+            "verdict": verdict,
+            "checked": checked,
+        }));
+    }
+    Ok(areas)
+}
+
+/// The areas of an answer that gives details only for findings: each has a finding, or is named in
+/// exactly one of the lists `ok` and `not_applicable`. They carry no `checked` text.
+fn listed_areas(answer: &Value) -> Result<Vec<Value>, String> {
+    let named = |list: &str| -> Result<Vec<&'static str>, String> {
+        let given = answer[list]
+            .as_array()
+            .ok_or_else(|| format!("the answer has no \"{list}\" list of areas"))?;
+        given
+            .iter()
+            .map(|name| {
+                DELIVERY_REVIEW_AREAS
+                    .iter()
+                    .find(|a| *name == a.id)
+                    .map(|a| a.id)
+                    .ok_or_else(|| {
+                        format!(
+                            "\"{list}\" names the area {name}, which is not one of the review's areas"
+                        )
+                    })
+            })
+            .collect()
+    };
+    let (ok, not_applicable) = (named("ok")?, named("not_applicable")?);
+    let findings = answer["findings"].as_array().map_or(&[][..], Vec::as_slice);
+    DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|area| {
+            let places = [
+                ("findings", findings.iter().any(|f| f["area"] == area.id)),
+                ("ok", ok.contains(&area.id)),
+                ("not applicable", not_applicable.contains(&area.id)),
+            ];
+            let mut verdicts = places.iter().filter(|(_, there)| *there).map(|(v, _)| *v);
+            let verdict = verdicts.next().ok_or_else(|| {
+                format!(
+                    "the area {} has no finding and is not in \"ok\" or \"not_applicable\"",
+                    area.id
+                )
+            })?;
+            if let Some(other) = verdicts.next() {
+                return Err(format!(
+                    "the area {} is given as both {verdict} and {other}",
+                    area.id
+                ));
+            }
+            Ok(json!({
+                "area": area.id,
+                "title": area.title,
+                "severity": area.severity,
+                "verdict": verdict,
+            }))
+        })
+        .collect()
+}
+
 /// What a reviewer may say to do about a finding, most urgent first.
 pub const FINDING_ACTIONS: [&str; 4] = ["fix now", "new feature", "optional", "no action"];
 /// The severities a reviewer may judge a finding.
@@ -668,6 +730,26 @@ pub fn delivery_review_unavailable(delivery: &Value) -> Option<String> {
     })
 }
 
+/// The areas of `review` without a finding, as a line naming the ok ones and a line naming those
+/// that do not apply. `None` for a review stored with what was checked in each area, which its
+/// readers show area by area.
+pub fn clean_area_lines(review: &Value) -> Option<Vec<String>> {
+    let areas = review["areas"].as_array()?;
+    if areas.iter().any(|a| a["checked"].is_string()) {
+        return None;
+    }
+    let line = |(verdict, label): (&str, &str)| {
+        let titles: Vec<String> = areas
+            .iter()
+            .filter(|a| a["verdict"] == verdict)
+            .map(|a| text(&a["title"]))
+            .collect();
+        (!titles.is_empty()).then(|| format!("{label}: {}", titles.join(", ")))
+    };
+    let lists = [("ok", "OK"), ("not applicable", "Not applicable")];
+    Some(lists.into_iter().filter_map(line).collect())
+}
+
 fn render_delivery_review(md: &mut String, delivery: &Value) {
     let review = &delivery["review"];
     md.push_str("\n## Delivery review\n\n");
@@ -692,6 +774,10 @@ fn render_delivery_review(md: &mut String, delivery: &Value) {
             ));
         }
     }
+    let clean = clean_area_lines(review);
+    for line in clean.iter().flatten() {
+        md.push_str(&format!("\n{line}\n"));
+    }
     let places = review["where_to_look"]
         .as_array()
         .cloned()
@@ -706,6 +792,9 @@ fn render_delivery_review(md: &mut String, delivery: &Value) {
                 text(&p["why"])
             ));
         }
+    }
+    if clean.is_some() {
+        return;
     }
     md.push_str("\nAreas:\n");
     for a in review["areas"].as_array().cloned().unwrap_or_default() {

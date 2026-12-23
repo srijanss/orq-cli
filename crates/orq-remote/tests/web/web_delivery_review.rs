@@ -173,6 +173,88 @@ fn the_summary_and_recommendation_come_first_then_the_findings_grouped_by_action
 }
 
 #[test]
+fn a_findings_only_review_shows_its_findings_then_one_line_per_list_of_areas() {
+    let mut areas = [
+        area("Testing", "high", "findings"),
+        area("Security", "critical", "ok"),
+        area("Architecture", "high", "ok"),
+        area("Deployment", "medium", "not applicable"),
+    ];
+    for area in &mut areas {
+        area.as_object_mut().unwrap().remove("checked");
+    }
+    let review = json!({"status": "reviewed", "verdict": "hold",
+        "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": areas,
+        "findings": [acted("high", "fix now", "a 500 on export", "every export fails")],
+        "where_to_look": [{"file": "src/a.rs", "line": 9, "why": "permissions"}]});
+
+    let Some(out) = page(
+        review,
+        vec![],
+        &[
+            "[data-delivery-area]",
+            "[data-delivery-not-applicable]",
+            "[data-delivery-areas]",
+        ],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-delivery-area]"), 0);
+    assert_eq!(count(&out, "[data-delivery-not-applicable]"), 0);
+    assert_eq!(count(&out, "[data-delivery-areas]"), 2);
+    let texts = last(&out)["settled"]["texts"].as_array().unwrap();
+    let naming = |wanted: &str| {
+        texts
+            .iter()
+            .position(|text| text.as_str().unwrap().contains(wanted))
+            .unwrap_or_else(|| panic!("{wanted} is not shown: {texts:?}"))
+    };
+    let order = [
+        naming("a 500 on export"),
+        naming("Security"),
+        naming("Deployment"),
+        naming("permissions"),
+    ];
+    assert!(order.is_sorted(), "{order:?}: {texts:?}");
+    assert_eq!(naming("Architecture"), naming("Security"), "{texts:?}");
+}
+
+#[test]
+fn the_tokens_a_review_used_show_in_one_line_and_a_review_without_numbers_has_none() {
+    let used = |usage: Value| {
+        let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],
+            "where_to_look": [], "usage": usage});
+        page(review, vec![], &["[data-delivery-usage]"])
+    };
+    let Some(priced) =
+        used(json!({"input": 1234, "cached_input": 56789, "output": 321, "cost_usd": 0.25}))
+    else {
+        return;
+    };
+    let unpriced = used(json!({"input": 1234, "cached_input": 0, "output": 321})).unwrap();
+    let none = used(Value::Null).unwrap();
+
+    let line = |out: &Value| {
+        let texts = last(out)["settled"]["texts"].as_array().unwrap().clone();
+        let mut lines = texts
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|text| text.contains("1,234"));
+        let line = lines.next().unwrap_or_default().to_string();
+        assert_eq!(lines.next(), None, "one line: {texts:?}");
+        line
+    };
+    for number in ["56,789", "321", "0.25"] {
+        assert!(line(&priced).contains(number), "{}", line(&priced));
+    }
+    assert!(line(&unpriced).contains("321"), "{}", line(&unpriced));
+    assert!(!line(&unpriced).contains('$'), "{}", line(&unpriced));
+    assert_eq!(count(&none, "[data-delivery-usage]"), 0);
+}
+
+#[test]
 fn send_back_starts_with_the_fix_now_findings_chosen() {
     let review = json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": 2},
         "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",

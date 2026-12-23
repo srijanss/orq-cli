@@ -393,6 +393,103 @@ fn an_answer_with_actions_and_no_recommendation_gets_the_recommendation_of_its_s
     assert!(review.get("reviewer_recommendation").is_none());
 }
 
+/// An answer with one finding, in testing, and the areas without one named in the two lists.
+fn findings_only() -> Value {
+    let clean: Vec<&str> = DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|a| a.id)
+        .filter(|id| !["testing", "deployment"].contains(id))
+        .collect();
+    json!({
+        "summary": "Counts refunds.",
+        "recommendation": "keep",
+        "recommendation_reason": "Nothing blocks it.",
+        "ok": clean,
+        "not_applicable": ["deployment"],
+        "findings": [acted("testing", "low", "optional")],
+        "where_to_look": [],
+    })
+}
+
+#[test]
+fn a_findings_only_answer_that_does_not_account_for_each_area_once_is_refused() {
+    assert!(parse_delivery_review(&findings_only().to_string()).is_ok());
+    let without = |id: &str| {
+        let ok = findings_only()["ok"].as_array().unwrap().clone();
+        Value::from_iter(ok.into_iter().filter(|area| area != id))
+    };
+    let with = |id: Value| {
+        let mut ok = findings_only()["ok"].as_array().unwrap().clone();
+        ok.push(id);
+        Value::Array(ok)
+    };
+    // What is wrong, the field that says it, and what the reviewer is told of.
+    let cases = [
+        ("an area left out", "ok", without("security"), "security"),
+        ("an unknown area", "ok", with(json!("styling")), "styling"),
+        ("an entry that is no name", "ok", with(json!(7)), "7"),
+        (
+            "an ok area with a finding",
+            "ok",
+            with(json!("testing")),
+            "testing",
+        ),
+        (
+            "an area that does not apply with a finding",
+            "not_applicable",
+            json!(["deployment", "testing"]),
+            "testing",
+        ),
+        (
+            "an area in both lists",
+            "ok",
+            with(json!("deployment")),
+            "deployment",
+        ),
+        (
+            "a list that is no list",
+            "not_applicable",
+            json!("deployment"),
+            "not_applicable",
+        ),
+    ];
+
+    for (what, field, value, named) in cases {
+        let mut answer = findings_only();
+        answer[field] = value;
+        let refused = parse_delivery_review(&answer.to_string()).expect_err(what);
+        assert!(refused.contains(named), "{what}: {refused}");
+    }
+}
+
+#[test]
+fn a_findings_only_review_is_reported_with_its_findings_then_one_line_per_list_of_areas() {
+    let review = parse_delivery_review(&findings_only().to_string()).unwrap();
+    let mut report = json!({});
+
+    attach_delivery_review(
+        &mut report,
+        &json!({"status": "reviewed", "review": review}),
+    );
+
+    let md = render_markdown(&report);
+    let line_of = |text: &str| {
+        let lines: Vec<usize> = md
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(text))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(lines.len(), 1, "{text} is on one line: {md}");
+        lines[0]
+    };
+    let finding = line_of("the total ignores refunds");
+    let ok = line_of("Security");
+    assert_eq!(line_of("MR hygiene"), ok, "{md}");
+    let not_applicable = line_of("Deployment");
+    assert!(finding < ok && ok < not_applicable, "{md}");
+}
+
 #[test]
 fn an_unavailable_delivery_review_is_reported_with_its_reason() {
     let mut report = json!({});

@@ -33,6 +33,7 @@ impl DeliveryReviewer for Answers {
     fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
         Ok(ReviewerAnswer {
             text: self.0.remove(0),
+            usage: None,
         })
     }
 }

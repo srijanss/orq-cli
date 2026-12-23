@@ -708,8 +708,9 @@ fn findings_by_action(review: &Value, outside: &[&Value]) -> String {
 }
 
 /// The summary: the reviewer's summary and recommendation (or, for a review from before them, the
-/// overall verdict), the area table, where to look and the findings: all of them under their
-/// action, or those `outside` the diff.
+/// overall verdict), the findings (all of them under their action, or those `outside` the diff), the
+/// areas without one and where to look. A review that says what it checked in each area has them in
+/// a table, before the rest.
 fn summary(review: &Value, outside: &[&Value]) -> String {
     let recommendation = review["recommendation"].as_str();
     let opening = match recommendation {
@@ -720,33 +721,22 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
         ),
         None => format!("**Verdict:** {}", text(&review["verdict"])),
     };
-    let mut body = format!(
-        "{SUMMARY_MARKER}\n## Delivery review\n\n{opening}\n\n| Area | Verdict | Checked |\n|---|---|---|\n"
-    );
-    let cell = |value: &Value| text(value).replace('|', "\\|").replace('\n', " ");
-    for area in list(&review["areas"]) {
-        body.push_str(&format!(
-            "| {} | {} | {} |\n",
-            cell(&area["title"]),
-            cell(&area["verdict"]),
-            cell(&area["checked"])
-        ));
-    }
-    body.push_str("\n### Where to look\n\n");
+    let mut look = "\n### Where to look\n\n".to_string();
     for place in list(&review["where_to_look"]) {
-        body.push_str(&format!(
+        look.push_str(&format!(
             "- `{}:{}` {}\n",
             text(&place["file"]),
             place["line"],
             text(&place["why"])
         ));
     }
+    let mut findings = String::new();
     if recommendation.is_some() {
-        body.push_str(&findings_by_action(review, outside));
+        findings.push_str(&findings_by_action(review, outside));
     } else if !outside.is_empty() {
-        body.push_str("\n### Findings outside the diff\n");
+        findings.push_str("\n### Findings outside the diff\n");
         for finding in outside {
-            body.push_str(&format!(
+            findings.push_str(&format!(
                 "\n`{}:{}`\n\n{}\n",
                 text(&finding["file"]),
                 finding["line"],
@@ -754,5 +744,34 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
             ));
         }
     }
-    inert(&body)
+    let rest = match orq_core::review_report::clean_area_lines(review) {
+        Some(clean) => {
+            let clean: String = clean.iter().map(|line| format!("\n{line}\n")).collect();
+            let heading = if clean.is_empty() {
+                ""
+            } else {
+                "\n### Areas\n"
+            };
+            format!("{findings}{heading}{clean}{look}")
+        }
+        None => format!("\n{}{look}{findings}", area_table(review)),
+    };
+    inert(&format!(
+        "{SUMMARY_MARKER}\n## Delivery review\n\n{opening}\n{rest}"
+    ))
+}
+
+/// The areas of a review that says what it checked in each.
+fn area_table(review: &Value) -> String {
+    let mut table = "| Area | Verdict | Checked |\n|---|---|---|\n".to_string();
+    let cell = |value: &Value| text(value).replace('|', "\\|").replace('\n', " ");
+    for area in list(&review["areas"]) {
+        table.push_str(&format!(
+            "| {} | {} | {} |\n",
+            cell(&area["title"]),
+            cell(&area["verdict"]),
+            cell(&area["checked"])
+        ));
+    }
+    table
 }

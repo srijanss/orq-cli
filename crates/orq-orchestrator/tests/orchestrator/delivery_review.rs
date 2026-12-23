@@ -44,7 +44,7 @@ impl DeliveryReviewer for FakeReviewer {
         } else {
             self.answers.remove(0)
         };
-        answer.map(|text| ReviewerAnswer { text })
+        answer.map(|text| ReviewerAnswer { text, usage: None })
     }
 }
 
@@ -1153,9 +1153,15 @@ fn the_reviewer_is_asked_for_a_summary_a_recommendation_and_an_action_per_findin
         "\"recommendation_reason\"",
         "\"action\"",
         "\"why\"",
+        "\"ok\"",
+        "\"not_applicable\"",
     ] {
         assert!(schema.contains(key), "the answer asks for {key}: {schema}");
     }
+    assert!(
+        !schema.contains("\"checked\""),
+        "a clean area is only named: {schema}"
+    );
     for value in [
         "\"keep\"",
         "\"keep, fix later\"",
@@ -1173,5 +1179,207 @@ fn the_reviewer_is_asked_for_a_summary_a_recommendation_and_an_action_per_findin
     assert!(
         !schema.contains("<the area's severity>"),
         "a finding's severity is the reviewer's own: {schema}"
+    );
+}
+
+// ---------------------------------------------------------------- findings only, and the tokens used
+
+/// An answer giving details only for `findings`, every other area named in one of two lists.
+fn findings_only_answer(recommendation: &str, findings: Value) -> String {
+    let found: Vec<&str> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["area"].as_str().unwrap())
+        .collect();
+    let clean: Vec<&str> = AREAS
+        .into_iter()
+        .filter(|area| *area != "deployment" && !found.contains(area))
+        .collect();
+    json!({
+        "summary": "Adds mine.txt.",
+        "recommendation": recommendation,
+        "recommendation_reason": "One small point.",
+        "ok": clean,
+        "not_applicable": ["deployment"],
+        "findings": findings,
+        "where_to_look": [],
+    })
+    .to_string()
+}
+
+/// The event pi's JSON mode prints for a finished message of the assistant saying `text`.
+fn pi_message(text: &str, usage: Value) -> String {
+    json!({"type": "message_end", "message": {
+        "role": "assistant",
+        "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": text}],
+        "usage": usage,
+        "stopReason": "stop",
+    }})
+    .to_string()
+}
+
+fn pi_usage(input: u64, cached: u64, output: u64, cost: f64) -> Value {
+    json!({"input": input, "output": output, "cacheRead": cached, "cacheWrite": 0,
+        "totalTokens": input + cached + output, "cost": {"total": cost}})
+}
+
+/// A pi reviewer that prints the events of `sessions`, one session per time it is asked.
+fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+    let (reviewer, dir) = pi_reviewer(
+        tag,
+        "echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
+        Duration::from_secs(30),
+    );
+    for (n, events) in sessions.iter().enumerate() {
+        let opening = json!({"type": "session", "version": 3});
+        let lines = format!("{opening}\n{}\n", events.join("\n"));
+        fs::write(dir.join(format!("session-{}", n + 1)), lines).unwrap();
+    }
+    reviewer
+}
+
+#[test]
+fn a_pi_session_far_over_the_answer_limit_still_gives_its_answer() {
+    let read = json!({"type": "message_end", "message": {
+        "role": "toolResult", "content": [{"type": "text", "text": "x".repeat(5_000_000)}]}});
+    let events = vec![read.to_string(), pi_message("the-answer", Value::Null)];
+    let mut reviewer = pi_events("long-session", &[events]);
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text, "the-answer");
+}
+
+#[test]
+fn a_pi_whose_events_hold_no_answer_is_asked_again_for_plain_text() {
+    let (mut reviewer, _dir) = pi_reviewer(
+        "unknown-events",
+        "case \"$*\" in *'--mode json'*) echo '{\"type\":\"other\"}';; *) echo the-answer;; esac\n",
+        Duration::from_secs(30),
+    );
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text.trim(), "the-answer");
+    assert_eq!(answer.usage, None);
+}
+
+#[test]
+fn a_pi_whose_model_failed_gives_no_answer_and_says_why() {
+    let failed = json!({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 slow down"}});
+    let events = vec![
+        pi_message("reading", pi_usage(1, 1, 1, 0.1)),
+        failed.to_string(),
+    ];
+    let mut reviewer = pi_events("model-failed", &[events]);
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("429 slow down"), "{reason}");
+}
+
+#[test]
+fn a_good_answer_is_used_with_only_the_token_numbers_that_can_be_read() {
+    let good = findings_only_answer("keep", json!([]));
+    let pi = |usage: Value| ("pi", pi_message(&good, usage));
+    let claude = |fields: Value| {
+        let mut result = json!({"type": "result", "result": good});
+        for (key, value) in fields.as_object().unwrap() {
+            result[key] = value.clone();
+        }
+        ("claude", result.to_string())
+    };
+    let used = |input: u64, cached: u64, output: u64| json!({"input": input, "cached_input": cached, "output": output});
+    let mut priced = used(107, 90, 3);
+    priced["cost_usd"] = json!(0.5);
+    let claude_usage = json!({"input_tokens": 7, "cache_creation_input_tokens": 100,
+        "cache_read_input_tokens": 90, "output_tokens": 3});
+    let cases = [
+        ("pi-none", pi(Value::Null), Value::Null),
+        (
+            "pi-words",
+            pi(json!({"input": "many", "output": 3})),
+            Value::Null,
+        ),
+        ("pi-zeros", pi(pi_usage(0, 0, 0, 0.0)), Value::Null),
+        ("pi-free", pi(pi_usage(5, 4, 3, 0.0)), used(5, 4, 3)),
+        (
+            "pi-no-cache",
+            pi(json!({"input": 5, "output": 3})),
+            used(5, 0, 3),
+        ),
+        ("claude-none", claude(json!({})), Value::Null),
+        (
+            "claude-negative",
+            claude(json!({"usage": {"input_tokens": -1, "output_tokens": 3}})),
+            Value::Null,
+        ),
+        (
+            "claude-priced",
+            claude(json!({"usage": claude_usage, "total_cost_usd": 0.5})),
+            priced,
+        ),
+        (
+            "claude-odd-cost",
+            claude(json!({"usage": claude_usage, "total_cost_usd": "a lot"})),
+            used(107, 90, 3),
+        ),
+    ];
+    for (tag, (harness, printed), expected) in cases {
+        let w = world(&format!("usage-{tag}"));
+        let mut reviewer = pi_events(&format!("usage-{tag}"), &[vec![printed]]);
+        reviewer.agent.harness = harness.to_string();
+
+        run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+        let stored = stored(&w);
+        assert_eq!(stored["status"], "reviewed", "{tag}: {stored}");
+        assert_eq!(stored["usage"], expected, "{tag}");
+    }
+}
+
+#[test]
+fn a_findings_only_answer_is_stored_with_every_area_and_the_tokens_of_both_asks() {
+    let w = world("findings-only");
+    let findings = json!([acted_finding("testing", "low", "optional", "tidier")]);
+    let mut reviewer = pi_events(
+        "findings-only",
+        &[
+            vec![pi_message("looks fine", pi_usage(100, 1000, 10, 0.25))],
+            vec![
+                pi_message("reading", pi_usage(20, 200, 2, 0.5)),
+                pi_message(
+                    &findings_only_answer("keep", findings),
+                    pi_usage(3, 30, 4, 0.25),
+                ),
+            ],
+        ],
+    );
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let stored = stored(&w);
+    assert_eq!(stored["status"], "reviewed", "{stored}");
+    let judged: Vec<(&str, &str)> = stored["review"]["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["area"].as_str().unwrap(), a["verdict"].as_str().unwrap()))
+        .collect();
+    let named: Vec<&str> = judged.iter().map(|(area, _)| *area).collect();
+    assert_eq!(named, AREAS);
+    for (area, verdict) in judged {
+        let expected = match area {
+            "testing" => "findings",
+            "deployment" => "not applicable",
+            _ => "ok",
+        };
+        assert_eq!(verdict, expected, "{area}");
+    }
+    assert_eq!(
+        stored["usage"],
+        json!({"input": 123, "cached_input": 1230, "output": 16, "cost_usd": 1.0})
     );
 }

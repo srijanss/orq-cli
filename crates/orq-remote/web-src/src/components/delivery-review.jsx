@@ -1,6 +1,7 @@
 // A run's delivery review: its summary and recommendation (or, for a review from before them, its verdict),
-// a row per area (those with findings first and by severity, the ones that do not apply collapsed) and what
-// was found where, by what to do about it when the reviewer said so.
+// what was found where, by what to do about it when the reviewer said so, and a line naming the areas without
+// a finding. A review that says what it checked in each area has a row per area first (those with findings
+// first and by severity, the ones that do not apply collapsed).
 import { useState } from "react";
 import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { StatusPill } from "../badge.jsx";
@@ -52,6 +53,23 @@ function Area({ area }) {
       <p className="muted">{area.checked}</p>
     </li>
   );
+}
+
+// One line naming the areas with `verdict`; nothing when there are none.
+function CleanAreas({ verdict, areas }) {
+  const titles = areas.filter((area) => area.verdict === verdict).map((area) => area.title);
+  if (titles.length === 0) return null;
+  return <p className="muted" data-delivery-areas={verdict}>{AREA_VERDICTS[verdict] + ": " + titles.join(", ")}</p>;
+}
+
+// The tokens the review used, and what they cost when that is known; nothing for a review without the numbers.
+function Usage({ usage }) {
+  if (usage === null || typeof usage !== "object") return null;
+  const parts = [["input", "input"], ["cached_input", "cached input"], ["output", "output"]];
+  if (!parts.every(([key]) => Number.isFinite(usage[key]))) return null;
+  const tokens = parts.map(([key, name]) => usage[key].toLocaleString("en-US") + " " + name).join(", ");
+  const cost = !Number.isFinite(usage.cost_usd) ? "" : usage.cost_usd < 0.01 ? " · under $0.01" : " · $" + usage.cost_usd.toFixed(2);
+  return <p className="muted" data-delivery-usage>{"Tokens: " + tokens + cost}</p>;
 }
 
 // A place in the diff: a link to its line in the review request, or a button that opens its hunk here.
@@ -181,6 +199,8 @@ function Reviewed({ review, runId, control }) {
   const titles = new Map(areas.map((area) => [area.area, area.title]));
   const look = Array.isArray(review.where_to_look) ? review.where_to_look : [];
   const fixes = Array.isArray(review.fix_commits) ? review.fix_commits : [];
+  // A review that says what it checked in each area shows them all; a later one only names those without a finding.
+  const described = areas.some((area) => typeof area.checked === "string");
   const apply = areas.filter((area) => area.verdict !== "not applicable");
   const rest = areas.filter((area) => area.verdict === "not applicable");
   const clean = (area) => (area.verdict === "findings" ? 0 : 1);
@@ -199,8 +219,8 @@ function Reviewed({ review, runId, control }) {
         <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       )}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
-      <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul>
-      {rest.length > 0 ? (
+      {described ? <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul> : null}
+      {described && rest.length > 0 ? (
         <details data-delivery-not-applicable>
           <summary>{"Not applicable (" + rest.length + ")"}</summary>
           <ul className="delivery-areas">{rest.map((area) => <Area key={area.area} area={area} />)}</ul>
@@ -219,6 +239,12 @@ function Reviewed({ review, runId, control }) {
           {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>
       ) : null}
+      {described ? null : (
+        <>
+          <CleanAreas verdict="ok" areas={areas} />
+          <CleanAreas verdict="not applicable" areas={areas} />
+        </>
+      )}
       {look.length > 0 ? (
         <>
           <h4>Where to look</h4>
@@ -248,6 +274,7 @@ function Reviewed({ review, runId, control }) {
           </ul>
         </>
       ) : null}
+      <Usage usage={review.usage} />
     </section>
   );
 }

@@ -28,6 +28,7 @@ impl DeliveryReviewer for Answers {
     fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
         Ok(ReviewerAnswer {
             text: self.0.clone(),
+            usage: None,
         })
     }
 }
@@ -189,6 +190,52 @@ fn a_finding_whose_line_is_not_in_the_diff_goes_into_the_summary() {
     assert!(summary.contains("`src/lib.rs:40`"), "{summary}");
     assert!(summary.contains("past the end"), "{summary}");
     assert!(summary.contains("`README.md:1`"), "{summary}");
+}
+
+#[test]
+fn a_findings_only_review_is_posted_with_its_findings_then_one_line_per_list_of_areas() {
+    let w = world(
+        "gitlab-findings-only",
+        "gitlab",
+        &[finding("README.md", 1, "the docs are silent")],
+    );
+    let mut stored = stored_delivery_review(&w.store, RUN).unwrap().unwrap();
+    for area in stored["review"]["areas"].as_array_mut().unwrap() {
+        area.as_object_mut().unwrap().remove("checked");
+        if area["area"] == "deployment" {
+            area["verdict"] = json!("not applicable");
+        }
+    }
+    w.store
+        .write_run_file(RUN, "delivery-review.json", stored.to_string().as_bytes())
+        .unwrap();
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let summary = notes[0]["note"].as_str().unwrap();
+    let lines: Vec<&str> = summary.lines().collect();
+    let naming = |text: &str| -> Vec<usize> {
+        (0..lines.len())
+            .filter(|n| lines[*n].contains(text))
+            .collect()
+    };
+    let (found, ok, not_applicable) = (
+        naming("the docs are silent"),
+        naming("Security"),
+        naming("Deployment"),
+    );
+    assert_eq!(
+        (found.len(), ok.len(), not_applicable.len()),
+        (1, 1, 1),
+        "{summary}"
+    );
+    assert!(found[0] < ok[0] && ok[0] < not_applicable[0], "{summary}");
+    assert_eq!(naming("Performance"), ok, "one line for all: {summary}");
+    assert!(naming("| Verdict |").is_empty(), "no table: {summary}");
+    assert!(!naming("the new value").is_empty(), "{summary}");
 }
 
 #[test]

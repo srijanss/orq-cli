@@ -405,9 +405,9 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
 }
 
 /// The delivery review stored with `run`, for its page: why there is none, or its summary and recommendation
-/// (a review from before them has neither), verdict, areas, findings and places to look, redacted. Each
-/// finding and place carries a `link` to its line at the reviewed head (at the base for a deleted file) when
-/// the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
+/// (a review from before them has neither), verdict, areas, findings, places to look and tokens used,
+/// redacted. Each finding and place carries a `link` to its line at the reviewed head (at the base for a
+/// deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
 /// `None` when the run has none (the setting is off, or the stage never ran).
 fn delivery_review_shown(
     roots: &orq_core::storage::StorageRoots,
@@ -468,6 +468,7 @@ fn delivery_review_shown(
         "findings": placed(&review["findings"]),
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
+        "usage": stored["usage"],
         "not_posted": stored["not_posted"],
         "send_back": send_back,
         // The findings a send back starts with chosen.
