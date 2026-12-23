@@ -3,14 +3,13 @@
 //! depends_on}`. A Todo idea becomes a draft feature and leaves the Todo list; an improved draft waits for
 //! the person's Replace or Discard. The agent here is a fake CLI that prints a marker.
 
+use crate::support::{self, git_repo, roots_under};
 use crate::web_deps;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
@@ -24,13 +23,7 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let s = Setup {
         scan: base.join("code"),
@@ -177,18 +170,6 @@ fn agent_args(s: &Setup) -> Vec<String> {
         .collect()
 }
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
 fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
     let options: std::sync::Arc<orq_remote::projects::AgentOptionsSource> =
         std::sync::Arc::new(|| {
@@ -226,25 +207,7 @@ fn send(s: &Setup, method: &str, path: &str, body: &str) -> (u16, Value) {
     {
         provider = provider.with_plan_timeout(Duration::from_millis(ms));
     }
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider, method, path, body.as_bytes())
 }
 
 fn post(s: &Setup, path: &str, body: Value) -> (u16, Value) {

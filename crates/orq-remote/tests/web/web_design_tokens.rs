@@ -1,8 +1,6 @@
 //! Semantic colour tokens for light and dark, and badges that never rely on colour alone.
 
-use crate::web_deps;
-
-use std::path::{Path, PathBuf};
+use crate::web_deps::{self, crate_dir};
 
 const TOKENS: [&str; 10] = [
     "status-running",
@@ -16,10 +14,6 @@ const TOKENS: [&str; 10] = [
     "freshness-fresh",
     "freshness-outdated",
 ];
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
 
 fn css() -> String {
     std::fs::read_to_string(crate_dir().join("web/app.css")).unwrap()

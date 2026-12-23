@@ -3,60 +3,24 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_ledger, GitFixture, LedgerEntry};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.name=T",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{head_of, project_id, status_of, stderr, text};
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn status_of(repo: &Path, name: &str) -> String {
-    let ledger: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    let entry = ledger
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["featureName"] == name)
-        .unwrap();
-    entry["status"].as_str().unwrap().to_string()
-}
-
-fn project_id(repo: &Path) -> String {
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["project", "inspect", "--cwd"])
-        .arg(repo)
-        .output()
-        .unwrap();
-    let project: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    project["id"].as_str().unwrap().to_string()
+/// `git` for a command that commits, with an author.
+fn git_as_author(dir: &Path, args: &[&str]) {
+    let author = [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    git(dir, &[&author, args].concat());
 }
 
 fn event(project_id: &str, kind: &str, payload: serde_json::Value) -> Event {
@@ -90,15 +54,15 @@ fn merged_by_hand(tag: &str) -> Merged {
     let repo = GitFixture::new();
     write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     git(repo.root(), &["add", ".tdd-features.json"]);
-    git(repo.root(), &["commit", "--quiet", "-m", "ledger"]);
+    git_as_author(repo.root(), &["commit", "--quiet", "-m", "ledger"]);
     let target = git(repo.root(), &["symbolic-ref", "--short", "HEAD"]);
-    let base = git(repo.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(repo.root());
     let worktree = repo.add_linked_worktree("orq-run-1");
     std::fs::write(worktree.join("feature.txt"), "done\n").unwrap();
     write_ledger(&worktree, &[LedgerEntry::new("COM-01", "completed")]);
     git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "--quiet", "-m", "feat: COM-01"]);
-    git(
+    git_as_author(&worktree, &["commit", "--quiet", "-m", "feat: COM-01"]);
+    git_as_author(
         repo.root(),
         &[
             "merge",
@@ -120,7 +84,7 @@ fn merged_by_hand(tag: &str) -> Merged {
             feature_id: "COM-01".into(),
             remote: "origin".into(),
             provider: "github".into(),
-            target_branch: target,
+            target_branch: target.trim().into(),
             base_sha: base,
             branch: "orq-run-1".into(),
             worktree,
@@ -156,7 +120,7 @@ fn a_failed_run_merged_by_hand_is_listed_as_merged_and_clearing_it_keeps_its_fea
     let repo = m.repo.root().to_str().unwrap();
 
     let listed = orq(&m, &["runs", "--repo", repo, "--json"]);
-    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(listed.status.success(), "{}", stderr(&listed));
     let runs: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
     let run = runs["runs"]
         .as_array()
@@ -167,7 +131,7 @@ fn a_failed_run_merged_by_hand_is_listed_as_merged_and_clearing_it_keeps_its_fea
     assert_eq!(run["phase"], "merged", "{runs}");
 
     let out = orq(&m, &["run", "discard", "run-1", "--yes", "--repo", repo]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(
         status_of(m.repo.root(), "COM-01"),
         "completed",

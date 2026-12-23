@@ -2,10 +2,10 @@
 //! server reads its projects, so they stop counting as waiting; and a person's action on a review from
 //! the web is recorded in the run's events.
 
+use crate::support::{git_repo, project_id, roots_under, run_record};
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_core::remote_inbox::ProjectsProvider;
 use orq_core::review_inbox::ReviewAction;
@@ -17,43 +17,11 @@ use orq_remote::projects::StoreProjects;
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MERGED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    let status = Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    path
-}
-
-fn roots(base: &Path) -> StorageRoots {
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    roots
-}
-
 fn record(base: &Path, run: &str, project: &str) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: project.into(),
         feature_id: format!("feat-{run}"),
-        remote: String::new(),
-        provider: String::new(),
-        target_branch: "main".into(),
         base_sha: "c".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: base.join(run),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..run_record(base, project, run)
     }
 }
 
@@ -62,8 +30,8 @@ fn fixture(tag: &str) -> (StorageRoots, PathBuf, String) {
     let base = web_deps::private_temp_dir(tag);
     let scan = base.join("code");
     let repo = git_repo(&scan, "proj");
-    let roots = roots(&base);
-    let id = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
+    let roots = roots_under(&base);
+    let id = project_id(&repo);
     let store = Store::open(&roots.database()).unwrap();
     let runs = RunStore::new(&roots.state);
     for run in ["merged", "open"] {

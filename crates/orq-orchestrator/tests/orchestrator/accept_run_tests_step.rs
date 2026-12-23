@@ -1,11 +1,9 @@
 use orq_orchestrator::{run_steps, run_worktree_tests};
 
+use crate::support::{scratch, sh};
+
 fn dir(tag: &str) -> std::path::PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-accept-tests-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-accept-tests", tag)
 }
 
 #[test]
@@ -60,10 +58,6 @@ fn a_failing_command_that_prints_a_lot_says_only_the_end_of_it_in_the_order_it_w
         "the end of the output is in the order it was printed: {err}"
     );
     assert!(!err.contains("out line 0 "), "{err}");
-}
-
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
 #[test]

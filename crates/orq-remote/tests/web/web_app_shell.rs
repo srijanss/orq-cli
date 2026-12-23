@@ -1,29 +1,8 @@
 //! The app shell: sidebar entries, place in the address, and a phone layout without a sidebar.
 
-use crate::web_deps;
+use crate::web_deps::{self, run_shell as run};
 
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
-
-fn run(scenario: Value) -> Option<Value> {
-    web_deps::ready().then(|| {
-        let output = crate::web_deps::node()
-            .arg(crate_dir().join("tests/web_shell_run.mjs"))
-            .arg(scenario.to_string())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    })
-}
 
 fn names(frame: &Value) -> Vec<String> {
     frame["links"]
@@ -133,19 +112,10 @@ fn the_desktop_rail_collapses_and_expands() {
 
 #[test]
 fn the_served_page_is_framed_by_the_shell_only_after_signing_in() {
-    if !web_deps::ready() {
-        return;
-    }
     let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}]});
-    let output =
-        crate::web_deps::react_harness(crate_dir().join("web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
     assert_eq!(
         out["frames"][0]["settled"]["shell"], false,
         "no navigation before signing in: {out}"
@@ -158,32 +128,15 @@ fn the_served_page_is_framed_by_the_shell_only_after_signing_in() {
 
 #[test]
 fn destinations_without_a_page_say_so_instead_of_showing_the_inbox() {
-    if !web_deps::ready() {
-        return;
-    }
     for (hash, says) in [
         ("/nowhere", "Page not found"),
         ("/projects/app/timeline", "Page not found"),
     ] {
         let scenario = json!({"responses": [{"status": 200, "json": {"reviews": []}}], "steps": [{"submit": "token"}, {"go": hash}]});
-        let output = crate::web_deps::react_harness(
-            crate_dir().join("web/app.react.js"),
-            scenario.to_string(),
-        )
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-        let shown = out["frames"][2]["settled"]["texts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_str().unwrap())
-            .collect::<Vec<_>>()
-            .join(" | ");
+        let Some(out) = web_deps::run(scenario) else {
+            return;
+        };
+        let shown = web_deps::joined_texts(&out["frames"][2]);
         assert!(shown.contains(says), "{hash}: {shown}");
         assert!(
             !shown.to_lowercase().contains("no reviews"),

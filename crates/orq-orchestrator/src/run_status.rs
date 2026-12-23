@@ -247,7 +247,7 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
     };
     // What the run was before an accept started, given back when the accept fails.
     let mut before_accept: Option<(RunPhase, Option<String>, Option<String>)> = None;
-    // Between a quick fix's `quick_fix.ci_started` and `quick_fix.ci_finished`.
+    // Between an old quick fix's `quick_fix.ci_started` and `quick_fix.ci_finished`.
     let mut watching_ci = false;
     for event in events {
         let phase = match event.kind.as_str() {
@@ -281,13 +281,13 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
                 });
                 continue;
             }
-            // A quick fix's CI is pushed and watched while it waits for the person: the push and CI stages
-            // that watch writes do not make it a working run again.
-            crate::ci_wait::QUICK_FIX_CI_STARTED => {
+            // A run from the old quick-fix lane may have had its CI pushed and watched while it waited for
+            // the person: the push and CI stages that watch wrote do not make it a working run again.
+            "quick_fix.ci_started" => {
                 watching_ci = true;
                 continue;
             }
-            crate::ci_wait::QUICK_FIX_CI_FINISHED => {
+            "quick_fix.ci_finished" => {
                 watching_ci = false;
                 continue;
             }
@@ -322,7 +322,8 @@ pub fn summarize_run(events: &[Event]) -> RunSummary {
             // The explicit ending of the run: it wins over everything inferred before it.
             "run.completed" => match event.payload.get("ending").and_then(|e| e.as_str()) {
                 // `planned`: a planning run (Draft with Claude) that left its draft. `completed`: an
-                // investigate run that left its report. `dropped`: a quick fix the person dropped.
+                // investigate run that left its report. `dropped`: a quick fix the person dropped,
+                // before the quick-fix lane was removed.
                 Some(
                     "review_ready" | "resumed" | "pushed" | "merged" | "planned" | "completed"
                     | "dropped",
@@ -383,7 +384,7 @@ pub fn summarize_run_with(
     let mut summary = summarize_run(events);
     if summary.phase == RunPhase::Failed
         && last_word_is_a_failed_stage(events)
-        && owner_alive(events, alive)
+        && owner_alive(events, alive) == Some(true)
     {
         summary.phase = RunPhase::Running;
         summary.reason = None;
@@ -413,28 +414,19 @@ fn last_word_is_a_failed_stage(events: &[Event]) -> bool {
         .is_some_and(|event| event.kind == "stage.failed")
 }
 
-/// Whether the process the run's latest `run.launched` names is still `alive`.
-fn owner_alive(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> bool {
-    let Some(launch) = events
+/// Whether the process the run's latest `run.launched` names is still `alive`; `None` when none is recorded.
+pub(crate) fn owner_alive(
+    events: &[Event],
+    alive: &dyn Fn(u32, Option<u64>) -> bool,
+) -> Option<bool> {
+    let launch = events
         .iter()
         .rev()
-        .find(|event| event.kind == "run.launched")
-    else {
-        return false;
-    };
-    let Some(pid) = launch
+        .find(|event| event.kind == "run.launched")?;
+    let pid = launch.payload.get("pid").and_then(|pid| pid.as_u64())?;
+    let start = launch
         .payload
-        .get("pid")
-        .and_then(|pid| pid.as_u64())
-        .and_then(|pid| u32::try_from(pid).ok())
-    else {
-        return false;
-    };
-    alive(
-        pid,
-        launch
-            .payload
-            .get("start_ticks")
-            .and_then(|ticks| ticks.as_u64()),
-    )
+        .get("start_ticks")
+        .and_then(|ticks| ticks.as_u64());
+    Some(alive(u32::try_from(pid).ok()?, start))
 }

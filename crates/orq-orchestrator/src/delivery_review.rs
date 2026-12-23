@@ -4,9 +4,9 @@
 //! the review report, the web and the merge request read one source. A failure of the review itself
 //! is recorded as "review unavailable" and never fails the run.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::Delivery;
@@ -88,38 +88,169 @@ fn agent_argv(agent: &ReviewerAgent, prompt: String) -> Result<Vec<String>, Stri
     Ok(argv)
 }
 
-/// Runs the agent in `cwd`, in a process group of its own, and returns what it printed; its
-/// errors go to `log`. Stopped, with everything it started, at `timeout`.
-fn run_agent_logged(
+/// What an agent printed.
+enum Printed {
+    Answer(ReviewerAnswer),
+    /// Events, none of them an answer orq can read.
+    NoAnswer,
+    /// The model failed, and how, in orq's own words.
+    Failed(String),
+    /// More than the answer limit.
+    TooLong,
+}
+
+/// All that was printed, or `None` when it is over the answer limit, where reading stops.
+fn capped_text(out: ChildStdout) -> Option<String> {
+    let mut bytes = Vec::new();
+    let _ = out.take(MAX_ANSWER + 1).read_to_end(&mut bytes);
+    (bytes.len() as u64 <= MAX_ANSWER).then(|| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The answer an agent asked for plain text printed: all of it, whatever it looks like.
+fn text_output(out: ChildStdout) -> Printed {
+    match capped_text(out) {
+        Some(text) => Printed::Answer(ReviewerAnswer { text, usage: None }),
+        None => Printed::TooLong,
+    }
+}
+
+/// The answer in what claude printed in its JSON mode: the text of its result.
+fn claude_output(out: ChildStdout) -> Printed {
+    let Some(out) = capped_text(out) else {
+        return Printed::TooLong;
+    };
+    let answer = out.lines().rev().find_map(|line| {
+        let result: Value = serde_json::from_str(line.trim()).ok()?;
+        let text = result["result"].as_str()?.to_string();
+        let usage = TokenUsage::of_claude(&result);
+        (result["type"] == "result").then_some(ReviewerAnswer { text, usage })
+    });
+    Printed::Answer(answer.unwrap_or(ReviewerAnswer {
+        text: out,
+        usage: None,
+    }))
+}
+
+/// The answer in what pi printed in its JSON mode: one event per line, the answer being the text of
+/// the last finished assistant message. The events hold the whole session, with the files it read,
+/// so the answer limit is on a line, and a longer one is passed over. With no events at all, what
+/// was printed is the answer, as in its text mode.
+fn pi_output(out: ChildStdout) -> Printed {
+    let mut out = BufReader::new(out);
+    let (mut answer, mut plain) = (None, Vec::new());
+    // Of each message: a message is one request to the model.
+    let mut used = Vec::new();
+    let mut events = false;
+    loop {
+        let mut line = Vec::new();
+        let read = (&mut out).take(MAX_ANSWER + 1).read_until(b'\n', &mut line);
+        if !matches!(read, Ok(read) if read > 0) {
+            break;
+        }
+        // Plain text stops at the limit: only a session's events are read past it.
+        if !events && (plain.len() + line.len()) as u64 > MAX_ANSWER {
+            return Printed::TooLong;
+        }
+        if line.len() as u64 > MAX_ANSWER {
+            if !line.ends_with(b"\n") {
+                let _ = out.skip_until(b'\n');
+            }
+            // It may have been the model's last message: what came before it is not known to be the
+            // answer, and the tokens it used are not known.
+            answer = None;
+            used.push(None);
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&line) {
+            Ok(event) if event["type"].is_string() => {
+                events = true;
+                let message = &event["message"];
+                if event["type"] == "message_end" && message["role"] == "assistant" {
+                    answer = match message["stopReason"].as_str() {
+                        // pi's JSON mode can end well although its model failed.
+                        Some("error" | "aborted") => {
+                            Some(Err(model_failure(&message["errorMessage"])))
+                        }
+                        // Cut short: what it said is not a whole answer.
+                        Some("length") => Some(Err("stopped at its output limit".to_string())),
+                        // Said on the way to a tool call: the answer is still to come, and may be
+                        // on a line that is passed over.
+                        Some("toolUse") => None,
+                        _ => Some(Ok(message_text(message))),
+                    };
+                    used.push(TokenUsage::of_pi(&message["usage"]));
+                }
+            }
+            // Text among events is not the answer.
+            _ if events => {}
+            _ => plain.extend(line),
+        }
+    }
+    let text = match answer {
+        Some(Ok(text)) => text,
+        Some(Err(why)) => return Printed::Failed(why),
+        None if events => return Printed::NoAnswer,
+        None => String::from_utf8_lossy(&plain).into_owned(),
+    };
+    let usage = TokenUsage::total(used);
+    Printed::Answer(ReviewerAnswer { text, usage })
+}
+
+/// What orq says of a model's error: that it failed, and the HTTP status its text starts with, if
+/// any. The rest of the provider's text is never kept, as it can hold a secret.
+fn model_failure(error: &Value) -> String {
+    let first = error.as_str().and_then(|e| e.split_whitespace().next());
+    let status = first.and_then(|word| word.trim_end_matches(':').parse::<u16>().ok());
+    match status.filter(|status| (400..600).contains(status)) {
+        Some(status) => format!("failed (status {status})"),
+        None => "failed".to_string(),
+    }
+}
+
+/// The text parts of a pi message, without its thinking and tool calls.
+fn message_text(message: &Value) -> String {
+    let parts = message["content"].as_array().into_iter().flatten();
+    let texts: Vec<&str> = parts
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    texts.join("\n")
+}
+
+/// Runs the agent in `cwd`, in a process group of its own, and returns the answer `read` finds in
+/// what it printed (`None` when there is none); its errors are kept nowhere. Stopped, with
+/// everything it started, at `timeout`.
+fn run_agent(
     agent: &ReviewerAgent,
     role: &str,
     argv: &[String],
     cwd: &Path,
-    log: &Path,
     timeout: Duration,
-) -> Result<String, String> {
+    read: fn(ChildStdout) -> Printed,
+) -> Result<Option<ReviewerAnswer>, String> {
     use std::os::unix::process::CommandExt;
-    let log = std::fs::File::create(log)
-        .map_err(|e| format!("the {role}'s log could not be made ({:?})", e.kind()))?;
     let mut child = Command::new(&agent.program)
         .args(argv)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(log)
+        // It can hold the provider's error, with a secret in it.
+        .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .map_err(|e| format!("the {role} could not start ({:?})", e.kind()))?;
     let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut out = Vec::new();
-        stdout.map(|s| s.take(MAX_ANSWER + 1).read_to_end(&mut out));
-        out
-    });
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(stdout.map_or(Printed::NoAnswer, read)));
+    let too_long = || format!("the {role}'s answer is over {MAX_ANSWER} bytes");
+    let mut printed = None;
     let deadline = Instant::now() + timeout;
     let status = loop {
+        printed = printed.or_else(|| receiver.try_recv().ok());
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
+            // Not every agent ends when its output is closed at the cap.
+            Ok(None) if matches!(printed, Some(Printed::TooLong)) => break Err(too_long()),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => break Err(format!("the {role} did not answer within {timeout:?}")),
             Err(e) => {
@@ -138,20 +269,100 @@ fn run_agent_logged(
         let _ = child.wait();
     }
     let status = status?;
-    let out = reader.join().unwrap_or_default();
     // Checked first: an agent still writing when its output is closed at the cap dies of SIGPIPE.
-    if out.len() as u64 > MAX_ANSWER {
-        return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"));
-    }
+    let answer = match printed.or_else(|| receiver.recv().ok()) {
+        Some(Printed::TooLong) => return Err(too_long()),
+        Some(Printed::Failed(how)) => return Err(format!("the {role}'s model {how}")),
+        Some(Printed::Answer(answer)) => Some(answer),
+        Some(Printed::NoAnswer) | None => None,
+    };
     if !status.success() {
         return Err(format!("the {role} failed ({status})"));
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(answer)
 }
 
-/// What a reviewer answered.
+/// What a reviewer answered, and the tokens it used, when its harness gave numbers that can be read.
 pub struct ReviewerAnswer {
     pub text: String,
+    pub usage: Option<TokenUsage>,
+}
+
+/// The tokens a reviewer used.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenUsage {
+    /// Input not read from the cache, with what was written to it.
+    input: u64,
+    cached_input: u64,
+    output: u64,
+    cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    /// The usage of one pi message.
+    fn of_pi(usage: &Value) -> Option<Self> {
+        let names = ["input", "cacheWrite", "cacheRead", "output"];
+        Self::read(usage, names, &usage["cost"]["total"])
+    }
+
+    /// The usage of a whole claude session, from its `result`.
+    fn of_claude(result: &Value) -> Option<Self> {
+        let names = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+            "output_tokens",
+        ];
+        Self::read(&result["usage"], names, &result["total_cost_usd"])
+    }
+
+    /// The numbers `usage` has under the names of its input, cache writes, cache reads and output;
+    /// `None` when one cannot be read. A harness that names no cache used none.
+    fn read(usage: &Value, names: [&str; 4], cost: &Value) -> Option<Self> {
+        let [input, written, cached, output] = names.map(|name| &usage[name]);
+        let or_none = |count: &Value| match count {
+            Value::Null => Some(0),
+            count => count.as_u64(),
+        };
+        Some(TokenUsage {
+            input: input.as_u64()?.saturating_add(or_none(written)?),
+            cached_input: or_none(cached)?,
+            output: output.as_u64()?,
+            cost_usd: cost.as_f64(),
+        })
+    }
+
+    /// All of `parts` added up. With one part unknown there is no total: the rest would be shown as
+    /// if it were all.
+    fn total(parts: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
+        let add = |sum: Option<Self>, part: Option<Self>| {
+            let (sum, part) = (sum?, part?);
+            Some(TokenUsage {
+                input: sum.input.saturating_add(part.input),
+                cached_input: sum.cached_input.saturating_add(part.cached_input),
+                output: sum.output.saturating_add(part.output),
+                cost_usd: sum.cost_usd.zip(part.cost_usd).map(|(a, b)| a + b),
+            })
+        };
+        parts.into_iter().reduce(add).flatten()
+    }
+
+    /// As stored with the review; nothing when the harness counted nothing. A cost of nothing is a
+    /// harness that knows no price. No name says "token": `redact` blanks the value of one that does.
+    fn stored(self) -> Option<Value> {
+        if self.input == 0 && self.cached_input == 0 && self.output == 0 {
+            return None;
+        }
+        let mut stored = json!({
+            "input": self.input,
+            "cached_input": self.cached_input,
+            "output": self.output,
+        });
+        if let Some(cost) = self.cost_usd.filter(|cost| *cost > 0.0) {
+            stored["cost_usd"] = json!(cost);
+        }
+        Some(stored)
+    }
 }
 
 /// The agent that reviews a delivery: given the prompt, its answer, or why there is none.
@@ -160,51 +371,46 @@ pub trait DeliveryReviewer {
 }
 
 /// The project's reviewer agent as a delivery reviewer: a one-shot, read-only session (read and
-/// search tools, never a write, edit or shell tool) in the run's worktree. A claude session answers
-/// in JSON, its answer the result's text.
+/// search tools, never a write, edit or shell tool) in the run's worktree. It answers in its
+/// harness's JSON mode, which also says the tokens used.
 pub struct AgentDeliveryReviewer {
     pub agent: ReviewerAgent,
     pub cwd: PathBuf,
-    pub log: PathBuf,
     pub timeout: Duration,
 }
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        let mut argv = agent_argv(&self.agent, prompt.to_string()).map_err(|_| {
+        let text_argv = agent_argv(&self.agent, prompt.to_string()).map_err(|_| {
             format!(
                 "the delivery reviewer cannot use the {} harness",
                 self.agent.harness
             )
         })?;
         let claude = self.agent.harness == "claude";
-        if claude {
-            // The prompt stays the last argument.
-            let at = argv.len() - 1;
-            argv.splice(at..at, ["--output-format".to_string(), "json".to_string()]);
+        let format = if claude { "--output-format" } else { "--mode" };
+        // The prompt stays the last argument.
+        let mut json_argv = text_argv.clone();
+        let at = json_argv.len() - 1;
+        json_argv.splice(at..at, [format, "json"].map(str::to_string));
+        // Events orq cannot read cost the token numbers, not the review: it is asked for as text.
+        let json_output = if claude { claude_output } else { pi_output };
+        let asks: [(_, fn(ChildStdout) -> Printed); 2] =
+            [(json_argv, json_output), (text_argv, text_output)];
+        for (argv, read) in asks {
+            let answer = run_agent(
+                &self.agent,
+                "delivery reviewer",
+                &argv,
+                &self.cwd,
+                self.timeout,
+                read,
+            )?;
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
         }
-        let out = run_agent_logged(
-            &self.agent,
-            "delivery reviewer",
-            &argv,
-            &self.cwd,
-            &self.log,
-            self.timeout,
-        )?;
-        if !claude {
-            return Ok(ReviewerAnswer { text: out });
-        }
-        let text = out
-            .lines()
-            .rev()
-            .find_map(|line| {
-                let result: Value = serde_json::from_str(line.trim()).ok()?;
-                (result["type"] == "result")
-                    .then(|| result["result"].as_str().map(str::to_string))
-                    .flatten()
-            })
-            .unwrap_or(out);
-        Ok(ReviewerAnswer { text })
+        Err("the delivery reviewer gave no answer".to_string())
     }
 }
 
@@ -228,18 +434,31 @@ impl DeliveryReview {
         self.stored["review"]["verdict"].as_str().unwrap_or("")
     }
 
-    /// What the run's detail says of a `hold` verdict, which never stops the run: the hold and how
-    /// many findings it has.
-    pub fn hold_detail(&self) -> Option<String> {
-        (self.verdict() == "hold").then(|| {
-            let findings = self.stored["review"]["findings"]
-                .as_array()
-                .map_or(0, Vec::len);
-            format!(
-                "delivery review: hold, {findings} finding{}",
-                if findings == 1 { "" } else { "s" }
-            )
-        })
+    /// What the run's detail and its notification say of the review, which never stops the run: its
+    /// recommendation and how many findings carry the action behind it ("delivery review: keep, fix
+    /// later (2 new-feature findings)"). A review stored before recommendations says only a `hold`,
+    /// with how many findings it has.
+    pub fn detail(&self) -> Option<String> {
+        let review = &self.stored["review"];
+        let findings = review["findings"].as_array().map_or(&[][..], Vec::as_slice);
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let Some(recommendation) = review["recommendation"].as_str() else {
+            return (self.verdict() == "hold").then(|| {
+                let n = findings.len();
+                format!("delivery review: hold, {n} finding{}", plural(n))
+            });
+        };
+        let behind = match recommendation {
+            "fix now" => "fix now",
+            "keep, fix later" => "new feature",
+            _ => return Some(format!("delivery review: {recommendation}")),
+        };
+        let n = findings.iter().filter(|f| f["action"] == behind).count();
+        Some(format!(
+            "delivery review: {recommendation} ({n} {} finding{})",
+            behind.replace(' ', "-"),
+            plural(n)
+        ))
     }
 }
 
@@ -455,7 +674,7 @@ fn listed(items: &[String]) -> String {
 const PROMPT_INPUT_LIMIT: usize = 32 * 1024;
 /// The run file the whole input besides the diff is written to, for an input too long for the prompt.
 const INPUT_FILE: &str = "delivery-review-input.md";
-/// How much of why an answer was invalid is kept: the retry quotes it and the run records it.
+/// How much of why there is no valid answer is kept: the retry quotes it and the run records it.
 const INVALID_REASON_LIMIT: usize = 1024;
 
 /// At most the first `limit` bytes of `text`, cut at a character boundary.
@@ -539,22 +758,51 @@ fn prompt(record: &RunRecord, diff: &FinalDiff, input: &ReviewInput, sections: &
          of the checkout you are in, from the merge base with its target branch {target} to the run's \
          head. Read the code around the changes where you need to. Do not change any file.\n\
          {sections}\
-         \n# Areas\n\nJudge each area; every finding in it has its severity.\n{areas}\
+         \n# Areas\n\nJudge each area. The severity beside an area is a guide to how much its \
+         findings usually weigh, not the severity of each finding.\n{areas}\
          \n# Answer\n\n\
          Answer with one JSON object and nothing else:\n\
-         {{\"areas\": [{{\"area\": \"<id>\", \"verdict\": \"ok\" | \"findings\" | \"not applicable\", \
-         \"checked\": \"<one line saying what you checked>\"}}], \
-         \"findings\": [{{\"area\": \"<id>\", \"severity\": \"<the area's severity>\", \"file\": \"<path>\", \
+         {{\"summary\": \"<2-3 plain sentences: what the change does and whether it is safe to keep>\", \
+         \"recommendation\": \"keep\" | \"keep, fix later\" | \"fix now\", \
+         \"recommendation_reason\": \"<one sentence>\", \
+         \"ok\": [\"<id>\"], \"not_applicable\": [\"<id>\"], \
+         \"findings\": [{{\"area\": \"<id>\", \"severity\": \"critical\" | \"high\" | \"medium\" | \"low\", \
+         \"action\": \"fix now\" | \"new feature\" | \"optional\" | \"no action\", \
+         \"why\": \"<one sentence on why that action>\", \"file\": \"<path>\", \
          \"line\": <number>, \"problem\": \"<what is wrong>\", \"failure_scenario\": \"<a concrete \
          failure>\", \"check\": \"<what to check>\"}}], \
-         \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}], \
-         \"verdict\": \"ready\" | \"check findings\" | \"hold\"}}\n\
-         - \"areas\" has one entry for each of: {ids}.\n\
+         \"where_to_look\": [{{\"file\": \"<path>\", \"line\": <number>, \"why\": \"<why>\"}}]}}\n\
+         - Account for each of these areas exactly once: {ids}. An area with a finding is in neither \
+         list. Of the others, \"ok\" names those you checked and found nothing in, and \
+         \"not_applicable\" those the change does not touch: ids only, no text. Give both lists, an \
+         empty one as [].\n\
          - Give only findings with a file, a line and a reason.\n\
+         - A finding's \"severity\" is your own judgement of that finding, with its area's severity as \
+         a guide: a small point in a critical area is not critical.\n\
+         - A finding's \"action\": \"fix now\" when it must be fixed before anyone relies on the change, \
+         \"new feature\" when it is worth its own follow-up change but not urgent, \"optional\" when it \
+         is a nice-to-have or unlikely to be met, \"no action\" when it is only worth knowing. Its \
+         \"why\" says why that action in one sentence (e.g. \"a 500 for any user who ...\" or \"only if \
+         the template changes later\").\n\
+         - \"fix now\" is for a problem that someone would plausibly meet in normal use of what the run \
+         changed, or one that loses or corrupts data, leaks a secret, lets someone in, or moves money \
+         wrongly. For these risks, being rare is no reason to lower it.\n\
+         - Normal use includes ordinary trouble: a slow or dropped connection, a restart, a wrong \
+         entry, a double click.\n\
+         - A state that needs several unlikely things at once, a damaged or hand-edited file, or a \
+         size or load far from what the project shows is \"optional\", or \"new feature\" when it is \
+         worth its own change (the risks above excepted).\n\
+         - A difference from the spec is judged the same way: it is not \"fix now\" only because the \
+         spec says otherwise. The main behaviour the spec asks for not working is \"fix now\".\n\
+         - A missing or weak test alone is not \"fix now\", unless it guards one of the risks above.\n\
+         - A \"fix now\" finding's \"why\" says how a person gets there in normal use, or which risk it \
+         is.\n\
+         - When you are unsure how likely a problem is, say so in its \"why\". Still report it: report \
+         every finding, whatever its action.\n\
+         - \"recommendation\" is \"fix now\" only when a finding is \"fix now\"; \"keep, fix later\" when \
+         the worst finding is \"new feature\"; else \"keep\".\n\
          - \"where_to_look\" names the 3-5 places in the diff a person should read even with no \
          findings (migrations, permissions, deletions, config).\n\
-         - \"verdict\" is \"hold\" when any finding is critical, \"check findings\" when there are \
-         findings, else \"ready\".\n\
          \n# Diff\n\n{shown}",
         base = diff.base_sha,
         head = diff.head_sha,
@@ -602,30 +850,39 @@ pub fn run_delivery_review(
     }
     record_event(store, &record, "stage.started", json!({}))?;
     let mut fixes = Value::Null;
+    let mut usage = None;
     let result = match review_input(store, &record, request, &diff)? {
         Ok(input) => {
             fixes = stored_fixes(&input.fixes);
             let sections = bounded_sections(store, run_id, input_sections(request, &input))?;
             let asked = prompt(&record, &diff, &input, &sections);
-            let first = ask(reviewer, &asked);
+            let (first, used) = ask(reviewer, &asked);
             match first {
                 Err(Unanswered::Invalid(why)) => {
                     let again = format!(
                         "{asked}\n\nYour previous answer was not valid: {why}. Answer again with only the JSON object."
                     );
-                    ask(reviewer, &again)
+                    let (second, used_again) = ask(reviewer, &again);
+                    usage = TokenUsage::total([used, used_again]);
+                    second
                 }
-                first => first,
+                first => {
+                    usage = used;
+                    first
+                }
             }
         }
         Err(reason) => Err(Unanswered::Failed(reason)),
     };
-    let stored = json!({
+    let mut stored = json!({
         "base_sha": diff.base_sha,
         "head_sha": diff.head_sha,
         "diff_sha256": diff_sha256,
         "fix_commits": fixes,
     });
+    if let Some(usage) = usage.and_then(TokenUsage::stored) {
+        stored["usage"] = usage;
+    }
     finish(store, &record, stored, result, started)
 }
 
@@ -705,6 +962,19 @@ fn write_stored(store: &RunStore, run_id: &str, stored: &Value) -> Result<(), St
     Ok(())
 }
 
+/// Of a `stored` delivery review, the indexes of the findings the reviewer says to fix now: those a
+/// send back starts with chosen. A review from before finding actions has none.
+pub fn fix_now_findings(stored: &Value) -> Vec<usize> {
+    let findings = stored["review"]["findings"].as_array();
+    findings
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, finding)| finding["action"] == "fix now")
+        .map(|(index, _)| index)
+        .collect()
+}
+
 /// The delivery review stored with `run_id`, if it has one.
 pub fn stored_delivery_review(store: &RunStore, run_id: &str) -> Result<Option<Value>, StoreError> {
     match store.read_run_file(run_id, DELIVERY_REVIEW_FILE, MAX_STORED_BYTES)? {
@@ -721,11 +991,18 @@ enum Unanswered {
     Invalid(String),
 }
 
-/// One question to the reviewer.
-fn ask(reviewer: &mut dyn DeliveryReviewer, prompt: &str) -> Result<Value, Unanswered> {
-    let answer = reviewer.review(prompt).map_err(Unanswered::Failed)?;
-    orq_core::review_report::parse_delivery_review(&answer.text)
-        .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()))
+/// One question to the reviewer: its review, and the tokens it used, when they are known.
+fn ask(
+    reviewer: &mut dyn DeliveryReviewer,
+    prompt: &str,
+) -> (Result<Value, Unanswered>, Option<TokenUsage>) {
+    let answer = match reviewer.review(prompt) {
+        Ok(answer) => answer,
+        Err(reason) => return (Err(Unanswered::Failed(reason)), None),
+    };
+    let review = orq_core::review_report::parse_delivery_review(&answer.text)
+        .map_err(|why| Unanswered::Invalid(cut(&why, INVALID_REASON_LIMIT).to_string()));
+    (review, answer.usage)
 }
 
 fn outcome_of(stored: Value) -> DeliveryReviewOutcome {

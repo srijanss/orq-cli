@@ -3,11 +3,10 @@
 //! button and its question a primary confirm. "Depends on" stays usable with a large ledger: the chosen features
 //! first, then at most eight more that match a search field, never the whole ledger at once.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, ledger_feature, projects, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 8] = [
     ".feature-filters > .feature-editor > button.primary-button[data-feature-add] svg",
     ".feature-editor-fields .description-field > .description-head > label.field-label",
@@ -20,41 +19,13 @@ const SELECTORS: [&str; 8] = [
 ];
 
 fn ledger(count: u32) -> Value {
-    let feature = |n: u32| json!({"name": format!("f{n:02}"), "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |n: u32| ledger_feature(&format!("f{n:02}"), "pending");
     json!({"status": 200, "json": {"features": (1..=count).map(feature).collect::<Vec<_>>(), "remote_actions": true}})
 }
 
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
 fn run(count: u32, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(count), projects()], "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not asked for"))
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(count), projects()], "steps": with_token(steps), "selectors": SELECTORS});
+    web_deps::run(scenario)
 }
 
 #[test]

@@ -3,19 +3,18 @@
 //! at most once per merge, and recorded on the run as `after_merge.commands`. Each round is driven here
 //! with a fake launcher against a temporary project; the commands are fakes that write marker files.
 
+use crate::support::{self, git, queue_features, repo_run, roots_under, write_ledger, NOON};
 use crate::web_deps;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, QueueRound, ResumeRequest, RunLauncher, StoreProjects};
+use orq_remote::projects::{LaunchError, ResumeRequest, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
 /// Starts a merge-local run the way `orq run` records one.
@@ -62,13 +61,7 @@ pub(crate) struct Setup {
 /// `.orq/run.toml` is `run_toml` when it is given.
 pub(crate) fn setup(label: &str, run_toml: Option<&str>) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
@@ -83,8 +76,10 @@ pub(crate) fn setup(label: &str, run_toml: Option<&str>) -> Setup {
     std::fs::write(repo.join(".gitignore"), ".tdd-*.json\n.claude/\n.orq/\n").unwrap();
     git(&repo, &["add", "README", ".gitignore"]);
     git(&repo, &["commit", "-q", "-m", "start"]);
-    let ledger = json!([{"featureName": "COM-01", "dependsOn": [], "status": "pending"}, {"featureName": "COM-02", "dependsOn": [], "status": "pending"}]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
+    write_ledger(
+        &repo,
+        &[("COM-01", "pending", &[]), ("COM-02", "pending", &[])],
+    );
     if let Some(text) = run_toml {
         std::fs::create_dir_all(repo.join(".orq")).unwrap();
         std::fs::write(repo.join(".orq/run.toml"), text).unwrap();
@@ -105,15 +100,7 @@ pub(crate) fn setup(label: &str, run_toml: Option<&str>) -> Setup {
         repo,
         marks,
     };
-    let (status, body) = send(
-        &s,
-        "POST",
-        "/api/projects/alpha/queue",
-        json!({"features": ["COM-01", "COM-02"]})
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(status, 200, "{body}");
+    queue_features(&s.roots, &provider(&s), &["COM-01", "COM-02"]);
     s
 }
 
@@ -139,73 +126,28 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// One round of the queue at noon, with no restart pending.
 pub(crate) fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
+const EVENT_TIME: &str = "2026-11-19T10:00:00Z";
+
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-19T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, EVENT_TIME);
 }
 
 /// A merge-local run of `feature` in the project at `repo`, still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
+    let base = git(repo, &["rev-parse", "refs/heads/main"]);
     let record = RunRecord {
         delivery: Delivery::MergeLocal,
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "refs/heads/main"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..repo_run(repo, run, feature, "gitlab", base)
     };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    support::seed_run(state, &record, EVENT_TIME);
 }
 
 /// The run's merge lands: `merge.completed` at `head`, then the run ends merged.
@@ -220,50 +162,9 @@ fn merge(s: &Setup, run: &str, head: &str) {
     event(&store, run, "run.completed", json!({"ending": "merged"}));
 }
 
-/// Runs git in `dir` and gives back what it printed, trimmed.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-/// The newest event of `kind` on `run`, waiting up to ten seconds for it.
+/// The newest event of `kind` on `run`, waiting for it.
 pub(crate) fn wait_for(s: &Setup, run: &str, kind: &str) -> Option<Event> {
-    let store = RunStore::new(&s.roots.state);
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Some(found) = store
-            .events(run)
-            .unwrap()
-            .into_iter()
-            .rev()
-            .find(|e| e.kind == kind)
-        {
-            return Some(found);
-        }
-        if Instant::now() > until {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    support::wait_for(&s.roots, run, kind)
 }
 
 fn order(s: &Setup) -> Vec<String> {
@@ -319,12 +220,7 @@ fn settle_time() {
 }
 
 fn events_of(s: &Setup, run: &str, kind: &str) -> Vec<Event> {
-    RunStore::new(&s.roots.state)
-        .events(run)
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == kind)
-        .collect()
+    support::events_of(&s.roots, run, kind)
 }
 
 #[test]

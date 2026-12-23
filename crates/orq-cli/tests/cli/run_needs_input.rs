@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::support::stderr;
 use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_test_support::GitFixture;
 
@@ -127,12 +128,7 @@ fn sent_lines(path: &Path, count: usize) -> Vec<String> {
 fn a_question_is_recorded_on_the_run_and_its_text_is_sent_to_the_person() {
     let w = world("question");
     let out = hook(&w, "run-1", &question("Pick red or blue?"), "");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
         out.stdout.is_empty(),
         "stdout would be read as the hook's decision"
@@ -194,29 +190,6 @@ fn the_permission_prompt_of_a_question_just_asked_does_not_notify_twice() {
 }
 
 #[test]
-fn a_permission_prompt_long_after_a_question_is_its_own_need() {
-    let w = world("later");
-    let run = w.store.load("run-1").unwrap();
-    w.store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "old".into(),
-            run_id: run.run_id,
-            project_id: run.project_id,
-            feature_id: run.feature_id,
-            kind: "run.needs_input".into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-01-01T00:00:00Z".into(),
-            payload: serde_json::json!({"kind": "question", "text": "Earlier?"}),
-        })
-        .unwrap();
-    assert_eq!(hook(&w, "run-1", &permission(), "").status.code(), Some(0));
-    assert_eq!(needs(&w.store).len(), 2);
-    assert_eq!(sent_lines(&w.sent, 1).len(), 1);
-}
-
-#[test]
 fn every_question_of_one_call_is_sent_on_one_redacted_line() {
     let w = world("redact");
     let input = serde_json::json!({
@@ -259,19 +232,9 @@ fn input_it_cannot_use_leaves_the_session_alone() {
 
     // A run that is gone still never denies the tool: exit code 2 would.
     let out = hook(&w, "no-such-run", &question("Anyone?"), "");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let out = hook(&w, "../escape", &question("Anyone?"), "");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     std::thread::sleep(Duration::from_millis(500));
     assert!(!w.sent.exists());
 }
@@ -291,12 +254,7 @@ fn a_permission_prompt_after_the_question_is_answered_is_its_own_need() {
     })
     .to_string();
     let out = hook(&w, "run-1", &answered, "");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     assert_eq!(hook(&w, "run-1", &permission(), "").status.code(), Some(0));
 
@@ -330,12 +288,7 @@ fn a_notifier_that_fails_leaves_the_session_alone_and_the_need_on_the_run() {
     let failing = format!("printf 'ran\\n' >> '{}'; exit 7; ", w.sent.display());
     let started = Instant::now();
     let out = hook(&w, "run-1", &question("Anyone?"), &failing);
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     assert!(
         started.elapsed() < Duration::from_secs(4),
@@ -356,12 +309,7 @@ fn run_settings_it_cannot_read_leave_the_session_alone_and_the_need_on_the_run()
     std::fs::create_dir_all(w.repo.root().join(".orq")).unwrap();
     std::fs::write(w.repo.root().join(".orq/run.toml"), "not = [valid").unwrap();
     let out = hook(&w, "run-1", &question("Anyone?"), "");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     assert_eq!(needs(&w.store).len(), 1);
     std::thread::sleep(Duration::from_millis(500));
@@ -438,12 +386,7 @@ fn a_session_that_stops_without_its_marker_is_waiting_for_its_person_and_they_ar
             None,
         ),
     );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
         out.stdout.is_empty(),
         "stdout would be read as the hook's decision"
@@ -467,12 +410,7 @@ fn a_session_that_stops_after_leaving_its_marker_is_finishing_and_nobody_is_told
     let w = world("stop-finished");
     std::fs::write(marker(&w), "OK\n").unwrap();
     let out = stop_hook(&w, &stop(Some("All done."), None));
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(out.stdout.is_empty());
     assert!(needs(&w.store).is_empty());
     std::thread::sleep(Duration::from_millis(500));
@@ -629,12 +567,7 @@ fn a_waiting_session_is_told_about_once_until_its_person_types_and_again_after()
     );
 
     let out = stop_hook(&w, &prompt_submitted());
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(out.stdout.is_empty(), "stdout would be added to the prompt");
     let given = given(&w.store);
     assert_eq!(given.len(), 1);

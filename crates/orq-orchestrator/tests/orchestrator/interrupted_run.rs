@@ -1,31 +1,9 @@
-use std::collections::BTreeMap;
+use orq_orchestrator::{reconcile_interrupted, record_launch, summarize_run, RunPhase, RunStore};
 
-use orq_orchestrator::{
-    reconcile_interrupted, record_launch, summarize_run, RunPhase, RunRecord, RunStore,
-};
-
-fn record(id: &str) -> RunRecord {
-    RunRecord {
-        delivery: Default::default(),
-        run_id: id.into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: "orq/x".into(),
-        worktree: std::path::PathBuf::from("/tmp/none"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    }
-}
+use crate::support::{bare_record as record, scratch};
 
 fn store(tag: &str) -> RunStore {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-interrupted-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    RunStore::new(&dir)
+    RunStore::new(&scratch("orq-interrupted", tag))
 }
 
 #[test]

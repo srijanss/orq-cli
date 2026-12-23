@@ -468,8 +468,8 @@ pub trait ProjectsProvider {
     }
 
     /// Promotes the draft `feature` of project `id` to pending (`Done(feature)`), or says why not in the
-    /// ledger's words. `Done` with any other text means promoted, with that warning for the person (a
-    /// quick fix approved but not queued). A provider that cannot does not know the feature.
+    /// ledger's words. `Done` with any other text means promoted, with that warning for the person. A
+    /// provider that cannot does not know the feature.
     fn promote_feature(&self, _id: &str, _feature: &str) -> Result<RunControlOutcome, String> {
         Ok(RunControlOutcome::Unknown)
     }
@@ -785,8 +785,6 @@ pub struct FeatureInput {
     pub target_files: Option<Vec<String>>,
     /// The ledger kind (tdd, refactor, chore or investigate), as sent; the project side checks the value.
     pub kind: Option<String>,
-    /// Whether the feature is a quick fix, as sent; left out (or null) leaves it as it is.
-    pub quick_fix: Option<bool>,
     /// The implementer's effort and model for the feature, as sent; empty clears one, and the project side
     /// checks them against the implementer's harness.
     pub effort: Option<String>,
@@ -837,9 +835,6 @@ pub enum RunControl {
     MergeSetAside,
     /// Build the review report an ended run could not build itself.
     BuildReport,
-    /// Push the branch of a ready quick fix that changed CI files (never its target branch) and watch the
-    /// pipeline of the pushed head.
-    PushAndWatchCi,
 }
 
 /// How a Clean up of a merged run ended.
@@ -1062,10 +1057,8 @@ pub fn step_up_action(
     if run_target(path, "cleanup").is_some() {
         return Some("run.cleanup");
     }
-    match run_control_target(path) {
-        Some((_, _, RunControl::Accept)) => return Some("run.accept"),
-        Some((_, _, RunControl::PushAndWatchCi)) => return Some("run.push_ci"),
-        _ => {}
+    if let Some((_, _, RunControl::Accept)) = run_control_target(path) {
+        return Some("run.accept");
     }
     if path == "/api/storage/worktrees/delete-merged" {
         return Some("worktrees.delete_merged");
@@ -1215,7 +1208,7 @@ fn run_start_target(path: &str) -> Option<(&str, &str)> {
 }
 
 /// The project, run and control of `/api/projects/{id}/runs/{run}/resume`, `.../stop`, `.../accept`,
-/// `.../merge-set-aside`, `.../build-report` or `.../push-ci`, when the path has that shape.
+/// `.../merge-set-aside` or `.../build-report`, when the path has that shape.
 fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
     let mut parts = path.strip_prefix("/api/projects/")?.split('/');
     let (id, runs, run, action) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -1228,7 +1221,6 @@ fn run_control_target(path: &str) -> Option<(&str, &str, RunControl)> {
         "accept" => Some((id, run, RunControl::Accept)),
         "merge-set-aside" => Some((id, run, RunControl::MergeSetAside)),
         "build-report" => Some((id, run, RunControl::BuildReport)),
-        "push-ci" => Some((id, run, RunControl::PushAndWatchCi)),
         _ => None,
     }
 }
@@ -2111,11 +2103,13 @@ fn feature_save_fields(
         Some(Value::Bool(value)) => Some(*value),
         _ => return Err(bad()),
     };
-    let quick_fix = match fields.get("quick_fix") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(value)) => Some(*value),
-        _ => return Err(bad()),
-    };
+    // `quick_fix` is still taken, from an editor loaded before the quick-fix lane was removed, and ignored.
+    if !matches!(
+        fields.get("quick_fix"),
+        None | Some(Value::Null) | Some(Value::Bool(_))
+    ) {
+        return Err(bad());
+    }
     let input = FeatureInput {
         name: text("name")?,
         description: text("description")?,
@@ -2124,7 +2118,6 @@ fn feature_save_fields(
         test_file: text("test_file")?,
         target_files: names("target_files")?,
         kind: text("kind")?,
-        quick_fix,
         effort: text("effort")?,
         model: text("model")?,
     };
@@ -3095,7 +3088,6 @@ fn control_run(
         RunControl::Accept => ("run.accept", "the run could not be accepted"),
         RunControl::MergeSetAside => ("run.merge_set_aside", "the run could not be merged"),
         RunControl::BuildReport => ("run.build_report", "the review report could not be built"),
-        RunControl::PushAndWatchCi => ("run.push_ci", "the run's CI files could not be pushed"),
     };
     let audit = |outcome, run: Option<&str>, reason: Option<&str>| {
         let _ = record(
@@ -5074,9 +5066,9 @@ fn route(
     }
     if !matches!(request.method, "GET" | "HEAD") {
         // Merge anyway went when the delivery review became report-only, Pause and Review again when Stop
-        // and Resume (with an answer) came to do their work: a page still offering one is told the action
-        // is not there, not that the view is read-only.
-        if ["merge-anyway", "pause", "review-again"]
+        // and Resume (with an answer) came to do their work, push-ci with the quick-fix lane: a page still
+        // offering one is told the action is not there, not that the view is read-only.
+        if ["merge-anyway", "pause", "review-again", "push-ci"]
             .iter()
             .any(|action| run_target(path, action).is_some())
         {
@@ -5594,6 +5586,9 @@ fn list(
                 "freshness": freshness, "link_allowed": link_allowed, "merged_locally": merged_locally,
                 "change_since_review": change_since_review,
                 "delivery_verdict": row.delivery_verdict,
+                "delivery_recommendation": row.delivery_recommendation,
+                "delivery_summary": row.delivery_summary,
+                "delivery_recommendation_reason": row.delivery_recommendation_reason,
             })
         })
         .collect();

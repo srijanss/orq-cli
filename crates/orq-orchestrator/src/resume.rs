@@ -592,9 +592,7 @@ fn plan(
     // escalated or, with none, of the one its finished session left with a blocking finding open
     // (an escalated review is always left open too, and both are the latest review, so it wins);
     // without either, nothing says what to review, so it is not resumed as new work.
-    // A quick fix ready to merge that the person sends back goes round again from its session, with
-    // their note: its related tests and review round run again as they did.
-    let sent_back = crate::accept::quick_fix_ready(&events) || delivery_sent_back;
+    let sent_back = delivery_sent_back;
     let review_again = match summarize_run(&events).phase {
         RunPhase::NeedsReview if sent_back => None,
         RunPhase::NeedsReview => Some(
@@ -658,10 +656,8 @@ fn plan(
         };
     }
     let skip_implement = implement_finished(&events) && !stopped_by_review && !sent_back;
-    let session_why = if delivery_sent_back {
+    let session_why = if sent_back {
         "the run was sent back from its delivery review".to_string()
-    } else if sent_back {
-        "the quick fix was sent back to its session".to_string()
     } else if stopped_by_review {
         format!(
             "the run ended because of its review: {}",

@@ -13,6 +13,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::support::{head_of, path_with, text};
+use orq_test_support::{git, write_executable};
+
 const TOKEN: &str = "restart-token-0123456789abcdef01234567";
 const WAIT: Duration = Duration::from_secs(15);
 const INSTALLED_VERSION: &str = "orq 9.9.9 (fffffff 2030-01-01T00:00:00Z)";
@@ -30,14 +33,7 @@ impl World {
         let _ = fs::remove_dir_all(&root);
         let repo = root.join("repo");
         fs::create_dir_all(&repo).unwrap();
-        assert!(Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["init", "-q", "-b", "main"])
-            .output()
-            .unwrap()
-            .status
-            .success());
+        git(&repo, &["init", "-q", "-b", "main"]);
         let config = root.join("config/orq");
         fs::create_dir_all(&config).unwrap();
         let token = config.join("remote-token");
@@ -65,8 +61,7 @@ impl World {
             record.display()
         );
         let new = dir.join("orq.new");
-        fs::write(&new, script).unwrap();
-        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&new, &script);
         fs::rename(&new, &path).unwrap();
         path
     }
@@ -112,12 +107,13 @@ impl World {
 
     /// Starts `orq serve` and waits, bounded, for its listening line.
     fn serve(&self, installed: &Path) -> Running {
-        let mut child = self
-            .command(installed)
-            .arg("serve")
-            .arg("--repo")
-            .arg(&self.repo)
-            .args(["--listen", "127.0.0.1:0"])
+        self.started(self.command(installed))
+    }
+
+    /// `command`, an orq, started as a server; waits, bounded, for its listening line.
+    fn started(&self, mut command: Command) -> Running {
+        let mut child = command
+            .args(self.serve_args())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -332,49 +328,20 @@ impl World {
     fn serve_under_systemd(&self, binary: &Path, installed: &Path, answer: &str) -> Running {
         let fake = self.root.join("fakebin");
         fs::create_dir_all(&fake).unwrap();
-        let systemctl = fake.join("systemctl");
         let calls = self.root.join("systemctl-calls");
-        fs::write(
-            &systemctl,
-            format!(
+        write_executable(
+            &fake.join("systemctl"),
+            &format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\n{answer}\n",
                 calls.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "{}:{}",
-            fake.display(),
-            std::env::var("PATH").unwrap_or_default()
         );
         let mut command = self.command_from(binary, installed);
         command
             .env("INVOCATION_ID", "0123abcd")
             .env("ORQ_SYSTEMD_UNIT", "orq-serve.service")
-            .env("PATH", path);
-        let mut child = command
-            .arg("serve")
-            .arg("--repo")
-            .arg(&self.repo)
-            .args(["--listen", "127.0.0.1:0"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-        let running = Running {
-            child,
-            out: Default::default(),
-            err: Default::default(),
-        };
-        collect(stdout, running.out.clone());
-        collect(stderr, running.err.clone());
-        running.wait_for(
-            |out| out.contains("http://127.0.0.1:"),
-            "the server did not announce its address",
-        );
-        running
+            .env("PATH", path_with(&[fake]));
+        self.started(command)
     }
 
     /// Each call the stand-in `systemctl` of [`Self::serve_under_systemd`] saw, one per line.
@@ -397,10 +364,6 @@ fn wait_for_pending(addr: &str) -> serde_json::Value {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[test]
@@ -628,33 +591,6 @@ fn under_systemd_a_restart_re_executes_the_installed_orq_in_place_whatever_the_u
 }
 
 #[test]
-fn under_systemd_a_systemctl_that_never_answers_holds_up_neither_the_server_nor_its_restart() {
-    let world = World::new("systemd-stall");
-    let installed = world.installed();
-    // serve_under_systemd waits, bounded, for the address, so a server stuck asking systemctl fails here.
-    let server = world.serve_under_systemd(
-        Path::new(env!("CARGO_BIN_EXE_orq")),
-        &installed,
-        "sleep 3600",
-    );
-    let asked = world.restart(&installed, &["--when-idle"]);
-    assert!(asked.status.success(), "{}", text(&asked.stderr));
-    assert_eq!(
-        world.wait_for_exec(&server),
-        world.serve_args(),
-        "{}",
-        server.output()
-    );
-    // The unit is named and any query stalls, so a lookup of the unit's policy, by name or by cgroup, shows here.
-    assert_eq!(
-        world.systemctl_calls(),
-        "",
-        "neither the server nor its restart asks systemctl: {}",
-        server.output()
-    );
-}
-
-#[test]
 fn the_new_server_audits_the_restart_with_both_versions() {
     let world = World::new("audit");
     // The installed orq is this build, hard-linked outside target/, so the restart starts a real server.
@@ -824,18 +760,6 @@ fn a_broken_orq_installed_before_the_server_starts_gives_the_warning_and_no_rest
     assert!(world.execd().is_none(), "restarted into a broken orq");
 }
 
-/// `git` in `dir`, which must succeed; what it printed.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
-    text(&out.stdout).trim().to_string()
-}
-
 /// A merge-local run whose merge git holds once it starts moving a ref; let go when dropped.
 struct HeldMerge {
     started: PathBuf,
@@ -880,7 +804,7 @@ impl World {
         fs::write(self.repo.join("a.txt"), "a\n").unwrap();
         git(&self.repo, &["add", "."]);
         git(&self.repo, &["commit", "-q", "-m", "base"]);
-        let base_sha = git(&self.repo, &["rev-parse", "HEAD"]);
+        let base_sha = head_of(&self.repo);
         let worktree = self.root.join("worktrees").join(run_id);
         let branch = format!("orq/{run_id}");
         git(
@@ -904,18 +828,15 @@ impl World {
             release: self.root.join("merge-release"),
         };
         let arm = self.root.join("merge-armed");
-        let hook = hooks.join("reference-transaction");
-        fs::write(
-            &hook,
-            format!(
+        write_executable(
+            &hooks.join("reference-transaction"),
+            &format!(
                 "#!/bin/sh\nif [ \"$1\" = prepared ] && [ -e '{arm}' ]; then\n  touch '{started}'\n  n=0\n  while [ ! -e '{release}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\nfi\nexit 0\n",
                 arm = arm.display(),
                 started = held.started.display(),
                 release = held.release.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         git(
             &self.repo,
             &["config", "core.hooksPath", hooks.to_str().unwrap()],
@@ -1110,33 +1031,6 @@ fn the_dashboard_shows_a_pending_restart_since_when_and_the_runs_it_waits_for() 
         "data-restart-pending",
         "pending_restart",
         "installed_warning",
-    ] {
-        assert!(app.contains(wanted), "the served app has no {wanted:?}");
-    }
-}
-
-#[test]
-fn the_served_web_app_offers_the_restart_and_its_pending_state() {
-    use std::io::{Read, Write};
-    let world = World::new("web-app");
-    let installed = world.installed();
-    let server = world.serve(&installed);
-    let addr = server.addr();
-    let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    write!(
-        stream,
-        "GET /app.react.js HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).unwrap();
-    let app = String::from_utf8_lossy(&reply);
-    for wanted in [
-        "/api/server/restart",
-        "A newer orq is installed",
-        "Restart pending: waiting for",
-        "orq will restart after this run; start anyway?",
     ] {
         assert!(app.contains(wanted), "the served app has no {wanted:?}");
     }

@@ -1,33 +1,14 @@
 //! The log view filters the lines it shows by text and by level, and downloads exactly the lines
 //! shown. Filtering and the download happen in the page: nothing about them is sent to the server.
 
-use crate::web_deps;
+use crate::web_deps::{self, log_replies as opened, projects, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const FILE: &str = "/projects/alpha/orchestrations/run-1/logs/implement.log";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": FILE, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = json!({"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project]}})
+    web_deps::run(json!({"url": FILE, "responses": responses, "steps": steps}))
 }
 
 fn page() -> Value {
@@ -46,24 +27,6 @@ fn run_page() -> Value {
     json!({"status": 200, "json": {"run": header, "events": [], "next_cursor": null}})
 }
 
-// A log address opens the run's page on its Logs tab: the run, the projects, its event stream and
-// its file list come first, then the page. Every refresh after that asks for the page, the list and
-// the run again, in that order.
-fn opened(name: &str, pages: &[Value]) -> Value {
-    let files = json!({"status": 200, "json": {"files": [{"name": name, "bytes": 9}]}});
-    let mut all = vec![
-        run_page(),
-        projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
-        files.clone(),
-        pages[0].clone(),
-    ];
-    for page in &pages[1..] {
-        all.extend([page.clone(), files.clone(), run_page()]);
-    }
-    Value::Array(all)
-}
-
 fn open(steps: Value) -> Option<Value> {
     run(opened("implement.log", &[page()]), steps)
 }
@@ -80,14 +43,8 @@ fn shown(frame: &Value) -> Vec<String> {
         "plain text",
         "ERROR second boom",
     ];
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .filter(|t| lines.contains(t))
-        .map(String::from)
-        .collect()
+    let texts = texts(frame).into_iter();
+    texts.filter(|t| lines.contains(&t.as_str())).collect()
 }
 
 #[test]

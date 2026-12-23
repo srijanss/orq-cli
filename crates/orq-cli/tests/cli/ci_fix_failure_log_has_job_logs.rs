@@ -1,92 +1,31 @@
 //! When CI fails, orq fetches the log of each failing job itself and puts it in the
 //! `ci-failure-N.log` the fix session reads: a session cannot run `glab` or `gh`.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use orq_test_support::{
-    write_ledger, FakeAgent, FakeProvider, FakeProviderBuilder, GitFixture, LedgerEntry,
+    git, write_executable, write_ledger, FakeAgent, FakeProvider, FakeProviderBuilder, LedgerEntry,
 };
 
-const MR_URL: &str = "https://gitlab.example/o/r/-/merge_requests/3";
-const PR_URL: &str = "https://github.example/o/r/pull/7";
+use crate::support::{
+    agent_script, committing_agent, github, gitlab, path_with, printed, stderr, World,
+};
+
 const RUN_BRANCH: &str = "fix--COM-01";
 const GITHUB_JOB_URL: &str = "https://github.example/o/r/actions/runs/77/job/5012";
 const JOB_URL: &str = "https://gitlab.example/o/r/-/jobs/912";
 const CAUSE: &str =
     "django.db.utils.IntegrityError: (1062, \"Duplicate entry 'x' for key 'code'\")";
 
-struct World {
-    repo: GitFixture,
-    remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-    /// Where the fake fix session leaves what it saw, one numbered file per attempt.
-    seen: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn make_executable(path: &Path) {
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
-
+/// The fake fix session leaves what it saw in the world's `seen`, one numbered file per attempt.
 fn world(tag: &str) -> World {
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-ci-job-logs-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    for dir in ["config/orq", "state", "seen", "bin"] {
-        std::fs::create_dir_all(base.join(dir)).unwrap();
+    let w = World::new("orq-ci-job-logs", tag);
+    for dir in ["seen", "bin"] {
+        std::fs::create_dir_all(w.base.join(dir)).unwrap();
     }
-    let ssh = base.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    make_executable(&ssh);
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
-    World {
-        repo,
-        remote,
-        state: base.join("state"),
-        config: base.join("config"),
-        ssh,
-        bin: base.join("bin"),
-        seen: base.join("seen"),
-    }
+    write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    w.run_settings("gate = [\"true\"]\n");
+    w
 }
 
 /// The project of the run's remote as GitLab's API names it in a path.
@@ -97,27 +36,10 @@ fn project(w: &World) -> String {
         .replace('/', "%2F")
 }
 
-/// A GitLab whose merge request calls answer; the pipeline's jobs and traces are the test's to add.
-fn gitlab() -> FakeProviderBuilder {
-    FakeProvider::builder()
-        .reply(&["mr", "list"], "[]\n")
-        .reply(&["mr", "create"], &format!("{MR_URL}\n"))
-        .reply(
-            &["mr", "view"],
-            &format!("{{\"iid\":3,\"web_url\":\"{MR_URL}\"}}\n"),
-        )
-}
-
 /// A GitHub whose pull request calls answer and whose checks on the pushed commit are red, with
 /// the one failed workflow run 77; that run's jobs and logs are the test's to add.
-fn github() -> FakeProviderBuilder {
-    FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
+fn red_github() -> FakeProviderBuilder {
+    github()
         .reply(
             &["api"],
             "{\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"failure\"}]}\n",
@@ -159,77 +81,55 @@ fn words(call: &[String]) -> Vec<&str> {
 /// for whatever commit the run pushed (the test cannot know that sha beforehand); every other
 /// call goes to the fake provider.
 fn glab_with_a_failed_pipeline(w: &World, provider: &FakeProvider) {
-    let quote = |p: &Path| p.display().to_string().replace('\'', "'\\''");
     let script = format!(
         "#!/bin/sh\ncase \"$*\" in\n  *'pipelines?sha='*)\n    sha=$(git -C '{remote}' rev-parse {RUN_BRANCH})\n    printf '[{{\"id\":4,\"sha\":\"%s\",\"status\":\"failed\"}}]\\n' \"$sha\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
-        remote = quote(&w.remote),
-        fake = quote(&provider.glab()),
+        remote = w.remote.display(),
+        fake = provider.glab().display(),
     );
-    let glab = w.bin.join("glab");
-    std::fs::write(&glab, script).unwrap();
-    make_executable(&glab);
+    write_executable(&w.base.join("bin/glab"), &script);
 }
 
-/// A `claude` that runs the implement session as `agent` and, as a fix session (told by
-/// `ORQ_UNRELATED_FAILURE_FILE`), records what it was given and the CI failure log it could read,
-/// then reports the failure as unrelated so the run ends there.
-fn fake_claude(w: &World, agent: &FakeAgent) {
-    let seen = w.seen.display();
-    let script = format!(
-        "#!/bin/sh\n\
-         case \"$*\" in *'orq run of this worktree has failed'*) exit 0;; esac\n\
-         if [ -z \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then exec '{agent}' \"$@\"; fi\n\
+/// A `claude` that runs the implement session as `agent` and, as fix session `$n` (told by
+/// `ORQ_UNRELATED_FAILURE_FILE`), records what it was given and the CI failure log `log` it could
+/// read, then runs `then` and reports the failure as unrelated so the run ends there.
+fn fake_claude(w: &World, agent: &FakeAgent, log: &str, then: &str) {
+    let first = format!(
+        "case \"$*\" in *'orq run of this worktree has failed'*) exit 0;; esac\n\
+         if [ -n \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then\n\
          n=$(ls '{seen}' | grep -c '^argv-')\n\
          n=$((n + 1))\n\
          printf '%s\\n' \"$@\" > '{seen}'/argv-$n\n\
-         cat .claude/orq-run/ci-failure-*.log > '{seen}'/ci-log-$n 2>/dev/null\n\
-         echo 'not this run' > \"$ORQ_UNRELATED_FAILURE_FILE\"\n",
-        agent = agent.path().display(),
+         cat .claude/orq-run/{log} > '{seen}'/ci-log-$n 2>/dev/null\n\
+         {then}\n\
+         echo 'not this run' > \"$ORQ_UNRELATED_FAILURE_FILE\"\n\
+         exit\n\
+         fi",
+        seen = w.base.join("seen").display(),
     );
-    let claude = w.bin.join("claude");
-    std::fs::write(&claude, script).unwrap();
-    make_executable(&claude);
+    agent_script(&w.base.join("bin/claude"), &first, agent);
 }
 
 fn run(w: &World, provider: &FakeProvider, forge: &str) -> Output {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    fake_claude(w, &agent);
-    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(w.repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-        ])
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
+    let agent = committing_agent();
+    fake_claude(w, &agent, "ci-failure-*.log", "");
+    start(w, provider, forge)
+}
+
+/// Starts the feature's run with the programs in the world's `bin`.
+fn start(w: &World, provider: &FakeProvider, forge: &str) -> Output {
+    let path = path_with(&[w.base.join("bin"), provider.bin_dir()]);
+    w.run_feature(&path, "COM-01")
         .env("ORQ_FORGE", forge)
         // The fake forge answers at once: do not sit out the real pause between CI polls.
         .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
         .output()
         .unwrap()
 }
 
 /// What the fix session of attempt 1 left under `name`.
 fn seen(w: &World, name: &str, output: &Output) -> String {
-    std::fs::read_to_string(w.seen.join(name)).unwrap_or_else(|_| {
-        panic!(
-            "the fix session left no {name}\n{}\n{}",
-            String::from_utf8_lossy(&output.stderr),
-            String::from_utf8_lossy(&output.stdout)
-        )
-    })
+    std::fs::read_to_string(w.base.join("seen").join(name))
+        .unwrap_or_else(|_| panic!("the fix session left no {name}\n{}", printed(output)))
 }
 
 #[test]
@@ -348,22 +248,16 @@ fn a_trace_that_cannot_be_fetched_is_named_with_the_error_and_the_hint_and_the_f
         "the hint stays: {log}"
     );
     assert!(
-        w.seen.join("argv-1").exists(),
+        w.base.join("seen/argv-1").exists(),
         "the fix session still ran: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
 }
 
 #[test]
 fn a_ci_that_passes_fetches_no_job_log() {
     let w = world("green");
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
+    let provider = github()
         .reply(
             &["api"],
             "{\"total_count\":1,\"check_runs\":[{\"name\":\"test\",\"status\":\"completed\",\"conclusion\":\"success\"}]}\n",
@@ -378,7 +272,7 @@ fn a_ci_that_passes_fetches_no_job_log() {
             .iter()
             .any(|call| call.args.first().map(String::as_str) == Some("api")),
         "CI was waited for: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     let extra: Vec<_> = calls
         .iter()
@@ -388,7 +282,7 @@ fn a_ci_that_passes_fetches_no_job_log() {
         extra.is_empty(),
         "no workflow run is asked about: {extra:?}"
     );
-    assert!(!w.seen.join("argv-1").exists(), "no fix session runs");
+    assert!(!w.base.join("seen/argv-1").exists(), "no fix session runs");
 }
 
 #[test]
@@ -399,7 +293,7 @@ fn a_failed_github_run_puts_the_failing_jobs_log_in_the_fix_sessions_failure_log
          {{\"databaseId\":5012,\"name\":\"test\",\"conclusion\":\"failure\",\"url\":\"{GITHUB_JOB_URL}\"}}]}}\n"
     );
     let failed_log = format!("test\tRun tests\t$ pytest\ntest\tRun tests\t{CAUSE}\n");
-    let provider = github()
+    let provider = red_github()
         .reply(&["run", "view", "77", "--json", "jobs"], &jobs)
         .reply(
             &["run", "view", "77", "--log-failed", "--job", "5012"],
@@ -453,68 +347,28 @@ fn the_second_fix_attempts_failure_log_holds_the_job_logs_of_the_commit_the_firs
         .build();
     // A `glab` that answers the pipeline listing for the commit it is asked about: the failed
     // pipeline 4 for the first commit asked about, the failed pipeline 5 for any later one.
-    let quote = |p: &Path| p.display().to_string().replace('\'', "'\\''");
-    std::fs::write(
-        w.bin.join("glab"),
-        format!(
+    write_executable(
+        &w.base.join("bin/glab"),
+        &format!(
             "#!/bin/sh\nall=\"$*\"\ncase \"$all\" in\n  *'pipelines?sha='*)\n    sha=${{all##*pipelines?sha=}}\n    sha=${{sha%%&*}}\n    [ -f '{seen}'/first-sha ] || printf '%s' \"$sha\" > '{seen}'/first-sha\n    if [ \"$sha\" = \"$(cat '{seen}'/first-sha)\" ]; then id=4; else id=5; fi\n    printf '[{{\"id\":%s,\"sha\":\"%s\",\"status\":\"failed\"}}]\\n' \"$id\" \"$sha\" ;;\n  *) exec '{fake}' \"$@\" ;;\nesac\n",
-            seen = quote(&w.seen),
-            fake = quote(&provider.glab()),
+            seen = w.base.join("seen").display(),
+            fake = provider.glab().display(),
         ),
-    )
-    .unwrap();
-    make_executable(&w.bin.join("glab"));
+    );
     // The first fix session commits a fix, which orq pushes; the second reports the failure as
     // unrelated, which ends the run. Each keeps the failure log of its own attempt.
-    let implement = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let implement = committing_agent();
     let fix = FakeAgent::builder()
         .write_file("fix.txt", "fixed\n")
         .commit("fix: what CI found")
         .build();
-    std::fs::write(
-        w.bin.join("claude"),
-        format!(
-            "#!/bin/sh\n\
-             case \"$*\" in *'orq run of this worktree has failed'*) exit 0;; esac\n\
-             if [ -z \"$ORQ_UNRELATED_FAILURE_FILE\" ]; then exec '{implement}' \"$@\"; fi\n\
-             n=$(ls '{seen}' | grep -c '^argv-')\n\
-             n=$((n + 1))\n\
-             printf '%s\\n' \"$@\" > '{seen}'/argv-$n\n\
-             cat .claude/orq-run/ci-failure-$n.log > '{seen}'/ci-log-$n 2>/dev/null\n\
-             if [ $n = 1 ]; then exec '{fix}' \"$@\"; fi\n\
-             echo 'not this run' > \"$ORQ_UNRELATED_FAILURE_FILE\"\n",
-            implement = quote(implement.path()),
-            fix = quote(fix.path()),
-            seen = quote(&w.seen),
-        ),
-    )
-    .unwrap();
-    make_executable(&w.bin.join("claude"));
-    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    let fix_once = format!(
+        "if [ $n = 1 ]; then exec '{}' \"$@\"; fi",
+        fix.path().display()
+    );
+    fake_claude(&w, &implement, "ci-failure-$n.log", &fix_once);
 
-    let output = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(w.repo.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-        ])
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "glab")
-        .env("ORQ_TEST_CI_POLL_INTERVAL_MS", "100")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .output()
-        .unwrap();
+    let output = start(&w, &provider, "glab");
 
     let first = seen(&w, "ci-log-1", &output);
     assert!(first.contains(CAUSE), "{first}");
@@ -522,7 +376,7 @@ fn the_second_fix_attempts_failure_log_holds_the_job_logs_of_the_commit_the_firs
     assert!(
         pushed.contains("fix: what CI found"),
         "the first fix was pushed: {pushed}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr(&output)
     );
     let second = seen(&w, "ci-log-2", &output);
     assert!(

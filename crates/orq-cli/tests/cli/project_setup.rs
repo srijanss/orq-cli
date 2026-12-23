@@ -4,9 +4,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
 
-use orq_test_support::{write_executable, GitFixture, TempDir};
+use orq_test_support::{sandboxed_command, write_executable, GitFixture, TempDir};
+
+use crate::support::{printed, real_program};
 
 const GITIGNORE_LINES: [&str; 10] = [
     ".agents/",
@@ -65,14 +67,9 @@ struct Setup {
 impl Setup {
     fn new(tools: &[&str]) -> Self {
         let repo = GitFixture::new();
-        let bin = TempDir::new("orq-setup-bin");
+        let bin = real_programs("orq-setup-bin", &["git"]);
         let calls = bin.join("calls.log");
         fs::write(&calls, "").unwrap();
-        let git = real_program("git");
-        write_executable(
-            &bin.join("git"),
-            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display()),
-        );
         for tool in tools {
             let body = if *tool == "mcpctl" {
                 FAKE_MCPCTL.to_string()
@@ -127,17 +124,14 @@ impl Setup {
     /// Runs the setup with `answer` typed on its standard input.
     fn orq_answering(&self, args: &[&str], answer: &str) -> Output {
         use std::io::Write;
-        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-        command
-            .args(["project", "setup", "--no-check", "--repo"])
-            .arg(self.root())
+        let mut child = setup_command(self.root(), &self.bin)
             .args(args)
-            .env("PATH", self.bin.path())
             .env("FAKE_CALLS", &self.calls)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = command.spawn().unwrap();
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         child
             .stdin
             .take()
@@ -148,40 +142,52 @@ impl Setup {
     }
 
     fn orq_in(&self, repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-        command
-            .args(["project", "setup", "--no-check", "--repo"])
-            .arg(repo)
+        setup_command(repo, &self.bin)
             .args(args)
-            .env("PATH", self.bin.path())
             .env("FAKE_CALLS", &self.calls)
-            .stdin(std::process::Stdio::null());
-        for (name, value) in env {
-            command.env(name, value);
-        }
-        command.output().unwrap()
+            .envs(env.iter().copied())
+            .output()
+            .unwrap()
     }
 }
 
-fn real_program(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+/// A folder for a PATH that holds only these programs of the machine.
+pub(crate) fn real_programs(folder: &str, programs: &[&str]) -> TempDir {
+    let bin = TempDir::new(folder);
+    for program in programs {
+        let real = real_program(program);
+        write_executable(
+            &bin.join(program),
+            &format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
+        );
+    }
+    bin
 }
 
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
+/// As [`real_programs`], with `mcpctl` as the fake one and language tools that do nothing.
+pub(crate) fn quiet_tools(folder: &str, programs: &[&str], mcpctl: &str) -> TempDir {
+    let bin = real_programs(folder, programs);
+    write_executable(&bin.join("mcpctl"), mcpctl);
+    for tool in ["cargo", "uv", "node", "npm"] {
+        write_executable(&bin.join(tool), "#!/bin/sh\n");
+    }
+    bin
+}
+
+/// `orq project setup --no-check` of `repo`, with only `bin` on its PATH and nothing to read.
+pub(crate) fn setup_command(repo: &Path, bin: &Path) -> Command {
+    let mut command = sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    command
+        .args(["project", "setup", "--no-check", "--repo"])
+        .arg(repo)
+        .env("PATH", bin)
+        .stdin(Stdio::null());
+    command
 }
 
 fn succeeded(output: &Output) -> String {
-    assert!(output.status.success(), "orq failed: {}", text(output));
-    text(output)
+    assert!(output.status.success(), "orq failed: {}", printed(output));
+    printed(output)
 }
 
 #[test]
@@ -300,7 +306,7 @@ fn a_missing_tool_stops_before_anything_changes_naming_it_and_what_to_install() 
 
         let output = setup.orq(&["--yes", "--language", language]);
 
-        let out = text(&output);
+        let out = printed(&output);
         assert!(!output.status.success(), "{missing}: {out}");
         assert!(out.contains(&format!("{missing} is not on PATH")), "{out}");
         assert!(out.contains("install"), "{out}");
@@ -316,7 +322,7 @@ fn a_missing_git_stops_naming_it_and_what_to_install() {
 
     let output = setup.orq(&["--yes"]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains("git is not on PATH: install git"), "{out}");
     assert!(setup.calls().is_empty(), "{:?}", setup.calls());
@@ -331,7 +337,7 @@ fn a_folder_that_is_not_a_git_repo_or_is_a_linked_worktree_is_refused() {
 
     let output = setup.orq_in(plain.path(), &["--yes"], &[]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains("is not a git repository"), "{out}");
     let names: Vec<_> = fs::read_dir(plain.path()).unwrap().collect();
@@ -342,7 +348,7 @@ fn a_folder_that_is_not_a_git_repo_or_is_a_linked_worktree_is_refused() {
 
     let output = setup.orq_in(&worktree, &["--yes"], &[]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains("linked worktree"), "{out}");
     assert!(out.contains("main checkout"), "{out}");
@@ -408,7 +414,7 @@ fn yes_with_no_detectable_language_and_no_language_flag_stops() {
 
     let output = setup.orq(&["--yes"]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(
         out.contains("no Cargo.toml, pyproject.toml or package.json"),
@@ -468,7 +474,7 @@ fn an_unreadable_config_stops_before_anything_changes() {
 
     let output = setup.orq(&["--yes"]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains(".tdd-config.json is not valid JSON"), "{out}");
     assert!(setup.calls().is_empty(), "{:?}", setup.calls());
@@ -488,7 +494,7 @@ fn a_file_it_writes_that_is_a_symlink_stops_it_before_anything_changes() {
 
         let output = setup.orq(&["--yes"]);
 
-        let out = text(&output);
+        let out = printed(&output);
         assert!(!output.status.success(), "{name}: {out}");
         assert!(
             out.contains(&format!("{name} is a symlink")),
@@ -514,7 +520,7 @@ fn a_failing_mcpctl_setup_stops_with_its_last_line() {
 
     let output = setup.orq_in(setup.root(), &["--yes"], &[("FAKE_MCPCTL_FAIL", "1")]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains("error: catalog unreachable"), "{out}");
     assert!(!out.contains("resolving outside-in-tdd-mcp"), "{out}");
@@ -522,23 +528,7 @@ fn a_failing_mcpctl_setup_stops_with_its_last_line() {
 }
 
 #[test]
-fn an_existing_config_survives_mcpctl_overwriting_it_and_then_failing_or_writing_no_json() {
-    let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
-    for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
-        let setup = Setup::all_tools();
-        setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
-        setup.write(".tdd-config.json", original);
-
-        let output = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
-
-        let out = text(&output);
-        assert!(!output.status.success(), "{failure}: {out}");
-        assert_eq!(setup.read(".tdd-config.json"), original, "{failure}: {out}");
-    }
-}
-
-#[test]
-fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
+fn an_existing_config_survives_an_mcpctl_setup_that_fails_partway_and_the_next_run_finishes() {
     let original = "{\"adapter\": \"custom-adapter\",\n \"maxAdapterTimeoutSeconds\": 900}\n";
     for failure in ["FAKE_MCPCTL_FAIL_LATE", "FAKE_MCPCTL_BAD_SCAFFOLD"] {
         let setup = Setup::all_tools();
@@ -546,11 +536,13 @@ fn a_run_whose_mcpctl_setup_fails_partway_is_finished_by_the_next_run() {
         setup.write(".tdd-config.json", original);
 
         let failed = setup.orq_in(setup.root(), &["--yes"], &[(failure, "1")]);
-        assert!(!failed.status.success(), "{failure}: {}", text(&failed));
+        let out = printed(&failed);
+        assert!(!failed.status.success(), "{failure}: {out}");
+        assert_eq!(setup.read(".tdd-config.json"), original, "{failure}: {out}");
         assert!(
             !setup.root().join(".mcpctl.toml").exists(),
             "{failure}: the half-made .mcpctl.toml is taken away: {}",
-            text(&failed)
+            printed(&failed)
         );
 
         let out = succeeded(&setup.orq(&["--yes"]));
@@ -584,7 +576,7 @@ fn a_failed_setup_with_no_config_removes_the_config_and_lock_it_made_and_the_nex
         &[("FAKE_MCPCTL_FAIL_AFTER_LOCK", "1")],
     );
 
-    let out = text(&failed);
+    let out = printed(&failed);
     assert!(!failed.status.success(), "{out}");
     assert!(out.contains("error: project-mcp check failed"), "{out}");
     for name in [".mcpctl.toml", ".mcpctl.lock", ".tdd-config.json"] {
@@ -629,15 +621,15 @@ fn a_lock_that_is_not_a_regular_file_stops_a_setup_that_runs_mcpctl_before_anyth
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
 
     // A read of the FIFO would wait for a writer forever; the setup must not open it.
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
+    let mut command = sandboxed_command(env!("CARGO_BIN_EXE_orq"));
     command
         .args(["project", "setup", "--yes", "--repo"])
         .arg(setup.root())
         .env("PATH", setup.bin.path())
         .env("FAKE_CALLS", &setup.calls)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while child.try_wait().unwrap().is_none() {
@@ -650,7 +642,7 @@ fn a_lock_that_is_not_a_regular_file_stops_a_setup_that_runs_mcpctl_before_anyth
     }
     let output = child.wait_with_output().unwrap();
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains(".mcpctl.lock is not a regular file"), "{out}");
     assert!(setup.calls().is_empty(), "{:?}", setup.calls());
@@ -670,7 +662,7 @@ fn an_existing_lock_is_put_back_byte_for_byte_when_mcpctl_overwrites_it_and_fail
         &[("FAKE_MCPCTL_FAIL_AFTER_LOCK", "1")],
     );
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(out.contains("error: project-mcp check failed"), "{out}");
     assert_eq!(setup.read(".mcpctl.lock"), lock, "{out}");
@@ -702,14 +694,14 @@ fn without_yes_the_language_is_asked_with_the_detected_one_as_default() {
     assert_eq!(setup.config()["adapter"], "vitest-adapter");
     let setup = Setup::all_tools();
     let output = setup.orq_answering(&[], "\n");
-    assert!(!output.status.success(), "{}", text(&output));
+    assert!(!output.status.success(), "{}", printed(&output));
     assert_unchanged(&setup, &[]);
 
     // An answer that is no language stops.
     let setup = Setup::all_tools();
     setup.write("Cargo.toml", "[package]\nname = \"repo\"\n");
     let output = setup.orq_answering(&[], "cobol\n");
-    assert!(!output.status.success(), "{}", text(&output));
-    assert!(text(&output).contains("cobol"), "{}", text(&output));
+    assert!(!output.status.success(), "{}", printed(&output));
+    assert!(printed(&output).contains("cobol"), "{}", printed(&output));
     assert_unchanged(&setup, &["Cargo.toml"]);
 }

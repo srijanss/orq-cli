@@ -1,52 +1,14 @@
 //! The sign-in page and passkeys: what it offers when the server knows passkeys, and what it says
 //! when the browser or the connection cannot use them.
 
-use crate::web_deps;
+use crate::web_deps::{buttons, joined_texts as shown, projects, run as run_with, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn run_with(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
 
 fn page(auth: Value, webauthn: Value, steps: Value) -> Option<Value> {
     run_with(
         json!({"url": "/reviews", "token": TOKEN, "auth": auth, "webauthn": webauthn, "responses": [], "steps": steps}),
     )
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
-
-fn buttons(frame: &Value) -> Vec<String> {
-    frame["settled"]["buttons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 #[test]
@@ -100,7 +62,7 @@ fn once_a_passkey_exists_and_the_browser_can_use_it_the_page_offers_it_and_no_lo
 
 /// The Dashboard's one project, where the passkey prompt sits.
 fn dashboard() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    projects()
 }
 
 #[test]

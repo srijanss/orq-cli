@@ -1,47 +1,17 @@
 //! A session that writes its exit marker is closed by orq, so push and review follow without anyone
 //! closing the session by hand.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use orq_orchestrator::{run_implement_stage, ImplementSession, RoleProfile, RunRecord, RunStore};
+use orq_orchestrator::{run_implement_stage, ImplementSession, RunStore};
+
+use crate::support::implement_run;
 
 fn setup(tag: &str) -> (RunStore, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-exit-marker-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("worktree")).unwrap();
-    let store = RunStore::new(&root.join("state"));
-    let mut profiles = BTreeMap::new();
-    profiles.insert(
-        "implementer".to_string(),
-        RoleProfile {
-            harness: "claude".to_string(),
-            model: "opus".to_string(),
-            thinking: None,
-            thinking_source: None,
-            model_source: None,
-        },
-    );
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-            branch: "fix--COM-02".to_string(),
-            worktree: PathBuf::from("worktree"),
-            repository: String::new(),
-            profiles,
-        })
-        .unwrap();
-    (store, root)
+    let run = implement_run("orq-exit-marker", tag);
+    (run.store, run.root)
 }
 
 /// Whether the process whose id `pid_file` holds soon stops running. Its descendants sleep far longer

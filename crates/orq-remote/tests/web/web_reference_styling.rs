@@ -1,15 +1,9 @@
 //! The pages follow the reference look: dark by default, spec tokens, cards, pills, ticket-ID line.
 
-use crate::web_deps;
+use crate::web_cascade::css;
+use crate::web_deps::{self, TOKEN};
 
 use serde_json::{json, Value};
-use std::path::Path;
-
-fn css() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
 
 /// The text of the first rule block that starts with `selector`.
 fn block<'a>(css: &'a str, selector: &str) -> &'a str {
@@ -33,20 +27,11 @@ fn an_explicit_theme_on_the_page_overrides_the_device_setting_both_ways() {
 }
 
 fn harness(steps: Value) -> Value {
-    let dir = env!("CARGO_MANIFEST_DIR");
     let first = json!({"status": 200, "json": {"reviews": []}});
     let review = json!({"run_id": "r9", "feature": "after-refresh", "project": "p", "current": true, "status": "waiting", "risk": "low", "stale": false, "link": null});
     let second = json!({"status": 200, "json": {"reviews": [review]}});
     let scenario = json!({"responses": [first, second], "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+    web_deps::run(scenario).unwrap()
 }
 
 #[test]
@@ -54,9 +39,7 @@ fn the_inbox_has_a_page_header_with_title_subtitle_and_a_refresh_that_reloads() 
     if !web_deps::ready() {
         return;
     }
-    let out = harness(
-        json!([{"submit": "typed-token-0123456789abcdef0123456789"}, {"nav": "[data-refresh]"}]),
-    );
+    let out = harness(json!([{"submit": TOKEN}, {"nav": "[data-refresh]"}]));
     let settled = &out["frames"][1]["settled"];
     let texts: Vec<&str> = settled["texts"]
         .as_array()

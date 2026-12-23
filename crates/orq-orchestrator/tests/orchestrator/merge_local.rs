@@ -1,44 +1,16 @@
 //! A merge-local run delivers its work by fast-forwarding the base branch of its own repository to
 //! the run's branch. Nothing is pushed and no merge commit is ever made.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::{
-    merge_into_base, merge_setting_aside, Event, MergeOutcome, RunRecord, RunStore, SetAsideOutcome,
+    merge_into_base, merge_setting_aside, Event, MergeOutcome, SetAsideOutcome,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-struct World {
-    store: RunStore,
-    repo: PathBuf,
-    worktree: PathBuf,
-    base: String,
-}
+use crate::support::{
+    add_worktree, commit_file, git, scratch, stored_repo_world, RepoWorld as World,
+};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
 fn world(tag: &str) -> World {
@@ -47,58 +19,17 @@ fn world(tag: &str) -> World {
 
 /// [`world`], with `files` in the base commit as well.
 fn world_with(tag: &str, files: &[(&str, &str)]) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-merge-local-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
+    let root = scratch("orq-merge-local", tag);
+    let (repo, worktree) = (root.join("repo"), root.join("worktree"));
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
     for (name, contents) in files {
         fs::write(repo.join(name), contents).unwrap();
     }
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let worktree = root.join("worktree");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base.clone(),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        repo,
-        worktree,
-        base,
-    }
+    let base = commit_file(&repo, "a.txt", "a\n", "base");
+    add_worktree(&repo, "fix--COM-02", &worktree);
+    commit_file(&worktree, "mine.txt", "mine\n", "mine");
+    stored_repo_world(&root, repo, worktree, base, Default::default())
 }
 
 #[test]

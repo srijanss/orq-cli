@@ -7,42 +7,13 @@ use std::path::{Path, PathBuf};
 use orq_orchestrator::write_run_permissions;
 use orq_test_support::GitFixture;
 
+use crate::support::{self, commit_path as commit_file, git};
+
 const BUILTIN: &str = "Bash(node build.mjs)";
-
-fn git(folder: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args([
-            "-c",
-            "user.name=Orq Test",
-            "-c",
-            "user.email=test@example.invalid",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
-/// Writes `path` in the repository at `folder` and commits it.
-fn commit_file(folder: &Path, path: &str, contents: &str) {
-    let file = folder.join(path);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, contents).unwrap();
-    git(folder, &["add", path]);
-    git(folder, &["commit", "--quiet", "-m", path]);
-}
 
 /// A linked worktree whose base holds `web/build.mjs` and ignores `target/`.
 fn checkout(tag: &str) -> (GitFixture, PathBuf) {
-    let repo = GitFixture::new();
-    let worktree = repo.add_linked_worktree(tag);
+    let (repo, worktree) = support::checkout(tag);
     commit_file(&worktree, ".gitignore", "target/\n");
     commit_file(&worktree, "web/build.mjs", "console.log('built')\n");
     (repo, worktree)

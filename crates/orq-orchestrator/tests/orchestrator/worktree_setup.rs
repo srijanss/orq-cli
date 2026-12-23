@@ -3,20 +3,14 @@ use std::path::{Path, PathBuf};
 
 use orq_orchestrator::{plan_setup, run_setup, SetupError};
 
+use crate::support::{scratch, strings as argv};
+
 fn worktree(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-setup-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-setup", tag)
 }
 
 fn touch(dir: &Path, name: &str, text: &str) {
     fs::write(dir.join(name), text).unwrap();
-}
-
-fn argv(words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| word.to_string()).collect()
 }
 
 #[test]

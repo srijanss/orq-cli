@@ -1,128 +1,27 @@
 //! `/api/projects/{id}/runs`: that project's orchestration runs, newest first, read-only, behind the same checks.
 
-use crate::web_deps;
-
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use crate::support::{
+    add_timed_run as add_run, git_repo, plain_provider, project_id, request_with, send, setup,
+    Setup,
+};
 
 use orq_core::project_settings::Delivery;
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::{Event, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
+/// Alpha's runs as one provider kept between requests answers them.
+fn runs_from(provider: &StoreProjects, s: &Setup) -> (u16, Value) {
+    send(&s.roots, provider, "GET", "/api/projects/alpha/runs", b"")
 }
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
+fn ask(s: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
+    let provider = plain_provider(s);
+    request_with(&s.roots, &provider, method, path, authorization, b"")
 }
 
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn ask(setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
-    let provider = StoreProjects::new(setup.roots.clone(), setup.scan.clone());
-    ask_with(&provider, setup, method, path, authorization)
-}
-
-fn ask_with(
-    provider: &StoreProjects,
-    setup: &Setup,
-    method: &str,
-    path: &str,
-    authorization: Option<&str>,
-) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization,
-    };
-    let r = handle_with(
-        &setup.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        provider,
-    );
-    (r.status, r.body)
-}
-
-fn get(setup: &Setup, path: &str) -> (u16, Value) {
-    ask(setup, "GET", path, Some("Bearer tok"))
-}
-
-fn project_id(repo: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
-}
-
-fn add_run(
-    s: &Setup,
-    run: &str,
-    project: &str,
-    target: &str,
-    events: &[(&str, Option<&str>, &str)],
-) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: target.into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    for (n, (kind, stage, at)) in events.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: stage.map(String::from),
-            attempt: 1,
-            occurred_at: (*at).into(),
-            payload: json!({"reason": "secret reason"}),
-        };
-        store.append_event(&event).unwrap();
-    }
+fn get(s: &Setup, path: &str) -> (u16, Value) {
+    ask(s, "GET", path, Some("Bearer tok"))
 }
 
 #[test]
@@ -255,9 +154,8 @@ fn a_log_that_has_not_changed_is_not_read_again_and_one_that_grew_is() {
         "main",
         &[("run.started", None, "2026-11-01T10:00:00Z")],
     );
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let list =
-        |p: &StoreProjects| ask_with(p, &s, "GET", "/api/projects/alpha/runs", Some("Bearer tok"));
+    let provider = plain_provider(&s);
+    let list = |p: &StoreProjects| runs_from(p, &s);
     let (status, first) = list(&provider);
     assert_eq!(
         (status, first["runs"][0]["state"].clone()),
@@ -315,17 +213,8 @@ fn appending_valid_events_refreshes_the_learned_summary_and_a_removed_run_is_for
         "main",
         &[("run.started", None, "2026-11-01T12:00:00Z")],
     );
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let list = || {
-        ask_with(
-            &provider,
-            &s,
-            "GET",
-            "/api/projects/alpha/runs",
-            Some("Bearer tok"),
-        )
-        .1
-    };
+    let provider = plain_provider(&s);
+    let list = || runs_from(&provider, &s).1;
     let first = list();
     assert_eq!(first["runs"][0]["run_id"], "r2", "{first}");
     assert_eq!(first["runs"][1]["state"], "running", "{first}");
@@ -557,24 +446,12 @@ fn a_run_resumed_while_the_list_is_polled_turns_resumed_on_the_next_read_and_sta
             body["runs"][0].get("resumed_as").cloned(),
         )
     };
-    let (_, before) = ask_with(
-        &provider,
-        &s,
-        "GET",
-        "/api/projects/alpha/runs",
-        Some("Bearer tok"),
-    );
+    let (_, before) = runs_from(&provider, &s);
     assert_eq!(state(&before), (json!("failed"), None), "{before}");
     let store = RunStore::new(&s.roots.state);
     orq_orchestrator::supersede_resumed(&store, &store.load("old").unwrap(), "run-2").unwrap();
     for _ in 0..2 {
-        let (_, after) = ask_with(
-            &provider,
-            &s,
-            "GET",
-            "/api/projects/alpha/runs",
-            Some("Bearer tok"),
-        );
+        let (_, after) = runs_from(&provider, &s);
         assert_eq!(
             state(&after),
             (json!("resumed"), Some(json!("run-2"))),

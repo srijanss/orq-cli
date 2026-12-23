@@ -1,46 +1,16 @@
 //! A project's Orchestrations tab: that project's runs with state and stage, read from the
 //! project's own endpoint and drawn as text only.
 
-use crate::web_deps;
+use crate::web_deps::{self, texts as shown, two_projects as projects, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn row(id: &str, feature: &str, state: &str, stage: Value) -> Value {
     json!({"run_id": id, "feature": feature, "target_branch": "main", "state": state, "stage": stage, "started_at": "2026-11-02T10:00:00Z", "updated_at": "2026-11-02T10:30:00Z"})
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 fn runs() -> Value {

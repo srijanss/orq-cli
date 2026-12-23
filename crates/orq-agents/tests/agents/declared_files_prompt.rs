@@ -5,7 +5,7 @@
 
 use orq_agents::{adapter_for, ImplementRequest, ModelSpec};
 
-const REFUSAL_RULE: &str = "when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in implement.done. Never edit around a refusal silently.";
+const REFUSAL_RULE: &str = "when write_code refuses a file because it is outside the feature's files, go by what the change is. New code, or new behaviour in an existing file: drill_down into it, with its own failing test first. A cleanup, a docs or config edit, or updating an existing test for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in implement.done. Never edit around a refusal silently.";
 
 fn spec(harness: &str, model: &str) -> ModelSpec {
     ModelSpec {
@@ -42,7 +42,6 @@ fn request<'a>(
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
     }
 }
 
@@ -255,7 +254,7 @@ fn a_session_without_a_finish_marker_names_the_files_in_its_final_message() {
         };
         let prompt = prompt(&unmarked);
         assert!(!prompt.contains("implement.done"), "{harness}: {prompt}");
-        assert!(prompt.contains("otherwise make the change with Edit and name the file and why in your final message."), "{harness}: {prompt}");
+        assert!(prompt.contains("make it with Edit in the REFACTOR phase, and name the file and why in your final message."), "{harness}: {prompt}");
         assert!(
             prompt.contains("Before start_review, check each committed file outside them is needed and tested, and name it and why in your final message."),
             "{harness}: {prompt}"

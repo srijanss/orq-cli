@@ -4,47 +4,14 @@
 //! new diff: a merge-local run, already merged, lands the fix on top of its merged change, and a
 //! review delivery pushes its branch, which updates its MR.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Output;
 
-use orq_orchestrator::RunStore;
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_executable, write_ledger, FakeAgent, LedgerEntry};
 use serde_json::{json, Value};
 
-const PR_URL: &str = "https://github.example/o/r/pull/7";
-
-struct World {
-    repo: GitFixture,
-    remote: PathBuf,
-    home: PathBuf,
-    bin: PathBuf,
-    ssh: PathBuf,
-    path: std::ffi::OsString,
-    _provider: FakeProvider,
-    _agent: FakeAgent,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn executable(path: &Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-}
+use crate::delivery_review_stage::{answer, position, reviewer_answers};
+use crate::support::{committing_agent, github, printed, ProviderWorld, World};
 
 fn quote(path: &Path) -> String {
     path.display().to_string().replace('\'', "'\\''")
@@ -53,51 +20,15 @@ fn quote(path: &Path) -> String {
 /// A project with one pending feature, a gate that passes, a remote and a forge. Its `claude` runs
 /// the first session as a fake agent that adds feature.txt; a session sent back from the delivery
 /// review keeps its arguments as `seen/fix-<n>` and commits fix-<n>.txt.
-fn world(tag: &str) -> World {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(repo.root().join(".orq/run.toml"), "gate = [\"true\"]\n").unwrap();
-    let home = orq_test_support::process_temp_dir().join(format!(
-        "orq-delivery-send-back-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(home.join("config/orq")).unwrap();
-    std::fs::create_dir_all(home.join("seen")).unwrap();
-    let ssh = home.join("ssh");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    );
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{PR_URL}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{PR_URL}\"}}\n"),
-        )
-        .build();
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    executable(
-        &bin.join("claude"),
+fn world(tag: &str) -> (ProviderWorld, FakeAgent) {
+    let agent = committing_agent();
+    let w = World::new("orq-delivery-send-back", tag);
+    write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    w.run_settings("gate = [\"true\"]\n");
+    std::fs::create_dir_all(w.base.join("seen")).unwrap();
+    std::fs::create_dir_all(w.base.join("bin")).unwrap();
+    write_executable(
+        &w.base.join("bin/claude"),
         &format!(
             "#!/bin/sh\n\
              case \"$*\" in *'local gate failed'*) exit 0;; esac\n\
@@ -110,75 +41,10 @@ fn world(tag: &str) -> World {
              git add fix-$n.txt\n\
              git -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q -m \"fix: delivery review findings $n\"\n",
             agent = quote(agent.path()),
-            seen = quote(&home.join("seen")),
+            seen = quote(&w.base.join("seen")),
         ),
     );
-    let mut dirs = vec![bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let path = std::env::join_paths(dirs).unwrap();
-    World {
-        repo,
-        remote,
-        home,
-        bin,
-        ssh,
-        path,
-        _provider: provider,
-        _agent: agent,
-    }
-}
-
-/// The project's reviewer (pi) records the head it was started on, then gives `answer`.
-fn reviewer_answers(w: &World, answer: &str) {
-    std::fs::write(w.bin.join("answer.json"), format!("{answer}\n")).unwrap();
-    executable(
-        &w.bin.join("pi"),
-        &format!(
-            "#!/bin/sh\ngit rev-parse HEAD >> '{dir}/heads'\ncat '{dir}/answer.json'\n",
-            dir = w.bin.display()
-        ),
-    );
-}
-
-const AREAS: [&str; 13] = [
-    "specification_compliance",
-    "architecture",
-    "functional_correctness",
-    "security",
-    "testing",
-    "regression",
-    "maintainability",
-    "complexity",
-    "performance",
-    "dependencies",
-    "reliability",
-    "deployment",
-    "mr_hygiene",
-];
-
-fn answer(verdict: &str, findings: Value) -> String {
-    let areas: Vec<Value> = AREAS
-        .iter()
-        .map(|area| {
-            let flagged = findings
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|f| f["area"] == *area);
-            json!({
-                "area": area,
-                "verdict": if flagged { "findings" } else { "ok" },
-                "checked": format!("{area}: read feature.txt"),
-            })
-        })
-        .collect();
-    json!({
-        "areas": areas,
-        "findings": findings,
-        "where_to_look": [{"file": "feature.txt", "line": 1, "why": "the run's only change"}],
-        "verdict": verdict,
-    })
-    .to_string()
+    (w.with_provider(github().build()), agent)
 }
 
 /// Two findings: a critical one, and a medium one.
@@ -205,121 +71,49 @@ fn two_findings() -> Value {
     ])
 }
 
-fn orq(w: &World, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(args)
-        .env("XDG_CONFIG_HOME", w.home.join("config"))
-        .env("XDG_DATA_HOME", w.home.join("data"))
-        .env("XDG_STATE_HOME", w.home.join("state"))
-        .env("XDG_CACHE_HOME", w.home.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", &w.path)
+fn run(w: &ProviderWorld, delivery: &str) -> Output {
+    w.run_feature(&w.path, "COM-01")
+        .args(["--no-ci-check", "--delivery", delivery])
         .output()
         .unwrap()
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn said(out: &Output) -> String {
-    format!("{}\n{}", text(&out.stdout), text(&out.stderr))
-}
-
-fn run(w: &World, delivery: &str) -> Output {
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    orq(
-        w,
-        &[
-            "run",
-            "--repo",
-            &repo,
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-            "--delivery",
-            delivery,
-        ],
-    )
-}
-
 /// What the run page's send back does: record the chosen findings with the run, then resume it with
 /// the task they make.
-fn send_back(w: &World, run_id: &str, chosen: &[usize], note: &str) -> Output {
-    let task = orq_orchestrator::send_back_delivery_review(&store(w), run_id, chosen, note)
+fn send_back(w: &ProviderWorld, run_id: &str, chosen: &[usize], note: &str) -> Output {
+    let task = orq_orchestrator::send_back_delivery_review(&w.store(), run_id, chosen, note)
         .unwrap_or_else(|why| panic!("the send back is refused: {why}"));
-    let repo = w.repo.root().to_str().unwrap().to_string();
-    orq(
-        w,
-        &[
-            "run",
-            "resume",
-            run_id,
-            "--yes",
-            "--repo",
-            &repo,
-            "--no-ci-check",
-            "--answer",
-            &task,
-        ],
-    )
-}
-
-fn store(w: &World) -> RunStore {
-    RunStore::new(&w.home.join("state/orq"))
-}
-
-fn run_ids(w: &World) -> Vec<String> {
-    store(w).run_ids().unwrap()
-}
-
-/// The run that carried `from` on.
-fn resumed_run(w: &World, from: &str) -> String {
-    let others: Vec<String> = run_ids(w).into_iter().filter(|run| run != from).collect();
-    assert_eq!(others.len(), 1, "one run carried {from} on: {others:?}");
-    others[0].clone()
-}
-
-/// The run's events, each `stage:kind`.
-fn events(w: &World, run_id: &str) -> Vec<String> {
-    store(w)
-        .events(run_id)
-        .unwrap()
-        .iter()
-        .map(|e| format!("{}:{}", e.stage.as_deref().unwrap_or(""), e.kind))
-        .collect()
-}
-
-fn position(events: &[String], wanted: &str) -> usize {
-    events
-        .iter()
-        .position(|e| e == wanted)
-        .unwrap_or_else(|| panic!("no {wanted} in {events:#?}"))
+    w.orq(&[
+        "run",
+        "resume",
+        run_id,
+        "--yes",
+        "--repo",
+        w.repo.root().to_str().unwrap(),
+        "--no-ci-check",
+        "--answer",
+        &task,
+    ])
 }
 
 fn fix_session(w: &World, n: usize, out: &Output) -> String {
-    std::fs::read_to_string(w.home.join(format!("seen/fix-{n}")))
-        .unwrap_or_else(|_| panic!("no fix session {n} ran\n{}", said(out)))
+    std::fs::read_to_string(w.base.join(format!("seen/fix-{n}")))
+        .unwrap_or_else(|_| panic!("no fix session {n} ran\n{}", printed(out)))
 }
 
 #[test]
 fn a_merged_merge_local_run_sent_back_fixes_the_chosen_findings_on_top_of_the_merged_change() {
-    let w = world("merge-local");
+    let (w, _agent) = world("merge-local");
     reviewer_answers(&w, &answer("hold", two_findings()));
     let merged = run(&w, "merge-local");
-    assert_eq!(merged.status.code(), Some(0), "{}", said(&merged));
-    let run_id = run_ids(&w)[0].clone();
+    assert_eq!(merged.status.code(), Some(0), "{}", printed(&merged));
+    let run_id = w.only_run();
     let main_before = git(w.repo.root(), &["rev-parse", "main"]);
     reviewer_answers(&w, &answer("ready", json!([])));
 
     let out = send_back(&w, &run_id, &[0], "keep the orders table as it is");
 
-    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     let task = fix_session(&w, 1, &out);
     assert!(
         task.contains("the feature deletes every order on save")
@@ -333,8 +127,7 @@ fn a_merged_merge_local_run_sent_back_fixes_the_chosen_findings_on_top_of_the_me
     );
     assert!(task.contains("keep the orders table as it is"), "{task}");
     assert!(task.contains("add a test"), "{task}");
-    let next = resumed_run(&w, &run_id);
-    let kinds = events(&w, &next);
+    let kinds = w.stage_events(&w.resumed_run(&run_id));
     assert!(
         position(&kinds, "implement_and_review:stage.completed")
             < position(&kinds, "verify:stage.completed")
@@ -342,47 +135,47 @@ fn a_merged_merge_local_run_sent_back_fixes_the_chosen_findings_on_top_of_the_me
                 < position(&kinds, "delivery_review:stage.started"),
         "the session, then the gate, then the delivery review: {kinds:#?}"
     );
-    let heads = std::fs::read_to_string(w.bin.join("heads")).unwrap();
+    let heads = std::fs::read_to_string(w.base.join("bin/heads")).unwrap();
     let heads: Vec<&str> = heads.lines().collect();
     assert_eq!(heads.len(), 2, "the delivery review ran again: {heads:?}");
     let main = git(w.repo.root(), &["rev-parse", "main"]);
-    assert_eq!(main, heads[1], "the reviewed fix landed");
+    assert_eq!(main.trim(), heads[1], "the reviewed fix landed");
     assert_eq!(
         git(w.repo.root(), &["rev-parse", "main~1"]),
         main_before,
         "on top of the merged change"
     );
     assert_eq!(
-        git(w.repo.root(), &["log", "-1", "--format=%s", "main"]),
+        git(w.repo.root(), &["log", "-1", "--format=%s", "main"]).trim(),
         "fix: delivery review findings 1"
     );
 }
 
 #[test]
 fn a_review_delivery_sent_back_pushes_the_fix_to_its_mr_after_its_review_again() {
-    let w = world("review");
+    let (w, _agent) = world("review");
     reviewer_answers(&w, &answer("check findings", two_findings()));
     let ready = run(&w, "review");
-    assert_eq!(ready.status.code(), Some(0), "{}", said(&ready));
-    let run_id = run_ids(&w)[0].clone();
-    let branch = store(&w).load(&run_id).unwrap().branch;
+    assert_eq!(ready.status.code(), Some(0), "{}", printed(&ready));
+    let run_id = w.only_run();
+    let branch = w.store().load(&run_id).unwrap().branch;
     let pushed_before = git(&w.remote, &["rev-parse", &branch]);
     reviewer_answers(&w, &answer("ready", json!([])));
 
     let out = send_back(&w, &run_id, &[1], "");
 
-    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
     let task = fix_session(&w, 1, &out);
     assert!(task.contains("the file names no owner"), "{task}");
     assert!(!task.contains("the feature deletes every order"), "{task}");
-    let heads = std::fs::read_to_string(w.bin.join("heads")).unwrap();
+    let heads = std::fs::read_to_string(w.base.join("bin/heads")).unwrap();
     let heads: Vec<&str> = heads.lines().collect();
     assert_eq!(heads.len(), 2, "the delivery review ran again: {heads:?}");
     let pushed = git(&w.remote, &["rev-parse", &branch]);
     assert_ne!(pushed, pushed_before, "the MR's branch is updated");
-    assert_eq!(pushed, heads[1], "with the reviewed fix");
+    assert_eq!(pushed.trim(), heads[1], "with the reviewed fix");
     assert_eq!(
-        git(&w.remote, &["log", "-1", "--format=%s", &branch]),
+        git(&w.remote, &["log", "-1", "--format=%s", &branch]).trim(),
         "fix: delivery review findings 1"
     );
     assert_eq!(

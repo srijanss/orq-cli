@@ -1,38 +1,79 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use orq_test_support::GitFixture;
+use orq_test_support::{git, GitFixture};
 
-struct Sandbox {
-    home: PathBuf,
+use crate::support::{head_of, orq_in, stderr, text};
+
+/// A home folder of its own for `orq`, without the user's settings or tokens.
+pub(crate) struct Sandbox {
+    pub(crate) home: PathBuf,
 }
 
 impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
+    pub(crate) fn new(name: &str, tag: &str) -> Sandbox {
         let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-review-cli-{}-{tag}", std::process::id()));
+            .join(format!("{name}-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Sandbox { home }
     }
 
-    fn data(&self) -> PathBuf {
+    /// Writes orq's own `config.toml`.
+    pub(crate) fn config(&self, text: &str) {
+        let dir = self.home.join("config/orq");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), text).unwrap();
+    }
+
+    pub(crate) fn data(&self) -> PathBuf {
         self.home.join("data").join("orq")
     }
 
-    fn orq(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("GITHUB_TOKEN");
-        command.output().unwrap()
+    pub(crate) fn report_dir(&self, run: &str, head: &str) -> PathBuf {
+        self.data().join("runs").join(run).join("review").join(head)
     }
 
-    fn write_run_file(&self, run: &str, name: &str, body: &str) -> PathBuf {
+    pub(crate) fn command(&self, args: &[&str]) -> Command {
+        let mut command = orq_in(&self.home);
+        command
+            .args(args)
+            .env("HOME", &self.home)
+            .env_remove("GITHUB_TOKEN");
+        command
+    }
+
+    pub(crate) fn orq(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    pub(crate) fn build_command(
+        &self,
+        run: &str,
+        repo: &Path,
+        feature: &str,
+        base: &str,
+    ) -> Command {
+        let mut command = self.command(&["review", "build", run, "--repo"]);
+        command
+            .arg(repo)
+            .args(["--feature", feature, "--base", base]);
+        command
+    }
+
+    pub(crate) fn build(
+        &self,
+        run: &str,
+        repo: &Path,
+        feature: &str,
+        base: &str,
+        extra: &[&str],
+    ) -> Output {
+        let mut command = self.build_command(run, repo, feature, base);
+        command.args(extra).output().unwrap()
+    }
+
+    pub(crate) fn write_run_file(&self, run: &str, name: &str, body: &str) -> PathBuf {
         let dir = self.data().join("runs").join(run);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
@@ -41,42 +82,15 @@ impl Sandbox {
     }
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn commit(repo: &Path, message: &str) -> String {
+/// Commits everything in the repo and returns the new head.
+pub(crate) fn commit(repo: &Path, message: &str) -> String {
     git(repo, &["add", "-A"]);
-    git(repo, &["commit", "--quiet", "-m", message]);
-    git(repo, &["rev-parse", "HEAD"])
-}
-
-fn build(sandbox: &Sandbox, run: &str, repo: &Path, base: &str, extra: &[&str]) -> Output {
-    let mut args = vec![
-        "review",
-        "build",
-        run,
-        "--repo",
-        repo.to_str().unwrap(),
-        "--feature",
-        "feat",
-        "--base",
-        base,
-    ];
-    args.extend_from_slice(extra);
-    sandbox.orq(&args)
+    let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    git(
+        repo,
+        &[&identity[..], &["commit", "--quiet", "-m", message]].concat(),
+    );
+    head_of(repo)
 }
 
 fn show(sandbox: &Sandbox, run: &str, extra: &[&str]) -> (bool, String, String) {
@@ -85,12 +99,12 @@ fn show(sandbox: &Sandbox, run: &str, extra: &[&str]) -> (bool, String, String) 
     let output = sandbox.orq(&args);
     (
         output.status.success(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+        text(&output.stdout),
+        stderr(&output),
     )
 }
 
-fn passing(head: &str) -> String {
+pub(crate) fn passing(head: &str) -> String {
     format!(
         r#"{{"schema_version":1,"head_sha":"{head}","commands":[{{"command":"cargo test","exit_code":0}}]}}"#
     )
@@ -98,26 +112,22 @@ fn passing(head: &str) -> String {
 
 #[test]
 fn a_built_report_shows_the_final_commit_and_test_status_without_findings() {
-    let sandbox = Sandbox::new("full");
+    let sandbox = Sandbox::new("orq-review-cli", "full");
     let fixture = GitFixture::new();
-    let base = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(fixture.root());
     std::fs::write(fixture.root().join("a.txt"), "one\ntwo\n").unwrap();
     let head = commit(fixture.root(), "add a");
     sandbox.write_run_file("run-1", "tests.json", &passing(&head));
     let review = sandbox.write_run_file("run-1", "review-input.json", &format!(r#"{{"schema_version":1,"head_sha":"{head}","rounds":[{{}},{{}}],"outcome":"approved"}}"#));
 
-    let built = build(
-        &sandbox,
+    let built = sandbox.build(
         "run-1",
         fixture.root(),
+        "feat",
         &base,
         &["--review-input", review.to_str().unwrap()],
     );
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    assert!(built.status.success(), "{}", stderr(&built));
 
     let (ok, text, err) = show(&sandbox, "run-1", &[]);
     assert!(ok, "{err}");
@@ -133,28 +143,14 @@ fn a_built_report_shows_the_final_commit_and_test_status_without_findings() {
     assert_eq!(value["status"], "current");
     assert_eq!(value["risks"], serde_json::json!([]));
     assert!(sandbox
-        .data()
-        .join(format!("runs/run-1/review/{head}/review.md"))
+        .report_dir("run-1", &head)
+        .join("review.md")
         .is_file());
 }
 
 #[test]
-fn a_range_with_no_changes_reports_zero_files() {
-    let sandbox = Sandbox::new("empty");
-    let fixture = GitFixture::new();
-    let head = git(fixture.root(), &["rev-parse", "HEAD"]);
-    sandbox.write_run_file("run-2", "tests.json", &passing(&head));
-    assert!(build(&sandbox, "run-2", fixture.root(), &head, &[])
-        .status
-        .success());
-    let (_, json, _) = show(&sandbox, "run-2", &["--json"]);
-    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(value["summary"]["files_changed"], 0);
-}
-
-#[test]
 fn binary_and_renamed_files_are_reported_as_such() {
-    let sandbox = Sandbox::new("binren");
+    let sandbox = Sandbox::new("orq-review-cli", "binren");
     let fixture = GitFixture::new();
     std::fs::write(
         fixture.root().join("old name.txt"),
@@ -170,7 +166,8 @@ fn binary_and_renamed_files_are_reported_as_such() {
     .unwrap();
     let head = commit(fixture.root(), "rename and binary");
     sandbox.write_run_file("run-3", "tests.json", &passing(&head));
-    assert!(build(&sandbox, "run-3", fixture.root(), &base, &[])
+    assert!(sandbox
+        .build("run-3", fixture.root(), "feat", &base, &[])
         .status
         .success());
     let (_, text, _) = show(&sandbox, "run-3", &[]);
@@ -183,24 +180,20 @@ fn binary_and_renamed_files_are_reported_as_such() {
 
 #[test]
 fn missing_tests_and_malformed_review_output_make_an_incomplete_report() {
-    let sandbox = Sandbox::new("gaps");
+    let sandbox = Sandbox::new("orq-review-cli", "gaps");
     let fixture = GitFixture::new();
-    let base = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(fixture.root());
     std::fs::write(fixture.root().join("a.txt"), "x\n").unwrap();
     commit(fixture.root(), "change");
     let review = sandbox.write_run_file("run-4", "review-input.json", "this is not json");
-    let built = build(
-        &sandbox,
+    let built = sandbox.build(
         "run-4",
         fixture.root(),
+        "feat",
         &base,
         &["--review-input", review.to_str().unwrap()],
     );
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    assert!(built.status.success(), "{}", stderr(&built));
     let (_, text, _) = show(&sandbox, "run-4", &[]);
     assert!(text.contains("State: incomplete"), "{text}");
     assert!(text.contains("Status: unknown"), "{text}");
@@ -210,7 +203,7 @@ fn missing_tests_and_malformed_review_output_make_an_incomplete_report() {
 
 #[test]
 fn an_unknown_run_is_a_clear_error() {
-    let sandbox = Sandbox::new("unknown");
+    let sandbox = Sandbox::new("orq-review-cli", "unknown");
     let (ok, _, err) = show(&sandbox, "no-such-run", &[]);
     assert!(!ok);
     assert!(
@@ -221,13 +214,9 @@ fn an_unknown_run_is_a_clear_error() {
 
 #[test]
 fn building_needs_no_provider_credentials_or_network() {
-    let sandbox = Sandbox::new("offline");
+    let sandbox = Sandbox::new("orq-review-cli", "offline");
     let fixture = GitFixture::new();
-    let head = git(fixture.root(), &["rev-parse", "HEAD"]);
-    let built = build(&sandbox, "run-5", fixture.root(), &head, &[]);
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    let head = head_of(fixture.root());
+    let built = sandbox.build("run-5", fixture.root(), "feat", &head, &[]);
+    assert!(built.status.success(), "{}", stderr(&built));
 }

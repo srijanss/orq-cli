@@ -3,12 +3,13 @@
 //! their size. Cancel, Escape or a press elsewhere closes it; focus moves into the panel and back to the
 //! action's button. Only one such panel or ⋯ menu is open at a time. The run page and a phone still ask in place.
 
-use crate::web_chromium;
-use crate::web_deps;
+use crate::web_chromium::{self, rects};
+use crate::web_deps::{
+    count, focused, last, projects, run, run_row as one, texts, with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const PANEL: &str = "[data-run-action-float]";
 const SELECTORS: &[&str] = &[
     "[data-run-action-float]",
@@ -24,30 +25,6 @@ const SELECTORS: &[&str] = &[
     ".confirm",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn one(id: &str, state: &str) -> Value {
-    json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
-}
-
 fn checked(run: &str) -> Value {
     json!({"status": 200, "json": {"run": run, "next": "implement"}})
 }
@@ -58,37 +35,9 @@ fn runs_page(extra: Vec<Value>, steps: Vec<Value>, phone: bool) -> Option<Value>
     let body = json!({"runs": rows, "next_cursor": null, "total": 2, "running": 0, "remote_actions": true});
     let mut responses = vec![json!({"status": 200, "json": body}), projects()];
     responses.extend(extra);
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run(
-        json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": all, "selectors": SELECTORS, "phone": phone}),
+        json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": with_token(steps), "selectors": SELECTORS, "phone": phone}),
     )
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} is not measured"))
-}
-
-fn focused(frame: &Value, selector: &str) -> bool {
-    frame["settled"]["focusMatches"][selector]
-        .as_bool()
-        .unwrap_or_else(|| panic!("{selector} is not measured"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 fn resume(index: usize) -> Value {
@@ -372,28 +321,6 @@ fn the_run_page_still_asks_in_place() {
         (0, 1),
         "{out}"
     );
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    left: i64,
-    top: i64,
-    right: i64,
-    bottom: i64,
-}
-
-fn rects(result: &Value, selector: &str) -> Vec<Rect> {
-    result["boxes"][selector]
-        .as_array()
-        .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
-        .iter()
-        .map(|b| Rect {
-            left: b["left"].as_i64().unwrap(),
-            top: b["top"].as_i64().unwrap(),
-            right: b["right"].as_i64().unwrap(),
-            bottom: b["bottom"].as_i64().unwrap(),
-        })
-        .collect()
 }
 
 #[test]

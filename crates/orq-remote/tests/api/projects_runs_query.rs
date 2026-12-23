@@ -1,127 +1,13 @@
 //! `/api/projects/{id}/runs`: that project's orchestration runs, newest first, read-only, behind the same checks.
 
-use crate::web_deps;
+use crate::support::{
+    add_timed_run as add_run, git_repo, plain_provider, project_id, send, setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use serde_json::Value;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
-use serde_json::{json, Value};
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn ask(setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
-    let provider = StoreProjects::new(setup.roots.clone(), setup.scan.clone());
-    ask_with(&provider, setup, method, path, authorization)
-}
-
-fn ask_with(
-    provider: &StoreProjects,
-    setup: &Setup,
-    method: &str,
-    path: &str,
-    authorization: Option<&str>,
-) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization,
-    };
-    let r = handle_with(
-        &setup.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        provider,
-    );
-    (r.status, r.body)
-}
-
-fn get(setup: &Setup, path: &str) -> (u16, Value) {
-    ask(setup, "GET", path, Some("Bearer tok"))
-}
-
-fn project_id(repo: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
-}
-
-fn add_run(
-    s: &Setup,
-    run: &str,
-    project: &str,
-    target: &str,
-    events: &[(&str, Option<&str>, &str)],
-) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: target.into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    for (n, (kind, stage, at)) in events.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: stage.map(String::from),
-            attempt: 1,
-            occurred_at: (*at).into(),
-            payload: json!({"reason": "secret reason"}),
-        };
-        store.append_event(&event).unwrap();
-    }
+fn get(s: &Setup, path: &str) -> (u16, Value) {
+    send(&s.roots, &plain_provider(s), "GET", path, b"")
 }
 
 fn seeded(label: &str) -> Setup {

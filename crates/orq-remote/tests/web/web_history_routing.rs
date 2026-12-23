@@ -1,39 +1,8 @@
 //! The page keeps its place in the address path, so reload, Back and Forward restore it.
 
-use crate::web_deps;
+use crate::web_deps::{joined_texts as texts, run};
 
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
-
-fn run(scenario: Value) -> Option<Value> {
-    web_deps::ready().then(|| {
-        let output = crate::web_deps::react_harness(
-            crate_dir().join("web/app.react.js"),
-            scenario.to_string(),
-        )
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        serde_json::from_slice(&output.stdout).unwrap()
-    })
-}
-
-fn texts(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t.as_str().unwrap())
-        .collect::<Vec<_>>()
-        .join(" | ")
-}
 
 fn inbox() -> Value {
     json!({"status": 200, "json": {"reviews": [{"run_id": "run-1", "feature": "alpha", "status": "approved", "stale": false}]}})

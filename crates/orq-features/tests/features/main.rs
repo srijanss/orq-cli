@@ -77,8 +77,6 @@ mod mcp_compat_fixtures;
 mod model_profiles_config;
 mod mvp11_end_to_end_demo;
 mod promote;
-mod quick_fix_extract;
-mod quick_fix_flag;
 mod redaction_long_keys;
 mod reopen_finding;
 mod resume_eligibility;

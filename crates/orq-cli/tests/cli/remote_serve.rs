@@ -6,23 +6,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::orq_serve::{fresh_repo, orq, WAIT};
+use crate::support::{stderr, text};
+
 const TOKEN: &str = "serve-token-0123456789abcdef0123456789";
 
 /// A repository with `remote_control` set as given and a good token file, under a fresh root.
 fn setup(tag: &str, remote_control: bool) -> (PathBuf, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-serve-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
+    let (root, repo) = fresh_repo("orq-serve", tag);
     fs::create_dir_all(repo.join(".orq")).unwrap();
-    assert!(Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["init", "-q", "-b", "main"])
-        .output()
-        .unwrap()
-        .status
-        .success());
     fs::write(
         repo.join(".orq/run.toml"),
         format!("remote_control = {remote_control}\n"),
@@ -43,21 +35,6 @@ enum Repo {
     CurrentDir,
 }
 
-fn orq(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    for (name, dir) in [
-        ("XDG_STATE_HOME", "state"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("HOME", "home"),
-    ] {
-        command.env(name, root.join(dir));
-    }
-    // No installed orq: a server looks at it from its start, and would restart into the machine's.
-    command.env("ORQ_INSTALLED_BINARY", root.join("no-installed-orq"));
-    command
-}
-
 fn command(root: &Path, repo: &Path, how: Repo, extra: &[&str]) -> Command {
     let mut command = orq(root);
     command.arg("serve");
@@ -75,10 +52,7 @@ fn serve(root: &Path, repo: &Path, extra: &[&str]) -> Output {
 
 /// A refusal: non-zero exit, one line on stderr, nothing on stdout, no token anywhere.
 fn assert_refused(out: &Output, mentions: &str) {
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
+    let (stdout, stderr) = (text(&out.stdout), stderr(out));
     assert!(!out.status.success(), "must refuse: {stdout}{stderr}");
     assert_eq!(stderr.trim_end().lines().count(), 1, "one line: {stderr:?}");
     assert!(
@@ -87,8 +61,6 @@ fn assert_refused(out: &Output, mentions: &str) {
     );
     assert!(!stdout.contains(TOKEN) && !stderr.contains(TOKEN));
 }
-
-const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A running server that is killed and reaped when the test ends, however it ends.
 /// Both its output streams are collected as they arrive.
@@ -191,21 +163,7 @@ impl Running {
 }
 
 fn get(addr: &str, token: Option<&str>) -> String {
-    use std::io::{Read, Write};
-    let mut stream = std::net::TcpStream::connect_timeout(&addr.parse().unwrap(), WAIT).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    stream.set_write_timeout(Some(WAIT)).unwrap();
-    let auth = token
-        .map(|t| format!("Authorization: Bearer {t}\r\n"))
-        .unwrap_or_default();
-    write!(
-        stream,
-        "GET /api/reviews HTTP/1.1\r\nHost: {addr}\r\n{auth}Connection: close\r\n\r\n"
-    )
-    .unwrap();
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap();
-    reply
+    crate::orq_serve::get(addr, "/api/reviews", token)
 }
 
 #[test]
@@ -273,21 +231,21 @@ fn a_run_of_a_project_with_a_broken_run_toml_is_refused_with_the_error_until_it_
 
     let refused = run();
 
-    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let refusal = stderr(&refused);
     assert!(
         !refused.status.success(),
-        "a broken run.toml must refuse the run: {stderr}"
+        "a broken run.toml must refuse the run: {refusal}"
     );
     assert!(
-        stderr.contains("run settings") && stderr.contains("foo"),
-        "{stderr:?}"
+        refusal.contains("run settings") && refusal.contains("foo"),
+        "{refusal:?}"
     );
     fs::write(
         repo.join(".orq/run.toml"),
         "[release]\nrelease_on_merge = \"auto\"\n\n[after_merge]\ncommands = [[\"true\"]]\n",
     )
     .unwrap();
-    let after = String::from_utf8_lossy(&run().stderr).into_owned();
+    let after = stderr(&run());
     assert!(
         !after.contains("run settings"),
         "the fixed file no longer blocks the run: {after:?}"
@@ -326,10 +284,7 @@ fn the_removed_remote_serve_points_to_orq_serve_and_binds_nothing() {
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(out.stdout.is_empty(), "{out:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&out.stderr).trim_end(),
-            "orq: use `orq serve` (same flags)"
-        );
+        assert_eq!(stderr(&out).trim_end(), "orq: use `orq serve` (same flags)");
         assert!(
             std::net::TcpListener::bind(&address).is_ok(),
             "nothing listens on {address}"

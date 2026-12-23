@@ -1,14 +1,8 @@
 //! The build writes a stamp next to the bundle: a fingerprint of its inputs and of the bundle.
 
-use crate::web_deps;
-
-use std::path::{Path, PathBuf};
+use crate::web_deps::{self, crate_dir};
 
 use sha2::{Digest, Sha256};
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
 
 #[test]
 fn the_build_writes_a_stamp_holding_the_hash_of_the_bundle_it_made() {

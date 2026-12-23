@@ -4,21 +4,26 @@
 //! setting can have the server do it on its own when it sees the merge. Driven here against a
 //! temporary project cloned from a bare origin, with a second clone standing for the forge.
 
+use crate::support::{
+    self, cloned_project, git, pairs, read_ok, repo_run, roots_under, save_mr, seed_run,
+    write_ledger, ClonedProject,
+};
 use crate::web_deps;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use orq_core::project_settings::{AfterMerge, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, handle_with_confirm, RemoteConfig, Request};
-use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
+use orq_core::remote_inbox::{handle_with_confirm, RemoteConfig, Request};
+use orq_core::review_lifecycle::ProviderState;
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::RunStore;
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
 const RUN: &str = "run-1-COM-01";
+const EVENT_TIME: &str = "2026-11-19T10:00:00Z";
 
 struct Setup {
     base: PathBuf,
@@ -36,48 +41,15 @@ struct Setup {
 /// worktree on branch `orq/RUN`, pushed and opened as !12; `change` sets the project's settings.
 fn setup(label: &str, change: impl FnOnce(&mut ProjectSettings)) -> Setup {
     let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let origin = base.join("origin.git");
-    git(
-        &base,
-        &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "main",
-            origin.to_str().unwrap(),
-        ],
+    let ClonedProject {
+        scan, repo, forge, ..
+    } = cloned_project(&base);
+    write_ledger(
+        &repo,
+        &[("COM-01", "in_progress", &[]), ("COM-02", "pending", &[])],
     );
-    let scan = base.join("code");
-    std::fs::create_dir_all(&scan).unwrap();
-    git(&scan, &["clone", "-q", origin.to_str().unwrap(), "alpha"]);
-    let repo = std::fs::canonicalize(scan.join("alpha")).unwrap();
-    git(&repo, &["checkout", "-q", "-b", "main"]);
-    std::fs::write(repo.join("README"), "start\n").unwrap();
-    std::fs::write(repo.join(".gitignore"), ".tdd-*.json\n.claude/\n").unwrap();
-    git(&repo, &["add", "README", ".gitignore"]);
-    git(&repo, &["commit", "-q", "-m", "start"]);
-    git(&repo, &["push", "-q", "origin", "main"]);
-    let forge = base.join("forge");
-    git(
-        &base,
-        &[
-            "clone",
-            "-q",
-            origin.to_str().unwrap(),
-            forge.to_str().unwrap(),
-        ],
-    );
-    let ledger = json!([{"featureName": "COM-01", "dependsOn": [], "status": "in_progress"}, {"featureName": "COM-02", "dependsOn": [], "status": "pending"}]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
     let mut settings = ProjectSettings::default();
     change(&mut settings);
     Store::open(&roots.database())
@@ -103,24 +75,9 @@ fn setup(label: &str, change: impl FnOnce(&mut ProjectSettings)) -> Setup {
     git(&worktree, &["add", "feature.txt"]);
     git(&worktree, &["commit", "-q", "-m", "COM-01 work"]);
     git(&worktree, &["push", "-q", "origin", &branch]);
+    let record = repo_run(&repo, RUN, "COM-01", "gitlab", base_sha);
+    seed_run(&roots.state, &record, EVENT_TIME);
     let store = RunStore::new(&roots.state);
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: RUN.into(),
-            project_id: orq_git::project_id(&orq_git::resolve_project(&repo).unwrap()),
-            feature_id: "COM-01".into(),
-            remote: "origin".into(),
-            provider: "gitlab".into(),
-            target_branch: "main".into(),
-            base_sha,
-            branch,
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: Default::default(),
-        })
-        .unwrap();
-    event(&store, "stage.started", json!({}));
     event(&store, "run.completed", json!({"ending": "review_ready"}));
     Setup {
         base,
@@ -137,25 +94,7 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// A request from a passkey session, whose step-up checks always pass.
@@ -184,47 +123,7 @@ fn send_with_passkey(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, 
 }
 
 fn event(store: &RunStore, kind: &str, payload: Value) {
-    let record = store.load(RUN).unwrap();
-    let n = store.events(RUN).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{RUN}-{n}"),
-            run_id: RUN.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-19T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
-}
-
-/// Runs git in `dir` and gives back what it printed, trimmed.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    support::event(store, RUN, kind, payload, EVENT_TIME);
 }
 
 /// The forge merges the run's MR: origin's `main` fast-forwards to the run's branch. Its sha.
@@ -240,25 +139,13 @@ fn merge_on_forge(s: &Setup) -> String {
 
 /// What the review refresh saved about the run's MR, !12: `state` at the provider.
 fn mr(s: &Setup, state: ProviderState) {
-    let mut lifecycle = ReviewLifecycle::associate(
-        "gitlab",
-        "12",
-        "https://gitlab.example/alpha/-/merge_requests/12",
-        &"b".repeat(40),
-    );
-    lifecycle.state = state;
-    lifecycle.observed = true;
-    Store::open(&s.roots.database())
-        .unwrap()
-        .save_lifecycle(RUN, &lifecycle)
-        .unwrap();
+    save_mr(&s.roots, RUN, state);
 }
 
 /// The run as its page reads it.
 fn run_page(s: &Setup) -> Value {
-    let (status, body) = send(s, "GET", &format!("/api/projects/alpha/runs/{RUN}"), b"");
-    assert_eq!(status, 200, "{body}");
-    body
+    let path = format!("/api/projects/alpha/runs/{RUN}");
+    read_ok(&s.roots, &provider(s), &path)
 }
 
 /// Each step of the clean-up card as (step, state).
@@ -273,12 +160,6 @@ fn steps(card: &Value) -> Vec<(String, String)> {
                 step["state"].as_str().unwrap().to_string(),
             )
         })
-        .collect()
-}
-
-fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
         .collect()
 }
 

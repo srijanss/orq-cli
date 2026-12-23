@@ -4,116 +4,53 @@
 //! for each run's review (and MR) before the next", on by default, turns this off. Each round is driven
 //! here with a fake launcher, and the MR's state is what the review refresh saved for the run.
 
-use crate::web_deps;
+use crate::support::{
+    self, git, git_repo_on_main, pairs, repo_run, save_mr, write_ledger, SeedingLauncher, NOON,
+};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};
+use orq_core::review_lifecycle::ProviderState;
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, QueueRound, RunLauncher, StoreProjects};
+use orq_orchestrator::RunStore;
+use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-/// Starts a run the way `orq run` records one.
-struct Launcher {
-    state: PathBuf,
-    started: Mutex<Vec<String>>,
-}
-
-impl RunLauncher for Launcher {
-    fn start(&self, repo: &Path, feature: &str) -> Result<String, LaunchError> {
-        let mut started = self.started.lock().unwrap();
-        started.push(feature.to_string());
-        let run = format!("run-{}-{feature}", started.len());
-        seed_run(&self.state, repo, &run, feature);
-        Ok(run)
-    }
-}
+const AT: &str = "2026-11-18T10:00:00Z";
 
 struct Setup {
     scan: PathBuf,
     roots: StorageRoots,
-    launcher: Arc<Launcher>,
+    launcher: Arc<SeedingLauncher>,
     repo: PathBuf,
 }
 
 /// A project `alpha` with two independent approved features, COM-01 and COM-02, queued in that order,
 /// delivered by `delivery`, at most one run active, and `settings` changed further by `change`.
 fn setup(label: &str, delivery: Delivery, change: impl FnOnce(&mut ProjectSettings)) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let launcher = Arc::new(Launcher {
-        state: roots.state.clone(),
-        started: Mutex::default(),
-    });
-    let scan = base.join("code");
-    let path = scan.join("alpha");
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let repo = std::fs::canonicalize(path).unwrap();
-    let ledger = json!([{"featureName": "COM-01", "dependsOn": [], "status": "pending"}, {"featureName": "COM-02", "dependsOn": [], "status": "pending"}]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
+    let repo = git_repo_on_main(&scan, "alpha");
+    write_ledger(
+        &repo,
+        &[("COM-01", "pending", &[]), ("COM-02", "pending", &[])],
+    );
     let mut settings = ProjectSettings {
         delivery,
         max_active_runs: Some(1),
         ..ProjectSettings::default()
     };
     change(&mut settings);
-    let mut store = Store::open(&roots.database()).unwrap();
-    store.save_project_settings(&repo, 0, &settings).unwrap();
+    support::save_settings(&roots, &repo, &settings);
     let s = Setup {
+        launcher: SeedingLauncher::new(&roots, seed_run),
         scan,
         roots,
-        launcher,
         repo,
     };
-    let (status, body) = send(
-        &s,
-        "POST",
-        "/api/projects/alpha/queue",
-        json!({"features": ["COM-01", "COM-02"]})
-            .to_string()
-            .as_bytes(),
-    );
-    assert_eq!(status, 200, "{body}");
+    support::queue_features(&s.roots, &provider(&s), &["COM-01", "COM-02"]);
     s
 }
 
@@ -122,151 +59,49 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// The queue as the page reads it.
 fn queue(s: &Setup) -> Value {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"].clone()
+    support::queue(&s.roots, &provider(s))
 }
 
 /// Each entry's feature and state, in queue order.
 fn states(s: &Setup) -> Vec<(String, String)> {
-    queue(s)["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            (
-                e["feature"].as_str().unwrap().to_string(),
-                e["state"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter()
-        .map(|(a, b)| (a.to_string(), b.to_string()))
-        .collect()
+    support::states(&queue(s))
 }
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
 fn started(s: &Setup) -> Vec<String> {
-    s.launcher.started.lock().unwrap().clone()
+    s.launcher.started()
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, AT);
 }
 
 /// A run of `feature` in the project at `repo`, started and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "HEAD"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
-}
-
-/// Runs git in `repo` and gives back what it printed, trimmed.
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    support::seed_run(state, &repo_run(repo, run, feature, "gitlab", head), AT);
 }
 
 /// Ends `run` with `ending` (`review_ready`, `needs_review`, `merged`, ...).
 fn end_run(s: &Setup, run: &str, ending: &str) {
-    event(
-        &RunStore::new(&s.roots.state),
-        run,
-        "run.completed",
-        json!({"ending": ending}),
-    );
+    support::end_run(&s.roots, run, ending, AT);
 }
 
+/// The address of !12, the MR `save_mr` saves.
 const MR: &str = "https://gitlab.example/alpha/-/merge_requests/12";
 
 /// What the review refresh saved about `run`'s MR: `state` at the provider.
 fn mr(s: &Setup, run: &str, state: ProviderState) {
-    let mut lifecycle = ReviewLifecycle::associate("gitlab", "12", MR, &"b".repeat(40));
-    lifecycle.state = state;
-    lifecycle.observed = true;
-    Store::open(&s.roots.database())
-        .unwrap()
-        .save_lifecycle(run, &lifecycle)
-        .unwrap();
+    save_mr(&s.roots, run, state);
 }
 
 #[test]
@@ -636,10 +471,11 @@ mod page {
     //! no MR), on the project's queue page and the all-projects Queue page alike; the dashboard card
     //! shows only the queue's count; and the project's settings show and save whether the queue waits.
 
-    use super::web_deps;
+    use crate::web_deps::{
+        self, count, last, links, project_list as projects, shows, texts, with_token,
+    };
     use serde_json::{json, Value};
 
-    const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
     const MR: &str = "https://gitlab.example/alpha/-/merge_requests/12";
     const SELECTORS: [&str; 7] = [
         "[data-queue-entry]",
@@ -652,23 +488,9 @@ mod page {
     ];
 
     fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-        if !web_deps::ready() {
-            return None;
-        }
-        let mut all = vec![json!({"submit": TOKEN})];
-        all.extend(steps);
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let scenario =
-            json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-        let output =
-            crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-                .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Some(serde_json::from_slice(&output.stdout).unwrap())
+        web_deps::run(
+            json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+        )
     }
 
     fn entry(feature: &str, state: &str, run: Value, mr_url: Value) -> Value {
@@ -690,46 +512,6 @@ mod page {
 
     fn project(id: &str, queue: Value) -> Value {
         json!({"id": id, "name": id, "available": true, "features": 4, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 1, "failed_runs": 0, "failed_window_hours": 24, "queue": queue})
-    }
-
-    fn projects(list: Vec<Value>) -> Value {
-        json!({"status": 200, "json": {"projects": list}})
-    }
-
-    fn last(out: &Value) -> &Value {
-        out["frames"].as_array().unwrap().last().unwrap()
-    }
-
-    fn count(frame: &Value, selector: &str) -> u64 {
-        frame["settled"]["matches"][selector].as_u64().unwrap()
-    }
-
-    fn texts(frame: &Value) -> Vec<String> {
-        frame["settled"]["texts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t.as_str())
-            .map(String::from)
-            .collect()
-    }
-
-    fn shows(frame: &Value, wanted: &str) -> bool {
-        texts(frame).iter().any(|t| t.contains(wanted))
-    }
-
-    fn links(frame: &Value) -> Vec<(String, String)> {
-        frame["settled"]["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| {
-                (
-                    l["href"].as_str().unwrap_or("").to_string(),
-                    l["text"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect()
     }
 
     #[test]

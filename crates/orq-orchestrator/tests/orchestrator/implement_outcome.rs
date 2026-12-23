@@ -1,32 +1,9 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use orq_orchestrator::{check_implement_outcome, ImplementCheck, RunRecord, RunStore};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{commit_file, git, init_repo, run_record, scratch};
 
 struct World {
     store: RunStore,
@@ -38,40 +15,21 @@ fn world(tag: &str) -> World {
 }
 
 fn world_with_base(tag: &str, base_override: Option<&str>) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-outcome-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-outcome", tag);
     let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
-    fs::write(worktree.join("a.txt"), "a\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "base"]);
-    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    let base = init_repo(&worktree);
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "git@github.com:acme/app.git".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
             base_sha: base_override.map(str::to_string).unwrap_or(base),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", &worktree)
         })
         .unwrap();
     World { store, worktree }
 }
 
 fn commit_change(w: &World, name: &str) {
-    fs::write(w.worktree.join(name), "x\n").unwrap();
-    git(&w.worktree, &["add", "."]);
-    git(&w.worktree, &["commit", "-q", "-m", name]);
+    commit_file(&w.worktree, name, "x\n", name);
 }
 
 fn blocked_events(w: &World) -> Vec<orq_orchestrator::Event> {

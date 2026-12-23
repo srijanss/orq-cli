@@ -4,11 +4,12 @@
 //! as everywhere, then sends that feature's own promote or start. On a wider screen the marked-actions
 //! buttons sit apart with a gap.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, ledger_feature as feature, project_card, project_list, with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 7] = [
     "tr[data-feature-row=\"d1\"].swiped > td > .feature-state-cell > button[data-swipe-promote=\"d1\"]",
     "tr[data-feature-row=\"p1\"].swiped > td > .feature-state-cell > button[data-swipe-start=\"p1\"]",
@@ -20,36 +21,17 @@ const SELECTORS: [&str; 7] = [
 ];
 
 fn ledger() -> Value {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     json!({"status": 200, "json": {"features": [feature("d1", "draft"), feature("p1", "pending"), feature("c1", "completed")], "remote_actions": true}})
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 3, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 3)])
 }
 
 fn run(steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     let started = json!({"status": 200, "json": {"run": "run-7"}});
-    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(), projects(), started, ledger(), projects()], "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
+    let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger(), projects(), started, ledger(), projects()], "steps": with_token(steps), "selectors": SELECTORS});
+    web_deps::run(scenario)
 }
 
 #[test]

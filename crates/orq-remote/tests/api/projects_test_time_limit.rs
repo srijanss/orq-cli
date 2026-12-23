@@ -2,90 +2,14 @@
 //! Settings page reads it in minutes (30 when the config sets none) and saves it in seconds; a save orq.db
 //! refuses puts the config back as it was.
 
-use crate::web_deps;
+use crate::support::{
+    self, git_repo_on_main as git_repo, plain_provider, setup_with_actions as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    std::fs::canonicalize(path).unwrap()
-}
-
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &RemoteConfig {
-            token: "tok".into(),
-        },
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &plain_provider(s), method, path, body)
 }
 
 fn save(s: &Setup, minutes: u64, revision: u64) -> (u16, Value) {
@@ -170,7 +94,7 @@ fn putting_the_config_back_never_writes_through_a_link_put_in_its_place() {
     // Between the save and its undoing, the config became a link to a file outside the project.
     std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
 
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    let provider = plain_provider(&s);
     provider
         .restore_test_time_limit("alpha", Some(CONFIG.to_string()))
         .unwrap();

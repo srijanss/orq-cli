@@ -1,64 +1,20 @@
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{collect_run_facts, collect_run_facts_for, Event, RunRecord, RunStore};
+use orq_orchestrator::{collect_run_facts, collect_run_facts_for, RunRecord};
 
-struct Fixture {
-    runs: RunStore,
-    store: Store,
-    base: PathBuf,
-}
+use crate::support::{append_event, bare_record, facts_world, FactsWorld as Fixture};
 
 fn fixture(tag: &str) -> Fixture {
-    let base = orq_test_support::process_temp_dir()
-        .join(format!("orq-facts1-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Fixture {
-        runs: RunStore::new(&base.join("runs-state")),
-        store: Store::open(&roots.database()).unwrap(),
-        base,
-    }
+    facts_world("orq-facts1", tag)
 }
 
 fn add_failed_run(f: &Fixture, run_id: &str, worktree: &Path) {
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run_id.into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "abc".into(),
-        branch: "b".into(),
         worktree: worktree.to_path_buf(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..bare_record(run_id)
     };
     f.runs.create(&record).unwrap();
-    f.runs
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("e-{run_id}"),
-            run_id: run_id.into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            kind: "run.failed".into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-11-02T10:00:00Z".into(),
-            payload: serde_json::json!({}),
-        })
-        .unwrap();
+    append_event(&f.runs, run_id, "run.failed", serde_json::json!({}));
 }
 
 #[test]

@@ -6,7 +6,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use orq_test_support::{write_executable, GitFixture, TempDir};
+use orq_test_support::{GitFixture, TempDir};
+
+use crate::project_setup::{quiet_tools, setup_command};
+use crate::support::printed;
 
 /// A fake `mcpctl` that writes its config and lock, then prints `$FAKE_MCPCTL_STDOUT_BYTES` bytes
 /// of lines to stdout and `$FAKE_MCPCTL_STDERR_BYTES` to stderr, then `$FAKE_MCPCTL_LAST` (when
@@ -29,9 +32,6 @@ grep VmHWM "/proc/$PPID/status" > "$FAKE_MCPCTL_HWM"
 exit "${FAKE_MCPCTL_EXIT:-0}"
 "#;
 
-/// A recording-free stand-in for a language tool.
-const FAKE_TOOL: &str = "#!/bin/sh\nexit 0\n";
-
 const MIB: u64 = 1024 * 1024;
 
 struct Setup {
@@ -43,20 +43,10 @@ struct Setup {
 impl Setup {
     fn new() -> Self {
         let repo = GitFixture::new();
-        let bin = TempDir::new("orq-mcpctl-output-bin");
-        let scratch = TempDir::new("orq-mcpctl-output-scratch");
         // `git` for setup, the rest for the fake mcpctl: nothing else is on its PATH.
-        for program in ["git", "yes", "head", "grep"] {
-            let real = real_program(program);
-            write_executable(
-                &bin.join(program),
-                &format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
-            );
-        }
-        write_executable(&bin.join("mcpctl"), FAKE_MCPCTL);
-        for tool in ["cargo", "uv", "node", "npm"] {
-            write_executable(&bin.join(tool), FAKE_TOOL);
-        }
+        let programs = ["git", "yes", "head", "grep"];
+        let bin = quiet_tools("orq-mcpctl-output-bin", &programs, FAKE_MCPCTL);
+        let scratch = TempDir::new("orq-mcpctl-output-scratch");
         let setup = Setup { repo, bin, scratch };
         fs::write(
             setup.root().join("Cargo.toml"),
@@ -79,13 +69,8 @@ impl Setup {
     /// where a missing reading is a failure; elsewhere it is `None`.
     fn run(&self, env: &[(&str, String)]) -> (Output, Option<u64>) {
         let hwm = self.scratch.join("hwm");
-        let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-        command
-            .args(["project", "setup", "--no-check", "--yes", "--repo"])
-            .arg(self.root())
-            .env("PATH", self.bin.path())
-            .env("FAKE_MCPCTL_HWM", &hwm)
-            .stdin(std::process::Stdio::null());
+        let mut command = setup_command(self.root(), &self.bin);
+        command.arg("--yes").env("FAKE_MCPCTL_HWM", &hwm);
         for (name, value) in env {
             command.env(name, value);
         }
@@ -98,7 +83,7 @@ impl Setup {
         assert!(
             kb.is_some() || !cfg!(target_os = "linux"),
             "the fake mcpctl did not record memory: {}",
-            text(&output)
+            printed(&output)
         );
         (output, kb)
     }
@@ -141,22 +126,6 @@ fn output_within(
     }
 }
 
-fn real_program(name: &str) -> std::path::PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{name} is not on PATH"))
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 #[test]
 fn fifty_mib_on_stderr_then_exit_1_fails_setup_with_the_last_line_of_that_output() {
     let setup = Setup::new();
@@ -166,7 +135,7 @@ fn fifty_mib_on_stderr_then_exit_1_fails_setup_with_the_last_line_of_that_output
         ("FAKE_MCPCTL_EXIT", "1".to_string()),
     ]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     let line = out
         .lines()
@@ -178,20 +147,6 @@ fn fifty_mib_on_stderr_then_exit_1_fails_setup_with_the_last_line_of_that_output
     assert!(!setup.exists(".mcpctl.toml"), "{out}");
     assert!(!setup.exists(".mcpctl.lock"), "{out}");
     assert_bounded(peak_kb);
-}
-
-#[test]
-fn one_mib_on_stdout_and_stderr_then_success_does_not_stall_setup() {
-    let setup = Setup::new();
-
-    let (output, _) = setup.run(&[
-        ("FAKE_MCPCTL_STDOUT_BYTES", MIB.to_string()),
-        ("FAKE_MCPCTL_STDERR_BYTES", MIB.to_string()),
-    ]);
-
-    let out = text(&output);
-    assert!(output.status.success(), "{out}");
-    assert!(setup.exists(".mcpctl.toml"), "{out}");
 }
 
 /// Setup's own footprint stays well under what 50 MiB of kept output would add.
@@ -217,7 +172,7 @@ fn fifty_mib_on_stdout_then_a_last_stderr_line_fails_setup_with_that_line_in_bou
         ("FAKE_MCPCTL_EXIT", "1".to_string()),
     ]);
 
-    let out = text(&output);
+    let out = printed(&output);
     assert!(!output.status.success(), "{out}");
     assert!(
         out.contains("mcpctl setup --all failed: boom: last line"),

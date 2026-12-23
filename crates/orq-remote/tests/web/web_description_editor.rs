@@ -1,11 +1,10 @@
 //! The feature editor's Description is a textarea that keeps line breaks, with a Write/Preview switch that
 //! shows the text as Markdown. What is saved is exactly what was typed.
 
-use crate::web_deps;
+use crate::web_deps::{count, last, ledger_feature as feature, no_runs, projects, run, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 6] = [
     "textarea[data-field-description]",
     "input[data-field-description]",
@@ -16,28 +15,8 @@ const SELECTORS: [&str; 6] = [
 ];
 const TYPED: &str = "First line\n\n**bold** second\n- item";
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn edit(steps: Vec<Value>) -> Option<Value> {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     let ledger = json!({"status": 200, "json": {"features": [feature("next-one", "pending")], "remote_actions": true}});
-    let runs =
-        json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}});
-    let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
     let fields = json!({"status": 200, "json": {"fields": {"name": "next-one", "description": "One thing", "depends_on": [], "parallelizable": null, "test_file": null, "target_files": []}, "version": "v1"}});
     let saved = json!({"status": 200, "json": {"feature": "next-one"}});
     let mut all = vec![
@@ -46,16 +25,8 @@ fn edit(steps: Vec<Value>) -> Option<Value> {
     ];
     all.extend(steps);
     run(
-        json!({"url": "/projects/alpha/features/next-one", "responses": [ledger, runs, projects, fields, saved], "steps": all, "selectors": SELECTORS}),
+        json!({"url": "/projects/alpha/features/next-one", "responses": [ledger, no_runs(), projects(), fields, saved], "steps": all, "selectors": SELECTORS}),
     )
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
 }
 
 #[test]

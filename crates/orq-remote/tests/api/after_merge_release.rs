@@ -3,6 +3,7 @@
 //! when a release commit already follows it on the target, recorded as not ran with that release. Driven
 //! here with a fake agent and fake commands against a temporary project; nothing is queued.
 
+use crate::support::{self, git, repo_run, seed_run, NOON};
 use crate::web_deps;
 
 use std::io::Write;
@@ -16,7 +17,7 @@ use orq_core::project_settings::{Delivery, ProjectSettings};
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{QueueRound, ReleaseAgent, StoreProjects};
+use orq_remote::projects::{ReleaseAgent, StoreProjects};
 use serde_json::{json, Value};
 
 /// An agent that always answers patch, counting its calls.
@@ -41,7 +42,8 @@ struct Setup {
     marks: PathBuf,
 }
 
-/// The setup made under `base`, as another process finds it there.
+/// The setup made under `base`, as another process finds it there. It only names the folders: the
+/// restarted server takes `base` from its environment and must create nothing there.
 fn setup_at(base: &Path) -> Setup {
     let roots = StorageRoots {
         data: base.join("data"),
@@ -114,55 +116,26 @@ fn provider(s: &Setup) -> StoreProjects {
     StoreProjects::new(s.roots.clone(), s.scan.clone()).with_release_agent(s.agent.clone())
 }
 
-/// A queue round at noon, with no restart pending.
-const NOON: QueueRound = QueueRound {
-    minute_of_day: 12 * 60,
-    restart_pending: false,
-};
-
 fn round(s: &Setup) {
     provider(s).queue_round(&NOON);
 }
 
+const EVENT_TIME: &str = "2026-11-25T15:42:00Z";
+
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-25T15:42:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run, kind, payload, EVENT_TIME);
 }
 
 /// A merge-local run of COM-01 whose merge landed as a commit of `subject` on main and which ended merged,
 /// without any round seeing it; its id and the merged sha.
 fn merged_unseen(s: &Setup, run: &str, subject: &str) -> String {
     let store = RunStore::new(&s.roots.state);
+    let base = git(&s.repo, &["rev-parse", "refs/heads/main"]);
     let record = RunRecord {
         delivery: Delivery::MergeLocal,
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(&s.repo).unwrap()),
-        feature_id: "COM-01".into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(&s.repo, &["rev-parse", "refs/heads/main"]),
-        branch: format!("orq/{run}"),
-        worktree: s.repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..repo_run(&s.repo, run, "COM-01", "gitlab", base)
     };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    seed_run(&s.roots.state, &record, EVENT_TIME);
     std::fs::write(s.repo.join(format!("{run}.txt")), subject).unwrap();
     git(&s.repo, &["add", "."]);
     git(&s.repo, &["commit", "-q", "-m", subject]);
@@ -177,57 +150,12 @@ fn merged_unseen(s: &Setup, run: &str, subject: &str) -> String {
     head
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 fn wait_for(s: &Setup, run: &str, kind: &str) -> Option<Event> {
-    let store = RunStore::new(&s.roots.state);
-    let until = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(found) = store
-            .events(run)
-            .unwrap()
-            .into_iter()
-            .rev()
-            .find(|e| e.kind == kind)
-        {
-            return Some(found);
-        }
-        if Instant::now() > until {
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    support::wait_for(&s.roots, run, kind)
 }
 
 fn events_of(s: &Setup, run: &str, kind: &str) -> Vec<Event> {
-    RunStore::new(&s.roots.state)
-        .events(run)
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == kind)
-        .collect()
+    support::events_of(&s.roots, run, kind)
 }
 
 fn order(s: &Setup) -> Vec<String> {

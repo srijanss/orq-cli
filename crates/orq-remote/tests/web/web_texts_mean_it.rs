@@ -4,11 +4,10 @@
 //! real plurals, a queue wish's button says "Don't queue", the launch picker says Project default applies to both
 //! roles, and with remote actions off Settings and a plan proposal say to turn them on.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, ledger_feature, ok, project_list, shows, texts};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 12] = [
     "[data-push-gitlab]",
     "[data-push-elsewhere]",
@@ -25,20 +24,8 @@ const SELECTORS: [&str; 12] = [
 ];
 
 fn harness(mut scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     scenario["selectors"] = json!(SELECTORS);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(scenario)
 }
 
 /// Signed in with the typed token, then `steps`.
@@ -48,8 +35,7 @@ fn as_token(
     todo: Vec<Value>,
     steps: Vec<Value>,
 ) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
+    let all = web_deps::with_token(steps);
     harness(json!({"url": url, "responses": responses, "todo": todo, "steps": all}))
 }
 
@@ -62,24 +48,6 @@ fn as_session(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Val
     )
 }
 
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t.contains(wanted))
-}
-
 fn buttons(frame: &Value) -> Vec<String> {
     frame["settled"]["buttons"]
         .as_array()
@@ -90,19 +58,9 @@ fn buttons(frame: &Value) -> Vec<String> {
         .collect()
 }
 
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} was not measured"))
-}
-
-fn ok(body: Value) -> Value {
-    json!({"status": 200, "json": body})
-}
-
 fn projects(unpushed: Value) -> Value {
     let card = json!({"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24, "queue": null, "cleanup": [], "unpushed": unpushed});
-    ok(json!({"projects": [card]}))
+    project_list(vec![card])
 }
 
 // 1. The not-pushed line.
@@ -451,7 +409,7 @@ fn run_page(run: Value, actions: bool) -> Option<Value> {
 }
 #[test]
 fn the_queue_wish_button_says_dont_queue_and_then_wont_be_queued() {
-    let feature = json!({"name": "sketch", "description": null, "status": "draft", "depends_on": [], "recorded_at": null});
+    let feature = ledger_feature("sketch", "draft");
     let ledger = ok(json!({"features": [feature], "remote_actions": true}));
     let runs = ok(json!({"runs": [], "next_cursor": null, "total": 0, "running": 0}));
     let todo = vec![
@@ -482,7 +440,7 @@ fn the_queue_wish_button_says_dont_queue_and_then_wont_be_queued() {
 
 #[test]
 fn the_launch_picker_says_project_default_applies_to_both_roles() {
-    let feature = json!({"name": "next-one", "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = ledger_feature("next-one", "pending");
     let ledger = ok(json!({"features": [feature], "remote_actions": true}));
     let runs = ok(json!({"runs": [], "next_cursor": null, "total": 0, "running": 0}));
     for (offered, hints) in [(true, 1), (false, 0)] {

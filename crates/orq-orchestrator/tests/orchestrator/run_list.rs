@@ -5,11 +5,10 @@ use orq_orchestrator::{
     list_runs, list_runs_report, Event, RoleProfile, RunPhase, RunRecord, RunStore,
 };
 
+use crate::support::{self, run_record, scratch};
+
 fn store(tag: &str) -> RunStore {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-list-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    RunStore::new(&root)
+    RunStore::new(&scratch("orq-run-list", tag))
 }
 
 fn profile(model: &str) -> RoleProfile {
@@ -24,36 +23,21 @@ fn profile(model: &str) -> RoleProfile {
 
 fn record(run_id: &str, project: &str, feature: &str) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
         project_id: project.to_string(),
-        feature_id: feature.to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "abc".to_string(),
-        branch: format!("fix--{feature}"),
-        worktree: PathBuf::from("/tmp/w"),
-        repository: String::new(),
         profiles: BTreeMap::from([
             ("implementer".to_string(), profile("gpt-6")),
             ("reviewer".to_string(), profile("opus")),
         ]),
+        ..run_record(feature, "/tmp/w")
     }
 }
 
 fn event(r: &RunRecord, kind: &str, stage: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
         event_id: format!("e-{}-{kind}-{stage}", r.run_id),
-        run_id: r.run_id.clone(),
-        project_id: r.project_id.clone(),
-        feature_id: r.feature_id.clone(),
-        kind: kind.to_string(),
         stage: Some(stage.to_string()),
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".to_string(),
-        payload,
+        ..support::event(r, kind, payload)
     }
 }
 

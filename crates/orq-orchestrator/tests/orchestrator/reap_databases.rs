@@ -10,9 +10,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn repo(tag: &str, toml: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-reap-db-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+    let dir = crate::support::scratch("orq-reap-db", tag);
     fs::create_dir_all(dir.join(".orq")).unwrap();
     fs::write(
         dir.join(".env"),

@@ -2,34 +2,14 @@
 //! endpoint, its link, the stale marker and the Back route, checked by running
 //! the page script under node against scripted replies.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts, report_links, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const STALE_MARKER: &str = "stale, may be out of date";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"responses": responses, "steps": steps});
-    if !web_deps::ready() {
-        return None;
-    }
-    match crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string()) {
-        Ok(output) => {
-            assert!(
-                output.status.success(),
-                "the harness failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            Some(serde_json::from_slice(&output.stdout).expect("the harness prints JSON"))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipped: node is not installed");
-            None
-        }
-        Err(error) => panic!("cannot run node: {error}"),
-    }
+    web_deps::run(json!({"responses": responses, "steps": steps}))
 }
 
 fn list() -> Value {
@@ -61,13 +41,7 @@ fn open_first(detail: Value) -> Option<Value> {
 }
 
 fn page(out: &Value, frame: usize) -> String {
-    out["frames"][frame]["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
+    joined_texts(&out["frames"][frame])
 }
 
 #[test]
@@ -343,14 +317,4 @@ fn the_page_sends_only_gets_and_the_one_confirmed_action_post() {
         code.contains("encodeURIComponent"),
         "the run id is encoded into the path"
     );
-}
-
-/// The links the report offers: every link on the page but the settings cog beside the project picker.
-fn report_links(frame: &Value) -> Vec<&Value> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|l| l["settings"] != true)
-        .collect()
 }

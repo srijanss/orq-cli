@@ -50,11 +50,11 @@ fn the_message_names_the_feature_how_it_ended_and_the_review_without_secrets_or_
 fn the_review_ready_message_uses_the_orchestrate_scripts_words() {
     let url = "https://github.example/o/r/pull/7";
     assert_eq!(
-        review_ready_message("my-repo", "github", true, url, "fix--COM-01"),
+        review_ready_message("my-repo", "github", true, url, "fix--COM-01", None),
         "my-repo: PR ready for review, CI green. https://github.example/o/r/pull/7 (fix--COM-01)"
     );
     assert_eq!(
-        review_ready_message("my-repo", "gitlab", false, url, "fix--COM-01"),
+        review_ready_message("my-repo", "gitlab", false, url, "fix--COM-01", None),
         "my-repo: MR ready for review, CI not watched. https://github.example/o/r/pull/7 (fix--COM-01)"
     );
 
@@ -64,6 +64,7 @@ fn the_review_ready_message_uses_the_orchestrate_scripts_words() {
         true,
         "https://user:hunter2@git.example/o/r/pull/7",
         "fix--a\nb\u{7}",
+        None,
     );
     assert!(!hostile.contains("hunter2"), "{hostile}");
     assert!(!hostile.chars().any(|c| c.is_control()), "{hostile:?}");

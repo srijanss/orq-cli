@@ -1,30 +1,15 @@
 //! The Dashboard: one card per project with its counts; choosing a card opens the project.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as shown, project_card, project_list, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
     run_at("/dashboard", responses, steps)
 }
 
 fn run_at(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn projects() -> Value {
@@ -32,16 +17,6 @@ fn projects() -> Value {
         {"id": "alpha", "name": "alpha", "available": true, "features": 3, "active_runs": 2, "reviews_waiting": 1, "failed_runs": 4, "failed_window_hours": 24},
         {"id": "broken", "name": "broken", "available": false, "features": null, "active_runs": null, "reviews_waiting": null, "failed_runs": null, "failed_window_hours": 24}
     ]}})
-}
-
-fn shown(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 #[test]
@@ -210,7 +185,7 @@ fn a_refused_token_on_the_dashboard_asks_for_the_token_again() {
 
 #[test]
 fn a_failed_dashboard_refresh_keeps_the_counts_marked_outdated_and_a_retry_replaces_them() {
-    let fresh = json!({"status": 200, "json": {"projects": [{"id": "beta", "name": "beta", "available": true, "features": 9, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
+    let fresh = project_list(vec![project_card("beta", 9)]);
     for failure in [json!({"status": 503}), json!({"reject": true})] {
         let Some(out) = run(
             json!([projects(), failure.clone(), fresh.clone()]),

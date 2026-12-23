@@ -5,8 +5,7 @@
 
 use orq_core::remote_audit;
 use orq_core::remote_inbox::{
-    handle_with, step_up_action, ProjectsProvider, RemoteConfig, Request, RunControl,
-    RunControlOutcome,
+    handle_with, ProjectsProvider, RemoteConfig, Request, RunControl, RunControlOutcome,
 };
 use orq_core::storage::StorageRoots;
 use serde_json::{json, Value};
@@ -122,62 +121,6 @@ fn a_run_is_accepted_only_with_actions_on_and_every_attempt_is_audited_as_run_ac
             row("refused", "the run could not be accepted"),
             row("refused", "no such project or run"),
         ]
-    );
-}
-
-#[test]
-fn pushing_a_quick_fixs_ci_files_to_watch_their_pipeline_is_an_audited_action() {
-    let roots = roots("push-ci");
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let fake = Fake {
-        asked: Mutex::new(Vec::new()),
-    };
-    let post = |run: &str| {
-        let config = RemoteConfig {
-            token: "tok".into(),
-        };
-        let path = format!("/api/projects/p-1/runs/{run}/push-ci");
-        let request = Request {
-            method: "POST",
-            path: &path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let r = handle_with(&roots, &config, "p", "p", &request, &fake);
-        (r.status, r.body)
-    };
-
-    assert_eq!(post("r-ok"), (202, json!({"run": "r-ok"})));
-    assert_eq!(
-        post("r-broken"),
-        (
-            500,
-            json!({"error": "the run's CI files could not be pushed"})
-        )
-    );
-    assert_eq!(
-        fake.asked.lock().unwrap()[0],
-        ("r-ok".to_string(), RunControl::PushAndWatchCi)
-    );
-    let row = |o: &str, r: &str| ("run.push_ci".to_string(), o.to_string(), r.to_string());
-    assert_eq!(
-        audit(&roots),
-        [
-            row("allowed", ""),
-            row("refused", "the run's CI files could not be pushed"),
-        ]
-    );
-}
-
-#[test]
-fn pushing_a_quick_fixs_ci_files_is_an_action_a_passkey_session_steps_up_for() {
-    assert_eq!(
-        step_up_action("POST", "/api/projects/p-1/runs/r-ok/push-ci", b"", None),
-        Some("run.push_ci")
-    );
-    assert_eq!(
-        step_up_action("GET", "/api/projects/p-1/runs/r-ok/push-ci", b"", None),
-        None
     );
 }
 

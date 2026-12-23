@@ -1,8 +1,9 @@
-use std::fs;
 use std::path::Path;
 use std::process::Output;
 
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_test_support::{write_ledger, write_ledger_bytes, GitFixture, LedgerEntry};
+
+use crate::support::{ledger, ledger_text, stderr};
 
 fn add(repo: &Path, args: &[&str]) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
@@ -14,25 +15,17 @@ fn add(repo: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn ledger_text(repo: &Path) -> String {
-    fs::read_to_string(repo.join(".tdd-features.json")).unwrap()
-}
-
 #[test]
 fn a_name_alone_creates_a_minimal_draft_and_prints_it() {
     let repo = GitFixture::new();
 
     let out = add(repo.root(), &["--name", "alpha"]);
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     let entry: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(entry["name"], "alpha");
     assert_eq!(entry["status"], "draft");
-    let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
+    let file = ledger(repo.root());
     assert_eq!(
         file,
         serde_json::json!([{"featureName": "alpha", "status": "draft"}])
@@ -64,12 +57,8 @@ fn every_flag_is_written_and_unset_flags_stay_omitted() {
         ],
     );
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let file = ledger(repo.root());
     let beta = &file[1];
     assert_eq!(beta["featureName"], "beta");
     assert_eq!(beta["description"], "does things");
@@ -84,7 +73,7 @@ fn every_flag_is_written_and_unset_flags_stay_omitted() {
 
     let out = add(repo.root(), &["--name", "gamma", "--parallelizable", "no"]);
     assert!(out.status.success());
-    let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
+    let file = ledger(repo.root());
     assert_eq!(
         file[2],
         serde_json::json!({"featureName": "gamma", "status": "draft", "parallelizable": false})
@@ -111,7 +100,7 @@ fn validation_errors_exit_non_zero_and_leave_the_file_unchanged() {
         let out = add(repo.root(), &args);
         assert!(!out.status.success(), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr(&out);
         assert!(stderr.contains(needle), "{args:?}: {stderr}");
         assert_eq!(ledger_text(repo.root()), before, "{args:?}");
     }
@@ -120,11 +109,7 @@ fn validation_errors_exit_non_zero_and_leave_the_file_unchanged() {
 #[test]
 fn a_malformed_ledger_is_never_written() {
     let repo = GitFixture::new();
-    fs::write(
-        repo.root().join(".tdd-features.json"),
-        "{\"not\":\"an array\"}",
-    )
-    .unwrap();
+    write_ledger_bytes(repo.root(), b"{\"not\":\"an array\"}");
 
     let out = add(repo.root(), &["--name", "x"]);
 
@@ -141,7 +126,7 @@ fn a_refused_name_says_which_character_and_where_as_the_web_does() {
     for name in ["a\u{2014}b", "my feature", "a\u{200b}b", ".x", ""] {
         let out = add(repo.root(), &["--name", name]);
         assert!(!out.status.success(), "{name:?}");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr(&out);
         let problem = orq_features::feature_name_problem(name).unwrap();
         assert!(stderr.contains(&problem), "{name:?}: {stderr}");
         assert_eq!(ledger_text(repo.root()), before, "{name:?}");

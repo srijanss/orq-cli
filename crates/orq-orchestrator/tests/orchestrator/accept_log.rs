@@ -1,80 +1,22 @@
 //! Each Accept writes what its test steps printed, whole, to `accept-<n>.log` in the run's log directory, and its
 //! failure names that log, the tests that failed with their own output, and a headline that says what failed.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use orq_orchestrator::{accept_run_by, run_steps, Event, RunRecord, RunStore};
+use orq_orchestrator::{accept_run_by, run_steps, Event, RunStore};
 use orq_test_support::GitFixture;
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::support::{append_event, linked_run, scratch, sh};
 
 /// A failed run with one commit beyond its base, and the root of its store.
 fn failed_run(tag: &str) -> (GitFixture, PathBuf, RunStore) {
-    let repo = GitFixture::new();
-    let base = git(repo.root(), &["rev-parse", "HEAD"]);
-    let worktree = repo.add_linked_worktree("orq-run-1");
-    std::fs::write(worktree.join("work.txt"), "work").unwrap();
-    git(&worktree, &["add", "."]);
-    git(
-        &worktree,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "work",
-        ],
-    );
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-accept-log-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let (repo, record) = linked_run(1);
+    let root = scratch("orq-accept-log", tag);
     let store = RunStore::new(&root);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: base,
-        branch: "orq-run-1".into(),
-        worktree,
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    };
     store.start_run(&record).unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "e-1".into(),
-            run_id: "run-1".into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            kind: "run.completed".into(),
-            stage: None,
-            attempt: 1,
-            occurred_at: "2026-11-19T10:00:00Z".into(),
-            payload: serde_json::json!({ "ending": "failed", "reason": "the gate failed" }),
-        })
-        .unwrap();
+    let payload = serde_json::json!({ "ending": "failed", "reason": "the gate failed" });
+    append_event(&store, "run-1", "run.completed", payload);
     (repo, root, store)
 }
 
@@ -99,10 +41,7 @@ fn nextest_script() -> String {
 }
 
 fn failing_tests(worktree: &Path) -> Result<(), String> {
-    run_steps(
-        worktree,
-        &[vec!["sh".into(), "-c".into(), nextest_script()]],
-    )
+    run_steps(worktree, &[sh(&nextest_script())])
 }
 
 fn last_event(store: &RunStore) -> Event {
@@ -116,7 +55,7 @@ fn a_failing_accept_writes_its_whole_output_to_accept_1_log_and_the_event_names_
 
     accept_run_by(&store, "run-1", "web", &failing_tests).unwrap_err();
 
-    let log = root.join("logs").join("run-1").join("accept-1.log");
+    let log = root.join("runs/run-1/logs").join("accept-1.log");
     let text = std::fs::read_to_string(&log).expect("accept-1.log");
     assert!(
         text.contains("first line of the run"),
@@ -161,7 +100,7 @@ fn a_second_accept_writes_accept_2_log_and_a_passing_one_names_its_log_too() {
     })
     .unwrap();
 
-    let log = root.join("logs").join("run-1").join("accept-2.log");
+    let log = root.join("runs/run-1/logs").join("accept-2.log");
     assert!(std::fs::read_to_string(&log).unwrap().contains("all good"));
     let completed = last_event(&store);
     assert_eq!(completed.kind, "run.completed");
@@ -252,8 +191,9 @@ fn a_second_accept_is_not_refused_while_a_child_forked_during_the_first_has_not_
     assert_eq!(
         completed.payload["log"].as_str().map(Path::new),
         Some(
-            root.join("logs")
+            root.join("runs")
                 .join("run-1")
+                .join("logs")
                 .join("accept-2.log")
                 .as_path()
         )
@@ -301,8 +241,7 @@ fn secrets_in_the_command_and_its_output_are_kept_out_of_the_accept_log_and_its_
     })
     .unwrap_err();
 
-    let text =
-        std::fs::read_to_string(root.join("logs").join("run-1").join("accept-1.log")).unwrap();
+    let text = std::fs::read_to_string(root.join("runs/run-1/logs/accept-1.log")).unwrap();
     assert!(text.contains("login failed"), "{text}");
     assert!(!text.contains(TOKEN) && !text.contains(KEY_BODY), "{text}");
     let failed = last_event(&store);

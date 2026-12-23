@@ -438,9 +438,9 @@ impl GitFixture {
         fs::create_dir_all(&nested).expect("create fixture dirs");
         fs::write(root.join("README.md"), "fixture\n").expect("write README");
 
-        run_git(&root, &["init", "--quiet"]);
-        run_git(&root, &["add", "README.md"]);
-        run_git(
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["add", "README.md"]);
+        git(
             &root,
             &[
                 "-c",
@@ -469,7 +469,7 @@ impl GitFixture {
     pub fn add_linked_worktree(&self, name: &str) -> PathBuf {
         let path = self.base.join(format!("worktree-{name}"));
         let path_arg = path.to_str().expect("utf-8 fixture path");
-        run_git(
+        git(
             &self.root,
             &["worktree", "add", "--quiet", "-b", name, path_arg],
         );
@@ -480,8 +480,8 @@ impl GitFixture {
     pub fn add_bare_remote(&self) -> PathBuf {
         let path = self.base.join("remote.git");
         let path_arg = path.to_str().expect("utf-8 fixture path");
-        run_git(&self.base, &["init", "--quiet", "--bare", path_arg]);
-        run_git(&self.root, &["remote", "add", "origin", path_arg]);
+        git(&self.base, &["init", "--quiet", "--bare", path_arg]);
+        git(&self.root, &["remote", "add", "origin", path_arg]);
         path
     }
 }
@@ -498,17 +498,23 @@ impl Drop for GitFixture {
     }
 }
 
-fn run_git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
+/// Runs git in `dir`, asserts that it succeeded, and returns what it printed, as it printed it.
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
         // Isolate from the developer's git config (signing, hooks, templates).
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
+        .output()
         .expect("run git");
-    assert!(status.success(), "git {args:?} failed");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// One entry to write into a fixture `.tdd-features.json`.

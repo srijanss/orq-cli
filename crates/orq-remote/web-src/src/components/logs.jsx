@@ -10,9 +10,12 @@ function parseLogFiles(data) {
 }
 
 function parseLogPage(data) {
-  const ok = data && typeof data.name === "string" && Array.isArray(data.lines) && data.lines.every((line) => typeof line === "string") && (data.next_cursor === null || (typeof data.next_cursor === "string" && LINE_CURSOR.test(data.next_cursor))) && typeof data.truncated === "boolean";
+  const ok = data && typeof data.name === "string" && Array.isArray(data.lines) && data.lines.every((line) => typeof line === "string") && (data.next_cursor === null || (typeof data.next_cursor === "string" && LINE_CURSOR.test(data.next_cursor))) && typeof data.truncated === "boolean" && (data.start === undefined || (Number.isInteger(data.start) && data.start >= 0)) && (data.total === undefined || (Number.isInteger(data.total) && data.total >= 0));
   return ok ? data : null;
 }
+
+// The lines the server puts on one page.
+const LOG_PAGE = 500;
 
 // The run's logs inside its Logs tab: the file list is read once, then one file's page at a time.
 export function RunLogs({ token, reloads, base, file, cursor, mark = null, runId, preferred = null }) {
@@ -20,8 +23,8 @@ export function RunLogs({ token, reloads, base, file, cursor, mark = null, runId
 }
 
 // One file's lines with its filters, follow switch and pager. The filters stay while another page of
-// the same file opens; choosing another file starts it unfiltered on its first page. Paging keeps the
-// cursors already passed, so Prev goes back without asking the server where it was.
+// the same file opens; choosing another file starts it unfiltered on its latest lines. Each page says
+// how many lines come before it, which is where Prev goes back from.
 // An address that names a line marks it: the page opens with it in view and Follow off, and it stays
 // marked while its own page is shown unfiltered. Opened plainly, the tab starts at `preferred` (the
 // latest failure's log) when the run has it, else at the first file.
@@ -29,22 +32,41 @@ function LogsPanel({ files, token, reloads, base, wanted, cursor, mark = null, r
   const openable = files.filter((file) => LOG_FILE.test(file.name));
   const first = wanted !== null ? wanted : openable.some((file) => file.name === preferred) ? preferred : openable.length > 0 ? openable[0].name : null;
   const [name, setName] = useState(first);
-  const [pages, setPages] = useState([wanted !== null ? cursor : null]);
+  // The page shown: null is the latest lines, "" the first page, else the cursor it comes after.
+  const [at, setAt] = useState(wanted !== null ? cursor : null);
+  // Counts the pages asked for, so each opens afresh.
+  const [visit, setVisit] = useState(0);
   const [text, setText] = useState("");
   const [level, setLevel] = useState("all");
-  const [follow, setFollow] = useState(mark === null);
+  const [follow, setFollow] = useState(mark === null && (wanted === null || cursor === null));
   const filters = { text, setText, level, setLevel };
+  const open = (next) => {
+    setAt(next);
+    setVisit(visit + 1);
+    setFollow(next === null);
+  };
+  // Follow goes to the latest lines. A page with nothing after it carries on where it is; one with
+  // more after it is left for the latest.
+  const latest = (more) => {
+    if (more) setVisit(visit + 1);
+    setAt(null);
+    setFollow(true);
+  };
   const pick = (next) => {
     setName(next);
-    setPages([null]);
+    open(null);
     setText("");
     setLevel("all");
   };
-  const at = pages[pages.length - 1];
-  const pagePath = name === null ? null : base + "/" + encodeURIComponent(name) + (at === null ? "" : "/after/" + encodeURIComponent(at));
-  const pager = { number: pages.length, start: at === null ? 0 : Number(at), onPrev: pages.length > 1 ? () => setPages(pages.slice(0, -1)) : null, onNext: (next) => setPages([...pages, next]) };
-  // The marked line's place in the page the address opened, which starts after `cursor` lines.
-  const marked = mark !== null && wanted !== null && name === wanted && pages.length === 1 ? mark - 1 - (cursor === null ? 0 : Number(cursor)) : null;
+  const pagePath = name === null ? null : base + "/" + encodeURIComponent(name) + (at === null ? "/after/latest" : at === "" ? "" : "/after/" + encodeURIComponent(at));
+  const pager = {
+    at,
+    onPrev: (start) => open(start > LOG_PAGE ? String(start - LOG_PAGE) : ""),
+    onNext: (next) => open(next),
+    onLatest: latest,
+  };
+  // The line the address marks, in the page it opened.
+  const marked = mark !== null && wanted !== null && name === wanted && visit === 0 ? mark : null;
   return (
     <div className="run-logs">
       <h3 className="run-logs-title">Logs</h3>
@@ -55,7 +77,7 @@ function LogsPanel({ files, token, reloads, base, wanted, cursor, mark = null, r
           ))}
         </select>
       ) : name !== null ? <p className="log-file-name">{name}</p> : null}
-      {name === null ? <p>No logs for this run.</p> : <Loaded key={pagePath} reloads={reloads} token={token} path={pagePath} loading="Loading the log…" parse={parseLogPage} draw={(page) => <LogPage page={page} filters={filters} follow={follow} onFollow={setFollow} pager={pager} marked={marked} />} />}
+      {name === null ? <p>No logs for this run.</p> : <Loaded key={name + " " + visit} reloads={reloads} token={token} path={pagePath} loading="Loading the log…" parse={parseLogPage} draw={(page) => <HeldPage page={page} onSlide={(start) => { if (at === null) setAt(start > 0 ? String(start) : ""); }} filters={filters} follow={follow} onFollow={setFollow} pager={pager} marked={marked} />} />}
     </div>
   );
 }
@@ -110,7 +132,7 @@ function LogLine({ line, number, marked = false }) {
 
 // The lines, which follow new ones while Follow is on. Scrolling up turns it off, and the lines that
 // arrived since are counted beside a control that jumps to the latest; reaching the bottom turns it on.
-function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = null, numbers = null }) {
+function LogLines({ shown, total, ended = true, follow = true, onFollow = () => {}, marked = null, numbers = null }) {
   const box = useRef(null);
   const atBottom = useRef(true);
   const first = useRef(true);
@@ -124,8 +146,9 @@ function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = n
     if (pinned.current === el.scrollTop) return;
     pinned.current = null;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK;
-    onFollow(atBottom.current);
-    if (atBottom.current) setSeen(total);
+    // The bottom of a page with more after it is not the log's end, so reaching it does not follow.
+    onFollow(atBottom.current && ended);
+    if (atBottom.current && ended) setSeen(total);
   };
   const toLatest = () => {
     const el = box.current;
@@ -137,18 +160,17 @@ function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = n
   useLayoutEffect(() => {
     if (total < seen) setSeen(total);
     if (first.current) {
-      // A log opened taller than its box starts at the top, so it is not following.
       first.current = false;
       const el = box.current;
       // A marked line is brought into view as the page opens.
       const mark = marked === null ? null : el.querySelector("[data-log-mark]");
       if (mark !== null && typeof mark.scrollIntoView === "function") mark.scrollIntoView({ block: "center" });
-      if (!follow) atBottom.current = false;
-      else if (el.scrollHeight > el.clientHeight) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_SLACK;
-      onFollow(atBottom.current);
+      // A followed log opens at its end.
+      if (follow) el.scrollTop = el.scrollHeight;
+      else atBottom.current = false;
       return;
     }
-    if (atBottom.current) {
+    if (atBottom.current && ended) {
       box.current.scrollTop = box.current.scrollHeight;
       setSeen(total);
     } else {
@@ -183,18 +205,34 @@ function LogLines({ shown, total, follow = true, onFollow = () => {}, marked = n
   );
 }
 
+// The page to draw. The latest lines move on as the log grows, so while Follow is off a reply that
+// starts further on is not drawn: the lines in view are asked for again by where they start. Only
+// its count of the log's lines is taken.
+function HeldPage({ page, follow, onSlide, ...rest }) {
+  const held = useRef(page);
+  const slid = !follow && page.start > held.current.start;
+  if (!slid) held.current = page;
+  useEffect(() => {
+    if (slid) onSlide(held.current.start);
+  }, [slid]);
+  return <LogPage page={slid ? { ...held.current, total: page.total } : held.current} follow={follow} {...rest} />;
+}
+
 // The level select's words: "Level: All", then each level by name.
 const LEVEL_WORDS = { error: "Error", warn: "Warn", info: "Info", debug: "Debug" };
 
 // One page of a log's already-redacted lines, drawn as plain text under one filter bar: search, level,
 // the pager, then Follow live and Download. Each line keeps its number in the file while filtered.
-function LogPage({ page, filters: { text, setText, level, setLevel }, follow, onFollow, pager: { number, start = 0, onPrev, onNext }, marked = null }) {
-  const { lines, next_cursor: next, truncated } = page;
+function LogPage({ page, filters: { text, setText, level, setLevel }, follow, onFollow, pager: { at, onPrev, onNext, onLatest }, marked = null }) {
+  const { lines, next_cursor: next, truncated, start = Number(at || 0), total = start + lines.length } = page;
+  const turn = (on) => (on ? onLatest(next !== null) : onFollow(false));
+  const prev = start > 0 ? () => onPrev(start) : null;
   const wanted = text.toLowerCase();
   const kept = lines.map((line, at) => [line, start + at + 1]).filter(([line]) => lineMatches(line, wanted, level));
   const shown = kept.map(([line]) => line);
   // A filtered list has other lines at each place, so the mark is only drawn on the whole page.
-  const mark = marked !== null && text === "" && level === "all" && marked >= 0 && marked < lines.length ? marked : null;
+  const place = marked === null ? -1 : marked - 1 - start;
+  const mark = text === "" && level === "all" && place >= 0 && place < lines.length ? place : null;
   return (
     <>
       <div className="log-filters">
@@ -208,9 +246,9 @@ function LogPage({ page, filters: { text, setText, level, setLevel }, follow, on
             <option key={name} value={name}>{LEVEL_WORDS[name]}</option>
           ))}
         </select>
-        {onPrev !== null || next !== null ? <PagerBar label="Log pages" status={"Page " + number} prev={{ attrs: { "data-log-prev": "" }, onClick: onPrev }} next={{ attrs: { "data-more": "lines" }, onClick: next === null ? null : () => onNext(next) }} /> : null}
+        {prev !== null || next !== null ? <PagerBar label="Log pages" status={"Page " + (Math.ceil(start / LOG_PAGE) + 1)} prev={{ attrs: { "data-log-prev": "" }, onClick: prev }} next={{ attrs: { "data-more": "lines" }, onClick: next === null ? null : () => onNext(next) }} /> : null}
         <span className="log-filters-end">
-          <button type="button" role="switch" className="follow-switch" data-log-follow aria-checked={follow ? "true" : "false"} onClick={() => onFollow(!follow)}>
+          <button type="button" role="switch" className="follow-switch" data-log-follow aria-checked={follow ? "true" : "false"} onClick={() => turn(!follow)}>
             <span>Follow live</span>
             <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
           </button>
@@ -219,7 +257,7 @@ function LogPage({ page, filters: { text, setText, level, setLevel }, follow, on
       </div>
       {lines.length === 0 ? <p>This log has no more lines.</p> : null}
       {lines.length > 0 && shown.length === 0 ? <p>No lines match the filter.</p> : null}
-      <LogLines shown={shown} total={lines.length} follow={follow} onFollow={onFollow} marked={mark} numbers={kept.map(([, at]) => at)} />
+      <LogLines shown={shown} total={total} ended={next === null} follow={follow} onFollow={turn} marked={mark} numbers={kept.map(([, at]) => at)} />
       <p className="log-count">{shown.length + " of " + lines.length + " lines"}</p>
       {truncated && next === null ? <p>The log was cut short: only its first part is shown.</p> : null}
     </>

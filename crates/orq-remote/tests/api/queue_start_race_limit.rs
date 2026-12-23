@@ -3,18 +3,15 @@
 //! refused one: the queue is not paused and the entry starts once a slot frees. Any other launch
 //! error still pauses the queue.
 
-use crate::web_deps;
+use crate::support::{self, git_repo_on_main, repo_run, write_pending, NOON};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::ProjectSettings;
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{LaunchError, QueueRound, ResumeRequest, RunLauncher, StoreProjects};
+use orq_orchestrator::RunStore;
+use orq_remote::projects::{LaunchError, ResumeRequest, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
 
 /// What a launch does once, before it fails: another start taking the last slot meanwhile.
@@ -81,19 +78,8 @@ struct Setup {
 
 /// A machine whose config adds `runs`, with no project yet.
 fn setup(label: &str, runs: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(
-        roots.config_file(),
-        format!("remote_actions = true\n{runs}"),
-    )
-    .unwrap();
+    let config = format!("remote_actions = true\n{runs}");
+    let support::Setup { scan, roots } = support::setup_with_config(label, &config);
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
         started: Mutex::default(),
@@ -102,7 +88,7 @@ fn setup(label: &str, runs: &str) -> Setup {
         meanwhile: Mutex::default(),
     });
     Setup {
-        scan: base.join("code"),
+        scan,
         roots,
         launcher,
     }
@@ -110,53 +96,13 @@ fn setup(label: &str, runs: &str) -> Setup {
 
 /// A repository `name` whose ledger holds the pending `features`, with at most `max_active_runs`.
 fn git_repo(s: &Setup, name: &str, features: &[&str], max_active_runs: Option<u8>) -> PathBuf {
-    let path = s.scan.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let path = std::fs::canonicalize(path).unwrap();
-    let ledger: Vec<Value> = features
-        .iter()
-        .map(|name| json!({"featureName": name, "dependsOn": [], "status": "pending"}))
-        .collect();
-    std::fs::write(
-        path.join(".tdd-features.json"),
-        Value::Array(ledger).to_string(),
-    )
-    .unwrap();
+    let path = git_repo_on_main(&s.scan, name);
+    write_pending(&path, features);
     let settings = ProjectSettings {
         max_active_runs,
         ..ProjectSettings::default()
     };
-    Store::open(&s.roots.database())
-        .unwrap()
-        .save_project_settings(&path, 0, &settings)
-        .unwrap();
+    support::save_settings(&s.roots, &path, &settings);
     path
 }
 
@@ -165,25 +111,7 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, body)
 }
 
 /// Adds to project `project`'s queue as the page does.
@@ -199,17 +127,13 @@ fn queue_add(s: &Setup, project: &str, body: Value) {
 
 /// The queue as the page reads it.
 fn queue(s: &Setup, project: &str) -> Value {
-    let (status, body) = send(s, "GET", &format!("/api/projects/{project}/queue"), b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"].clone()
+    let path = format!("/api/projects/{project}/queue");
+    support::read_ok(&s.roots, &provider(s), &path)["queue"].clone()
 }
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    provider(s).queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    provider(s).queue_round(&NOON);
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -226,43 +150,13 @@ fn race(s: &Setup, repo: &Path, why: LaunchError) {
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: format!("2026-11-19T10:00:{n:02}Z"),
-            payload,
-        })
-        .unwrap();
+    support::event_counted(store, run, kind, payload, "2026-11-19T10:00");
 }
 
 /// A run of `feature` in the project at `repo`, started and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    let record = repo_run(repo, run, feature, "github", "a".repeat(40));
+    support::seed_run(state, &record, "2026-11-19T10:00:00Z");
 }
 
 /// Ends `run` with `ending` (`review_ready`, `failed`, ...).

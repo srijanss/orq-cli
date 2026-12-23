@@ -10,7 +10,7 @@ import { parseProjects } from "../lib/projects.js";
 import { isTextList } from "../lib/replies.js";
 import { UTC_TIME, validTime } from "../lib/time.js";
 import { pillWord, sentenceWord } from "../lib/words.js";
-import { DeliveryPill } from "../components/delivery-review.jsx";
+import { DeliveryPill, DeliverySummary } from "../components/delivery-review.jsx";
 import { Confirm, toneClass } from "../components/dialogs.jsx";
 import { Loaded } from "../components/loaded.jsx";
 import { Moment } from "../components/moment.jsx";
@@ -105,7 +105,7 @@ function ReviewRow({ run, detailPrefix, selected = false, showProject = false })
         <ReviewStatus status={run.status} />
         <RiskBadge risk={run.risk} fixed={run.fixed_risk} />
         <FreshnessPill freshness={freshness} />
-        <DeliveryPill verdict={run.delivery_verdict} />
+        <DeliveryPill verdict={run.delivery_verdict} recommendation={run.delivery_recommendation} />
       </span>
     </>
   );
@@ -415,6 +415,12 @@ function Detail({ report, row = null, listPath = "/reviews", actions = null }) {
       <FreshnessBanner report={report} freshness={freshness} />
       {merged !== "none" ? <p className="review-merged" data-merged-locally={merged}>{"Merged locally at "}<code title={merged}>{merged.slice(0, 7)}</code></p> : null}
       {actions !== null && status !== "" ? <ReviewActions key={status} status={status} head={report.reported_head_sha} {...actions} /> : null}
+      {row !== null && typeof row.delivery_recommendation === "string" ? (
+        <section className="delivery-review" aria-label="Delivery review">
+          <h3>Delivery review</h3>
+          <DeliverySummary summary={row.delivery_summary} recommendation={row.delivery_recommendation} reason={row.delivery_recommendation_reason} />
+        </section>
+      ) : null}
       <section className="review-summary">
         <h3>Summary</h3>
         {(report.summary.length === 0 ? ["none recorded"] : report.summary).map((line, index) => (

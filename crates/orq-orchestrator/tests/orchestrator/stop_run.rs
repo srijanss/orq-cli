@@ -1,23 +1,14 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use orq_orchestrator::{
-    owner_state_in, stop_run, Event, OwnerState, RunPhase, RunRecord, RunStore,
-};
+use orq_orchestrator::{owner_state_in, stop_run, Event, OwnerState, RunPhase, RunStore};
+
+use crate::support::{self, bare_record, phase, scratch};
 
 fn event(kind: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}-{}", payload),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload,
+        event_id: format!("e-{kind}-{payload}"),
+        ..support::event(&bare_record("run-1"), kind, payload)
     }
 }
 
@@ -26,26 +17,8 @@ fn seeded(
     launched: Option<serde_json::Value>,
     extra: &[(&str, serde_json::Value)],
 ) -> RunStore {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-stop-run-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: "main".into(),
-            base_sha: "abc".into(),
-            branch: "orq/run-1".into(),
-            worktree: PathBuf::from("/tmp/w"),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
+    let store = RunStore::new(&scratch("orq-stop-run", tag));
+    store.create(&bare_record("run-1")).unwrap();
     store
         .append_event(&event("stage.started", serde_json::json!({})))
         .unwrap();
@@ -62,10 +35,6 @@ fn owner() -> serde_json::Value {
     serde_json::json!({ "pid": 4242, "start_ticks": 7 })
 }
 
-fn phase(store: &RunStore) -> RunPhase {
-    orq_orchestrator::summarize_run(&store.events("run-1").unwrap()).phase
-}
-
 fn no_wait(_: std::time::Duration) {}
 
 fn running(_: u32, _: u64) -> OwnerState {
@@ -73,9 +42,7 @@ fn running(_: u32, _: u64) -> OwnerState {
 }
 
 fn proc_root(tag: &str) -> PathBuf {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-stop-proc-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-stop-proc", tag);
     std::fs::create_dir_all(root.join("self")).unwrap();
     root
 }

@@ -2,14 +2,12 @@
 //! session the run is resumed with, at most twice for a run with the runs it carries on, and the page says how
 //! many send backs are left.
 
-use crate::web_deps;
+use crate::support::{self, git, git_repo_on_main, project_id, run_event, run_record};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use orq_core::project_settings::Delivery;
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
 use orq_orchestrator::{Event, RunRecord, RunStore, DELIVERY_REVIEW_FILE};
 use orq_remote::projects::{LaunchError, ResumeRequest, RunLauncher, StoreProjects};
@@ -57,35 +55,10 @@ struct Setup {
     launcher: Arc<Launcher>,
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    let scan = base.join("code");
-    let alpha = scan.join("alpha");
-    std::fs::create_dir_all(&alpha).unwrap();
-    git(&alpha, &["init", "-q", "-b", "main"]);
-    git(&alpha, &["commit", "-q", "--allow-empty", "-m", "start"]);
-    let alpha = std::fs::canonicalize(alpha).unwrap();
-    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
+    let alpha = git_repo_on_main(&scan, "alpha");
+    let project = project_id(&alpha);
     Setup {
         scan,
         roots,
@@ -96,18 +69,9 @@ fn setup(label: &str) -> Setup {
 }
 
 fn event(s: &Setup, run: &str, n: usize, kind: &str, payload: Value) -> Event {
-    Event {
-        schema_version: 1,
-        event_id: format!("{run}-{n}"),
-        run_id: run.into(),
-        project_id: s.project.clone(),
-        feature_id: format!("f-{run}"),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: format!("2026-12-01T10:00:0{n}Z"),
-        payload,
-    }
+    let record = run_record(&s.scan, &s.project, run);
+    let at = format!("2026-12-01T10:00:0{n}Z");
+    run_event(&record, n, kind, None, &at, payload)
 }
 
 /// A merge-local run of alpha with one commit in its worktree, its delivery review with two findings, ended
@@ -130,18 +94,11 @@ fn ended(s: &Setup, run: &str, (ending, reason): (&str, &str), before: &[(&str, 
     let store = RunStore::new(&s.roots.state);
     store
         .create(&RunRecord {
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
             base_sha: git(&s.alpha, &["rev-parse", "main"]),
             branch,
             worktree,
-            repository: String::new(),
-            profiles: Default::default(),
             delivery: Delivery::MergeLocal,
+            ..run_record(&s.scan, &s.project, run)
         })
         .unwrap();
     let finding = |problem: &str| {
@@ -181,30 +138,12 @@ fn provider(s: &Setup) -> StoreProjects {
 }
 
 fn call(s: &Setup, method: &str, path: &str, body: &Value) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
     let body = if body.is_null() {
         Vec::new()
     } else {
         serde_json::to_vec(body).unwrap()
     };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &body,
-        &provider(s),
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &provider(s), method, path, &body)
 }
 
 fn send_back(s: &Setup, run: &str, body: Value) -> (u16, Value) {

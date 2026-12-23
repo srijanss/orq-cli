@@ -3,11 +3,9 @@
 //! are always three: Features, Active runs and Queued. Waiting reviews are a badge in the header.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, settled, with_token};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn card(reviews: u64, queue: Value) -> Value {
     json!({"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 1, "max_active_runs": 2, "reviews_waiting": reviews, "failed_runs": 0, "failed_window_hours": 24, "queue": queue})
@@ -15,27 +13,11 @@ fn card(reviews: u64, queue: Value) -> Value {
 
 /// The Dashboard with `project`, then `steps` after signing in; the last frame, or None without node.
 fn dashboard(project: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let filler = json!({"status": 200, "json": {}});
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     let responses =
         json!([{"status": 200, "json": {"projects": [project]}}, filler, filler, filler, filler]);
-    let scenario =
-        json!({"url": "/dashboard", "responses": responses, "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-    Some(out["frames"].as_array().unwrap().last().unwrap()["settled"].clone())
+    let scenario = json!({"url": "/dashboard", "responses": responses, "steps": with_token(steps), "selectors": selectors});
+    web_deps::run(scenario).map(|out| settled(&out).clone())
 }
 
 fn texts(frame: &Value) -> Vec<String> {

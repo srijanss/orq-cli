@@ -4,11 +4,12 @@
 //! off, the confirmation that lists the commits with their runs, the POST of the confirmed `{sha}`,
 //! and the line gone once the push is done.
 
-use crate::web_deps;
+use crate::web_deps::{
+    buttons, count, focused, last, links, quiet_stream, run as harness, shows, texts, with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const HEAD: &str = "2222222222222222222222222222222222222222";
 const SELECTORS: [&str; 26] = [
     "details[data-unpushed-details]",
@@ -39,26 +40,10 @@ const SELECTORS: [&str; 26] = [
     "[data-push-checking]",
 ];
 
-fn harness(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn as_token(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    harness(json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS}))
+    harness(
+        json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 fn as_session(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
@@ -86,54 +71,8 @@ fn state(reason: Option<&str>, actions: bool) -> Value {
     json!({"status": 200, "json": {"provider": "github", "remote": "origin", "target": "main", "sha": HEAD, "origin_sha": "0000000000000000000000000000000000000000", "count": 2, "commits": commits, "more": 0, "reason": reason, "remote_actions": actions}})
 }
 
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t.contains(wanted))
-}
-
-fn buttons(frame: &Value) -> Vec<String> {
-    frame["settled"]["buttons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn links(frame: &Value) -> Vec<(String, String)> {
-    frame["settled"]["links"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| {
-            (
-                l["href"].as_str().unwrap_or("").to_string(),
-                l["text"].as_str().unwrap_or("").to_string(),
-            )
-        })
-        .collect()
-}
-
 fn frames(out: &Value) -> &Vec<Value> {
     out["frames"].as_array().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    frames(out).last().unwrap()
 }
 
 fn requests(out: &Value) -> Vec<(String, String, Value)> {
@@ -573,7 +512,7 @@ fn run_page(unpushed: Value, events: Value) -> Value {
 
 #[test]
 fn a_delivered_merge_local_run_page_offers_the_push_and_its_timeline_says_pushed() {
-    let hold = json!({"status": 200, "stream": [], "end": "hold"});
+    let hold = quiet_stream();
     let Some(out) = as_session(
         "/projects/alpha/orchestrations/run-1-PUSH-01",
         vec![
@@ -887,12 +826,6 @@ fn a_failed_push_keeps_the_popup_with_the_error() {
         "{:?}",
         texts(failed)
     );
-}
-
-fn focused(frame: &Value, selector: &str) -> bool {
-    frame["settled"]["focusMatches"][selector]
-        .as_bool()
-        .unwrap()
 }
 
 #[test]

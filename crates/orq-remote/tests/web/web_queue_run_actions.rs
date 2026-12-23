@@ -4,11 +4,13 @@
 //! something else did them. Resume now takes an optional answer too, and offers asking the session
 //! to review its commits again as a one-click answer.
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, has as shows, last, posted as posts, projects, quiet_stream, run, run_row, texts,
+    with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 10] = [
     "[data-resume]",
     "[data-accept]",
@@ -22,29 +24,9 @@ const SELECTORS: [&str; 10] = [
     "[data-open-run]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
 /// A run in `state`; one that needs review has an escalated review to review again.
 fn one(id: &str, state: &str) -> Value {
-    let mut run = json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
+    let mut run = run_row(id, state);
     if state == "needs_review" {
         run["review_again_possible"] = json!(true);
     }
@@ -57,15 +39,13 @@ fn detail(run: Value, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut responses = vec![
         json!({"status": 200, "json": body}),
         projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
+        quiet_stream(),
     ];
     responses.extend(extra);
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run_page(
         format!("/projects/alpha/orchestrations/{id}"),
         responses,
-        all,
+        with_token(steps),
     )
 }
 
@@ -88,43 +68,6 @@ fn runs_list() -> Option<Value> {
         vec![list, projects()],
         vec![json!({"submit": TOKEN})],
     )
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t == wanted)
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<(String, Value)> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| {
-            (
-                r["url"].as_str().unwrap().to_string(),
-                serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap(),
-            )
-        })
-        .collect()
 }
 
 #[test]

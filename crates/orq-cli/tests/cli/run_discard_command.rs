@@ -1,30 +1,16 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_test_support::GitFixture;
+use orq_test_support::{git, GitFixture};
 
-fn orq(state_home: &Path, args: &[&str]) -> Output {
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(args)
-        .env("XDG_STATE_HOME", state_home)
-        .output()
-        .unwrap()
-}
+use crate::run_pause_command::{self, record, state_home};
+use crate::support::{head_of, orq_with_state, text};
 
 fn event(kind: &str) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
         stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload: serde_json::json!({}),
+        ..run_pause_command::event(&format!("e-{kind}"), kind)
     }
 }
 
@@ -36,27 +22,16 @@ struct Seeded {
 }
 
 fn seed(tag: &str, ending: Option<&str>) -> Seeded {
-    let home = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-discard-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let (home, store) = state_home("orq-run-discard", tag);
     let repo = GitFixture::new();
     let worktree = repo.add_linked_worktree("orq-run-1");
     std::fs::write(worktree.join("scratch.txt"), "uncommitted work\n").unwrap();
-    let store = RunStore::new(&home.join("orq"));
+    let current_branch = git(repo.root(), &["symbolic-ref", "--short", "HEAD"]);
     store
         .start_run(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "p".into(),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: current_branch(repo.root()),
-            base_sha: "abc".into(),
+            target_branch: current_branch.trim().into(),
             branch: "orq-run-1".into(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..record(worktree.clone())
         })
         .unwrap();
     store.append_event(&event("stage.started")).unwrap();
@@ -74,52 +49,38 @@ fn seed(tag: &str, ending: Option<&str>) -> Seeded {
     }
 }
 
-fn current_branch(repo: &Path) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["symbolic-ref", "--short", "HEAD"])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
+impl Seeded {
+    /// `orq run discard run-1 <extra> --repo <repo>`
+    fn discard(&self, extra: &[&str]) -> Output {
+        let repo = ["--repo", self.repo.root().to_str().unwrap()];
+        orq_with_state(
+            &self.home,
+            &[&["run", "discard", "run-1"], extra, &repo].concat(),
+        )
+    }
 }
 
 /// Commits `count` new files on the worktree's branch and returns the last commit's SHA.
 fn commit_ahead(worktree: &Path, count: usize) -> String {
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(worktree)
-            .args([
+    for n in 0..count {
+        std::fs::write(worktree.join(format!("ahead-{n}.txt")), "committed work\n").unwrap();
+        git(worktree, &["add", "."]);
+        git(
+            worktree,
+            &[
                 "-c",
                 "user.name=Orq Test",
                 "-c",
                 "user.email=test@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
+                "commit",
+                "--quiet",
+                "--no-verify",
+                "-m",
+                &format!("ahead {n}"),
+            ],
         );
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
-    for n in 0..count {
-        std::fs::write(worktree.join(format!("ahead-{n}.txt")), "committed work\n").unwrap();
-        git(&["add", "."]);
-        git(&[
-            "commit",
-            "--quiet",
-            "--no-verify",
-            "-m",
-            &format!("ahead {n}"),
-        ]);
     }
-    git(&["rev-parse", "HEAD"])
+    head_of(worktree)
 }
 
 fn branch_exists(repo: &Path, branch: &str) -> bool {
@@ -140,22 +101,14 @@ fn branch_exists(repo: &Path, branch: &str) -> bool {
 #[test]
 fn discarding_a_failed_run_removes_its_record_logs_worktree_branch_and_lock() {
     let s = seed("failed", Some("run.failed"));
-    let repo = s.repo.root().to_str().unwrap();
 
-    let dry = orq(&s.home, &["run", "discard", "run-1", "--repo", repo]);
+    let dry = s.discard(&[]);
     assert!(!dry.status.success(), "without --yes nothing is discarded");
     assert!(s.worktree.exists() && s.store.load("run-1").is_ok());
     std::fs::remove_file(s.worktree.join("scratch.txt")).unwrap();
 
-    let out = orq(
-        &s.home,
-        &["run", "discard", "run-1", "--yes", "--repo", repo],
-    );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let out = s.discard(&["--yes"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(!s.worktree.exists(), "worktree removed");
     assert!(!branch_exists(s.repo.root(), "orq-run-1"), "branch removed");
     assert!(s.store.load("run-1").is_err(), "record removed");
@@ -180,7 +133,7 @@ fn a_run_that_is_not_failed_or_a_bad_argument_discards_nothing() {
         vec!["run", "discard", "../x", "--yes", "--repo", repo],
         vec!["run", "discard", "--yes", "--repo", repo],
     ] {
-        assert!(!orq(&s.home, &args).status.success(), "{args:?}");
+        assert!(!orq_with_state(&s.home, &args).status.success(), "{args:?}");
     }
     assert!(s.worktree.exists() && branch_exists(s.repo.root(), "orq-run-1"));
     assert!(s.store.load("run-1").is_ok());
@@ -195,19 +148,11 @@ fn discard_keep_a_paused_run_with_uncommitted_work_is_discarded_and_says_where_i
 ) {
     let s = seed("paused-dirty", Some("run.pause_requested"));
     s.store.append_event(&event("run.paused")).unwrap();
-    let repo = s.repo.root().to_str().unwrap();
 
-    let out = orq(
-        &s.home,
-        &["run", "discard", "run-1", "--yes", "--repo", repo],
-    );
+    let out = s.discard(&["--yes"]);
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
     assert!(
         stdout.contains("Discarded run run-1.")
             && stdout.contains(&format!("kept {}", s.worktree.display())),
@@ -224,25 +169,17 @@ fn discard_ahead_a_clean_worktree_whose_branch_has_commits_names_them_before_and
     let s = seed("ahead", Some("run.failed"));
     std::fs::remove_file(s.worktree.join("scratch.txt")).unwrap();
     let last = commit_ahead(&s.worktree, 2);
-    let repo = s.repo.root().to_str().unwrap();
 
-    let dry = orq(&s.home, &["run", "discard", "run-1", "--repo", repo]);
-    let stderr = String::from_utf8_lossy(&dry.stderr);
+    let dry = s.discard(&[]);
+    let stderr = text(&dry.stderr);
     assert!(
         !dry.status.success() && stderr.contains("2 commits"),
         "{stderr}"
     );
 
-    let out = orq(
-        &s.home,
-        &["run", "discard", "run-1", "--yes", "--repo", repo],
-    );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let out = s.discard(&["--yes"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
     assert!(
         stdout.contains("2 commits") && stdout.contains(&last),
         "{stdout}"
@@ -256,18 +193,14 @@ fn discard_ahead_one_commit_is_named_in_the_singular_and_a_branch_already_on_the
     let s = seed("ahead-one", Some("run.failed"));
     std::fs::remove_file(s.worktree.join("scratch.txt")).unwrap();
     let last = commit_ahead(&s.worktree, 1);
-    let repo = s.repo.root().to_str().unwrap();
-    let dry = orq(&s.home, &["run", "discard", "run-1", "--repo", repo]);
-    let stderr = String::from_utf8_lossy(&dry.stderr);
+    let dry = s.discard(&[]);
+    let stderr = text(&dry.stderr);
     assert!(
         stderr.contains("1 commit not on the target branch"),
         "{stderr}"
     );
-    let out = orq(
-        &s.home,
-        &["run", "discard", "run-1", "--yes", "--repo", repo],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let out = s.discard(&["--yes"]);
+    let stdout = text(&out.stdout);
     assert!(
         stdout.contains("1 commit not on the target branch") && stdout.contains(&last),
         "{stdout}"
@@ -275,18 +208,14 @@ fn discard_ahead_one_commit_is_named_in_the_singular_and_a_branch_already_on_the
 
     let s = seed("ahead-none", Some("run.failed"));
     std::fs::remove_file(s.worktree.join("scratch.txt")).unwrap();
-    let repo = s.repo.root().to_str().unwrap();
-    let dry = orq(&s.home, &["run", "discard", "run-1", "--repo", repo]);
-    let stderr = String::from_utf8_lossy(&dry.stderr);
+    let dry = s.discard(&[]);
+    let stderr = text(&dry.stderr);
     assert!(
         !dry.status.success() && !stderr.contains("not on the target branch"),
         "{stderr}"
     );
-    let out = orq(
-        &s.home,
-        &["run", "discard", "run-1", "--yes", "--repo", repo],
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let out = s.discard(&["--yes"]);
+    let stdout = text(&out.stdout);
     assert!(
         out.status.success() && !stdout.contains("not on the target branch"),
         "{stdout}"

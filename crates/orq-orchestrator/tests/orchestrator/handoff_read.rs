@@ -1,28 +1,14 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
 use orq_orchestrator::{
     read_handoff, write_handoff, HandoffDiff, PlanItem, RunRecord, RunStore, HANDOFF_FILE,
 };
 
+use crate::support::{run_record, scratch};
+
 fn store(tag: &str) -> (RunStore, RunRecord) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-handoff-read-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
+    let store = RunStore::new(&scratch("orq-handoff-read", tag));
     let record = RunRecord {
-        delivery: Default::default(),
         run_id: "run-2".into(),
-        project_id: "repo-1".into(),
-        feature_id: "COM-02".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: "fix--COM-02".into(),
-        worktree: PathBuf::from("/repo/.claude/worktrees/fix--COM-02"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", "/repo/.claude/worktrees/fix--COM-02")
     };
     store.create(&record).unwrap();
     (store, record)

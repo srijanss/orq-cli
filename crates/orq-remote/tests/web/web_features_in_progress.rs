@@ -2,37 +2,16 @@
 //! Orchestrations page shows how many runs are running. The count comes from the ledger, not the
 //! filters.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, ledger_feature as feature, texts, two_projects as projects, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const PILL: &str = "[data-in-progress-count]";
 
 fn page(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps, "selectors": [PILL]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
-}
-
-fn feature(name: &str, status: &str) -> Value {
-    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps, "selectors": [PILL]}))
 }
 
 fn ledger(features: &[(&str, &str)]) -> Value {
@@ -53,18 +32,8 @@ fn mixed() -> Value {
     ])
 }
 
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
 fn pills(frame: &Value) -> u64 {
-    frame["settled"]["matches"][PILL].as_u64().unwrap()
+    count(frame, PILL)
 }
 
 fn failed() -> Value {

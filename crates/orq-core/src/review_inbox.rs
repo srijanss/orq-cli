@@ -7,6 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::review_lifecycle::{Observation, ProviderState, ReviewLifecycle, LOCAL_PROVIDER};
+use crate::review_report::RECOMMENDATIONS;
 use crate::storage::{check_run_id, StorageRoots};
 use crate::store::{check_report_path, ReviewRecord, Store};
 
@@ -32,6 +33,12 @@ pub struct InboxRow {
     /// What the report's delivery review concluded: `ready`, `check findings`, `hold` or
     /// `unavailable`; `None` when it has none.
     pub delivery_verdict: Option<String>,
+    /// The delivery review's `keep`, `keep, fix later` or `fix now`; `None` for a review from before
+    /// recommendations, as are its summary and reason.
+    pub delivery_recommendation: Option<String>,
+    /// Redacted, as is the reason.
+    pub delivery_summary: Option<String>,
+    pub delivery_recommendation_reason: Option<String>,
 }
 
 /// The sections of one review, as plain lines.
@@ -159,7 +166,17 @@ fn rows(
             Err(_) => ("-".to_string(), None),
         };
         let unknown = lifecycles.is_err();
+        let recommended = report.as_ref().ok().and_then(recommended_delivery);
+        let said = |key: &str| {
+            recommended
+                .and_then(|review| review[key].as_str())
+                .filter(|text| !text.is_empty())
+                .map(crate::redact::redact)
+        };
         rows.push(InboxRow {
+            delivery_recommendation: said("recommendation"),
+            delivery_summary: said("summary"),
+            delivery_recommendation_reason: said("recommendation_reason"),
             run_id: record.run_id,
             feature: record.feature,
             project: if record.project == current_project_id {
@@ -189,6 +206,16 @@ fn delivery_verdict(report: &Value) -> Option<String> {
         .as_str()
         .filter(|v| ["ready", "check findings", "hold"].contains(v))
         .map(str::to_string)
+}
+
+/// The delivery review kept in `report`, when it recommends one of what a review can recommend.
+fn recommended_delivery(report: &Value) -> Option<&Value> {
+    let delivery = &report["delivery_review"];
+    let review = &delivery["review"];
+    let known = review["recommendation"]
+        .as_str()
+        .is_some_and(|r| RECOMMENDATIONS.contains(&r));
+    (delivery["status"] != "unavailable" && known).then_some(review)
 }
 
 /// The status a run's inbox row shows: the report's own (`ready`, `draft` or `unreadable`), replaced by

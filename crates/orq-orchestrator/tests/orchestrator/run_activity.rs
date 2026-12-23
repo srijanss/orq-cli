@@ -1,19 +1,15 @@
 use std::time::Duration;
 
-use orq_orchestrator::{activity_line, newest_log_tail, run_activity, Event, LogTail, RunPhase};
+use orq_orchestrator::{
+    activity_line, expected_to_move, newest_log_tail, run_activity, Event, LogTail, RunPhase,
+};
+
+use crate::support::{self, run_record, scratch};
 
 fn event(kind: &str, stage: Option<&str>) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: kind.to_string(),
         stage: stage.map(str::to_string),
-        attempt: 1,
-        occurred_at: "2026-11-02T10:00:00Z".to_string(),
-        payload: serde_json::json!({}),
+        ..support::event(&run_record("COM-02", "/w"), kind, serde_json::json!({}))
     }
 }
 
@@ -71,6 +67,116 @@ fn between_stages_the_run_is_never_stuck_and_names_no_finished_stage() {
 }
 
 #[test]
+fn a_run_is_expected_to_move_unless_it_ended_or_waits_for_a_person_or_ci() {
+    let ended = |ending: &str| {
+        let payload = serde_json::json!({ "ending": ending });
+        support::event(&run_record("COM-02", "/w"), "run.completed", payload)
+    };
+    let launched_as = |pid: u32| {
+        let payload = serde_json::json!({ "pid": pid });
+        support::event(&run_record("COM-02", "/w"), "run.launched", payload)
+    };
+    let alive = |pid: u32, _: Option<u64>| pid == 1;
+    let launched = launched_as(1);
+    let gone = launched_as(2);
+    let working = event("stage.started", Some("implement"));
+    let ci = event("stage.started", Some("ci"));
+    let asked = event("run.needs_input", None);
+    let cases = [
+        ("working", vec![working.clone()], true),
+        (
+            "between stages",
+            vec![working.clone(), event("stage.completed", Some("implement"))],
+            true,
+        ),
+        (
+            "asked to pause, still working",
+            vec![working.clone(), event("run.pause_requested", None)],
+            true,
+        ),
+        (
+            "fixing a failed stage",
+            vec![launched.clone(), event("stage.failed", Some("verify"))],
+            true,
+        ),
+        (
+            "its live process waiting for CI",
+            vec![launched, ci.clone()],
+            false,
+        ),
+        (
+            "waiting for CI with its process gone, and the time limit with it",
+            vec![gone, ci.clone()],
+            true,
+        ),
+        (
+            "asked a person",
+            vec![working.clone(), asked.clone()],
+            false,
+        ),
+        (
+            "answered",
+            vec![working.clone(), asked, event("run.input_given", None)],
+            true,
+        ),
+        ("waiting for CI", vec![ci.clone()], false),
+        (
+            "waiting for CI again after a flaky job",
+            vec![ci.clone(), event("ci.flaky", Some("ci"))],
+            false,
+        ),
+        (
+            "past CI",
+            vec![ci.clone(), event("stage.completed", Some("ci"))],
+            true,
+        ),
+        (
+            "fixing CI",
+            vec![ci, event("stage.started", Some("ci_fix"))],
+            true,
+        ),
+        (
+            "paused",
+            vec![
+                working.clone(),
+                event("run.pause_requested", None),
+                event("run.paused", None),
+            ],
+            false,
+        ),
+        (
+            "failed",
+            vec![working.clone(), event("run.failed", None)],
+            false,
+        ),
+        (
+            "finished",
+            vec![working.clone(), ended("review_ready")],
+            false,
+        ),
+        ("blocked", vec![working.clone(), ended("blocked")], false),
+        (
+            "waiting for a review",
+            vec![working.clone(), ended("needs_review")],
+            false,
+        ),
+        (
+            "being accepted",
+            vec![
+                working,
+                ended("needs_review"),
+                event("run.accept_started", None),
+            ],
+            false,
+        ),
+    ];
+
+    for (what, events, moves) in cases {
+        assert_eq!(expected_to_move(&events, &alive), moves, "{what}");
+    }
+}
+
+#[test]
 fn a_finished_run_is_never_stuck_however_quiet() {
     let events = [
         event("stage.started", Some("verify")),
@@ -100,10 +206,7 @@ fn secrets_in_the_last_line_are_redacted() {
 
 #[test]
 fn the_newest_log_of_a_run_is_read_for_its_last_nonblank_line() {
-    let dir =
-        orq_test_support::process_temp_dir().join(format!("orq-activity-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = log_dir("newest");
     std::fs::write(dir.join("old.log"), "ancient\n").unwrap();
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(dir.join("stage.log"), "first\nsecond line\n\n  \n").unwrap();
@@ -117,11 +220,7 @@ fn the_newest_log_of_a_run_is_read_for_its_last_nonblank_line() {
 }
 
 fn log_dir(tag: &str) -> std::path::PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-activity-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-activity", tag)
 }
 
 #[test]
@@ -476,11 +575,7 @@ fn gate_with_cargo(
     Vec<(String, String)>,
 ) {
     use std::os::unix::fs::PermissionsExt;
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-run-activity-gate-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-run-activity-gate", tag);
     let (bin, logs, worktree) = (root.join("bin"), root.join("logs"), root.join("worktree"));
     for dir in [&bin, &logs, &worktree] {
         std::fs::create_dir_all(dir).unwrap();
@@ -489,22 +584,7 @@ fn gate_with_cargo(
     std::fs::write(&cargo, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let store = orq_orchestrator::RunStore::new(&root.join("state"));
-    store
-        .create(&orq_orchestrator::RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: String::new(),
-            profiles: Default::default(),
-        })
-        .unwrap();
+    store.create(&run_record("COM-02", worktree)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     (store, logs, vec![("PATH".to_string(), path)])
 }

@@ -1,51 +1,12 @@
 //! A device whose passkey cannot sign in is never locked out: the sign-in page always offers the
 //! access token as a secondary way in, and its error lines read as errors.
 
-use crate::web_deps;
-
 // The tests sit in a module named after the file so a run filtered by that name finds them.
 mod web_signin_token_fallback {
-    use super::web_deps;
+    use crate::web_deps::{buttons, joined_texts as shown, run as run_with, TOKEN};
     use serde_json::{json, Value};
 
-    const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
     const TOKEN_OPTION: &str = "button.token-instead";
-
-    fn run_with(scenario: Value) -> Option<Value> {
-        if !web_deps::ready() {
-            return None;
-        }
-        let dir = env!("CARGO_MANIFEST_DIR");
-        let output =
-            crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-                .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Some(serde_json::from_slice(&output.stdout).unwrap())
-    }
-
-    fn shown(frame: &Value) -> String {
-        frame["settled"]["texts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t.as_str())
-            .collect::<Vec<_>>()
-            .join(" | ")
-    }
-
-    fn buttons(frame: &Value) -> Vec<String> {
-        frame["settled"]["buttons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t.as_str())
-            .map(String::from)
-            .collect()
-    }
 
     fn inputs(frame: &Value) -> usize {
         frame["settled"]["inputs"].as_array().unwrap().len()

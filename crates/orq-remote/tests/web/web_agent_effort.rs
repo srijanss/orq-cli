@@ -3,11 +3,10 @@
 //! sends it (null when not set). Switching to another harness keeps the effort if that harness takes it, else
 //! falls back to not set; a harness that lists no levels shows no select and sends no effort, so the server keeps it.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, posts, texts as shown, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 4] = [
     "[data-agent-effort]",
     "[data-agent-effort] option",
@@ -16,9 +15,6 @@ const SELECTORS: [&str; 4] = [
 ];
 
 fn run(steps: Vec<Value>, effort: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let implementer = json!({"harness": "claude", "model": "sonnet", "effort": effort});
     let settings = json!({"status": 200, "json": {"settings": {"implementer": implementer, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
     let options = json!({"status": 200, "json": {"options": [
@@ -33,39 +29,11 @@ fn run(steps: Vec<Value>, effort: Value) -> Option<Value> {
     ];
     all.extend(steps);
     let scenario = json!({"url": "/settings", "responses": [settings.clone(), options, ok, settings], "steps": all, "selectors": SELECTORS});
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::run(scenario)
 }
 
 fn sent(out: &Value) -> Value {
-    let posts: Vec<&Value> = out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .collect();
+    let posts = posts(out);
     assert_eq!(posts.len(), 1, "{out}");
     serde_json::from_str(posts[0]["body"].as_str().unwrap()).unwrap()
 }

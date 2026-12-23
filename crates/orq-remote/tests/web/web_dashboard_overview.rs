@@ -1,27 +1,13 @@
 //! The Dashboard overview: a row of totals above a "Projects" section, and a connection status.
 
-use crate::web_deps;
+use crate::web_deps::{self, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(responses: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": "/dashboard", "responses": responses, "steps": [{"submit": TOKEN}]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": "/dashboard", "responses": responses, "steps": [{"submit": TOKEN}]}),
+    )
 }
 
 fn project(id: &str, active: u64, waiting: u64) -> Value {
@@ -29,13 +15,7 @@ fn project(id: &str, active: u64, waiting: u64) -> Value {
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    out["frames"][1]["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::texts(&out["frames"][1])
 }
 
 fn value_of(texts: &[String], label: &str) -> String {

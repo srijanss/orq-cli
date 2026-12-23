@@ -10,7 +10,7 @@ fn spec(harness: &str, model: &str, thinking: Option<&str>) -> ModelSpec {
 
 /// The files note every implement prompt carries when its features declare no files and it has no
 /// finish marker.
-const NO_FILES_NOTE: &str = "\n\nFiles: when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in your final message. Never edit around a refusal silently.\n\nWhen an edit, a file change or a command the work needs is refused (by write_code, a hook, or the run's permissions), never get around it by changing the TDD ledger: don't call complete_feature, abandon or reset a feature, and don't start another feature with init_feature to get past it. Starting a fix for a review finding with init_feature(reviewFindingId=...), under the finding's own feature name, is the normal review loop and allowed. Never mark the run's feature complete while any of its behaviour is left to do. If a refusal still blocks the work after what the rule above allows, commit what is done and passing, then stop and say PROBLEM in your final message: each refused file or command, why the work needs it, and what is left. The features declare no files, so every committed file is outside them. Before start_review, check each committed file outside them is needed and tested, and name it and why in your final message.";
+const NO_FILES_NOTE: &str = "\n\nFiles: when write_code refuses a file because it is outside the feature's files, go by what the change is. New code, or new behaviour in an existing file: drill_down into it, with its own failing test first. A cleanup, a docs or config edit, or updating an existing test for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in your final message. Never edit around a refusal silently.\n\nWhen an edit, a file change or a command the work needs is refused (by write_code, a hook, or the run's permissions), never get around it by changing the TDD ledger: don't call complete_feature, abandon or reset a feature, and don't start another feature with init_feature to get past it. Starting a fix for a review finding with init_feature(reviewFindingId=...), under the finding's own feature name, is the normal review loop and allowed. Never mark the run's feature complete while any of its behaviour is left to do. If a refusal still blocks the work after what the rule above allows, commit what is done and passing, then stop and say PROBLEM in your final message: each refused file or command, why the work needs it, and what is left. The features declare no files, so every committed file is outside them. Before start_review, check each committed file outside them is needed and tested, and name it and why in your final message.";
 
 #[test]
 fn claude_and_pi_declare_different_capabilities_and_unknown_harnesses_are_refused() {
@@ -55,7 +55,6 @@ fn the_claude_implement_argv_runs_implement_and_review_with_the_runs_reviewer_as
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -109,7 +108,6 @@ fn an_implement_request_the_adapter_cannot_serve_is_a_typed_error() {
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     // The implementer model must belong to the adapter's own harness.
@@ -169,7 +167,6 @@ fn the_implementers_thinking_level_is_passed_to_claude_as_its_effort() {
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -211,7 +208,6 @@ fn a_reviewer_harness_no_adapter_exists_for_is_refused_before_any_argv_is_built(
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     assert!(matches!(
@@ -244,7 +240,6 @@ fn extra_context_is_appended_to_the_request_as_one_argument_and_bad_text_is_refu
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -330,7 +325,6 @@ fn an_exit_marker_makes_the_claude_prompt_ask_for_the_file_as_the_last_step() {
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
 
@@ -373,7 +367,6 @@ fn an_exit_marker_with_spaces_is_quoted_and_one_that_cannot_be_named_safely_is_r
             changed_crates: None,
             refactor_features: &[],
             chore_features: &[],
-            quick_fix: false,
             feature_specs: &[],
         })
     };
@@ -414,7 +407,6 @@ fn a_remote_control_name_makes_claude_start_with_remote_control_before_the_promp
             changed_crates: None,
             refactor_features: &[],
             chore_features: &[],
-            quick_fix: false,
             feature_specs: &[],
         })
     };
@@ -557,7 +549,6 @@ fn a_group_implement_request_lists_the_features_in_order_and_asks_for_a_commit_p
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     let argv = claude.implement_argv(&request).unwrap();
@@ -628,7 +619,6 @@ fn a_group_implement_request_asks_for_every_feature_to_be_completed_the_usual_wa
         changed_crates: None,
         refactor_features: &[],
         chore_features: &[],
-        quick_fix: false,
         feature_specs: &[],
     };
     let prompt = claude.implement_argv(&request).unwrap().pop().unwrap();
@@ -677,7 +667,6 @@ fn every_claude_session_kind_denies_the_push_notification_tool() {
             changed_crates: None,
             refactor_features: &[],
             chore_features: &[],
-            quick_fix: false,
             feature_specs: &[],
         };
         denied(&claude.implement_argv(&request).unwrap());

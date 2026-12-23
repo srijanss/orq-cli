@@ -1,7 +1,7 @@
 //! A failure reported unrelated is run again once. The Timeline says so under the step: passed on a
 //! re-run, or failed again, with what the fix session reported (redacted, never the whole payload).
 
-use crate::web_deps;
+use crate::web_deps::{self, projects, texts, with_token};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,7 +12,6 @@ use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SUMMARY: &str = "billing clock test is flaky";
 
 struct Setup {
@@ -185,36 +184,11 @@ fn open_run(events: Value) -> Option<Value> {
 
 /// The run page after signing in and then `clicks`: every frame, the first being the sign-in.
 fn open_run_with(events: Value, clicks: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "merged", "stage": "verify", "started_at": "2026-11-17T10:00:00Z", "updated_at": "2026-11-17T10:00:09Z"});
     let page = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null}});
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let steps: Vec<Value> = std::iter::once(json!({"submit": TOKEN}))
-        .chain(clicks)
-        .collect();
-    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects], "steps": steps, "selectors": [".run-flaky-note", RERUN]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    let steps = with_token(clicks);
+    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": steps, "selectors": [".run-flaky-note", RERUN]});
+    web_deps::run(scenario)
 }
 
 fn event(id: &str, kind: &str, stage: &str, attempt: u32, at: &str, flaky: Option<Value>) -> Value {

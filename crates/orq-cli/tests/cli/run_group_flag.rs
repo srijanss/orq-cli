@@ -2,6 +2,8 @@ use std::process::Output;
 
 use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
 
+use crate::support::stderr;
+
 fn run_args(repo: &std::path::Path, extra: &[&str]) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["run", "--repo"])
@@ -20,10 +22,6 @@ fn repo_with(ids: &[&str]) -> GitFixture {
         .collect();
     write_ledger(repo.root(), &entries);
     repo
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]

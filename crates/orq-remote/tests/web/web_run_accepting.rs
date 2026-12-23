@@ -2,11 +2,10 @@
 //! and none of Accept, Review again, Resume or Discard is offered: the reason says an accept is running. A failed
 //! accept shows why with the output; a passing one says what next, by how the run delivers.
 
-use crate::web_deps;
+use crate::web_deps::{count, last, projects, quiet_stream, run, run_row as one, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 9] = [
     "[data-accept]",
     "[data-resume]",
@@ -19,30 +18,6 @@ const SELECTORS: [&str; 9] = [
     ".run-accepting",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn one(id: &str, state: &str) -> Value {
-    json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
-}
-
 fn detail(run: Value) -> Option<Value> {
     let id = run["run_id"].as_str().unwrap().to_string();
     let body = json!({"run": run, "events": [], "next_cursor": null, "remote_actions": true});
@@ -50,29 +25,11 @@ fn detail(run: Value) -> Option<Value> {
     let responses = vec![
         json!({"status": 200, "json": body}),
         projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
+        quiet_stream(),
     ];
     self::run(
         json!({"url": format!("/projects/alpha/orchestrations/{id}"), "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS}),
     )
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 fn minutes_ago(minutes: i64) -> String {

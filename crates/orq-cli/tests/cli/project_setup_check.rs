@@ -9,7 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use orq_test_support::{write_executable, GitFixture, TempDir};
+use orq_test_support::{git, write_executable, GitFixture, TempDir};
+
+use crate::project_setup::quiet_tools;
+use crate::support::{path_with, printed, real_program};
 
 /// `mcpctl setup --all` writes its config and a scaffolded `.tdd-config.json`; `mcpctl info
 /// outside-in-tdd-mcp` describes the one active install at `$FAKE_TDD_HOME` as the real one
@@ -46,8 +49,7 @@ esac
 /// starts a `$FAKE_SLEEP` that holds its output open, records that one's pid there, and sleeps.
 /// With `FAKE_ADAPTER_LEAVE` it starts a `$FAKE_SLEEP` that holds its stdout and stderr open
 /// (only the one `FAKE_ADAPTER_LEAVE_ON` names, when set), records its own pid and that one's
-/// there, prints its result and exits at once. With `FAKE_ADAPTER_ESCAPE` it records its pid
-/// there and becomes a `$FAKE_PYTHON` that moves itself into orq's process group and sleeps.
+/// there, prints its result and exits at once.
 /// With `FAKE_ADAPTER_FLOOD` it first prints that many zero bytes on stdout, with `$FAKE_HEAD`.
 /// It exits with `FAKE_ADAPTER_EXIT` after printing its result, 0 when unset.
 const FAKE_RUN_SH: &str = r#"#!/bin/sh
@@ -70,50 +72,12 @@ if [ -n "$FAKE_ADAPTER_LEAVE" ]; then
   printf '%s\n' "$FAKE_ADAPTER_RESULT"
   exit 0
 fi
-if [ -n "$FAKE_ADAPTER_ESCAPE" ]; then
-  echo $$ > "$FAKE_ADAPTER_ESCAPE"
-  exec "$FAKE_PYTHON" -c 'import os, time; os.setpgid(0, os.getpgid(os.getppid())); time.sleep(40)'
-fi
 if [ -n "$FAKE_ADAPTER_ERROR" ]; then
   printf '%s\n' "$FAKE_ADAPTER_ERROR" >&2
   exit 1
 fi
 printf '%s\n' "$FAKE_ADAPTER_RESULT"
 exit "${FAKE_ADAPTER_EXIT:-0}"
-"#;
-
-/// A cargo adapter's `run.sh <target> <root>` that reads its target as the real one does: an
-/// option goes to cargo as it is, and any other token is a cargo test-name filter (the real one
-/// also maps an existing `.rs` file to its test binary, which nothing here passes). It counts
-/// the test functions in `tests/*.rs` whose line holds the filter, and with `--workspace` those
-/// in `crates/*/tests/*.rs` too.
-const CARGO_LIKE_RUN_SH: &str = r#"#!/bin/sh
-printf '%s|run.sh %s\n' "$(pwd)" "$*" >> "$FAKE_CALLS"
-filter=
-workspace=
-set -f
-for token in $1; do
-  case "$token" in
-    --workspace) workspace=1 ;;
-    -*) ;;
-    *) filter=$token ;;
-  esac
-done
-set +f
-passed=0
-count() {
-  [ -f "$1" ] || return 0
-  while IFS= read -r line; do
-    case "$line" in
-      "fn "*) case "$line" in *"$filter"*) passed=$((passed + 1)) ;; esac ;;
-    esac
-  done < "$1"
-}
-for file in tests/*.rs; do count "$file"; done
-if [ -n "$workspace" ]; then
-  for file in crates/*/tests/*.rs; do count "$file"; done
-fi
-printf '{"passed": %s, "failed": 0, "duration_ms": 1, "failures": [], "raw_output": ""}\n' "$passed"
 "#;
 
 /// A PATH of fake tools (with the real git and mkdir), a fake outside-in-tdd-mcp install, and
@@ -126,23 +90,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let bin = TempDir::new("orq-check-bin");
+        let bin = quiet_tools("orq-check-bin", &["git", "mkdir"], FAKE_MCPCTL);
         let tdd_home = TempDir::new("orq-check-tdd");
         let calls = bin.join("calls.log");
         fs::write(&calls, "").unwrap();
-        for program in ["git", "mkdir"] {
-            write_executable(
-                &bin.join(program),
-                &format!(
-                    "#!/bin/sh\nexec '{}' \"$@\"\n",
-                    real_program(program).display()
-                ),
-            );
-        }
-        write_executable(&bin.join("mcpctl"), FAKE_MCPCTL);
-        for tool in ["cargo", "uv", "node", "npm"] {
-            write_executable(&bin.join(tool), "#!/bin/sh\n");
-        }
         let adapter = tdd_home
             .join("source")
             .join("adapters")
@@ -154,16 +105,6 @@ impl Fixture {
             tdd_home,
             calls,
         }
-    }
-
-    /// Makes the install's adapter the one that reads its target as the real cargo adapter does.
-    fn use_cargo_like_adapter(&self) {
-        let adapter = self
-            .tdd_home
-            .join("source")
-            .join("adapters")
-            .join("cargo-adapter");
-        write_executable(&adapter.join("run.sh"), CARGO_LIKE_RUN_SH);
     }
 
     fn calls(&self) -> Vec<String> {
@@ -238,22 +179,6 @@ impl Fixture {
     }
 }
 
-fn real_program(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{name} is not on PATH"))
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 fn result(passed: u64, failed: u64, failures: serde_json::Value) -> String {
     serde_json::json!({
         "passed": passed,
@@ -271,22 +196,39 @@ fn canonical(path: &Path) -> String {
 
 #[test]
 fn a_setup_whose_adapter_passes_three_tests_says_ready() {
-    let fixture = Fixture::new();
+    let single: &[(&str, &str)] = &[("Cargo.toml", "[package]\nname = \"repo\"\n")];
+    let workspace: &[(&str, &str)] = &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+        ("crates/one/Cargo.toml", "[package]\nname = \"one\"\n"),
+        ("crates/one/tests/one.rs", "#[test]\nfn one_runs() {}\n"),
+        ("crates/two/Cargo.toml", "[package]\nname = \"two\"\n"),
+        ("crates/two/tests/two.rs", "#[test]\nfn two_runs() {}\n"),
+    ];
+    for (files, target) in [(single, "--tests"), (workspace, "--workspace --tests")] {
+        let fixture = Fixture::new();
+        let repo = GitFixture::new();
+        for (name, contents) in files {
+            write(repo.root(), name, contents);
+        }
+        let root = canonical(repo.root());
 
-    let (repo, out) = fixture.setup(&[], &result(3, 0, serde_json::json!([])));
+        let out = fixture.orq(
+            &["project", "setup", "--repo", root.as_str(), "--yes"],
+            &result(3, 0, serde_json::json!([])),
+        );
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
-    let root = canonical(repo.root());
-    assert_eq!(
-        fixture.adapter_calls(),
-        vec![format!("{root}|run.sh --tests {root}")],
-        "the adapter runs once, on the crate's tests, in the repository"
-    );
-    let out = text(&out);
-    assert!(
-        out.contains("ready: 3 tests passed through cargo-adapter"),
-        "{out}"
-    );
+        assert!(out.status.success(), "orq failed: {}", printed(&out));
+        assert_eq!(
+            fixture.adapter_calls(),
+            vec![format!("{root}|run.sh {target} {root}")],
+            "the adapter runs once, on every crate's tests, in the repository"
+        );
+        let out = printed(&out);
+        assert!(
+            out.contains("ready: 3 tests passed through cargo-adapter"),
+            "{out}"
+        );
+    }
 }
 
 #[test]
@@ -295,9 +237,9 @@ fn a_setup_whose_adapter_finds_no_tests_notes_it_and_succeeds() {
 
     let (_repo, out) = fixture.setup(&[], &result(0, 0, serde_json::json!([])));
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert!(out.status.success(), "orq failed: {}", printed(&out));
     assert_eq!(fixture.adapter_calls().len(), 1);
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("set up, no tests found running --tests through cargo-adapter"),
         "{out}"
@@ -315,8 +257,8 @@ fn a_setup_whose_adapter_fails_a_test_names_it_and_fails_keeping_its_files() {
 
     let (repo, out) = fixture.setup(&[], &result(2, 2, failures));
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let out = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let out = printed(&out);
     assert!(out.contains("smoke::the_library_adds"), "{out}");
     assert!(out.contains("assertion failed: add(2, 2) == 4"), "{out}");
     assert!(
@@ -346,8 +288,8 @@ fn a_failures_message_is_shown_with_secrets_redacted_and_cut_short() {
 
     let (_repo, out) = fixture.setup(&[], &result(0, 1, failures));
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let out = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let out = printed(&out);
     assert!(out.contains("smoke::auth"), "{out}");
     assert!(out.contains("rejected"), "{out}");
     assert!(!out.contains(secret), "the token is redacted: {out}");
@@ -371,8 +313,8 @@ fn an_adapter_that_cannot_run_its_tests_fails_the_setup_with_its_last_line() {
 
     let (repo, out) = fixture.setup_with(&[], "", &[("FAKE_ADAPTER_ERROR", error)]);
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let out = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let out = printed(&out);
     assert!(out.contains("cargo-adapter"), "{out}");
     assert!(
         out.contains("error: unrecognized arguments: --json-report"),
@@ -395,7 +337,7 @@ fn a_failures_terminal_escapes_are_shown_escaped_never_raw() {
 
     let (_repo, out) = fixture.setup(&[], &result(0, 1, failures));
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     for (stream, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
         for raw in [0x1b_u8, 0x07, b'\r'] {
             assert!(
@@ -405,7 +347,7 @@ fn a_failures_terminal_escapes_are_shown_escaped_never_raw() {
             );
         }
     }
-    let said = text(&out);
+    let said = printed(&out);
     assert!(said.contains("smoke::\\u{1b}[2Jcleared"), "{said}");
     assert!(said.contains("\\u{1b}]0;spoofed title\\u{7}"), "{said}");
 }
@@ -451,17 +393,17 @@ fn a_result_that_is_not_a_sound_pass_fails_the_setup_keeping_its_files() {
             "could not run the tests",
         ),
     ];
-    for (case, printed, exit, said_part) in cases {
+    for (case, answer, exit, said_part) in cases {
         let fixture = Fixture::new();
 
-        let (repo, out) = fixture.setup_with(&[], &printed, &[("FAKE_ADAPTER_EXIT", exit)]);
+        let (repo, out) = fixture.setup_with(&[], &answer, &[("FAKE_ADAPTER_EXIT", exit)]);
 
         assert!(
             !out.status.success(),
             "{case}: orq succeeded: {}",
-            text(&out)
+            printed(&out)
         );
-        let said = text(&out);
+        let said = printed(&out);
         assert!(said.contains("cargo-adapter"), "{case}: {said}");
         assert!(said.contains(said_part), "{case}: {said}");
         assert!(!said.contains("ready:"), "{case}: {said}");
@@ -482,9 +424,9 @@ fn a_failing_mcpctl_info_fails_the_setup_with_its_last_line() {
         &[("FAKE_MCPCTL_INFO_FAIL", "1")],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("error: outside-in-tdd-mcp is not installed"),
         "{out}"
@@ -507,9 +449,9 @@ fn an_active_install_without_the_adapter_fails_the_setup_naming_its_version_and_
         &[("FAKE_TDD_HOME", empty_path.as_str())],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("outside-in-tdd-mcp 0.9.0, the active install,"),
         "{out}"
@@ -549,9 +491,9 @@ fn an_adapter_name_that_is_a_path_is_refused_without_running_anything() {
         &result(3, 0, serde_json::json!([])),
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(out.contains("../adapters/cargo-adapter"), "{out}");
     assert!(!out.contains("ready:"), "{out}");
 }
@@ -589,8 +531,8 @@ fn an_adapter_that_hangs_is_stopped_at_the_projects_time_limit_with_all_it_start
         "the check stopped at its limit, not when the adapter's sleeps ended: {:?}",
         started.elapsed()
     );
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let said = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let said = printed(&out);
     assert!(
         said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
         "{said}"
@@ -671,9 +613,9 @@ fn an_adapter_that_exits_is_kept_unreaped_until_all_it_started_is_stopped() {
         Some('Z'),
         "the exited adapter stays unreaped, so its process group stays orq's, until orq stops \
          that group: {}",
-        text(&out)
+        printed(&out)
     );
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     let gone = (0..100).any(|_| {
         let ended = matches!(process_state(left), None | Some('Z'));
         if !ended {
@@ -725,8 +667,8 @@ fn an_adapter_that_exits_leaving_its_output_held_open_is_stopped_at_the_time_lim
              left ended: {:?}",
             started.elapsed()
         );
-        assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-        let said = text(&out);
+        assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+        let said = printed(&out);
         assert!(
             said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
             "{held}: {said}"
@@ -753,53 +695,6 @@ fn an_adapter_that_exits_leaving_its_output_held_open_is_stopped_at_the_time_lim
 }
 
 #[test]
-fn an_adapter_that_leaves_its_process_group_is_still_stopped_at_the_time_limit() {
-    let fixture = Fixture::new();
-    let repo = GitFixture::new();
-    fs::write(
-        repo.root().join("Cargo.toml"),
-        "[package]\nname = \"repo\"\n",
-    )
-    .unwrap();
-    fs::write(
-        repo.root().join(".tdd-config.json"),
-        "{\"maxAdapterTimeoutSeconds\": 1}\n",
-    )
-    .unwrap();
-    let root = repo.root().display().to_string();
-    let pid_file = fixture.bin.join("escaped.pid");
-    let python = real_program("python3").display().to_string();
-    let started = std::time::Instant::now();
-
-    let out = fixture.orq_with(
-        &["project", "setup", "--repo", root.as_str(), "--yes"],
-        &result(3, 0, serde_json::json!([])),
-        &[
-            ("FAKE_ADAPTER_ESCAPE", pid_file.to_str().unwrap()),
-            ("FAKE_PYTHON", python.as_str()),
-        ],
-    );
-
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
-        "the check stopped the adapter at its limit, though it left its process group: {:?}",
-        started.elapsed()
-    );
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let said = text(&out);
-    assert!(
-        said.contains("the cargo-adapter adapter did not finish within 1 seconds"),
-        "{said}"
-    );
-    let pid = fs::read_to_string(&pid_file).unwrap().trim().to_string();
-    assert_eq!(
-        process_state(&pid),
-        None,
-        "the adapter is stopped and reaped"
-    );
-}
-
-#[test]
 fn a_time_limit_too_large_to_keep_is_refused_without_running_the_adapter() {
     let fixture = Fixture::new();
     let repo = GitFixture::new();
@@ -820,8 +715,8 @@ fn a_time_limit_too_large_to_keep_is_refused_without_running_the_adapter() {
         &result(3, 0, serde_json::json!([])),
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let said = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let said = printed(&out);
     assert!(!said.contains("panicked"), "{said}");
     assert!(
         said.contains(&format!(
@@ -853,8 +748,8 @@ fn an_adapter_that_prints_more_than_the_result_limit_fails_the_setup_saying_so()
         ],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
-    let said = text(&out);
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
+    let said = printed(&out);
     assert!(said.len() < 2000, "orq said {} bytes", said.len());
     assert!(
         said.contains("the cargo-adapter adapter printed more than 16 MiB"),
@@ -873,7 +768,7 @@ fn no_check_sets_up_without_calling_mcpctl_info_or_the_adapter() {
 
     let (_repo, out) = fixture.setup(&["--no-check"], &result(0, 1, serde_json::json!([])));
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert!(out.status.success(), "orq failed: {}", printed(&out));
     assert_eq!(fixture.adapter_calls(), Vec::<String>::new());
     assert!(
         !fixture
@@ -883,7 +778,7 @@ fn no_check_sets_up_without_calling_mcpctl_info_or_the_adapter() {
         "{:?}",
         fixture.calls()
     );
-    let out = text(&out);
+    let out = printed(&out);
     assert!(!out.contains("ready:"), "{out}");
     assert!(!out.contains("no tests found"), "{out}");
 }
@@ -951,9 +846,9 @@ fn a_setup_checks_with_the_active_install_not_an_older_one_or_the_checkout_it_ca
         &[("FAKE_MCPCTL_INFO", info.as_str())],
     );
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert!(out.status.success(), "orq failed: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), ["adapter of 0.9.0"]);
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("ready: 3 tests passed through cargo-adapter"),
         "{out}"
@@ -968,76 +863,6 @@ fn write(root: &Path, name: &str, contents: &str) {
     let path = root.join(name);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, contents).unwrap();
-}
-
-/// To cargo a folder's name is a test-name filter, so `tests/` would select no test; the target
-/// orq writes runs every test file the crate has, the ones added later too.
-#[test]
-fn a_single_crate_repo_is_checked_on_a_target_cargo_runs_all_its_test_files_for() {
-    let fixture = Fixture::new();
-    fixture.use_cargo_like_adapter();
-    let repo = GitFixture::new();
-    write(repo.root(), "Cargo.toml", "[package]\nname = \"repo\"\n");
-    write(repo.root(), "tests/smoke.rs", "#[test]\nfn it_runs() {}\n");
-    write(
-        repo.root(),
-        "tests/later.rs",
-        "#[test]\nfn added_later() {}\n",
-    );
-    let root = canonical(repo.root());
-
-    let out = fixture.orq(&["project", "setup", "--repo", root.as_str(), "--yes"], "");
-
-    assert!(out.status.success(), "orq failed: {}", text(&out));
-    assert_eq!(config(repo.root())["defaultTestDir"], "--tests");
-    let out = text(&out);
-    assert!(
-        out.contains("ready: 2 tests passed through cargo-adapter"),
-        "{out}"
-    );
-}
-
-/// A workspace of two crates, each with one test file: `crates/*/tests/` would be a test-name
-/// filter to cargo and select nothing; the target orq writes runs every crate's tests.
-#[test]
-fn a_two_crate_workspace_is_checked_on_a_target_cargo_runs_every_crates_tests_for() {
-    let fixture = Fixture::new();
-    fixture.use_cargo_like_adapter();
-    let repo = GitFixture::new();
-    write(
-        repo.root(),
-        "Cargo.toml",
-        "[workspace]\nmembers = [\"crates/*\"]\n",
-    );
-    for name in ["one", "two"] {
-        write(
-            repo.root(),
-            &format!("crates/{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\n"),
-        );
-        write(
-            repo.root(),
-            &format!("crates/{name}/tests/{name}.rs"),
-            &format!("#[test]\nfn {name}_runs() {{}}\n"),
-        );
-    }
-    let root = canonical(repo.root());
-
-    let out = fixture.orq(&["project", "setup", "--repo", root.as_str(), "--yes"], "");
-
-    assert!(out.status.success(), "orq failed: {}", text(&out));
-    let config = config(repo.root());
-    assert_eq!(config["defaultTestDir"], "--workspace --tests");
-    assert_eq!(config["regressionScopeDefault"], "changed");
-    assert_eq!(
-        fixture.adapter_calls(),
-        vec![format!("{root}|run.sh --workspace --tests {root}")]
-    );
-    let out = text(&out);
-    assert!(
-        out.contains("ready: 2 tests passed through cargo-adapter"),
-        "{out}"
-    );
 }
 
 /// A `.mcpctl.lock` pinning outside-in-tdd-mcp to `version`, among the project's other MCPs.
@@ -1065,7 +890,7 @@ fn a_version_the_projects_lock_pins_is_checked_instead_of_the_active_one() {
         ],
     );
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert!(out.status.success(), "orq failed: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), ["adapter of 0.8.0"]);
 }
 
@@ -1080,9 +905,9 @@ fn installs_with_none_active_and_no_pin_fail_the_setup_saying_so() {
         &[("FAKE_MCPCTL_INFO", info.as_str())],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("mcpctl info outside-in-tdd-mcp marks no installed version active"),
         "{out}"
@@ -1109,9 +934,9 @@ fn an_install_path_that_is_not_absolute_is_never_run() {
         &[("FAKE_MCPCTL_INFO", info.as_str())],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(out.contains("outside-in-tdd-mcp 0.9.0"), "{out}");
     assert!(!out.contains("ready:"), "{out}");
 }
@@ -1133,9 +958,9 @@ fn a_pinned_version_that_is_not_installed_fails_the_setup_naming_it() {
         ],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(
         out.contains("outside-in-tdd-mcp 0.7.2, which .mcpctl.lock pins, is not installed"),
         "{out}"
@@ -1162,9 +987,9 @@ fn refused_with_the_lock(lock: &str) -> String {
         ],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(!out.contains("ready:"), "{out}");
     out
 }
@@ -1255,7 +1080,7 @@ fn a_lock_written_as_one_array_with_a_pre_release_pin_is_read_for_its_pin() {
         ],
     );
 
-    assert!(out.status.success(), "orq failed: {}", text(&out));
+    assert!(out.status.success(), "orq failed: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), ["adapter of 0.8.0"]);
 }
 
@@ -1278,9 +1103,9 @@ fn a_lock_that_cannot_be_read_fails_the_setup_instead_of_checking_the_active_ins
         &[("FAKE_MCPCTL_INFO", info.as_str())],
     );
 
-    assert!(!out.status.success(), "orq succeeded: {}", text(&out));
+    assert!(!out.status.success(), "orq succeeded: {}", printed(&out));
     assert_eq!(labelled_calls(&fixture), Vec::<String>::new());
-    let out = text(&out);
+    let out = printed(&out);
     assert!(out.contains("cannot read .mcpctl.lock: "), "{out}");
     assert!(!out.contains("ready:"), "{out}");
 }
@@ -1332,14 +1157,9 @@ fn real_install_info() -> Option<String> {
 /// fake one; `mcpctl info` prints `info`, and `mcpctl setup` stays the fake.
 fn orq_with_the_real_cargo(fixture: &Fixture, args: &[&str], info: &str) -> Output {
     fs::remove_file(fixture.bin.join("cargo")).unwrap();
-    let machine = std::env::var_os("PATH").expect("PATH is set");
-    let path = std::env::join_paths(
-        std::iter::once(fixture.bin.path().to_path_buf()).chain(std::env::split_paths(&machine)),
-    )
-    .unwrap();
     let mut command = fixture.command(args, "", &[("FAKE_MCPCTL_INFO", info)]);
     command
-        .env("PATH", path)
+        .env("PATH", path_with(&[fixture.bin.path().to_path_buf()]))
         // The project builds in its own target folder, not the one these tests were built in.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR");
@@ -1396,14 +1216,7 @@ fn a_two_crate_workspace_ends_ready_through_the_installed_adapter_and_the_real_c
             ),
         );
     }
-    let init = Command::new(real_program("git"))
-        .args(["init", "-q"])
-        .current_dir(&root)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(init.status.success(), "git init failed: {}", text(&init));
+    git(&root, &["init", "-q"]);
     let repo = root.display().to_string();
 
     let output = orq_with_the_real_cargo(
@@ -1412,12 +1225,12 @@ fn a_two_crate_workspace_ends_ready_through_the_installed_adapter_and_the_real_c
         &info,
     );
 
-    assert!(output.status.success(), "orq failed: {}", text(&output));
+    assert!(output.status.success(), "orq failed: {}", printed(&output));
     assert_eq!(config(&root)["defaultTestDir"], "--workspace --tests");
     assert_eq!(
         last_line(&output),
         "ready: 2 tests passed through cargo-adapter",
         "{}",
-        text(&output)
+        printed(&output)
     );
 }

@@ -1,14 +1,14 @@
 //! orq serve repairs what a run could not record: the PR/MR it created, and the report of its head, built from the
 //! gate and CI results the run's own events hold.
 
-use crate::web_deps;
+use crate::support::{self, git_repo_on_main, project_id, run_event, run_record};
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use orq_core::storage::StorageRoots;
 use orq_core::store::{ReviewRecord, Store};
-use orq_orchestrator::{CiOutcome, Event, RunRecord, RunStore};
+use orq_orchestrator::{CiOutcome, RunRecord, RunStore};
 use orq_remote::projects::{ReportRepair, StoreProjects};
 use serde_json::{json, Value};
 
@@ -22,38 +22,18 @@ struct Setup {
 }
 
 fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let support::Setup { scan, roots } = support::setup(label);
     drop(Store::open(&roots.database()).unwrap());
     let runs = RunStore::new(&roots.state);
-    Setup {
-        roots,
-        scan: base.join("code"),
-        runs,
-    }
+    Setup { roots, scan, runs }
 }
 
 fn event(s: &Setup, run_id: &str, kind: &str, stage: Option<&str>, payload: Value) {
     let n = s.runs.events(run_id).unwrap().len();
+    let record = s.runs.load(run_id).unwrap();
+    let at = "2026-11-18T06:55:00Z";
     s.runs
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run_id}-{n}"),
-            run_id: run_id.into(),
-            project_id: "alpha-1".into(),
-            feature_id: "admin-alert-dispatch".into(),
-            kind: kind.into(),
-            stage: stage.map(str::to_string),
-            attempt: 1,
-            occurred_at: "2026-11-18T06:55:00Z".into(),
-            payload,
-        })
+        .append_event(&run_event(&record, n, kind, stage, at, payload))
         .unwrap();
 }
 
@@ -61,18 +41,10 @@ fn event(s: &Setup, run_id: &str, kind: &str, stage: Option<&str>, payload: Valu
 fn ended_run(s: &Setup, run_id: &str) {
     s.runs
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: run_id.into(),
-            project_id: "alpha-1".into(),
             feature_id: "admin-alert-dispatch".into(),
             remote: "origin".into(),
             provider: "gitlab".into(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run_id}"),
-            worktree: s.roots.state.join("worktrees").join(run_id),
-            repository: String::new(),
-            profiles: Default::default(),
+            ..run_record(&s.roots.state.join("worktrees"), "alpha-1", run_id)
         })
         .unwrap();
     event(
@@ -282,32 +254,9 @@ fn repair_rounds_repair_at_once_and_stop_when_dropped() {
 
 /// A project serve sees, `alpha` under the scan root, whose runs are `run_id`'s.
 fn alpha_project(s: &Setup, run_id: &str) {
-    let repo = s.scan.join("alpha");
-    std::fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        assert!(std::process::Command::new("git")
-            .args(args)
-            .current_dir(&repo)
-            .output()
-            .unwrap()
-            .status
-            .success())
-    };
-    git(&["init", "-q", "-b", "main"]);
-    git(&[
-        "-c",
-        "user.email=t@example.com",
-        "-c",
-        "user.name=t",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "init",
-    ]);
-    let key = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
+    let repo = git_repo_on_main(&s.scan, "alpha");
     let mut record = s.runs.load(run_id).unwrap();
-    record.project_id = key;
+    record.project_id = project_id(&repo);
     std::fs::write(
         s.roots.state.join("runs").join(run_id).join("run.json"),
         serde_json::to_vec(&record).unwrap(),

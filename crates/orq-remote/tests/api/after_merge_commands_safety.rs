@@ -17,7 +17,12 @@ fn sh(script: &str) -> String {
 }
 
 fn log_path(s: &Setup, run: &str) -> PathBuf {
-    s.roots.state.join("logs").join(run).join("after-merge.log")
+    s.roots
+        .state
+        .join("runs")
+        .join(run)
+        .join("logs")
+        .join("after-merge.log")
 }
 
 #[test]
@@ -81,7 +86,7 @@ fn the_log_holds_both_commands_output_in_order_with_their_lines_and_redacted() {
 #[test]
 fn output_is_not_kept_on_disk_unredacted_while_a_command_runs() {
     let s = setup("safety-no-scratch", None);
-    let dir = s.roots.state.join("logs").join("run-1-COM-01");
+    let dir = s.roots.state.join("runs/run-1-COM-01/logs");
     let marks = s.marks.display();
     let look = sh(&format!(
         "echo printing; ls -A {} > {marks}/listing 2>/dev/null; true",

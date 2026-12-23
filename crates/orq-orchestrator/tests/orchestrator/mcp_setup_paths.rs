@@ -8,6 +8,8 @@ use std::process::Command;
 use orq_orchestrator::{run_mcp_setup, McpSetupRequest, McpTimeouts};
 use orq_test_support::GitFixture;
 
+use crate::support::git_out as git_in;
+
 const LOCK: &str = "version = 1\n\n[[mcp]]\nname = \"tdd\"\nversion = \"0.2.3\"\n\n[[mcp]]\nname = \"project\"\nversion = \"1.2.1\"\n";
 
 struct World {
@@ -314,16 +316,6 @@ fn nothing_is_set_up_in_the_main_checkout_itself() {
         "{:?}",
         report.notes
     );
-}
-
-fn git_in(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[test]

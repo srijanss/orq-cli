@@ -2,22 +2,12 @@
 //! and only then the finished ones (completed, abandoned, anything else). Within a state the ledger's own
 //! order holds.
 
-use crate::web_deps;
+use crate::web_deps::{last, ledger_feature as feature, project_card, project_list, run, TOKEN};
 
-use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn feature(name: &str, status: &str) -> Value {
-    json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null})
-}
+use serde_json::json;
 
 #[test]
 fn unfinished_features_come_before_finished_ones() {
-    if !web_deps::ready() {
-        return;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let ledger = json!({"status": 200, "json": {"features": [
         feature("done-a", "completed"),
         feature("sketch-a", "draft"),
@@ -29,18 +19,10 @@ fn unfinished_features_come_before_finished_ones() {
         feature("busy-b", "in_progress"),
         feature("next-b", "pending")
     ]}});
-    let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 9, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
+    let projects = project_list(vec![project_card("alpha", 9)]);
     let scenario = json!({"url": "/projects/alpha/features", "responses": [ledger, projects], "steps": [{"submit": TOKEN}]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let last = out["frames"].as_array().unwrap().last().unwrap();
+    let Some(out) = run(scenario) else { return };
+    let last = last(&out);
     let names = [
         "busy-a", "busy-b", "next-a", "next-b", "sketch-a", "sketch-b", "done-a", "done-b",
         "gone-a",

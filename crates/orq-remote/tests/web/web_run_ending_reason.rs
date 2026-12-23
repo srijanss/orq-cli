@@ -3,7 +3,7 @@
 //! page shows it in a box at the top (once, not again when a step's failure already says it), the Runs row shows
 //! its first sentence, and the queue's paused line links to the run.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, projects, quiet_stream, run_row, TOKEN};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -113,7 +113,6 @@ impl Fixture {
     }
 }
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 3] = [
     "[data-ending-reason]",
     "[data-ending-finding]",
@@ -122,24 +121,9 @@ const SELECTORS: [&str; 3] = [
 
 /// The page at `url`, given `responses` in order, after signing in; `None` when the web deps are missing.
 fn page(url: &str, responses: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS, "token": TOKEN});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": SELECTORS, "token": TOKEN}),
+    )
 }
 
 /// The run page of `run` with `events`.
@@ -148,38 +132,24 @@ fn run_page(run: Value, events: Value) -> Option<Value> {
     let body = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null, "remote_actions": false}});
     page(
         &format!("/projects/alpha/orchestrations/{id}"),
-        vec![
-            body,
-            projects(),
-            json!({"status": 200, "stream": [], "end": "hold"}),
-        ],
+        vec![body, projects(), quiet_stream()],
     )
 }
 
 fn row(id: &str, state: &str, extra: Value) -> Value {
-    let mut row = json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
+    let mut row = run_row(id, state);
     for (key, value) in extra.as_object().unwrap() {
         row[key] = value.clone();
     }
     row
 }
 
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
 fn count(out: &Value, selector: &str) -> u64 {
-    last(out)["settled"]["matches"][selector].as_u64().unwrap()
+    web_deps::count(last(out), selector)
 }
 
 fn texts(out: &Value) -> Vec<String> {
-    last(out)["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    web_deps::texts(last(out))
 }
 
 #[test]

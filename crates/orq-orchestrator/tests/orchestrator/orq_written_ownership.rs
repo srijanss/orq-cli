@@ -3,88 +3,22 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use orq_orchestrator::{
-    cleanup_worktree, record_orq_written, CiOutcome, CleanupOutcome, RunRecord, RunStore,
+use orq_orchestrator::{cleanup_worktree, record_orq_written, CiOutcome, CleanupOutcome};
+
+use crate::support::{
+    add_worktree, git, init_repo, scratch, stored_repo_world, RepoWorld as World,
 };
 
 const DOTENV: &str = concat!(".", "env");
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-struct World {
-    store: RunStore,
-    repo: PathBuf,
-    worktree: PathBuf,
-}
-
+/// A repository on `main` with a linked worktree on `fix--COM-02` that has no commit of its own.
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-owned-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let worktree = root.join("worktree");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        repo,
-        worktree,
-    }
+    let root = scratch("orq-owned", tag);
+    let (repo, worktree) = (root.join("repo"), root.join("worktree"));
+    let base = init_repo(&repo);
+    add_worktree(&repo, "fix--COM-02", &worktree);
+    stored_repo_world(&root, repo, worktree, base, Default::default())
 }
 
 /// The files orq writes into a worktree, ignored through the repository's local exclude.

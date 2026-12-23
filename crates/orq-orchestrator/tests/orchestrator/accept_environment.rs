@@ -6,16 +6,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn dir(tag: &str) -> PathBuf {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-accept-env-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("worktree")).unwrap();
-    root
-}
+use crate::support::{scratch, sh};
 
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
+fn dir(tag: &str) -> PathBuf {
+    let root = scratch("orq-accept-env", tag);
+    fs::create_dir(root.join("worktree")).unwrap();
+    root
 }
 
 /// Runs the test `name` again in its own process carrying what a server started in a Herdr pane
@@ -91,20 +87,7 @@ fn an_accepts_test_step_sees_exactly_what_the_verify_gates_step_sees_for_the_sam
     ];
     let store = orq_orchestrator::RunStore::new(&root.join("state"));
     store
-        .create(&orq_orchestrator::RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-01".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-01".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
+        .create(&crate::support::run_record("COM-01", &worktree))
         .unwrap();
     let gate = orq_orchestrator::Gate::Steps {
         steps: vec![sh("env > seen.txt")],

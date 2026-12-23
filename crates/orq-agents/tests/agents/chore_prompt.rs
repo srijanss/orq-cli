@@ -37,7 +37,6 @@ fn request<'a>(
         changed_crates: None,
         refactor_features: &[],
         chore_features,
-        quick_fix: false,
         feature_specs: &[],
     }
 }
@@ -219,7 +218,11 @@ fn a_run_of_chores_only_runs_its_crate_sweep_without_the_tdd_cycle() {
             );
             assert!(said.contains(CHORE_SWEEP_FAILS), "{harness}: {said}");
             assert!(said.contains(CHORE_SWEEP_FALLBACK), "{harness}: {said}");
-            for tdd in ["through the TDD cycle as usual", "REFACTOR"] {
+            // The files rule names the REFACTOR phase for a write_code refusal; the sweep does not.
+            for tdd in [
+                "through the TDD cycle as usual",
+                "closing base-level REFACTOR",
+            ] {
                 assert!(
                     !said.contains(tdd),
                     "{tdd} in the {harness} prompt of a chore run:\n{said}"
@@ -261,7 +264,7 @@ fn a_run_of_chores_only_fixes_its_review_findings_reopened_or_new_under_their_ow
         for wording in [
             "Review finding stale-lock was reopened: a review round found it open again after it was fixed and completed, so orq set the feature stale-lock back to pending. Fix it under its own name with init_feature(reviewFindingId=...), as any other finding.",
             REVIEW_WORDING,
-            "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it",
+            "Files: when write_code refuses a file because it is outside the feature's files, go by what the change is. New code, or new behaviour in an existing file: drill_down into it",
             "Starting a fix for a review finding with init_feature(reviewFindingId=...), under the finding's own feature name, is the normal review loop and allowed.",
             "The features declare the files listed below.",
             "Before start_review, check each committed file outside them is needed and tested, and name it and why in implement.done.",

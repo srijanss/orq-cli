@@ -1,70 +1,17 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
 
-use orq_orchestrator::{run_gate_stage, Gate, GateOutcome, RunRecord, RunStore};
+use orq_orchestrator::{run_gate_stage, Gate, GateOutcome, RunStore};
 
-struct World {
-    store: RunStore,
-    root: PathBuf,
-    worktree: PathBuf,
-    log: PathBuf,
-}
+use crate::support::{
+    folder_world, gate as steps, pair, sh, stage_kinds, strings as argv, FolderWorld as World,
+};
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-gate-stage-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    let log = root.join("gate.log");
-    World {
-        store,
-        root,
-        worktree,
-        log,
-    }
+    folder_world("orq-gate-stage", tag)
 }
 
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
-}
-
-fn steps(list: Vec<Vec<String>>) -> Gate {
-    Gate::Steps {
-        steps: list,
-        notes: Vec::new(),
-    }
-}
-
-fn kinds(w: &World) -> Vec<(String, Option<String>)> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| (e.kind, e.stage))
-        .collect()
-}
-
-fn verify(kind: &str) -> (String, Option<String>) {
-    (kind.to_string(), Some("verify".to_string()))
+fn verify(kind: &str) -> (String, String) {
+    pair("verify", kind)
 }
 
 #[test]
@@ -77,11 +24,11 @@ fn a_passing_gate_runs_every_step_in_the_worktree_and_logs_their_output() {
         sh(&format!("echo sec\"\"ond; touch {}", second_ran.display())),
     ]);
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     assert_eq!(outcome, GateOutcome::Passed);
     assert!(second_ran.exists(), "the second step ran");
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert!(log.contains("first") && log.contains("second"), "{log}");
     let worktree = fs::canonicalize(&w.worktree).unwrap();
     assert!(
@@ -89,12 +36,12 @@ fn a_passing_gate_runs_every_step_in_the_worktree_and_logs_their_output() {
         "steps run in the worktree: {log}"
     );
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [verify("stage.started"), verify("stage.completed")]
     );
     let done = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(done.payload["exit_code"], 0);
-    assert_eq!(done.payload["log"], w.log.to_str().unwrap());
+    assert_eq!(done.payload["log"], w.gate_log.to_str().unwrap());
 }
 
 #[test]
@@ -107,7 +54,7 @@ fn a_failing_step_stops_the_gate_and_records_its_exit_code() {
         sh(&format!("touch {}", marker.display())),
     ]);
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     assert_eq!(
         outcome,
@@ -117,10 +64,13 @@ fn a_failing_step_stops_the_gate_and_records_its_exit_code() {
         }
     );
     assert!(!marker.exists(), "later steps do not run");
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert!(log.contains("\nbroken\n"), "stderr is logged: {log}");
     assert!(!log.contains("first"), "{log}");
-    assert_eq!(kinds(&w), [verify("stage.started"), verify("stage.failed")]);
+    assert_eq!(
+        stage_kinds(&w.store),
+        [verify("stage.started"), verify("stage.failed")]
+    );
     let failed = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(failed.payload["exit_code"], 3);
     assert!(
@@ -138,7 +88,7 @@ fn a_step_that_cannot_start_fails_the_gate_without_an_exit_code() {
     let w = world("nostart");
     let gate = steps(vec![vec!["/nonexistent/orq-gate-tool".to_string()]]);
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     assert_eq!(
         outcome,
@@ -147,7 +97,10 @@ fn a_step_that_cannot_start_fails_the_gate_without_an_exit_code() {
             exit_code: None
         }
     );
-    assert_eq!(kinds(&w), [verify("stage.started"), verify("stage.failed")]);
+    assert_eq!(
+        stage_kinds(&w.store),
+        [verify("stage.started"), verify("stage.failed")]
+    );
 }
 
 #[test]
@@ -157,7 +110,7 @@ fn a_skipped_gate_records_why_and_runs_nothing() {
         reason: "no local gate detected".to_string(),
     };
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     assert_eq!(
         outcome,
@@ -165,10 +118,10 @@ fn a_skipped_gate_records_why_and_runs_nothing() {
             reason: "no local gate detected".to_string()
         }
     );
-    assert_eq!(kinds(&w), [verify("stage.skipped")]);
+    assert_eq!(stage_kinds(&w.store), [verify("stage.skipped")]);
     let event = w.store.events("run-1").unwrap().pop().unwrap();
     assert_eq!(event.payload["reason"], "no local gate detected");
-    assert!(!w.log.exists());
+    assert!(!w.gate_log.exists());
 }
 
 #[test]
@@ -177,14 +130,14 @@ fn a_disabled_gate_is_skipped_and_its_steps_never_run() {
     let marker = w.root.join("ran");
     let gate = steps(vec![sh(&format!("touch {}", marker.display()))]);
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, false, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, false, &w.gate_log).unwrap();
 
     let GateOutcome::Skipped { reason } = outcome else {
         panic!("expected skipped, got {outcome:?}")
     };
     assert!(reason.contains("disabled"), "{reason}");
     assert!(!marker.exists());
-    assert_eq!(kinds(&w), [verify("stage.skipped")]);
+    assert_eq!(stage_kinds(&w.store), [verify("stage.skipped")]);
 }
 
 #[cfg(unix)]
@@ -192,13 +145,20 @@ fn a_disabled_gate_is_skipped_and_its_steps_never_run() {
 fn the_gate_log_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let w = world("mode");
-    fs::write(&w.log, "old\n").unwrap();
-    fs::set_permissions(&w.log, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&w.gate_log, "old\n").unwrap();
+    fs::set_permissions(&w.gate_log, fs::Permissions::from_mode(0o644)).unwrap();
 
-    run_gate_stage(&w.store, "run-1", &steps(vec![sh("echo x")]), true, &w.log).unwrap();
+    run_gate_stage(
+        &w.store,
+        "run-1",
+        &steps(vec![sh("echo x")]),
+        true,
+        &w.gate_log,
+    )
+    .unwrap();
 
     assert_eq!(
-        fs::metadata(&w.log).unwrap().permissions().mode() & 0o777,
+        fs::metadata(&w.gate_log).unwrap().permissions().mode() & 0o777,
         0o600
     );
 }
@@ -209,7 +169,7 @@ fn a_log_path_that_is_a_symlink_is_refused_and_its_target_untouched() {
     let w = world("symlink");
     let target = w.root.join("victim");
     fs::write(&target, "precious\n").unwrap();
-    std::os::unix::fs::symlink(&target, &w.log).unwrap();
+    std::os::unix::fs::symlink(&target, &w.gate_log).unwrap();
     let marker = w.root.join("ran");
 
     let result = run_gate_stage(
@@ -217,7 +177,7 @@ fn a_log_path_that_is_a_symlink_is_refused_and_its_target_untouched() {
         "run-1",
         &steps(vec![sh(&format!("touch {}", marker.display()))]),
         true,
-        &w.log,
+        &w.gate_log,
     );
 
     assert!(result.is_err());
@@ -231,7 +191,7 @@ fn an_unknown_run_is_an_error_and_nothing_runs() {
     let marker = w.root.join("ran");
     let gate = steps(vec![sh(&format!("touch {}", marker.display()))]);
 
-    assert!(run_gate_stage(&w.store, "ghost", &gate, true, &w.log).is_err());
+    assert!(run_gate_stage(&w.store, "ghost", &gate, true, &w.gate_log).is_err());
     assert!(!marker.exists());
 }
 
@@ -249,7 +209,7 @@ fn a_step_that_never_ends_fails_the_gate_at_the_limit_and_leaves_nothing_running
         "run-1",
         &gate,
         true,
-        &w.log,
+        &w.gate_log,
         &[],
         Duration::from_secs(1),
     )
@@ -298,7 +258,7 @@ fn a_step_that_exits_early_takes_what_it_left_running_with_it_and_keeps_its_exit
         late.display()
     ))]);
 
-    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    let outcome = run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     assert_eq!(
         outcome,
@@ -343,7 +303,8 @@ fn cargo_calls(w: &World) -> Vec<String> {
 }
 
 fn run_with(w: &World, gate: &Gate, env: &[(String, String)]) -> GateOutcome {
-    orq_orchestrator::run_gate_stage_with_env(&w.store, "run-1", gate, true, &w.log, env).unwrap()
+    orq_orchestrator::run_gate_stage_with_env(&w.store, "run-1", gate, true, &w.gate_log, env)
+        .unwrap()
 }
 
 const LISTING: &str = r#"case "$*" in
@@ -361,7 +322,7 @@ fn a_cargo_test_step_is_counted_across_its_binaries_before_it_runs() {
         cargo_calls(&w),
         ["test --workspace -- --list", "test --workspace"]
     );
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     let total = orq_orchestrator::test_total_line(Some(4));
     let at = log.find(&total).unwrap_or_else(|| panic!("{log}"));
     assert!(at < log.find("the-tests-ran").unwrap(), "{log}");
@@ -427,7 +388,7 @@ fn a_count_that_fails_leaves_the_total_unknown_and_the_tests_still_decide() {
             "{tag}"
         );
         assert_eq!(cargo_calls(&w).len(), 2, "{tag}");
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert!(
             log.contains(&orq_orchestrator::test_total_line(None)),
             "{tag}: {log}"
@@ -446,11 +407,17 @@ fn a_count_that_hangs_is_stopped_and_the_tests_still_run() {
     let gate = steps(vec![cargo_step(&["test"])]);
     let limit = std::time::Duration::from_secs(1);
     let outcome = orq_orchestrator::run_gate_stage_with_limit(
-        &w.store, "run-1", &gate, true, &w.log, &env, limit,
+        &w.store,
+        "run-1",
+        &gate,
+        true,
+        &w.gate_log,
+        &env,
+        limit,
     )
     .unwrap();
     assert_eq!(outcome, GateOutcome::Passed);
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert!(
         log.contains(&orq_orchestrator::test_total_line(None)) && log.contains("the-tests-ran"),
         "{log}"
@@ -472,7 +439,9 @@ fn only_a_plain_cargo_test_step_is_counted() {
         cargo_calls(&w),
         ["clippy", "test -- --list", "+nightly test"]
     );
-    assert!(!fs::read_to_string(&w.log).unwrap().contains("tests to run"));
+    assert!(!fs::read_to_string(&w.gate_log)
+        .unwrap()
+        .contains("tests to run"));
 }
 
 #[test]
@@ -486,7 +455,7 @@ clippy*) cat '{log}' >> '{seen}' ; echo ==== >> '{seen}' ;;
 *--list*) cat '{log}' >> '{seen}' ; echo ==== >> '{seen}' ; echo '1 test, 0 benchmarks' ;;
 *) echo 'running 1 test'; echo 'test a ... ok' ;;
 esac"#,
-        log = w.log.display(),
+        log = w.gate_log.display(),
         seen = seen.display(),
     );
     let env = fake_cargo(&w, &script);
@@ -500,7 +469,7 @@ esac"#,
     for view in views {
         assert_eq!(orq_orchestrator::test_progress(view), None, "{view}");
     }
-    let finished = fs::read_to_string(&w.log).unwrap();
+    let finished = fs::read_to_string(&w.gate_log).unwrap();
     assert_eq!(
         orq_orchestrator::test_progress(&finished).map(|t| (t.done, t.total)),
         Some((1, 1))
@@ -531,7 +500,7 @@ fn a_test_target_with_its_own_harness_runs_once_and_leaves_the_total_unknown() {
         ),
     ]);
     let outcome = run_with(&w, &steps(vec![cargo_step(&["test", "--workspace"])]), &[]);
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert_eq!(outcome, GateOutcome::Passed, "{log}");
     assert_eq!(
         fs::read_to_string(w.worktree.join("ran"))
@@ -564,7 +533,7 @@ fn every_way_toml_can_spell_a_custom_harness_runs_the_target_once() {
             ),
         ]);
         let outcome = run_with(&w, &steps(vec![cargo_step(&["test", "--workspace"])]), &[]);
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert_eq!(outcome, GateOutcome::Passed, "{tag}: {log}");
         assert_eq!(
             fs::read_to_string(w.worktree.join("ran"))
@@ -585,7 +554,7 @@ fn a_comment_that_mentions_a_custom_harness_does_not_cost_the_percentage() {
         ("src/lib.rs", "#[test]\nfn unit() {}\n"),
     ]);
     let outcome = run_with(&w, &steps(vec![cargo_step(&["test", "--lib"])]), &[]);
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert_eq!(outcome, GateOutcome::Passed, "{log}");
     assert_eq!(
         orq_orchestrator::test_progress(&log).map(|t| (t.done, t.total)),
@@ -657,7 +626,7 @@ fn real_cargo_reports_as_many_results_as_it_listed_whatever_the_selection() {
             ("tests/it.rs", "#[test]\nfn one_more() {}\n"),
         ]);
         let outcome = run_with(&w, &steps(vec![cargo_step(args)]), &[]);
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert_eq!(outcome, GateOutcome::Passed, "{tag}: {log}");
         let progress = orq_orchestrator::test_progress(&log).map(|t| (t.done, t.total));
         assert_eq!(progress, Some((expected, expected)), "{tag}: {log}");
@@ -670,8 +639,8 @@ fn a_file_already_at_the_scratch_path_is_left_alone_and_only_costs_the_percentag
     let env = fake_cargo(&w, LISTING);
     // The names the scratch file has had or has: neither may be emptied or removed.
     let taken = [
-        w.log.with_extension("test-list"),
-        w.log
+        w.gate_log.with_extension("test-list"),
+        w.gate_log
             .with_extension(format!("test-list-{}", std::process::id())),
     ];
     for path in &taken {
@@ -689,7 +658,7 @@ fn a_file_already_at_the_scratch_path_is_left_alone_and_only_costs_the_percentag
             path.display()
         );
     }
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert!(log.contains("the-tests-ran"), "{log}");
     assert_eq!(orq_orchestrator::test_progress(&log), None, "{log}");
 }
@@ -740,10 +709,6 @@ fn tool_calls(w: &World, name: &str) -> Vec<String> {
         .collect()
 }
 
-fn argv(words: &[&str]) -> Vec<String> {
-    words.iter().map(|word| word.to_string()).collect()
-}
-
 /// A vitest that lists 3 tests as JSON when asked, and otherwise runs them, one file line each.
 const VITEST: &str = r#"case "$*" in
 *list*) echo '[{"name":"total > adds","file":"/w/src/a.test.ts"},{"name":"total > rounds","file":"/w/src/a.test.ts"},{"name":"coupon > applies","file":"/w/src/b.test.ts"}]' ;;
@@ -757,7 +722,7 @@ fn a_js_run_step_is_counted_by_listing_its_tests_before_it_runs() {
     let outcome = run_with(&w, &steps(vec![argv(&["vitest", "run", "src/"])]), &env);
     assert_eq!(outcome, GateOutcome::Passed);
     assert_eq!(tool_calls(&w, "vitest"), ["list --json src/", "run src/"]);
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     let total = orq_orchestrator::test_total_line(Some(3));
     let at = log.find(&total).unwrap_or_else(|| panic!("{log}"));
     assert!(at < log.find("src/a.test.ts").unwrap(), "{log}");
@@ -790,7 +755,7 @@ fn a_vitest_run_step_writes_its_listed_total_before_it_runs() {
             "run --reporter=default src/"
         ]
     );
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     let at = log
         .find(&orq_orchestrator::test_total_line(Some(3)))
         .unwrap_or_else(|| panic!("{log}"));
@@ -862,7 +827,7 @@ fn a_vitest_run_through_a_package_runner_or_its_script_is_listed_through_the_sam
             "{tag}: {calls:?}"
         );
         assert_eq!(calls.len(), 2, "{tag}: {calls:?}");
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert!(
             log.contains(&orq_orchestrator::test_total_line(Some(3))),
             "{tag}: {log}"
@@ -901,7 +866,7 @@ fn a_vitest_listing_that_fails_leaves_the_total_unknown_and_the_tests_still_deci
             "{tag}"
         );
         assert_eq!(tool_calls(&w, "vitest").len(), 2, "{tag}");
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert!(
             log.contains(&orq_orchestrator::test_total_line(None)) && log.contains("the-tests-ran"),
             "{tag}: {log}"
@@ -942,7 +907,9 @@ fn a_step_that_is_not_a_plain_vitest_run_gets_no_vitest_listing() {
             "{tag}"
         );
         assert!(
-            !fs::read_to_string(&w.log).unwrap().contains("tests to run"),
+            !fs::read_to_string(&w.gate_log)
+                .unwrap()
+                .contains("tests to run"),
             "{tag}"
         );
     }
@@ -960,7 +927,7 @@ fn a_vitest_script_package_json_that_is_not_a_plain_file_is_not_read_and_the_ste
         .success());
     let env = fake_tool(&w, "npm", "echo the-tests-ran");
     let (sent, received) = mpsc::channel();
-    let (store, log) = (RunStore::new(&w.root.join("state")), w.log.clone());
+    let (store, log) = (RunStore::new(&w.root.join("state")), w.gate_log.clone());
     std::thread::spawn(move || {
         let outcome = orq_orchestrator::run_gate_stage_with_env(
             &store,
@@ -982,7 +949,7 @@ fn a_vitest_script_package_json_that_is_not_a_plain_file_is_not_read_and_the_ste
         Ok(GateOutcome::Passed),
         "the gate waited on the package.json"
     );
-    assert!(fs::read_to_string(&w.log)
+    assert!(fs::read_to_string(&w.gate_log)
         .unwrap()
         .contains("the-tests-ran"));
 }
@@ -1018,7 +985,7 @@ fn a_vitest_listing_never_fetches_vitest_when_it_is_not_installed() {
             "{tag}: the listing fetched a package: {:?}",
             tool_calls(&w, step[0])
         );
-        let log = fs::read_to_string(&w.log).unwrap();
+        let log = fs::read_to_string(&w.gate_log).unwrap();
         assert!(
             log.contains(&orq_orchestrator::test_total_line(None)) && log.contains("the-tests-ran"),
             "{tag}: {log}"
@@ -1056,7 +1023,9 @@ fn a_vitest_script_with_a_bracket_glob_is_not_listed_since_its_shell_would_expan
             "{tag}"
         );
         assert!(
-            !fs::read_to_string(&w.log).unwrap().contains("tests to run"),
+            !fs::read_to_string(&w.gate_log)
+                .unwrap()
+                .contains("tests to run"),
             "{tag}"
         );
     }
@@ -1071,11 +1040,11 @@ fn the_gates_notes_open_its_log_so_a_fallback_to_cargo_test_is_said_first() {
     };
 
     assert_eq!(
-        run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap(),
+        run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap(),
         GateOutcome::Passed
     );
 
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert_eq!(
         log.lines().next(),
         Some("orq: cargo-nextest not found: running cargo test"),
@@ -1103,7 +1072,7 @@ fn a_test_nextest_passed_only_on_a_retry_is_recorded_as_flaky_before_the_stage_e
     assert_eq!(run_with(&w, &gate, &env), GateOutcome::Passed);
 
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [
             verify("stage.started"),
             verify("gate.flaky_tests"),
@@ -1130,11 +1099,13 @@ fn flaky_lines_from_a_step_that_is_not_nextest_are_not_looked_for() {
     assert_eq!(run_with(&w, &gate, &env), GateOutcome::Passed);
 
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [verify("stage.started"), verify("stage.completed")]
     );
     assert!(
-        fs::read_to_string(&w.log).unwrap().contains("FLAKY 3/3"),
+        fs::read_to_string(&w.gate_log)
+            .unwrap()
+            .contains("FLAKY 3/3"),
         "the step did print them"
     );
 }
@@ -1146,21 +1117,24 @@ fn a_gate_with_no_flaky_line_records_no_flaky_event_even_when_a_step_fails() {
         "echo '        PASS [   0.002s] orq-core a_steady_one'; exit 4",
     )]);
 
-    run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
-    assert_eq!(kinds(&w), [verify("stage.started"), verify("stage.failed")]);
+    assert_eq!(
+        stage_kinds(&w.store),
+        [verify("stage.started"), verify("stage.failed")]
+    );
 }
 
 #[test]
 fn a_gate_start_records_how_many_lines_its_log_had_before_the_attempt_wrote_to_it() {
     let w = world("log-line");
-    fs::write(&w.log, "earlier attempt\nits failure\n").unwrap();
+    fs::write(&w.gate_log, "earlier attempt\nits failure\n").unwrap();
     let gate = Gate::Steps {
         steps: vec![sh("echo checked")],
         notes: vec!["nextest is not installed".to_string()],
     };
 
-    run_gate_stage(&w.store, "run-1", &gate, true, &w.log).unwrap();
+    run_gate_stage(&w.store, "run-1", &gate, true, &w.gate_log).unwrap();
 
     let start = w
         .store
@@ -1178,7 +1152,7 @@ fn a_gate_start_records_how_many_lines_its_log_had_before_the_attempt_wrote_to_i
         "{}",
         start.payload
     );
-    let log = fs::read_to_string(&w.log).unwrap();
+    let log = fs::read_to_string(&w.gate_log).unwrap();
     assert_eq!(
         log.lines().nth(2),
         Some("orq: nextest is not installed"),

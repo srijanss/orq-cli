@@ -1,7 +1,9 @@
 //! Web push settings: which kinds of notification are on and which projects are muted, read and changed
 //! with a passkey session, and the Settings and project settings controls that change them.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, buttons, count, machine_settings, project_card, project_list, run as page, texts as shown,
+};
 use crate::web_push_session;
 
 use orq_core::storage::StorageRoots;
@@ -396,22 +398,6 @@ const SELECTORS: [&str; 22] = [
 ];
 const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 
-fn page(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn kinds(off: &[&str]) -> Value {
     json!({"kinds": orq_remote::web_push::KINDS.iter().map(|kind| json!({"kind": kind, "enabled": !off.contains(kind)})).collect::<Vec<_>>()})
 }
@@ -426,25 +412,11 @@ fn settings_page(push: Value, replies: Value, steps: Value) -> Option<Value> {
     for (route, reply) in replies.as_object().unwrap() {
         push_replies[route] = reply.clone();
     }
-    let settings = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}}});
+    let settings = machine_settings(false);
     page(json!({
         "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"}, "auth_replies": {"/auth/passkeys": {"passkeys": []}},
         "responses": [settings.clone(), settings], "push": push, "push_replies": push_replies, "user_agent": FIREFOX, "steps": steps, "selectors": SELECTORS
     }))
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
 }
 
 fn sent(out: &Value, method: &str) -> Vec<Value> {
@@ -846,8 +818,7 @@ fn enable_gives_up_when_no_service_worker_becomes_ready() {
 }
 
 fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 3, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    project_list(vec![project_card("alpha", 3), project_card("beta", 3)])
 }
 
 /// Beta's project settings, signed in with a passkey, with the given /api/push replies.
@@ -862,16 +833,6 @@ fn project_settings_page(replies: Value, steps: Value) -> Option<Value> {
         "url": "/projects/beta/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"}, "auth_replies": {"/auth/passkeys": {"passkeys": []}},
         "responses": [settings.clone(), projects(), settings, projects()], "push_replies": replies, "steps": steps, "selectors": SELECTORS
     }))
-}
-
-fn buttons(frame: &Value) -> Vec<String> {
-    frame["settled"]["buttons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 #[test]

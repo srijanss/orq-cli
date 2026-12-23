@@ -3,7 +3,9 @@ use std::process::Output;
 
 use orq_test_support::{write_ledger, write_ledger_bytes, GitFixture, LedgerEntry};
 
-fn features(repo: &Path) -> Output {
+use crate::support::stderr;
+
+pub(crate) fn features(repo: &Path) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
         .args(["features", "--repo"])
         .arg(repo)
@@ -28,11 +30,7 @@ fn each_repository_lists_only_its_own_features_as_json() {
     let a = features(repo_a.nested_dir());
     let b = features(repo_b.root());
 
-    assert!(
-        a.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&a.stderr)
-    );
+    assert!(a.status.success(), "stderr: {}", stderr(&a));
     let a: serde_json::Value = serde_json::from_slice(&a.stdout).unwrap();
     let b: serde_json::Value = serde_json::from_slice(&b.stdout).unwrap();
     assert_eq!(a.as_array().unwrap().len(), 2);
@@ -65,7 +63,7 @@ fn a_missing_ledger_exits_non_zero_with_the_reason_and_no_list() {
 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(&out);
     assert!(stderr.contains("missing"), "{stderr}");
     assert!(stderr.contains(".tdd-features.json"), "{stderr}");
 }
@@ -79,7 +77,7 @@ fn a_malformed_ledger_exits_non_zero_with_the_reason_and_no_list() {
 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(&out);
     assert!(stderr.contains("malformed"), "{stderr}");
 }
 
@@ -96,12 +94,8 @@ fn control_characters_from_the_ledger_never_reach_stderr_raw() {
 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    assert!(
-        !out.stderr.contains(&0x1b),
-        "{:?}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stderr).contains("malformed"));
+    assert!(!out.stderr.contains(&0x1b), "{:?}", stderr(&out));
+    assert!(stderr(&out).contains("malformed"));
 }
 
 #[test]
@@ -114,7 +108,7 @@ fn an_unreadable_ledger_exits_non_zero_with_the_reason_and_no_list() {
 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(&out);
     assert!(stderr.contains("unreadable"), "{stderr}");
     assert!(stderr.contains(".tdd-features.json"), "{stderr}");
 }

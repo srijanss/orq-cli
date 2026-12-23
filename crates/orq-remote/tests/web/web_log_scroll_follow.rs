@@ -3,35 +3,18 @@
 //! scroller is ten pixels a line in a box 30 high, with the scroll offset kept in range as a
 //! browser does: ten lines can scroll to 70, thirteen to 100.
 
-use crate::web_deps;
+use crate::web_deps::{self, buttons, has as says, log_replies as opened, shows, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const LOG: &str = "/projects/alpha/orchestrations/run-1/logs/stage.log";
 const EVERY: u64 = 30000;
 const BOX: &str = ".log-lines";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": LOG, "responses": responses, "steps": steps, "scroller": {"client": 30}});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    web_deps::run(
+        json!({"url": LOG, "responses": responses, "steps": steps, "scroller": {"client": 30}}),
+    )
 }
 
 fn page(count: usize) -> Value {
@@ -39,59 +22,12 @@ fn page(count: usize) -> Value {
     json!({"status": 200, "json": {"name": "stage.log", "lines": lines, "next_cursor": null, "truncated": false}})
 }
 
-fn run_page() -> Value {
-    let header = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "running", "stage": null, "started_at": null, "updated_at": null});
-    json!({"status": 200, "json": {"run": header, "events": [], "next_cursor": null}})
-}
-
-// A log address opens the run's page on its Logs tab: the run, the projects, its event stream and
-// its file list come first, then the page. Every refresh after that asks for the page, the list and
-// the run again, in that order.
-fn opened(name: &str, pages: &[Value]) -> Value {
-    let files = json!({"status": 200, "json": {"files": [{"name": name, "bytes": 9}]}});
-    let mut all = vec![
-        run_page(),
-        projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
-        files.clone(),
-        pages[0].clone(),
-    ];
-    for page in &pages[1..] {
-        all.extend([page.clone(), files.clone(), run_page()]);
-    }
-    Value::Array(all)
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn buttons(frame: &Value) -> Vec<String> {
-    frame["settled"]["buttons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
 fn top(frame: &Value) -> i64 {
     frame["settled"]["logTop"].as_i64().unwrap()
 }
 
-fn says(frame: &Value, text: &str) -> bool {
-    texts(frame).iter().any(|t| t == text)
-}
-
 fn waiting(frame: &Value) -> bool {
-    texts(frame).iter().any(|t| t.contains("new line"))
+    shows(frame, "new line")
 }
 
 #[test]
@@ -134,34 +70,31 @@ fn scrolling_up_pauses_following_and_counts_the_new_lines() {
 }
 
 #[test]
-fn a_log_opened_at_the_top_is_not_following_until_the_viewer_reaches_the_bottom() {
+fn a_log_taller_than_its_box_opens_at_its_end_and_follows() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(12)]),
         json!([{"submit": TOKEN}, {"tick": EVERY}]),
     ) else {
         return;
     };
+    assert_eq!(top(&out["frames"][1]), 70, "{out}");
     let frame = &out["frames"][2];
-    assert_eq!(
-        top(frame),
-        0,
-        "it was never scrolled, so it is not moved: {out}"
-    );
-    assert!(says(frame, "2 new lines"), "{:?}", texts(frame));
+    assert_eq!(top(frame), 90, "{out}");
+    assert!(!waiting(frame), "{:?}", texts(frame));
 }
 
 #[test]
 fn one_new_line_is_singular() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(11)]),
-        json!([{"submit": TOKEN}, {"tick": EVERY}]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}]),
     ) else {
         return;
     };
     assert!(
-        says(&out["frames"][2], "1 new line"),
+        says(&out["frames"][3], "1 new line"),
         "{:?}",
-        texts(&out["frames"][2])
+        texts(&out["frames"][3])
     );
 }
 
@@ -169,14 +102,14 @@ fn one_new_line_is_singular() {
 fn jump_to_latest_scrolls_to_the_bottom_clears_the_count_and_follows_again() {
     let Some(out) = run(
         opened("stage.log", &[page(10), page(13), page(15)]),
-        json!([{"submit": TOKEN}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}]),
+        json!([{"submit": TOKEN}, {"scrollto": BOX, "top": 0}, {"tick": EVERY}, {"click": "[data-jump-latest]"}, {"tick": EVERY}]),
     ) else {
         return;
     };
-    let jumped = &out["frames"][3];
+    let jumped = &out["frames"][4];
     assert_eq!(top(jumped), 100, "{out}");
     assert!(!waiting(jumped), "{:?}", texts(jumped));
-    assert_eq!(top(&out["frames"][4]), 120, "following again: {out}");
+    assert_eq!(top(&out["frames"][5]), 120, "following again: {out}");
 }
 
 #[test]

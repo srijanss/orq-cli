@@ -1,87 +1,30 @@
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-
 use orq_test_support::GitFixture;
 
-struct Sandbox {
-    home: PathBuf,
-}
-
-impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-build-risks-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        Sandbox { home }
-    }
-
-    fn orq(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("GITHUB_TOKEN");
-        command.output().unwrap()
-    }
-}
-
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
+use crate::review_report_cli::{commit, Sandbox};
+use crate::support::{head_of, stderr, text};
 
 /// Build a report for a change that touches an auth file, with the given review input text.
 fn built(tag: &str, review_input: &str) -> (Sandbox, serde_json::Value, String) {
-    let sandbox = Sandbox::new(tag);
+    let sandbox = Sandbox::new("orq-build-risks", tag);
     let fixture = GitFixture::new();
-    let base = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(fixture.root());
     std::fs::create_dir_all(fixture.root().join("src/auth")).unwrap();
     std::fs::write(fixture.root().join("src/auth/login.rs"), "fn x() {}\n").unwrap();
-    git(fixture.root(), &["add", "-A"]);
-    git(fixture.root(), &["commit", "--quiet", "-m", "auth"]);
+    commit(fixture.root(), "auth");
     let input = sandbox.home.join("review-input.json");
     std::fs::write(&input, review_input).unwrap();
-    let out = sandbox.orq(&[
-        "review",
-        "build",
+    let out = sandbox.build(
         "run-1",
-        "--repo",
-        fixture.root().to_str().unwrap(),
-        "--feature",
+        fixture.root(),
         "feat",
-        "--base",
         &base,
-        "--review-input",
-        input.to_str().unwrap(),
-    ]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        &["--review-input", input.to_str().unwrap()],
     );
+    assert!(out.status.success(), "{}", stderr(&out));
     let json = sandbox.orq(&["review", "show", "run-1", "--json"]);
-    let text = sandbox.orq(&["review", "show", "run-1"]);
+    let shown = sandbox.orq(&["review", "show", "run-1"]);
     let value = serde_json::from_slice(&json.stdout).unwrap();
-    (
-        sandbox,
-        value,
-        String::from_utf8_lossy(&text.stdout).into_owned(),
-    )
+    (sandbox, value, text(&shown.stdout))
 }
 
 #[test]

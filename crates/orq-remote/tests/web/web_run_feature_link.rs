@@ -1,32 +1,14 @@
 //! A run's page and the runs table link to the run's feature, so its description, dependencies and
 //! run history are one click away.
 
-use crate::web_deps;
+use crate::web_deps::{self, ledger_feature, two_projects as projects, urls, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps, "selectors": ["a[data-run-feature]"]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": ["a[data-run-feature]"]}),
+    )
 }
 
 fn header(feature: &str) -> Value {
@@ -38,7 +20,7 @@ fn page(run: Value) -> Value {
 }
 
 fn ledger(name: &str) -> Value {
-    json!({"status": 200, "json": {"features": [{"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null}]}})
+    json!({"status": 200, "json": {"features": [ledger_feature(name, "pending")]}})
 }
 
 fn feature_links(frame: &Value) -> Vec<String> {
@@ -48,16 +30,6 @@ fn feature_links(frame: &Value) -> Vec<String> {
         .iter()
         .filter(|l| l["href"].as_str().unwrap_or("").contains("/features/"))
         .filter_map(|l| l["href"].as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn urls(out: &Value) -> Vec<String> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["url"].as_str())
         .map(String::from)
         .collect()
 }

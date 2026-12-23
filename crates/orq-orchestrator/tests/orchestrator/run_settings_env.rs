@@ -1,16 +1,8 @@
 //! The `[env]` table of `.orq/run.toml`: variables a project gives its runs.
 
-use std::fs;
-
 use orq_orchestrator::load_run_settings;
-use orq_test_support::GitFixture;
 
-fn repo_with(run_toml: &str) -> GitFixture {
-    let repo = GitFixture::new();
-    fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    fs::write(repo.root().join(".orq/run.toml"), run_toml).unwrap();
-    repo
-}
+use crate::support::repo_with;
 
 fn settings_error(run_toml: &str) -> String {
     let repo = repo_with(run_toml);

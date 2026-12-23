@@ -1,39 +1,19 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    plan_reap, reap_run, record_run_completed, Event, ReapVerdict, RunRecord, RunStore,
+    plan_reap, reap_run, record_run_completed, ReapVerdict, RunRecord, RunStore,
 };
 use orq_test_support::FakeProvider;
 
+use crate::support::{
+    add_worktree, append_event, commit_all, commit_file, git, init_repo, record_review_created,
+    run_record, scratch,
+};
+
 const WAIT: Duration = Duration::from_secs(10);
 const OTHER: &str = "3333333333333333333333333333333333333333";
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 #[derive(Clone, Copy)]
 struct Case {
@@ -81,38 +61,20 @@ struct Planned {
 }
 
 fn scenario(tag: &str, case: Case) -> Planned {
-    let root =
-        orq_test_support::process_temp_dir().join(format!("orq-reap-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-reap", tag);
     let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
+    let base = init_repo(&repo);
     git(
         &repo,
         &["remote", "add", "origin", "https://github.example/o/r.git"],
     );
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
     fs::write(repo.join(".git/info/exclude"), "*.log\nnode_modules/\n").unwrap();
     let worktree = if case.inside_worktrees_dir {
         repo.join(".claude/worktrees/fix--COM-02")
     } else {
         root.join("elsewhere")
     };
-    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
+    add_worktree(&repo, "fix--COM-02", &worktree);
     fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
     if case.deps != Deps::None {
         fs::create_dir_all(worktree.join("web")).unwrap();
@@ -121,14 +83,10 @@ fn scenario(tag: &str, case: Case) -> Planned {
             fs::write(worktree.join("web/package-lock.json"), "{}\n").unwrap();
         }
     }
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-    let tip = git(&worktree, &["rev-parse", "HEAD"]);
+    let tip = commit_all(&worktree, "mine");
     if case.detached_ahead {
         git(&worktree, &["checkout", "-q", "--detach"]);
-        fs::write(worktree.join("only-here.txt"), "unpushed\n").unwrap();
-        git(&worktree, &["add", "."]);
-        git(&worktree, &["commit", "-q", "-m", "only here"]);
+        commit_file(&worktree, "only-here.txt", "unpushed\n", "only here");
     }
     if case.dirty {
         fs::write(worktree.join("scratch.txt"), "x\n").unwrap();
@@ -144,50 +102,15 @@ fn scenario(tag: &str, case: Case) -> Planned {
 
     let store = RunStore::new(&root.join("state"));
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
         base_sha: base,
-        branch: "fix--COM-02".to_string(),
-        worktree: worktree.clone(),
         repository: "https://github.example/o/r".to_string(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", &worktree)
     };
     store.create(&record).unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "e-created".to_string(),
-            run_id: record.run_id.clone(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: "review.created".to_string(),
-            stage: Some("review_request".to_string()),
-            attempt: 1,
-            occurred_at: "2026-01-01T00:00:00Z".to_string(),
-            payload: serde_json::json!({ "url": "https://github.example/o/r/pull/7", "id": "7", "provider": "github" }),
-        })
-        .unwrap();
+    record_review_created(&store, "7");
     if case.paused {
         for kind in ["run.pause_requested", "run.paused"] {
-            store
-                .append_event(&Event {
-                    schema_version: 1,
-                    event_id: format!("e-{kind}"),
-                    run_id: record.run_id.clone(),
-                    project_id: record.project_id.clone(),
-                    feature_id: record.feature_id.clone(),
-                    kind: kind.to_string(),
-                    stage: None,
-                    attempt: 1,
-                    occurred_at: "2026-01-01T00:00:01Z".to_string(),
-                    payload: serde_json::json!({}),
-                })
-                .unwrap();
+            append_event(&store, "run-1", kind, serde_json::json!({}));
         }
     }
     if case.finished {

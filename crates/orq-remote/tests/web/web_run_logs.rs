@@ -1,33 +1,14 @@
 //! A run's logs sit under the run page's Logs tab: the files it wrote, then one file's redacted lines
 //! a page at a time, without leaving the run's page. The Timeline tab shows the run's steps.
 
-use crate::web_deps;
+use crate::web_deps::{self, quiet_stream as stream, texts, two_projects as projects, urls, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn files(list: Value) -> Value {
@@ -38,34 +19,12 @@ fn lines(name: &str, lines: Value, next: Value, truncated: bool) -> Value {
     json!({"status": 200, "json": {"name": name, "lines": lines, "next_cursor": next, "truncated": truncated}})
 }
 
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
 fn timeline() -> Value {
     let header = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "failed", "stage": null, "started_at": null, "updated_at": null});
     json!({"status": 200, "json": {"run": header, "events": [], "next_cursor": null}})
 }
 
-// The run page follows its events, so its stream is the third request; the logs come after it.
-fn stream() -> Value {
-    json!({"status": 200, "stream": [], "end": "hold"})
-}
-
-fn urls(out: &Value) -> Vec<String> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["url"].as_str().unwrap_or("").to_string())
-        .collect()
-}
+// The run page follows its events, so its stream (`stream()`) is the third request; the logs come after it.
 
 #[test]
 fn the_logs_tab_lists_the_files_with_their_sizes_and_opens_the_first_without_leaving_the_run_page()
@@ -96,7 +55,7 @@ fn the_logs_tab_lists_the_files_with_their_sizes_and_opens_the_first_without_lea
         format!("Bearer {TOKEN}")
     );
     assert_eq!(
-        out["requests"][4]["url"], "/api/projects/alpha/runs/run-1/logs/implement.log",
+        out["requests"][4]["url"], "/api/projects/alpha/runs/run-1/logs/implement.log/after/latest",
         "{out}"
     );
     let t = texts(&out["frames"][2]);
@@ -302,13 +261,13 @@ fn every_file_name_the_server_lists_can_be_opened() {
     };
     assert_eq!(
         urls(&out)[4],
-        "/api/projects/alpha/runs/run-1/logs/my%20build%20%C3%A9.log",
+        "/api/projects/alpha/runs/run-1/logs/my%20build%20%C3%A9.log/after/latest",
         "{out}"
     );
     assert!(texts(&out["frames"][2]).iter().any(|x| x == "ok"), "{out}");
     assert_eq!(
         urls(&out)[5],
-        "/api/projects/alpha/runs/run-1/logs/a%2Bb%20(1).log",
+        "/api/projects/alpha/runs/run-1/logs/a%2Bb%20(1).log/after/latest",
         "{out}"
     );
     assert!(

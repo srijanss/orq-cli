@@ -61,6 +61,9 @@ struct RunArgs {
     answer: Option<String>,
     /// Set by a detached launch for the runner it starts; not meant for people.
     run_id: Option<String>,
+    /// Set by the queue's launch, which pulled the target just before: the run does not pull it
+    /// again. Not meant for people.
+    target_pulled: bool,
 }
 
 /// The `orq run` flags that take a value; parsing and forwarding both read this list.
@@ -102,6 +105,7 @@ fn parse_run_args(args: &[OsString]) -> Option<RunArgs> {
             "--set-aside" => parsed.set_aside = true,
             "--fix-conflicts" => parsed.fix_conflicts = true,
             "--review-again" => parsed.review_again = true,
+            "--target-pulled" => parsed.target_pulled = true,
             name if RUN_VALUE_FLAGS.contains(&name) => {
                 let value = iter.next()?;
                 match name {
@@ -177,19 +181,6 @@ fn resumable_features(
         .ok_or("cannot locate the Orq state directory: neither XDG_STATE_HOME nor HOME is set")?;
     let store = orq_orchestrator::RunStore::new(&root);
     orq_orchestrator::resumable_members(&store, &pipeline::project_id(project), members)
-}
-
-/// The feature ids of the ledger's quick fixes, as the run store names a run's feature; an id
-/// another entry's name shares is none ([`orq_orchestrator::quick_fix_ids`]).
-fn quick_fixes(ledger: &[orq_features::FeatureEntry]) -> Vec<String> {
-    orq_orchestrator::quick_fix_ids(
-        ledger
-            .iter()
-            .map(|entry| (entry.feature_name.as_str(), entry.quick_fix)),
-    )
-    .into_iter()
-    .map(|(id, _)| id)
-    .collect()
 }
 
 /// `orq run --repo <path> --feature <id> --remote <name> --target <branch>`: check that the
@@ -469,7 +460,6 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         Err(message) => return fail(message),
     };
     let delivery = named_delivery.unwrap_or(project_settings.delivery);
-    let quick_fixes = quick_fixes(&ledger);
     let project_limits = (
         project_settings.max_active_runs,
         project_settings.min_free_disk_gb,
@@ -620,7 +610,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
         min_free_disk_gb: project_limits.1,
         delivery_review,
         pull_target_before_runs,
-        quick_fixes: &quick_fixes,
+        target_pulled: parsed.target_pulled,
         machine: machine_limits,
     };
     let busy = |active: &str| {
@@ -721,7 +711,7 @@ fn run_as(args: &[OsString], resuming: Option<&str>) -> ExitCode {
                 | pipeline::Ending::Paused
                 | pipeline::Ending::Merged
                 | pipeline::Ending::Completed => 0,
-                pipeline::Ending::Blocked | pipeline::Ending::NeedsReview => EXIT_BLOCKED,
+                pipeline::Ending::Blocked => EXIT_BLOCKED,
                 pipeline::Ending::Failed => EXIT_FAILED,
             })
         }

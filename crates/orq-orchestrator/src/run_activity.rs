@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use crate::run_status::{summarize_run, RunPhase};
+use crate::needs_input::open_need;
+use crate::run_status::{owner_alive, summarize_run, summarize_run_with, RunPhase};
 use crate::store::Event;
 
 /// A look at the newest log of a run.
@@ -61,6 +62,23 @@ pub fn run_activity(events: &[Event], log: Option<&LogTail>, stuck_after: Durati
         quiet_for: log.map(|l| l.quiet_for),
         may_be_stuck: running && !between_stages && log.is_some_and(|l| l.quiet_for > stuck_after),
     }
+}
+
+/// Whether the run is one that should be getting on by itself: it has not ended or stopped, and waits
+/// neither for a person's answer nor for CI, which has a time limit of its own. That limit is kept by the
+/// run's process: with the process not `alive` (see [`crate::process_is_alive`]), nothing waits for CI any more.
+pub fn expected_to_move(events: &[Event], alive: &dyn Fn(u32, Option<u64>) -> bool) -> bool {
+    let running = matches!(
+        summarize_run_with(events, alive).phase,
+        RunPhase::Running | RunPhase::PauseRequested
+    );
+    let waits_for_ci = events
+        .iter()
+        .rev()
+        .find(|e| e.kind.starts_with("stage."))
+        .is_some_and(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("ci"))
+        && owner_alive(events, alive) != Some(false);
+    running && !waits_for_ci && open_need(events).is_none()
 }
 
 /// How far a test run has come, read from `cargo test`, cargo-nextest, pytest or vitest output.

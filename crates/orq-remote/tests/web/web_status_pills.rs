@@ -5,37 +5,18 @@
 //! for the markup and measured in a real headless Chromium, in both themes, for the layout and contrast.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, last, project_list, run_row, settled, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn jsdom(url: &str, responses: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors, "token": TOKEN});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settled(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": [{"submit": TOKEN}], "selectors": selectors, "token": TOKEN}),
+    )
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    settled(out)["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}: {out}"))
+    web_deps::count(last(out), selector)
 }
 
 fn texts(out: &Value) -> Vec<String> {
@@ -53,11 +34,7 @@ fn project() -> Value {
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [project()]}})
-}
-
-fn run_row(id: &str, state: &str) -> Value {
-    json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
+    project_list(vec![project()])
 }
 
 #[test]

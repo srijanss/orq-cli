@@ -3,11 +3,12 @@
 //! "Save implementer: {harness} {model}?" and sends `{implementer: {harness, model}, version}`. A refusal
 //! shows the server's reason; a 409 offers Reload. After a save the settings are read again.
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, last, posts, run, sent_body as body, texts as shown, with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 7] = [
     "[data-agent-edit]",
     "[data-agent-harness]",
@@ -17,22 +18,6 @@ const SELECTORS: [&str; 7] = [
     "[data-cancel]",
     "[data-settings-reload]",
 ];
-
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
 
 fn settings(on: bool, implementer_model: &str) -> Value {
     let implementer = json!({"harness": "claude", "model": implementer_model, "effort": null});
@@ -44,41 +29,8 @@ fn options() -> Value {
 }
 
 fn as_token(responses: Value, steps: Value) -> Option<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps.as_array().unwrap().iter().cloned());
+    let all = with_token(steps);
     run(json!({"url": "/settings", "responses": responses, "steps": all, "selectors": SELECTORS}))
-}
-
-fn shown(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
-}
-
-fn body(request: &Value) -> Value {
-    serde_json::from_str(request["body"].as_str().unwrap()).unwrap()
 }
 
 #[test]

@@ -6,61 +6,27 @@
 //! asks floats at the ⋯ button. The project pickers are listboxes the keyboard can drive.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{
+    count, focused, last, ledger_feature as feature, no_runs, project_card, run, run_row as one,
+    texts, two_projects as projects, with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn project(id: &str) -> Value {
-    json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24})
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    project_card(id, 1)
 }
 
 fn ledger() -> Value {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     json!({"status": 200, "json": {"features": [feature("sketch", "draft"), feature("next-one", "pending")], "remote_actions": true}})
-}
-
-fn no_runs() -> Value {
-    json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0}})
 }
 
 fn fields() -> Value {
     json!({"status": 200, "json": {"fields": {"name": "next-one", "description": "One thing", "depends_on": [], "parallelizable": null, "test_file": "tests/one.rs", "target_files": ["src/one.rs"]}, "version": "v1"}})
 }
 
-fn one(id: &str, state: &str) -> Value {
-    json!({"run_id": id, "feature": "f-".to_string() + id, "state": state, "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"})
-}
-
 fn held() -> Value {
     json!({"status": 200, "json": {}, "hold": "fetch"})
-}
-
-fn with_token(steps: Vec<Value>) -> Vec<Value> {
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    all
 }
 
 fn detail(extra: Vec<Value>, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
@@ -84,32 +50,6 @@ fn runs_page(
     run(
         json!({"url": "/projects/alpha/orchestrations", "responses": responses, "steps": with_token(steps), "selectors": selectors, "phone": phone}),
     )
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} is not measured"))
-}
-
-fn focused(frame: &Value, selector: &str) -> bool {
-    frame["settled"]["focusMatches"][selector]
-        .as_bool()
-        .unwrap_or_else(|| panic!("{selector} is not measured"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
 }
 
 const SENDING: [&str; 3] = [

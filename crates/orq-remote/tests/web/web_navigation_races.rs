@@ -1,11 +1,9 @@
 //! A slow answer for a page the person has already left must not change the
 //! page they are on, nor take their token away.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
     let dir = env!("CARGO_MANIFEST_DIR");
@@ -39,13 +37,7 @@ fn report() -> Value {
 }
 
 fn texts(out: &Value, frame: usize) -> String {
-    out["frames"][frame]["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
+    joined_texts(&out["frames"][frame])
 }
 
 /// Opens the run, goes back to the list while the detail is still pending, then

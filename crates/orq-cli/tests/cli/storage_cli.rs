@@ -1,39 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::{Command, Output};
 
 use orq_orchestrator::{Event, RunRecord, RunStore};
 
-struct Sandbox {
-    home: PathBuf,
-}
+use crate::review_report_cli::Sandbox;
+use crate::support::printed;
 
 impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-storage-cli-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        Sandbox { home }
-    }
-
-    fn orq(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.output().unwrap()
-    }
-
-    fn data_file(&self, rel: &str) -> PathBuf {
-        self.home.join("data/orq").join(rel)
+    pub(crate) fn data_file(&self, rel: &str) -> PathBuf {
+        self.data().join(rel)
     }
 
     /// A finished run, ended long ago, with a log of `bytes` bytes.
-    fn failed_run(&self, run_id: &str, ended: &str, bytes: usize) {
+    pub(crate) fn failed_run(&self, run_id: &str, ended: &str, bytes: usize) {
         let store = RunStore::new(&self.home.join("state/orq"));
         store
             .create(&RunRecord {
@@ -71,39 +50,31 @@ impl Sandbox {
     }
 }
 
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 #[test]
 fn status_and_list_describe_orqs_own_run_files() {
-    let s = Sandbox::new("status");
+    let s = Sandbox::new("orq-storage-cli", "status");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 2048);
     let status = s.orq(&["storage", "status"]);
-    assert!(status.status.success(), "{}", text(&status));
-    let out = text(&status);
+    assert!(status.status.success(), "{}", printed(&status));
+    let out = printed(&status);
     assert!(out.contains("old-run") || out.contains("log"), "{out}");
     assert!(out.contains("2.0 KiB") || out.contains("2048"), "{out}");
     let list = s.orq(&["storage", "list"]);
-    assert!(list.status.success(), "{}", text(&list));
+    assert!(list.status.success(), "{}", printed(&list));
     assert!(
-        text(&list).contains("runs/old-run/events.jsonl"),
+        printed(&list).contains("runs/old-run/events.jsonl"),
         "{}",
-        text(&list)
+        printed(&list)
     );
 }
 
 #[test]
 fn a_dry_run_shows_what_how_much_and_why_and_removes_nothing() {
-    let s = Sandbox::new("dry");
+    let s = Sandbox::new("orq-storage-cli", "dry");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 2048);
     let out = s.orq(&["storage", "prune", "--dry-run"]);
-    assert!(out.status.success(), "{}", text(&out));
-    let shown = text(&out);
+    assert!(out.status.success(), "{}", printed(&out));
+    let shown = printed(&out);
     assert!(shown.contains("runs/old-run/events.jsonl"), "{shown}");
     assert!(shown.contains("KiB") || shown.contains("2048"), "{shown}");
     assert!(
@@ -117,24 +88,24 @@ fn a_dry_run_shows_what_how_much_and_why_and_removes_nothing() {
 
 #[test]
 fn prune_removes_old_finished_runs_files_and_a_second_prune_finds_nothing() {
-    let s = Sandbox::new("prune");
+    let s = Sandbox::new("orq-storage-cli", "prune");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 2048);
     s.failed_run("fresh-run", "2999-01-01T00:00:00Z", 10);
     let out = s.orq(&["storage", "prune"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     assert!(!s.data_file("runs/old-run/events.jsonl").exists());
     assert!(s.data_file("runs/fresh-run/events.jsonl").exists());
     assert!(
-        text(&out).contains("2.0 KiB") || text(&out).contains("2048"),
+        printed(&out).contains("2.0 KiB") || printed(&out).contains("2048"),
         "{}",
-        text(&out)
+        printed(&out)
     );
     let again = s.orq(&["storage", "prune"]);
-    assert!(again.status.success(), "{}", text(&again));
+    assert!(again.status.success(), "{}", printed(&again));
     assert!(
-        text(&again).contains("Nothing to prune"),
+        printed(&again).contains("Nothing to prune"),
         "{}",
-        text(&again)
+        printed(&again)
     );
 }
 
@@ -142,18 +113,18 @@ const PINS_REMOVED: &str = "run pins were removed: storage cleanup asks before r
 
 #[test]
 fn run_pin_and_unpin_are_gone_and_say_so() {
-    let s = Sandbox::new("pin-removed");
+    let s = Sandbox::new("orq-storage-cli", "pin-removed");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 100);
     for command in ["pin", "unpin"] {
         let out = s.orq(&["run", command, "old-run"]);
-        assert_eq!(out.status.code(), Some(2), "{command}: {}", text(&out));
+        assert_eq!(out.status.code(), Some(2), "{command}: {}", printed(&out));
         assert!(
-            text(&out).contains(PINS_REMOVED),
+            printed(&out).contains(PINS_REMOVED),
             "{command}: {}",
-            text(&out)
+            printed(&out)
         );
     }
-    let usage = text(&s.orq(&["storage", "frobnicate"]));
+    let usage = printed(&s.orq(&["storage", "frobnicate"]));
     assert!(
         !usage.contains("run pin"),
         "the usage no longer offers pins: {usage}"
@@ -162,13 +133,13 @@ fn run_pin_and_unpin_are_gone_and_say_so() {
 
 #[test]
 fn storage_status_has_no_pinned_line_and_prune_removes_a_run_that_would_once_have_been_pinned() {
-    let s = Sandbox::new("no-pins");
+    let s = Sandbox::new("orq-storage-cli", "no-pins");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 100);
-    let status = text(&s.orq(&["storage", "status"]));
+    let status = printed(&s.orq(&["storage", "status"]));
     assert!(!status.to_lowercase().contains("pinned"), "{status}");
     let pruned = s.orq(&["storage", "prune"]);
-    assert!(pruned.status.success(), "{}", text(&pruned));
-    assert!(!text(&pruned).contains("pinned"), "{}", text(&pruned));
+    assert!(pruned.status.success(), "{}", printed(&pruned));
+    assert!(!printed(&pruned).contains("pinned"), "{}", printed(&pruned));
     assert!(!s.data_file("runs/old-run/events.jsonl").exists());
 }
 
@@ -213,17 +184,17 @@ fn has_pins_table(db: &rusqlite::Connection) -> bool {
 
 #[test]
 fn an_empty_pins_table_is_dropped_without_a_word() {
-    let s = Sandbox::new("pins-empty");
+    let s = Sandbox::new("orq-storage-cli", "pins-empty");
     let db = database_from_before_pins_were_removed(&s, &[]);
     let status = s.orq(&["storage", "status"]);
-    assert!(status.status.success(), "{}", text(&status));
-    assert!(!text(&status).contains("pinned"), "{}", text(&status));
+    assert!(status.status.success(), "{}", printed(&status));
+    assert!(!printed(&status).contains("pinned"), "{}", printed(&status));
     assert!(!has_pins_table(&db), "the empty table is dropped");
 }
 
 #[test]
 fn pins_left_from_before_are_mentioned_once_by_storage_status_and_then_forgotten() {
-    let s = Sandbox::new("pins-kept");
+    let s = Sandbox::new("orq-storage-cli", "pins-kept");
     let db = database_from_before_pins_were_removed(&s, &["run-a", "run-b"]);
     s.failed_run("run-a", "2020-01-01T00:00:00Z", 100);
     assert!(s.orq(&["storage", "prune", "--dry-run"]).status.success());
@@ -233,15 +204,15 @@ fn pins_left_from_before_are_mentioned_once_by_storage_status_and_then_forgotten
     );
 
     let first = s.orq(&["storage", "status"]);
-    assert!(first.status.success(), "{}", text(&first));
+    assert!(first.status.success(), "{}", printed(&first));
     assert!(
-        text(&first).contains(
+        printed(&first).contains(
             "2 runs were pinned before pins were removed: they're now pruned like any other run"
         ),
         "{}",
-        text(&first)
+        printed(&first)
     );
-    let second = text(&s.orq(&["storage", "status"]));
+    let second = printed(&s.orq(&["storage", "status"]));
     assert!(!second.contains("pinned"), "said once: {second}");
     assert!(!has_pins_table(&db));
 
@@ -254,14 +225,14 @@ fn pins_left_from_before_are_mentioned_once_by_storage_status_and_then_forgotten
 
 #[test]
 fn an_unknown_storage_command_is_a_usage_error() {
-    let s = Sandbox::new("usage");
+    let s = Sandbox::new("orq-storage-cli", "usage");
     let out = s.orq(&["storage", "frobnicate"]);
-    assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
 }
 
 #[test]
 fn a_dry_run_leaves_an_interrupted_prunes_journal_untouched() {
-    let s = Sandbox::new("dry-journal");
+    let s = Sandbox::new("orq-storage-cli", "dry-journal");
     // Opening the database through the CLI creates it; then plant an interrupted removal of a file that is gone.
     assert!(s.orq(&["storage", "status"]).status.success());
     let db = s.data_file("orq.db");
@@ -272,7 +243,7 @@ fn a_dry_run_leaves_an_interrupted_prunes_journal_untouched() {
     drop(store);
 
     let out = s.orq(&["storage", "prune", "--dry-run"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     let store = orq_core::store::Store::open(&db).unwrap();
     assert_eq!(
         store.pending_removals().unwrap().len(),
@@ -281,7 +252,7 @@ fn a_dry_run_leaves_an_interrupted_prunes_journal_untouched() {
     );
 
     let out = s.orq(&["storage", "prune"]);
-    assert!(out.status.success(), "{}", text(&out));
+    assert!(out.status.success(), "{}", printed(&out));
     assert!(
         store.pending_removals().unwrap().is_empty(),
         "a real prune settles it"
@@ -290,16 +261,16 @@ fn a_dry_run_leaves_an_interrupted_prunes_journal_untouched() {
 
 #[test]
 fn status_reports_the_last_real_cleanup_and_a_dry_run_does_not_count() {
-    let s = Sandbox::new("last-cleanup");
+    let s = Sandbox::new("orq-storage-cli", "last-cleanup");
     s.failed_run("old-run", "2020-01-01T00:00:00Z", 100);
-    assert!(text(&s.orq(&["storage", "status"])).contains("last cleanup: never"));
+    assert!(printed(&s.orq(&["storage", "status"])).contains("last cleanup: never"));
     s.orq(&["storage", "prune", "--dry-run"]);
     assert!(
-        text(&s.orq(&["storage", "status"])).contains("last cleanup: never"),
+        printed(&s.orq(&["storage", "status"])).contains("last cleanup: never"),
         "a preview is not a cleanup"
     );
     s.orq(&["storage", "prune"]);
-    let after = text(&s.orq(&["storage", "status"]));
+    let after = printed(&s.orq(&["storage", "status"]));
     assert!(
         after.contains("last cleanup:") && !after.contains("last cleanup: never"),
         "{after}"

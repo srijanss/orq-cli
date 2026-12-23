@@ -4,14 +4,12 @@ use std::time::{Duration, Instant};
 
 use orq_orchestrator::run_in_terminal;
 
+use crate::support;
+
 const LONG: Duration = Duration::from_secs(30);
 
 fn scratch(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-terminal-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    support::scratch("orq-terminal", tag)
 }
 
 fn shell(dir: &Path, script: &str) -> Command {

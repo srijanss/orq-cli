@@ -1,73 +1,21 @@
-use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use orq_orchestrator::{plan_resume, record_launch, RunRecord, RunStore};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{add_run_worktree, init_repo, run_record, scratch};
 
 /// A repository with a run that was launched by `pid` and never recorded an ending.
 fn launched_run(tag: &str, pid: u32) -> (RunStore, PathBuf) {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-resume-interrupted-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-resume-interrupted", tag);
     let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let worktree = repo.join(".claude/worktrees/fix--COM-02");
-    fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
+    let base_sha = init_repo(&repo);
+    let worktree = add_run_worktree(&repo, "fix--COM-02");
     let store = RunStore::new(&root.join("state"));
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "repo-1".into(),
-        feature_id: "COM-02".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: git(&repo, &["rev-parse", "main"]),
-        branch: "fix--COM-02".into(),
-        worktree,
+        base_sha,
         repository: "https://github.example/o/r".into(),
-        profiles: BTreeMap::new(),
+        ..run_record("COM-02", worktree)
     };
     store.create(&record).unwrap();
     record_launch(&store, "run-1", pid, Path::new("/tmp/x.log")).unwrap();

@@ -1,108 +1,49 @@
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 
-use orq_test_support::GitFixture;
+use orq_test_support::{write_executable, GitFixture};
 
-struct Sandbox {
-    home: PathBuf,
+use crate::review_report_cli::{commit, Sandbox};
+use crate::support::{head_of, path_with, stderr};
+
+fn new_sandbox(tag: &str) -> Sandbox {
+    let sandbox = Sandbox::new("orq-summary", tag);
+    std::fs::create_dir_all(sandbox.home.join("bin")).unwrap();
+    sandbox
 }
 
 impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-summary-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(home.join("bin")).unwrap();
-        std::fs::create_dir_all(home.join("config/orq")).unwrap();
-        Sandbox { home }
-    }
-
-    fn config(&self, text: &str) {
-        std::fs::write(self.home.join("config/orq/config.toml"), text).unwrap();
-    }
-
     /// A fake `claude` that records its arguments and prints `answer`.
     fn fake_claude(&self, body: &str) {
-        let path = self.home.join("bin/claude");
-        std::fs::write(
-            &path,
-            format!(
+        write_executable(
+            &self.home.join("bin/claude"),
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n{body}\n",
                 self.home.join("argv.txt").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn orq(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env(
-            "PATH",
-            format!(
-                "{}:{}",
-                self.home.join("bin").display(),
-                std::env::var("PATH").unwrap()
-            ),
         );
-        command.env("ORQ_REVIEW_SUMMARY_TIMEOUT_MS", "1500");
-        command.output().unwrap()
     }
-}
-
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 fn report(sandbox: &Sandbox) -> serde_json::Value {
     let fixture = GitFixture::new();
-    let base = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(fixture.root());
     std::fs::write(fixture.root().join("a.rs"), "fn a() {}\n").unwrap();
-    git(fixture.root(), &["add", "-A"]);
-    git(fixture.root(), &["commit", "--quiet", "-m", "a"]);
-    let args = [
-        "review",
-        "build",
-        "run-1",
-        "--repo",
-        fixture.root().to_str().unwrap(),
-        "--feature",
-        "feat",
-        "--base",
-        &base,
-    ];
-    let out = sandbox.orq(&args);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    commit(fixture.root(), "a");
+    let out = sandbox
+        .build_command("run-1", fixture.root(), "feat", &base)
+        .env("PATH", path_with(&[sandbox.home.join("bin")]))
+        .env("ORQ_REVIEW_SUMMARY_TIMEOUT_MS", "1500")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
     let shown = sandbox.orq(&["review", "show", "run-1", "--json"]);
     serde_json::from_slice(&shown.stdout).unwrap()
 }
 
 #[test]
 fn no_model_is_run_unless_the_config_enables_the_summary() {
-    let sandbox = Sandbox::new("off");
+    let sandbox = new_sandbox("off");
     sandbox.fake_claude("echo should not run");
     let value = report(&sandbox);
     assert!(value.get("generated_summary").is_none(), "{value}");
@@ -114,7 +55,7 @@ fn no_model_is_run_unless_the_config_enables_the_summary() {
 
 #[test]
 fn an_enabled_summary_is_generated_labelled_and_run_without_tools() {
-    let sandbox = Sandbox::new("on");
+    let sandbox = new_sandbox("on");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     sandbox.fake_claude("echo 'One file changed.'");
     let value = report(&sandbox);
@@ -130,13 +71,13 @@ fn an_enabled_summary_is_generated_labelled_and_run_without_tools() {
 
 #[test]
 fn a_failing_model_or_bad_config_still_builds_the_report_without_a_summary() {
-    let sandbox = Sandbox::new("fail");
+    let sandbox = new_sandbox("fail");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     sandbox.fake_claude("exit 3");
     let value = report(&sandbox);
     assert!(value.get("generated_summary").is_none(), "{value}");
 
-    let sandbox = Sandbox::new("bad");
+    let sandbox = new_sandbox("bad");
     sandbox.config("[review_summary]\nenabled = true\n");
     sandbox.fake_claude("echo nope");
     let value = report(&sandbox);
@@ -148,7 +89,7 @@ fn a_failing_model_or_bad_config_still_builds_the_report_without_a_summary() {
 }
 
 fn enabled(tag: &str, body: &str) -> (serde_json::Value, std::time::Duration) {
-    let sandbox = Sandbox::new(tag);
+    let sandbox = new_sandbox(tag);
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     sandbox.fake_claude(body);
     let started = std::time::Instant::now();
@@ -178,7 +119,7 @@ fn output_past_the_size_limit_is_refused_rather_than_truncated() {
 
 #[test]
 fn a_config_parse_error_does_not_copy_config_text_into_the_report() {
-    let sandbox = Sandbox::new("secret");
+    let sandbox = new_sandbox("secret");
     sandbox.config("token = \"SENTINEL-SECRET-VALUE\nmore = 1\n");
     sandbox.fake_claude("echo nope");
     let value = report(&sandbox);
@@ -203,7 +144,7 @@ fn alive(pid: &str) -> bool {
 
 #[test]
 fn a_timed_out_session_and_its_descendants_are_killed() {
-    let sandbox = Sandbox::new("cleanup");
+    let sandbox = new_sandbox("cleanup");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     let pids = sandbox.home.join("pids.txt");
     sandbox.fake_claude(&format!(
@@ -222,7 +163,7 @@ fn a_timed_out_session_and_its_descendants_are_killed() {
 
 #[test]
 fn a_session_that_exits_at_once_stays_unreaped_until_its_group_is_killed() {
-    let sandbox = Sandbox::new("exits");
+    let sandbox = new_sandbox("exits");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     let states = sandbox.home.join("states.txt");
     let child = sandbox.home.join("child.txt");
@@ -273,7 +214,7 @@ fn a_session_that_exits_at_once_stays_unreaped_until_its_group_is_killed() {
 
 #[test]
 fn a_duplicate_key_error_does_not_copy_the_key_into_the_report() {
-    let sandbox = Sandbox::new("dupkey");
+    let sandbox = new_sandbox("dupkey");
     sandbox.config("\"SENTINEL-KEY\" = 1\n\"SENTINEL-KEY\" = 2\n");
     sandbox.fake_claude("echo nope");
     let value = report(&sandbox);
@@ -282,7 +223,7 @@ fn a_duplicate_key_error_does_not_copy_the_key_into_the_report() {
 
 #[test]
 fn a_program_that_cannot_start_leaves_the_report_without_a_summary() {
-    let sandbox = Sandbox::new("nospawn");
+    let sandbox = new_sandbox("nospawn");
     sandbox.config("[review_summary]\nenabled = true\nmodel = \"haiku\"\n");
     // Executable bit set but not a runnable program (no interpreter line, bad format).
     let path = sandbox.home.join("bin/claude");

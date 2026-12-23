@@ -3,74 +3,23 @@
 //! instead and where that comes from; then the delivery mode and the revision a save must name.
 //! Only names leave the server, redacted like every other answer.
 
-use crate::web_deps;
+use crate::support::{
+    self, git, git_repo_on_main as git_repo, plain_provider, setup_with_config, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
 use orq_core::project_settings::{Delivery, ProjectAgent, ProjectSettings, SaveOutcome};
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
 
 const MACHINE: &str = "[models.sonnet]\nharness = \"claude\"\nmodel = \"sonnet\"\n\n[implementer]\nharness = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n\n[reviewer]\nharness = \"pi\"\nmodel = \"openai/gpt-6.1-sol\"\n";
 
 fn setup(label: &str, config: Option<&str>) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    if let Some(text) = config {
-        std::fs::write(roots.config_file(), text).unwrap();
+    match config {
+        Some(text) => setup_with_config(label, text),
+        None => support::setup(label),
     }
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    std::fs::canonicalize(path).unwrap()
 }
 
 fn save(s: &Setup, repo: &Path, settings: &ProjectSettings) -> u64 {
@@ -94,25 +43,7 @@ fn agent(harness: &str, model: &str, effort: Option<&str>) -> ProjectAgent {
 }
 
 fn send(s: &Setup, path: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "GET",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &plain_provider(s), "GET", path, b"")
 }
 
 #[test]
@@ -308,16 +239,10 @@ fn a_linked_worktree_reads_the_record_of_its_main_checkout() {
     let s = setup("project-settings-worktree", Some(MACHINE));
     let alpha = git_repo(&s.scan, "alpha");
     let linked = s.scan.join("alpha-wt");
-    let out = Command::new("git")
-        .args(["worktree", "add", "-q", "-b", "side"])
-        .arg(&linked)
-        .current_dir(&alpha)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    let linked_path = linked.to_str().unwrap();
+    git(
+        &alpha,
+        &["worktree", "add", "-q", "-b", "side", linked_path],
     );
     let revision = save(
         &s,

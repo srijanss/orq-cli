@@ -20,7 +20,6 @@ export const ROUTES = {
     "/api/projects/{project}/runs/{run}/resume",
     "/api/projects/{project}/runs/{run}/stop",
     "/api/projects/{project}/runs/{run}/accept",
-    "/api/projects/{project}/runs/{run}/push-ci",
     "/api/projects/{project}/runs/{run}/merge-set-aside",
     "/api/projects/{project}/runs/{run}/send-back",
     "/api/projects/{project}/runs/{run}/build-report",

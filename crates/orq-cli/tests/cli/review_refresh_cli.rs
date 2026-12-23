@@ -1,58 +1,21 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Command;
 
+use orq_core::storage::StorageRoots;
 use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_test_support::{FakeProvider, GitFixture};
+use orq_test_support::{git, write_ledger, FakeProvider, GitFixture, LedgerEntry};
+
+use crate::review_report_cli::{commit, Sandbox};
+use crate::support::{
+    agent_script, committing_agent, github, head_of, path_with, printed, stderr, World, PR_URL,
+};
 
 const REPO: &str = "https://github.example/o/r";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 
-struct Sandbox {
-    home: PathBuf,
-}
-
-impl Sandbox {
-    fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-refresh-cli-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        Sandbox { home }
-    }
-
-    fn orq(&self, args: &[&str], provider: Option<&FakeProvider>) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("GITHUB_TOKEN");
-        let system = std::env::var("PATH").unwrap_or_default();
-        match provider {
-            Some(p) => command.env("PATH", format!("{}:{system}", p.bin_dir().display())),
-            None => command.env("PATH", system),
-        };
-        command.output().unwrap()
-    }
-}
-
-fn git(repo: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
+fn new_sandbox(tag: &str) -> Sandbox {
+    Sandbox::new("orq-refresh-cli", tag)
 }
 
 /// A run with a built report; returns the report's head commit.
@@ -72,11 +35,9 @@ fn run_with_removed_worktree(sandbox: &Sandbox, fixture: &GitFixture) -> String 
 }
 
 fn run_with_report_in(sandbox: &Sandbox, fixture: &GitFixture, worktree: Option<&Path>) -> String {
-    let base = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let base = head_of(fixture.root());
     std::fs::write(fixture.root().join("a.txt"), "one\n").unwrap();
-    git(fixture.root(), &["add", "-A"]);
-    git(fixture.root(), &["commit", "--quiet", "-m", "add a"]);
-    let head = git(fixture.root(), &["rev-parse", "HEAD"]);
+    let head = commit(fixture.root(), "add a");
     git(
         fixture.root(),
         &["remote", "add", "origin", "https://github.example/o/r.git"],
@@ -126,25 +87,8 @@ fn run_with_report_in(sandbox: &Sandbox, fixture: &GitFixture, worktree: Option<
             payload: serde_json::json!({ "url": "https://github.example/o/r/pull/7", "id": "7", "provider": "github" }),
         })
         .unwrap();
-    let built = sandbox.orq(
-        &[
-            "review",
-            "build",
-            "run-1",
-            "--repo",
-            fixture.root().to_str().unwrap(),
-            "--feature",
-            "COM-02",
-            "--base",
-            &base,
-        ],
-        None,
-    );
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+    let built = sandbox.build("run-1", fixture.root(), "COM-02", &base, &[]);
+    assert!(built.status.success(), "{}", stderr(&built));
     if let Some(worktree) = worktree {
         git(
             fixture.root(),
@@ -160,12 +104,9 @@ fn listing(state: &str, head: &str) -> String {
     )
 }
 
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
+fn now_seconds() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() as i64
 }
 
 impl Sandbox {
@@ -173,8 +114,7 @@ impl Sandbox {
     fn open_review(&self, head: &str) {
         use orq_core::review_lifecycle::{Observation, ProviderState, ReviewLifecycle};
         let index = orq_core::store::Store::open(&self.roots().database()).unwrap();
-        let open =
-            ReviewLifecycle::associate("github", "7", "https://github.example/o/r/pull/7", head);
+        let open = ReviewLifecycle::associate("github", "7", PR_URL, head);
         index
             .save_lifecycle(
                 "run-1",
@@ -206,10 +146,7 @@ impl Sandbox {
     }
 
     fn checked_just_now(&self) -> bool {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
+        let now = now_seconds();
         let last: Option<i64> = rusqlite::Connection::open(self.roots().database())
             .unwrap()
             .query_row(
@@ -224,7 +161,7 @@ impl Sandbox {
 
 #[test]
 fn a_pushed_review_waits_for_a_person_on_the_reported_commit() {
-    let sandbox = Sandbox::new("open");
+    let sandbox = new_sandbox("open");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -234,7 +171,7 @@ fn a_pushed_review_waits_for_a_person_on_the_reported_commit() {
 
     sandbox.look(fixture.root(), &provider);
 
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+    let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
     assert!(
         shown.contains("awaiting_human_review") && shown.contains("pull/7"),
         "{shown}"
@@ -244,7 +181,7 @@ fn a_pushed_review_waits_for_a_person_on_the_reported_commit() {
 
 #[test]
 fn a_review_merged_by_a_person_resolves_the_gate_and_orq_never_merges() {
-    let sandbox = Sandbox::new("merged");
+    let sandbox = new_sandbox("merged");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -254,7 +191,7 @@ fn a_review_merged_by_a_person_resolves_the_gate_and_orq_never_merges() {
 
     sandbox.look(fixture.root(), &provider);
 
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+    let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
     assert!(
         shown.contains("merged") && shown.contains("resolved"),
         "{shown}"
@@ -272,7 +209,7 @@ fn a_review_merged_by_a_person_resolves_the_gate_and_orq_never_merges() {
 
 #[test]
 fn a_force_pushed_head_marks_the_report_stale() {
-    let sandbox = Sandbox::new("stale");
+    let sandbox = new_sandbox("stale");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -280,13 +217,13 @@ fn a_force_pushed_head_marks_the_report_stale() {
         .reply(&["pr", "list"], &listing("OPEN", OTHER))
         .build();
     sandbox.look(fixture.root(), &provider);
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+    let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
     assert!(shown.contains("stale") && shown.contains(OTHER), "{shown}");
 }
 
 #[test]
 fn closed_without_merging_is_reported_as_closed() {
-    let sandbox = Sandbox::new("closed");
+    let sandbox = new_sandbox("closed");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -294,7 +231,7 @@ fn closed_without_merging_is_reported_as_closed() {
         .reply(&["pr", "list"], &listing("CLOSED", &head))
         .build();
     sandbox.look(fixture.root(), &provider);
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+    let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
     assert!(
         shown.contains("closed") && !shown.contains("merged"),
         "{shown}"
@@ -303,7 +240,7 @@ fn closed_without_merging_is_reported_as_closed() {
 
 #[test]
 fn an_unreachable_or_refusing_provider_keeps_the_last_known_state_and_says_why() {
-    let sandbox = Sandbox::new("errors");
+    let sandbox = new_sandbox("errors");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -320,7 +257,7 @@ fn an_unreachable_or_refusing_provider_keeps_the_last_known_state_and_says_why()
             .fail(&["pr", "list"], 1, stderr)
             .build();
         sandbox.look(fixture.root(), &bad);
-        let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+        let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
         assert!(
             shown.contains("awaiting_human_review") && shown.to_lowercase().contains(word),
             "{shown}"
@@ -330,7 +267,7 @@ fn an_unreachable_or_refusing_provider_keeps_the_last_known_state_and_says_why()
 
 #[test]
 fn a_look_after_the_worktree_is_removed_asks_about_the_pinned_repository_and_keeps_the_state() {
-    let sandbox = Sandbox::new("noworktree");
+    let sandbox = new_sandbox("noworktree");
     let fixture = GitFixture::new();
     let head = run_with_removed_worktree(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -357,17 +294,33 @@ fn a_look_after_the_worktree_is_removed_asks_about_the_pinned_repository_and_kee
         "the provider runs in a directory that exists: {:?}",
         calls[0].cwd
     );
-    let shown = text(&sandbox.orq(&["review", "show", "run-1"], None));
+    let shown = printed(&sandbox.orq(&["review", "show", "run-1"]));
     assert!(
         shown.contains("merged") && shown.contains("pull/7"),
         "{shown}"
     );
 }
 
+/// `GET path` of the review API of `project`, as the server answers it.
+fn review_api(roots: &StorageRoots, project: &str, path: &str) -> serde_json::Value {
+    let config = orq_core::remote_inbox::RemoteConfig {
+        token: "tok".into(),
+    };
+    let request = orq_core::remote_inbox::Request {
+        method: "GET",
+        path,
+        peer: "127.0.0.1".parse().unwrap(),
+        authorization: Some("Bearer tok"),
+    };
+    let reply = orq_core::remote_inbox::handle(roots, &config, project, project, &request);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    reply.body
+}
+
 impl Sandbox {
-    fn roots(&self) -> orq_core::storage::StorageRoots {
+    fn roots(&self) -> StorageRoots {
         let home = self.home.clone();
-        orq_core::storage::StorageRoots::resolve(&|name| match name {
+        StorageRoots::resolve(&|name| match name {
             "HOME" => Some(home.display().to_string()),
             "XDG_DATA_HOME" => Some(home.join("data").display().to_string()),
             "XDG_STATE_HOME" => Some(home.join("state").display().to_string()),
@@ -378,27 +331,14 @@ impl Sandbox {
         .unwrap()
     }
 
-    /// `GET path` of the review API, as the server answers it.
     fn api(&self, path: &str) -> serde_json::Value {
-        let config = orq_core::remote_inbox::RemoteConfig {
-            token: "tok".into(),
-        };
-        let request = orq_core::remote_inbox::Request {
-            method: "GET",
-            path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let reply =
-            orq_core::remote_inbox::handle(&self.roots(), &config, "repo-1", "repo-1", &request);
-        assert_eq!(reply.status, 200, "{}", reply.body);
-        reply.body
+        review_api(&self.roots(), "repo-1", path)
     }
 }
 
 #[test]
 fn a_review_orq_created_keeps_its_link_when_the_provider_cannot_be_asked() {
-    let sandbox = Sandbox::new("unverified-link");
+    let sandbox = new_sandbox("unverified-link");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -416,91 +356,33 @@ fn a_review_orq_created_keeps_its_link_when_the_provider_cannot_be_asked() {
     }
 }
 
-/// `orq run` of COM-01 delivered end to end in `sandbox`: a fake agent commits, the branch is
+/// `orq run` of COM-01 delivered end to end in `world`: a fake agent commits, the branch is
 /// pushed to a bare remote and `provider` opens the pull request. Returns the pushed head.
-fn deliver(sandbox: &Sandbox, fixture: &GitFixture, provider: &FakeProvider) -> String {
-    use orq_test_support::{write_ledger, FakeAgent, LedgerEntry};
-    let remote = fixture.add_bare_remote();
-    git(fixture.root(), &["branch", "-M", "main"]);
-    git(fixture.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        fixture.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    write_ledger(fixture.root(), &[LedgerEntry::new("COM-01", "pending")]);
-    let bin = sandbox.home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let executable = |path: &Path, body: String| {
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
-    };
-    let ssh = bin.join("ssh-shim");
-    executable(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n".into(),
-    );
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
-    let quoted = agent.path().display().to_string().replace('\'', "'\\''");
-    executable(
-        &bin.join("claude"),
-        format!("#!/bin/sh\nexec '{quoted}' \"$@\"\n"),
-    );
-    std::fs::create_dir_all(sandbox.home.join("config/orq")).unwrap();
-
-    let mut dirs = vec![bin, provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    let output = Command::new(env!("CARGO_BIN_EXE_orq"))
-        .args(["run", "--repo"])
-        .arg(fixture.root())
-        .args([
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-        ])
-        .env("HOME", &sandbox.home)
-        .env("XDG_DATA_HOME", sandbox.home.join("data"))
-        .env("XDG_STATE_HOME", sandbox.home.join("state"))
-        .env("XDG_CONFIG_HOME", sandbox.home.join("config"))
-        .env("XDG_CACHE_HOME", sandbox.home.join("cache"))
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
+fn deliver(world: &World, provider: &FakeProvider) -> String {
+    write_ledger(world.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    let bin = world.base.join("bin");
+    let agent = committing_agent();
+    agent_script(&bin.join("claude"), "", &agent);
+    let output = world
+        .run_feature(&path_with(&[bin, provider.bin_dir()]), "COM-01")
+        .arg("--no-ci-check")
+        .env("HOME", &world.base)
         .env_remove("GITHUB_TOKEN")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
-    git(&remote, &["rev-parse", "fix--COM-01"])
+    assert_eq!(output.status.code(), Some(0), "{}", printed(&output));
+    git(&world.remote, &["rev-parse", "fix--COM-01"])
+        .trim()
+        .to_string()
 }
 
 #[test]
 fn a_delivered_pull_request_is_recorded_so_the_review_page_links_it() {
-    let sandbox = Sandbox::new("delivered");
-    let fixture = GitFixture::new();
-    let url = "https://github.example/o/r/pull/7";
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{url}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{url}\"}}\n"),
-        )
-        .build();
-    let head = deliver(&sandbox, &fixture, &provider);
+    let world = World::new("orq-refresh-cli", "delivered");
+    let provider = github().build();
+    let head = deliver(&world, &provider);
 
-    let index = orq_core::store::Store::open(&sandbox.roots().database()).unwrap();
+    let index = orq_core::store::Store::open(&world.roots().database()).unwrap();
     let report = index
         .reviews_for_head_sha(&head)
         .unwrap()
@@ -515,39 +397,23 @@ fn a_delivered_pull_request_is_recorded_so_the_review_page_links_it() {
             lifecycles[0].reported_head_sha.as_str(),
             lifecycles[0].observed
         ),
-        ("7", url, head.as_str(), true)
+        ("7", PR_URL, head.as_str(), true)
     );
 
-    let config = orq_core::remote_inbox::RemoteConfig {
-        token: "tok".into(),
-    };
     let detail = format!("/api/reviews/{}", report.run_id);
     for path in ["/api/reviews", detail.as_str()] {
-        let request = orq_core::remote_inbox::Request {
-            method: "GET",
-            path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let reply = orq_core::remote_inbox::handle(
-            &sandbox.roots(),
-            &config,
-            &report.project,
-            &report.project,
-            &request,
-        );
-        assert_eq!(reply.status, 200, "{}", reply.body);
+        let reply = review_api(&world.roots(), &report.project, path);
         let body = if path == "/api/reviews" {
-            reply.body["reviews"][0].clone()
+            reply["reviews"][0].clone()
         } else {
-            reply.body
+            reply
         };
         assert_eq!(
             (&body["freshness"], &body["link_allowed"], &body["link"]),
             (
                 &serde_json::json!("current"),
                 &serde_json::json!(true),
-                &serde_json::json!(url)
+                &serde_json::json!(PR_URL)
             ),
             "{body}"
         );
@@ -590,47 +456,25 @@ impl Serving {
 
 impl Sandbox {
     fn serve(&self, repo: &Path, provider: &FakeProvider) -> Serving {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
+        let mut command = self.command(&["serve", "--listen", "127.0.0.1:0"]);
         command
-            .args(["serve", "--listen", "127.0.0.1:0"])
-            .current_dir(repo);
-        command
+            .current_dir(repo)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (name, dir) in [
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_STATE_HOME", "state"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_CACHE_HOME", "cache"),
-        ] {
-            command.env(name, self.home.join(dir));
-        }
-        // No installed orq: a server looks at it from its start, and would restart into the machine's.
-        command.env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"));
-        command.env("HOME", &self.home).env_remove("GITHUB_TOKEN");
-        command.env(
-            "PATH",
-            format!(
-                "{}:{}",
-                provider.bin_dir().display(),
-                std::env::var("PATH").unwrap_or_default()
-            ),
-        );
+            .stderr(std::process::Stdio::null())
+            // No installed orq: a server looks at it from its start, and would restart into the machine's.
+            .env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"))
+            .env("PATH", path_with(&[provider.bin_dir()]));
         Serving(command.spawn().unwrap())
     }
 
     /// Makes the run's stored provider check `seconds` old.
     fn age_check(&self, seconds: i64) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
         rusqlite::Connection::open(self.roots().database())
             .unwrap()
             .execute(
                 "UPDATE review_lifecycles SET last_checked = ?1",
-                [now - seconds],
+                [now_seconds() - seconds],
             )
             .unwrap();
     }
@@ -647,25 +491,10 @@ fn wait_for_calls(provider: &FakeProvider, count: usize) -> usize {
 
 #[test]
 fn the_server_looks_again_at_an_open_review_checked_over_ten_minutes_ago_and_keeps_what_it_shows() {
-    let sandbox = Sandbox::new("serve-refresh");
+    let sandbox = new_sandbox("serve-refresh");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
-    let index = orq_core::store::Store::open(&sandbox.roots().database()).unwrap();
-    let open = orq_core::review_lifecycle::ReviewLifecycle::associate(
-        "github",
-        "7",
-        "https://github.example/o/r/pull/7",
-        &head,
-    );
-    index
-        .save_lifecycle(
-            "run-1",
-            &open.apply(Ok(orq_core::review_lifecycle::Observation {
-                state: orq_core::review_lifecycle::ProviderState::Open,
-                head_sha: head.clone(),
-            })),
-        )
-        .unwrap();
+    sandbox.open_review(&head);
     sandbox.age_check(11 * 60);
     let provider = FakeProvider::builder()
         .reply(&["pr", "list"], &listing("MERGED", &head))
@@ -688,7 +517,7 @@ fn the_server_looks_again_at_an_open_review_checked_over_ten_minutes_ago_and_kee
 
 #[test]
 fn a_local_merge_recorded_while_the_provider_is_asked_is_kept() {
-    let sandbox = Sandbox::new("merge-during-look");
+    let sandbox = new_sandbox("merge-during-look");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);
@@ -731,7 +560,7 @@ fn a_local_merge_recorded_while_the_provider_is_asked_is_kept() {
 
 #[test]
 fn a_run_merged_locally_is_not_looked_at_again() {
-    let sandbox = Sandbox::new("merged-here");
+    let sandbox = new_sandbox("merged-here");
     let fixture = GitFixture::new();
     let head = run_with_report(&sandbox, &fixture);
     sandbox.open_review(&head);

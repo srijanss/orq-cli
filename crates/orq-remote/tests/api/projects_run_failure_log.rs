@@ -1,48 +1,14 @@
 //! A failure event on a run's timeline names the log it wrote and the line in that log where this attempt's
 //! error is, so the page can open the log there instead of at the top of the first file.
 
-use crate::web_deps;
+use crate::support::{
+    plain_provider, project_id, read_ok, run_event, run_record, setup_with_project as setup, Setup,
+};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::RunStore;
 use serde_json::{json, Value};
-
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-    project: String,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let scan = base.join("code");
-    let repo = scan.join("alpha");
-    std::fs::create_dir_all(&repo).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&repo)
-        .status()
-        .unwrap()
-        .success());
-    let project = orq_git::project_id(&orq_git::resolve_project(&repo).unwrap());
-    Setup {
-        scan,
-        roots,
-        project,
-    }
-}
 
 fn logs_dir(s: &Setup, run: &str) -> PathBuf {
     s.roots.state.join("logs").join(run)
@@ -59,61 +25,20 @@ fn write_log(s: &Setup, run: &str, name: &str, text: &str) -> PathBuf {
 /// A run with the given events, each `(kind, stage, payload)`.
 fn add_run(s: &Setup, run: &str, events: &[(&str, Option<&str>, Value)]) {
     let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
+    let record = run_record(&s.scan, &project_id(&s.scan.join("alpha")), run);
+    store.create(&record).unwrap();
     for (n, (kind, stage, payload)) in events.iter().enumerate() {
-        let event = Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            kind: (*kind).into(),
-            stage: stage.map(String::from),
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: payload.clone(),
-        };
-        store.append_event(&event).unwrap();
+        let at = "2026-11-01T10:00:00Z";
+        store
+            .append_event(&run_event(&record, n, kind, *stage, at, payload.clone()))
+            .unwrap();
     }
 }
 
 fn timeline(s: &Setup, run: &str) -> Vec<Value> {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/projects/alpha/runs/{run}");
-    let request = Request {
-        method: "GET",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body["events"].as_array().unwrap().clone()
+    let page = read_ok(&s.roots, &plain_provider(s), &path);
+    page["events"].as_array().unwrap().clone()
 }
 
 fn failures(events: &[Value]) -> Vec<Value> {

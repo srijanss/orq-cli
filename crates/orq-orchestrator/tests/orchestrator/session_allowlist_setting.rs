@@ -2,7 +2,6 @@
 //! may run beside orq's own: each goes into the session's allow list, a bad one breaks the file, and
 //! the run's settings event lists them so it is visible what a run could do.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,13 +11,9 @@ use orq_orchestrator::{
 };
 use orq_test_support::GitFixture;
 
-fn repo_with(run_toml: &str) -> GitFixture {
-    let repo = GitFixture::new();
-    fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    fs::write(repo.root().join(".orq/run.toml"), run_toml).unwrap();
-    repo
-}
+use crate::support::{allowed, head, repo_with, run_record, scratch};
 
+/// The run's log folder, with what an earlier refresh in the same test left in it.
 fn logs(tag: &str) -> PathBuf {
     let dir = orq_test_support::process_temp_dir().join(format!(
         "orq-session-allow-logs-{}-{tag}",
@@ -26,22 +21,6 @@ fn logs(tag: &str) -> PathBuf {
     ));
     fs::create_dir_all(&dir).unwrap();
     dir
-}
-
-fn head(worktree: &Path) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(worktree)
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
-fn allowed(worktree: &Path) -> Vec<String> {
-    let text = fs::read_to_string(worktree.join(".claude/settings.local.json")).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    serde_json::from_value(json["permissions"]["allow"].clone()).unwrap()
 }
 
 #[test]
@@ -580,26 +559,8 @@ fn saving_a_bad_form_is_refused_with_the_reason_and_a_good_list_is_read_back() {
 }
 
 fn store(tag: &str) -> (RunStore, RunRecord) {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-session-allow-store-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "repo-1".into(),
-        feature_id: "COM-02".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "a".repeat(40),
-        branch: "fix--COM-02".into(),
-        worktree: PathBuf::from("/w"),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
-    };
+    let store = RunStore::new(&scratch("orq-session-allow-store", tag));
+    let record = run_record("COM-02", "/w");
     store.create(&record).unwrap();
     (store, record)
 }

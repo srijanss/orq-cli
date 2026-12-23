@@ -35,7 +35,7 @@ function queueName(entry) {
 function isQueue(queue) {
   const text = (value) => value === null || typeof value === "string";
   const wait = queue === null || typeof queue !== "object" ? null : queue.waiting_for_review ?? null;
-  return queue !== null && typeof queue === "object" && text(queue.paused) && Array.isArray(queue.entries)
+  return queue !== null && typeof queue === "object" && text(queue.paused) && text(queue.held ?? null) && Array.isArray(queue.entries)
     && (wait === null || (typeof wait === "object" && typeof wait.feature === "string" && text(wait.mr_url ?? null)))
     && queue.entries.every((entry) => entry !== null && typeof entry === "object" && typeof entry.feature === "string" && typeof entry.state === "string" && entry.state !== "" && text(entry.run ?? null) && text(entry.reason ?? null) && text(entry.mr_url ?? null));
 }
@@ -48,9 +48,14 @@ function QueueReviewWait({ queue }) {
   return <p className="queue-waiting" data-queue-waiting-review><Icon name="clock" size={16} />{"Waiting for " + (typeof wait.label === "string" && !wait.label.startsWith("Start ") ? wait.label : wait.feature) + (typeof wait.mr_url === "string" ? "'s MR to merge" : "'s review")}</p>;
 }
 
+// Why the server is not starting the next entry, as it says it; only sent while something holds it.
+function QueueHeld({ reason }) {
+  return <p className="queue-waiting" data-queue-held><Icon name="clock" size={16} />{reason}</p>;
+}
+
 // What one queue entry's row holds, on a project's queue and on the all-projects one: its marker on the
-// timeline with its position, toned by its state; then its name, on the next line its state badge with
-// its quick-fix badge, its MR and run links, whether its run was started by hand, and its reason under them (why it waits); and, when given, the controls that reorder and remove it.
+// timeline with its position, toned by its state; then its name, on the next line its state badge,
+// its MR and run links, whether its run was started by hand, and its reason under them (why it waits); and, when given, the controls that reorder and remove it.
 // `rail` is the part of the rail down to the next entry (see queueRails), or null for the last entry.
 function QueueEntryRow({ entry, position, projectId, controls, rail }) {
   return (
@@ -61,7 +66,6 @@ function QueueEntryRow({ entry, position, projectId, controls, rail }) {
         <span className="queue-feature">{queueName(entry)}</span>
         <div className="queue-entry-meta">
           <QueueStateBadge state={entry.state} />
-          {entry.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
           <QueueMr entry={entry} />
           {typeof entry.run === "string" ? <OpenRun projectId={projectId} run={entry.run} /> : null}
           {typeof entry.started_by_hand === "string" ? <span className="muted" data-queue-started-by-hand={entry.started_by_hand}>{"started by hand" + (entry.started_by_hand === "cli" ? " (CLI)" : entry.started_by_hand === "web" ? " (web)" : "")}</span> : null}
@@ -223,7 +227,7 @@ export function QueueView({ data, control, projectId, push = null }) {
         </QueuePausedBanner>
       ) : (
         <div className="queue-head">
-          {(queue.waiting_for_review ?? null) !== null ? <QueueReviewWait queue={queue} /> : <p className="muted">{queue.entries.length === 0 ? "Nothing is queued." : "The server starts the next feature when the project's limits and queue hours allow."}</p>}
+          {(queue.waiting_for_review ?? null) !== null ? <QueueReviewWait queue={queue} /> : typeof queue.held === "string" ? <QueueHeld reason={queue.held} /> : <p className="muted">{queue.entries.length === 0 ? "Nothing is queued." : "The server starts the next feature when the project's limits and queue hours allow."}</p>}
           {control !== null ? <button type="button" data-queue-pause disabled={busy} onClick={() => change("pause", {})}><Icon name="pause" size={16} />Pause</button> : null}
         </div>
       )}
@@ -310,6 +314,7 @@ function QueueGroup({ project, queue }) {
       {queue === null ? <p className="error-text" data-queue-group-error>The queue could not be read.</p> : null}
       {queue !== null && queue.paused !== null ? <QueuePausedBanner reason={queue.paused} projectId={project.id} /> : null}
       {queue !== null && queue.paused === null ? <QueueReviewWait queue={queue} /> : null}
+      {queue !== null && typeof queue.held === "string" ? <QueueHeld reason={queue.held} /> : null}
       {queue !== null && queue.entries.length > 0 ? (
         <ol className="queue-list">
           {queueRails(queue.entries).map((rail, index) => (

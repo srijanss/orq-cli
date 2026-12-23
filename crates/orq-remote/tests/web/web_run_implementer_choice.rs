@@ -1,7 +1,7 @@
 //! A run's page says which implementer it used, the effort and model it ran with, and where each came from
 //! (the run's flag or setting, the feature, or the profile): the API gives them from the run's stored profile.
 
-use crate::web_deps;
+use crate::web_deps::{self, last, projects, quiet_stream, settled, texts, TOKEN};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -164,47 +164,19 @@ fn a_run_s_implementer_is_redacted_before_the_api_gives_it() {
     }
 }
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTOR: &str = "[data-run-implementer]";
 
 /// The run page of `run`, after signing in; `None` when the web deps are missing.
 fn run_page(run: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let id = run["run_id"].as_str().unwrap().to_string();
     let body = json!({"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": false}});
-    let projects = json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}});
-    let responses = vec![
-        body,
-        projects,
-        json!({"status": 200, "stream": [], "end": "hold"}),
-    ];
-    let dir = env!("CARGO_MANIFEST_DIR");
+    let responses = vec![body, projects(), quiet_stream()];
     let scenario = json!({"url": format!("/projects/alpha/orchestrations/{id}"), "responses": responses, "steps": [{"submit": TOKEN}], "selectors": [SELECTOR], "token": TOKEN});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn settled(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
+    web_deps::run(scenario)
 }
 
 fn shown(out: &Value) -> Vec<String> {
-    settled(out)["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    texts(last(out))
 }
 
 fn run_row(id: &str, implementer: Option<Value>) -> Value {

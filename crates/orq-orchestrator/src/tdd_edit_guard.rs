@@ -14,6 +14,13 @@ use crate::store::{Event, RunRecord, RunStore, StoreError};
 /// The outside-in-tdd server's state, in the worktree's root.
 const STATE_FILE: &str = ".tdd-state.json";
 
+/// The ways forward with a file the level does not own: the advice of the implement prompt's refusal
+/// rule (orq-agents). Change both together.
+const REFUSAL_ADVICE: &str = "New code, or new behaviour in an existing file: drill_down into it, \
+    with its own failing test first. A cleanup, a docs or config edit, or updating an existing test \
+    for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in \
+    your report.";
+
 /// What the guard decides about one edit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditDecision {
@@ -74,12 +81,12 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
     };
     let reason = match phase.as_str() {
         "implement" if !is_test() && !is_target() => format!(
-            "TDD phase is IMPLEMENT: {relative} is not a target of this level; drill_down into it \
-             with its own test first, or wait for REFACTOR if it is only a cleanup."
+            "TDD phase is IMPLEMENT: {relative} is not a target of this level. {REFUSAL_ADVICE}"
         ),
         "red" if names_a_file(&test_file) && !is_test() => format!(
-            "TDD phase is RED: write the failing test in {test_file} and run_tests first; to \
-             change {relative} it must be a target of this level (drill_down if not)."
+            "TDD phase is RED: write the failing test in {test_file} and run_tests first, then \
+             edit {relative} in IMPLEMENT if it is a target of this level. If it is not: \
+             {REFUSAL_ADVICE}"
         ),
         "verify_red" | "verify_green" => format!(
             "TDD phase is {}: call verify() before editing {relative}; no file is edited at a \

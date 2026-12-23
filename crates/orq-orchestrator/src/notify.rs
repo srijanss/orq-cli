@@ -34,13 +34,16 @@ pub fn notification_message(
 
 /// The message for a review that is ready, in the orchestrate script's words:
 /// `<repo>: <PR|MR> ready for review, <CI>. <url> (<branch>)`. `forge` is the run's provider
-/// (`github` says PR, anything else MR); `ci_green` is false when CI was not watched.
+/// (`github` says PR, anything else MR); `ci_green` is false when CI was not watched. `review` is
+/// the delivery review's line ("delivery review: keep, fix later (2 new-feature findings)"), said
+/// after the CI when there is one.
 pub fn review_ready_message(
     repo: &str,
     forge: &str,
     ci_green: bool,
     url: &str,
     branch: &str,
+    review: Option<&str>,
 ) -> String {
     let kind = if forge == "github" { "PR" } else { "MR" };
     let ci = if ci_green {
@@ -48,8 +51,17 @@ pub fn review_ready_message(
     } else {
         "CI not watched"
     };
+    let review = review
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            let mut chars = r.chars();
+            let first = chars.next().map(|c| c.to_uppercase().collect::<String>());
+            format!(" {}{}.", first.unwrap_or_default(), chars.as_str())
+        })
+        .unwrap_or_default();
     sanitize(&format!(
-        "{repo}: {kind} ready for review, {ci}. {url} ({branch})"
+        "{repo}: {kind} ready for review, {ci}.{review} {url} ({branch})"
     ))
 }
 

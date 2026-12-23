@@ -1,15 +1,11 @@
 //! The PWA icons are checked in, rendered by `web-src/icons/render.mjs`, and `web-src/build.mjs`
 //! builds an optional service worker with a version stamped from the shell files.
 
-use crate::web_deps;
+use crate::web_deps::{self, crate_dir};
 
 use std::path::{Path, PathBuf};
 
 use sha2::Digest;
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
 
 const ICONS: [(&str, u32); 4] = [
     ("icon-192.png", 192),

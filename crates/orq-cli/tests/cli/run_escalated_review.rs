@@ -3,62 +3,26 @@
 //! orq left at `needs_review` still waits for a human to review again, accept or discard.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_test_support::{write_ledger, FakeAgent, FakeProvider, GitFixture, LedgerEntry};
+use orq_test_support::{git, write_executable, write_ledger, FakeAgent, FakeProvider, LedgerEntry};
 
-struct World {
-    repo: GitFixture,
-    _remote: PathBuf,
-    state: PathBuf,
-    config: PathBuf,
-    ssh: PathBuf,
-    bin: PathBuf,
-    prompts: PathBuf,
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn status_of(repo: &Path, name: &str) -> String {
-    let ledger: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    let entry = ledger
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["featureName"] == name)
-        .unwrap();
-    entry["status"].as_str().unwrap().to_string()
-}
+use crate::support::{committing_agent, ledger, printed, status_of, text, ProviderWorld, World};
 
 /// A repository with a pushed `main` and a pending COM-01, and a `claude` that runs `agent`, then
 /// leaves a review ledger whose one review reached round `round` with a high finding open, and
 /// reports a problem in its finish marker, as a session does when its review loop ends early.
-fn world(tag: &str, agent: &FakeAgent, round: Option<u32>) -> World {
+fn world(tag: &str, agent: &FakeAgent, round: Option<u32>) -> ProviderWorld {
     world_marking(tag, agent, round, "the review escalated after 3 rounds")
 }
 
 /// `world`, with a session that writes `marker_text` into its finish marker.
-fn world_marking(tag: &str, agent: &FakeAgent, round: Option<u32>, marker_text: &str) -> World {
+fn world_marking(
+    tag: &str,
+    agent: &FakeAgent,
+    round: Option<u32>,
+    marker_text: &str,
+) -> ProviderWorld {
     world_finding(tag, agent, round, "high", marker_text)
 }
 
@@ -69,7 +33,7 @@ fn world_finding(
     round: Option<u32>,
     severity: &str,
     marker_text: &str,
-) -> World {
+) -> ProviderWorld {
     world_findings(tag, agent, round, &[("leak", severity, None)], marker_text)
 }
 
@@ -80,7 +44,7 @@ fn world_findings(
     round: Option<u32>,
     findings: &[(&str, &str, Option<&str>)],
     marker_text: &str,
-) -> World {
+) -> ProviderWorld {
     let recorded: Vec<String> = findings
         .iter()
         .map(|(id, severity, category)| {
@@ -94,39 +58,9 @@ fn world_findings(
             format!("{{\"id\":\"{id}\",\"severity\":\"{severity}\",\"status\":\"open\"}}")
         })
         .collect();
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-run-escalated-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("config/orq")).unwrap();
-    std::fs::create_dir_all(root.join("state")).unwrap();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    let repo = GitFixture::new();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        "explain_failures = false\n",
-    )
-    .unwrap();
-    let ssh = root.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    write_ledger(repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
+    let w = World::new("orq-run-escalated", tag);
+    w.run_settings("explain_failures = false\n");
+    let features = write_ledger(w.repo.root(), &[LedgerEntry::new("COM-01", "pending")]);
     let ledger = match round {
         Some(round) => format!(
             concat!(
@@ -141,10 +75,10 @@ fn world_findings(
         ),
         None => String::new(),
     };
-    let claude = root.join("bin/claude");
-    std::fs::write(
-        &claude,
-        format!(
+    std::fs::create_dir_all(w.base.join("bin")).unwrap();
+    write_executable(
+        &w.base.join("bin/claude"),
+        &format!(
             concat!(
                 "#!/bin/sh\n",
                 "for a; do last=$a; done\n",
@@ -156,33 +90,41 @@ fn world_findings(
                 "{ledger}",
                 "printf '{marker_text}' > \"$marker\"\n",
             ),
-            features = repo.root().join(".tdd-features.json").display(),
-            prompts = root.join("prompts.log").display(),
+            features = features.display(),
+            prompts = w.base.join("prompts.log").display(),
             agent = agent.path().display(),
             ledger = ledger,
             marker_text = marker_text,
         ),
+    );
+    w.with_provider(
+        FakeProvider::builder()
+            .reply(&["pr", "list"], "[]\n")
+            .build(),
     )
-    .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    World {
-        repo,
-        _remote: remote,
-        state: root.join("state"),
-        config: root.join("config"),
-        ssh,
-        bin: root.join("bin"),
-        prompts: root.join("prompts.log"),
-    }
 }
 
-fn run(w: &World) -> Output {
+fn orq(w: &ProviderWorld, args: &[&str], extra: &[&str]) -> Output {
+    World::orq(w, &w.path)
+        .args(args)
+        .arg("--repo")
+        .arg(w.repo.root())
+        .args(extra)
+        .env_remove("TDD_FEATURES_PATH")
+        .output()
+        .unwrap()
+}
+
+fn run(w: &ProviderWorld) -> Output {
+    run_with(w, &[])
+}
+
+/// `run`, with `extra` flags.
+fn run_with(w: &ProviderWorld, extra: &[&str]) -> Output {
     orq(
         w,
         &[
             "run",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
             "--feature",
             "COM-01",
             "--remote",
@@ -191,30 +133,17 @@ fn run(w: &World) -> Output {
             "main",
             "--no-ci-check",
         ],
+        extra,
     )
 }
 
-fn orq(w: &World, args: &[&str]) -> Output {
-    let provider = FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .build();
-    orq_with(w, &provider, args)
-}
-
-/// `orq` with `provider` answering the forge's calls.
-fn orq_with(w: &World, provider: &FakeProvider, args: &[&str]) -> Output {
-    let mut dirs = vec![w.bin.clone(), provider.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-    orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
-        .args(args)
-        .env("XDG_CONFIG_HOME", &w.config)
-        .env("XDG_STATE_HOME", &w.state)
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &w.ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .env_remove("TDD_FEATURES_PATH")
-        .output()
-        .unwrap()
+/// `orq run resume <run_id>` with `extra` flags.
+fn resume(w: &ProviderWorld, run_id: &str, extra: &[&str]) -> Output {
+    orq(
+        w,
+        &["run", "resume", run_id, "--yes", "--no-ci-check"],
+        extra,
+    )
 }
 
 fn worktrees(repo: &Path) -> usize {
@@ -226,10 +155,7 @@ fn worktrees(repo: &Path) -> usize {
 
 #[test]
 fn a_session_whose_review_escalated_blocks_the_run() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world("escalated", &agent, Some(3));
 
     let output = run(&w);
@@ -269,9 +195,7 @@ fn ignore_review_ledgers(w: &World) {
 
 /// The feature names in the project's ledger, in order.
 fn ledger_names(repo: &Path) -> Vec<String> {
-    let ledger: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(repo.join(".tdd-features.json")).unwrap()).unwrap();
-    ledger
+    ledger(repo)
         .as_array()
         .unwrap()
         .iter()
@@ -283,10 +207,7 @@ fn ledger_names(repo: &Path) -> Vec<String> {
 /// review, the ledger gains nothing, and the run carries on to its review request.
 #[test]
 fn a_run_whose_review_escalated_with_open_findings_carries_on_and_leaves_the_ledger_unchanged() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_findings(
         "keeps-ledger",
         &agent,
@@ -312,8 +233,7 @@ fn a_run_whose_review_escalated_with_open_findings_carries_on_and_leaves_the_led
         vec!["COM-01".to_string()],
         "the ledger gains no entries: {stderr}"
     );
-    let runs = orq_orchestrator::RunStore::new(&w.state.join("orq"));
-    let record = runs.load(&runs.run_ids().unwrap().pop().unwrap()).unwrap();
+    let record = w.store().load(&w.only_run()).unwrap();
     let review = orq_orchestrator::last_review(&record.worktree, &record.base_sha)
         .unwrap()
         .expect("the run's review is kept");
@@ -328,10 +248,7 @@ fn a_run_whose_review_escalated_with_open_findings_carries_on_and_leaves_the_led
 
 #[test]
 fn a_run_whose_review_escalated_with_a_low_security_finding_is_blocked() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_findings(
         "attended-low-security",
         &agent,
@@ -353,10 +270,7 @@ fn a_run_whose_review_escalated_with_a_low_security_finding_is_blocked() {
 
 #[test]
 fn a_run_whose_review_escalated_with_a_high_finding_is_blocked_naming_it() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     // A session that ended its loop and wrote OK is held as well: a high finding is never left for later.
     let w = world_finding(
         "attended-high-ok",
@@ -383,10 +297,7 @@ fn a_run_whose_review_escalated_with_a_high_finding_is_blocked_naming_it() {
 
 #[test]
 fn a_review_escalates_at_the_round_limit_the_project_s_tdd_config_sets() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_marking(
         "limit-two",
         &agent,
@@ -412,10 +323,7 @@ fn a_review_escalates_at_the_round_limit_the_project_s_tdd_config_sets() {
 
 #[test]
 fn a_session_that_reported_a_problem_without_an_escalated_review_still_fails() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world("not-escalated", &agent, Some(1));
 
     let output = run(&w);
@@ -442,22 +350,14 @@ fn worktree_head(repo: &Path) -> String {
 /// Bring a run to its escalated end, then make its record one an older orq wrote: that orq left an
 /// attended run whose review escalated at `needs_review`, waiting for a review decision. Such records
 /// still load and resume. Gives back the run's id.
-fn escalate_as_an_older_orq_did(w: &World) -> String {
+fn escalate_as_an_older_orq_did(w: &ProviderWorld) -> String {
     let first = run(w);
     assert!(
         text(&first.stdout).contains("state: blocked"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let run_id = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .into_string()
-        .unwrap();
+    let run_id = w.only_run();
     let events = w.state.join("orq/runs").join(&run_id).join("events.jsonl");
     let text = std::fs::read_to_string(&events).unwrap();
     assert!(text.contains("\"ending\":\"blocked\""), "{text}");
@@ -471,39 +371,14 @@ fn escalate_as_an_older_orq_did(w: &World) -> String {
 
 #[test]
 fn resuming_a_run_waiting_for_a_review_decision_reviews_again_from_the_escalated_head() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world("review-again", &agent, Some(3));
     let run_id = escalate_as_an_older_orq_did(&w);
     let reviewed = worktree_head(w.repo.root());
 
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &run_id,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
-        ],
-    );
+    let resumed = resume(&w, &run_id, &[]);
 
-    let prompts = std::fs::read_to_string(&w.prompts).unwrap();
-    let second = prompts
-        .split("\n--\n")
-        .filter(|p| !p.is_empty())
-        .nth(1)
-        .unwrap_or_else(|| {
-            panic!(
-                "no second session\n{}\n{}",
-                text(&resumed.stdout),
-                text(&resumed.stderr)
-            )
-        });
+    let second = second_prompt(&w, &resumed);
     assert!(
         second.starts_with(&format!("/review-and-fix {reviewed}..HEAD --reviewer ")),
         "{second}"
@@ -526,35 +401,27 @@ fn worktree_path(repo: &Path) -> PathBuf {
 
 /// Bring a run to `needs_review` as an older orq did, let `spoil` change its review ledger, then
 /// resume it.
-fn resume_after(tag: &str, spoil: impl Fn(&Path)) -> (World, Output) {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+fn resume_after(tag: &str, spoil: impl Fn(&Path)) -> (ProviderWorld, Output) {
+    let agent = committing_agent();
     let w = world(tag, &agent, Some(3));
     let run_id = escalate_as_an_older_orq_did(&w);
     spoil(&worktree_path(w.repo.root()));
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &run_id,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
-        ],
-    );
+    let resumed = resume(&w, &run_id, &[]);
     (w, resumed)
 }
 
-fn sessions(w: &World) -> usize {
-    std::fs::read_to_string(&w.prompts)
+/// The prompt of every session so far, in order.
+fn prompts(w: &World) -> Vec<String> {
+    std::fs::read_to_string(w.base.join("prompts.log"))
         .unwrap()
         .split("\n--\n")
         .filter(|p| !p.is_empty())
-        .count()
+        .map(str::to_string)
+        .collect()
+}
+
+fn sessions(w: &World) -> usize {
+    prompts(w).len()
 }
 
 #[test]
@@ -601,10 +468,7 @@ fn a_run_waiting_for_a_review_decision_whose_ledger_is_gone_is_not_resumed_as_ne
 
 #[test]
 fn a_marker_saying_ok_with_notes_does_not_fail_the_run() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_marking(
         "ok-notes",
         &agent,
@@ -634,10 +498,7 @@ fn a_marker_saying_ok_with_notes_does_not_fail_the_run() {
 
 #[test]
 fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open_carries_on() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_finding(
         "finished-round-one-medium",
         &agent,
@@ -658,10 +519,7 @@ fn a_finished_session_whose_latest_round_is_its_first_with_a_medium_finding_open
 
 #[test]
 fn a_finished_session_whose_first_round_left_a_high_finding_open_is_blocked() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_finding("finished-round-one-high", &agent, Some(1), "high", "OK\\n");
     ignore_review_ledgers(&w);
 
@@ -679,10 +537,7 @@ fn a_finished_session_whose_first_round_left_a_high_finding_open_is_blocked() {
 #[test]
 fn an_unattended_run_whose_finished_session_left_a_high_finding_open_in_its_first_round_is_blocked()
 {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_finding(
         "unattended-round-one-high",
         &agent,
@@ -692,22 +547,7 @@ fn an_unattended_run_whose_finished_session_left_a_high_finding_open_in_its_firs
     );
     ignore_review_ledgers(&w);
 
-    let output = orq(
-        &w,
-        &[
-            "run",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
-            "--feature",
-            "COM-01",
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--no-ci-check",
-            "--unattended",
-        ],
-    );
+    let output = run_with(&w, &["--unattended"]);
 
     let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
     assert!(stdout.contains("state: blocked"), "{stdout}\n{stderr}");
@@ -716,10 +556,7 @@ fn an_unattended_run_whose_finished_session_left_a_high_finding_open_in_its_firs
 
 #[test]
 fn a_failed_session_whose_first_round_left_a_medium_finding_open_fails() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_finding(
         "failed-round-one-medium",
         &agent,
@@ -741,10 +578,7 @@ fn a_failed_session_whose_first_round_left_a_medium_finding_open_fails() {
 
 #[test]
 fn a_finished_session_whose_first_round_left_only_a_low_finding_open_carries_on() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world_finding("finished-round-one-low", &agent, Some(1), "low", "OK\\n");
     ignore_review_ledgers(&w);
 
@@ -759,58 +593,31 @@ fn a_finished_session_whose_first_round_left_only_a_low_finding_open_carries_on(
 
 /// Bring a run to `failed` after a review that did not escalate, let `then` work in its worktree, and
 /// resume it with `extra` flags. Gives back the head the review last reviewed too.
-fn resume_failed(tag: &str, then: impl Fn(&Path), extra: &[&str]) -> (World, String, Output) {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+fn resume_failed(
+    tag: &str,
+    then: impl Fn(&Path),
+    extra: &[&str],
+) -> (ProviderWorld, String, Output) {
+    let agent = committing_agent();
     let w = world(tag, &agent, Some(1));
     let first = run(&w);
     assert!(
         text(&first.stdout).contains("state: failed"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
     let reviewed = worktree_head(w.repo.root());
     then(&worktree_path(w.repo.root()));
-    let run_id = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .into_string()
-        .unwrap();
-    let mut args = vec![
-        "run",
-        "resume",
-        &run_id,
-        "--yes",
-        "--no-ci-check",
-        "--repo",
-        w.repo.root().to_str().unwrap(),
-    ];
-    args.extend_from_slice(extra);
-    let resumed = orq(&w, &args);
+    let resumed = resume(&w, &w.only_run(), extra);
     (w, reviewed, resumed)
 }
 
 /// The prompt of the second session, which the resume started.
 fn second_prompt(w: &World, resumed: &Output) -> String {
-    let prompts = std::fs::read_to_string(&w.prompts).unwrap();
-    prompts
-        .split("\n--\n")
-        .filter(|p| !p.is_empty())
+    prompts(w)
+        .into_iter()
         .nth(1)
-        .unwrap_or_else(|| {
-            panic!(
-                "no second session\n{}\n{}",
-                text(&resumed.stdout),
-                text(&resumed.stderr)
-            )
-        })
-        .to_string()
+        .unwrap_or_else(|| panic!("no second session\n{}", printed(resumed)))
 }
 
 /// Commits work on the run's branch that no review saw.
@@ -881,17 +688,12 @@ fn events_of(w: &World, run: &str) -> Vec<serde_json::Value> {
 
 /// The run that was resumed and the run that carries it on, after one resume.
 fn resumed_and_next(w: &World) -> (String, String) {
-    let runs: Vec<String> = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(runs.len(), 2, "{runs:?}");
+    let runs = w.store().run_ids().unwrap();
     let from = runs
-        .iter()
+        .into_iter()
         .find(|run| events_of(w, run).iter().any(|e| e["type"] == "run.resumed"))
-        .expect("a run.resumed")
-        .clone();
-    let next = runs.into_iter().find(|run| *run != from).unwrap();
+        .expect("a run.resumed");
+    let next = w.resumed_run(&from);
     (from, next)
 }
 
@@ -926,9 +728,9 @@ fn a_resume_records_whether_it_went_with_an_answer_and_keeps_the_answer_in_the_n
     );
     let kept = std::fs::read_to_string(
         w.state
-            .join("orq/logs")
+            .join("orq/runs")
             .join(&next)
-            .join("resume-answer.log"),
+            .join("logs/resume-answer.log"),
     )
     .unwrap();
     assert_eq!(kept, "use the v2 endpoint\nnot v1");
@@ -950,53 +752,29 @@ fn a_resume_records_whether_it_went_with_an_answer_and_keeps_the_answer_in_the_n
     );
     assert!(!w
         .state
-        .join("orq/logs")
+        .join("orq/runs")
         .join(&next)
-        .join("resume-answer.log")
+        .join("logs/resume-answer.log")
         .exists());
 }
 
 #[test]
 fn a_resume_answer_is_never_written_through_a_symlink_planted_in_the_logs_path() {
-    let agent = FakeAgent::builder()
-        .write_file("feature.txt", "done\n")
-        .commit("feat: add the feature")
-        .build();
+    let agent = committing_agent();
     let w = world("answer-symlink", &agent, Some(1));
     let first = run(&w);
     assert!(
         text(&first.stdout).contains("state: failed"),
-        "{}\n{}",
-        text(&first.stdout),
-        text(&first.stderr)
+        "{}",
+        printed(&first)
     );
-    let logs = w.state.join("orq/logs");
+    // A run's logs are in its folder under `runs`, so the link is planted there.
+    let runs = w.state.join("orq/runs");
     let outside = w.state.join("outside");
-    std::fs::rename(&logs, &outside).unwrap();
-    std::os::unix::fs::symlink(&outside, &logs).unwrap();
-    let run_id = std::fs::read_dir(w.state.join("orq/runs"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name()
-        .into_string()
-        .unwrap();
+    std::fs::rename(&runs, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &runs).unwrap();
 
-    let resumed = orq(
-        &w,
-        &[
-            "run",
-            "resume",
-            &run_id,
-            "--yes",
-            "--no-ci-check",
-            "--repo",
-            w.repo.root().to_str().unwrap(),
-            "--answer",
-            "use the v2 endpoint",
-        ],
-    );
+    let resumed = resume(&w, &w.only_run(), &["--answer", "use the v2 endpoint"]);
 
     let (_, next) = resumed_and_next(&w);
     assert_eq!(
@@ -1006,7 +784,7 @@ fn a_resume_answer_is_never_written_through_a_symlink_planted_in_the_logs_path()
         text(&resumed.stderr)
     );
     assert!(
-        !outside.join(&next).join("resume-answer.log").exists(),
+        !outside.join(&next).join("logs/resume-answer.log").exists(),
         "the answer went through the planted symlink"
     );
 }

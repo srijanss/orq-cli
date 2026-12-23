@@ -83,8 +83,6 @@ pub struct FieldEdits {
     pub test_file: Option<String>,
     pub target_files: Option<Vec<String>>,
     pub kind: Option<crate::LedgerKind>,
-    /// Whether the feature is a quick fix; `false` removes the field.
-    pub quick_fix: Option<bool>,
     /// The implementer's thinking level; an empty one removes the field.
     pub effort: Option<String>,
     /// The implementer's model; an empty one removes the field.
@@ -105,8 +103,6 @@ pub enum EditFieldsError {
     /// A new kind for a feature a run has already started (or delivered): the kind says how a run works the
     /// feature, so it changes only while the feature is a draft or pending. Nothing was written.
     KindLocked { feature: String, status: String },
-    /// A changed quick-fix flag on a feature a run has already started (or delivered), as for the kind.
-    QuickFixLocked { feature: String, status: String },
 }
 
 impl std::fmt::Display for EditFieldsError {
@@ -127,9 +123,6 @@ impl std::fmt::Display for EditFieldsError {
             EditFieldsError::Save(SaveError::Io(e)) => write!(f, "could not write the ledger: {e}"),
             EditFieldsError::KindLocked { feature, status } => {
                 write!(f, "the kind of {feature} can be changed only while it is a draft or pending, not {status}")
-            }
-            EditFieldsError::QuickFixLocked { feature, status } => {
-                write!(f, "the quick-fix flag of {feature} can be changed only while it is a draft or pending, not {status}")
             }
         }
     }
@@ -355,7 +348,6 @@ impl LoadedLedger {
             && edits.target_files.is_none()
             && edits.parallelizable.is_none()
             && edits.kind.is_none()
-            && edits.quick_fix.is_none()
             && edits.effort.is_none()
             && edits.model.is_none();
         if !nothing {
@@ -385,16 +377,6 @@ impl LoadedLedger {
                 status: current.status.as_str().to_string(),
             });
         }
-        if edits
-            .quick_fix
-            .is_some_and(|flag| flag != current.quick_fix)
-            && !before_a_run
-        {
-            return Err(EditFieldsError::QuickFixLocked {
-                feature: feature_name.to_string(),
-                status: current.status.as_str().to_string(),
-            });
-        }
         let json = |value: serde_json::Value| value.to_string();
         let mut members: Vec<(&str, String)> = Vec::new();
         if let Some(v) = &edits.description {
@@ -417,17 +399,6 @@ impl LoadedLedger {
         }
         if let Some(v) = edits.kind {
             members.push(("kind", json(v.as_str().into())));
-        }
-        // A flag that is not changing is no edit; clearing one removes the member (an empty value, below).
-        if let Some(flag) = edits.quick_fix.filter(|flag| *flag != current.quick_fix) {
-            members.push((
-                "quickFix",
-                if flag {
-                    "true".to_string()
-                } else {
-                    String::new()
-                },
-            ));
         }
         // An empty value is no JSON, which `set_entry_fields` takes as removing the member.
         for (key, value) in [("effort", &edits.effort), ("model", &edits.model)] {

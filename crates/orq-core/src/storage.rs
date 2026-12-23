@@ -218,6 +218,25 @@ pub fn check_run_id(run_id: &str) -> std::io::Result<()> {
     }
 }
 
+/// The folder of a run's logs under the state root `state`: `runs/<run>/logs`, inside the run's own
+/// folder, where a run writes them. A run that wrote them to `logs/<run>` before they moved there keeps
+/// them there: that folder is the run's when it exists and the new one does not. `run_id` must be a
+/// checked run id.
+pub fn run_log_dir(state: &Path, run_id: &str) -> PathBuf {
+    let in_run = state.join("runs").join(run_id).join("logs");
+    let before = old_run_log_dir(state, run_id);
+    if in_run.symlink_metadata().is_err() && before.symlink_metadata().is_ok() {
+        before
+    } else {
+        in_run
+    }
+}
+
+/// Where a run written before logs moved into its folder kept them: `logs/<run>` under `state`.
+pub fn old_run_log_dir(state: &Path, run_id: &str) -> PathBuf {
+    state.join("logs").join(run_id)
+}
+
 /// Head SHAs become directory names, so only lowercase hex of a real length is accepted.
 pub fn check_head_sha(head_sha: &str) -> std::io::Result<()> {
     let hex = (7..=64).contains(&head_sha.len())

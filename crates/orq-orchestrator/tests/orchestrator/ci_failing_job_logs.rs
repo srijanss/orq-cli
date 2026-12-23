@@ -1,11 +1,9 @@
 //! `failing_job_logs`: orq fetches the log of each failing job of a commit's CI itself, with the
 //! provider's CLI, for the fix session that cannot run it.
 
-use std::collections::BTreeMap;
-use std::fs;
 use std::time::{Duration, Instant};
 
-use orq_orchestrator::{failing_job_logs, RunRecord, RunStore};
+use orq_orchestrator::{failing_job_logs, RunStore};
 use orq_test_support::{FakeProvider, FakeProviderBuilder};
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -19,41 +17,9 @@ struct World {
 
 /// A run of `provider` whose worktree has `remote_url` as its origin.
 fn world(tag: &str, provider: &str, remote_url: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-ci-job-logs-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    for args in [
-        vec!["init", "-q", "-b", "main"],
-        vec!["remote", "add", "origin", remote_url],
-    ] {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&worktree)
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
+    World {
+        store: crate::support::forge_run("orq-ci-job-logs", tag, provider, remote_url, ""),
     }
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: provider.to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World { store }
 }
 
 fn gitlab_api(endpoint: &str) -> Vec<String> {

@@ -2,39 +2,19 @@
 //! with the target, tested again if that changed it, fast-forwarded into the target, and cleaned up.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{
-    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, summarize_run, Event,
-    RunPhase, RunRecord, RunStore,
+    accept_run_delivering, merge_accepted_run, merge_after_accept_pending, Event, RunPhase,
+    RunRecord, RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{
+    self, branch_exists, git, payloads, phase, repo_and_worktree, run_record, scratch,
+};
 
 fn git_ok(dir: &Path, args: &[&str]) -> bool {
     Command::new("git")
@@ -56,48 +36,13 @@ struct World {
 /// A repository with `main` checked out and a linked worktree on `fix--COM-02` holding one commit of its own
 /// (`mine.txt`), recorded as a run delivered `delivery` whose review escalated.
 fn world(tag: &str, delivery: Delivery) -> World {
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-accept-merge-local-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let worktree = root.join("worktree");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-
+    let root = scratch("orq-accept-merge-local", tag);
+    let (repo, worktree, base_sha) = repo_and_worktree(&root);
     let store = RunStore::new(&root.join("state"));
     let record = RunRecord {
         delivery,
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: base,
-        branch: "fix--COM-02".to_string(),
-        worktree: worktree.clone(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        base_sha,
+        ..run_record("COM-02", &worktree)
     };
     store.start_run(&record).unwrap();
     store
@@ -114,32 +59,7 @@ fn world(tag: &str, delivery: Delivery) -> World {
 }
 
 fn event(kind: &str, payload: serde_json::Value) -> Event {
-    Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".into(),
-        project_id: "repo-1".into(),
-        feature_id: "COM-02".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-19T10:00:00Z".into(),
-        payload,
-    }
-}
-
-fn payloads(store: &RunStore, kind: &str) -> Vec<serde_json::Value> {
-    store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .filter(|e| e.kind == kind)
-        .map(|e| e.payload)
-        .collect()
-}
-
-fn phase(store: &RunStore) -> RunPhase {
-    summarize_run(&store.events("run-1").unwrap()).phase
+    support::event(&run_record("COM-02", ""), kind, payload)
 }
 
 #[test]
@@ -165,10 +85,7 @@ fn an_accept_whose_branch_starts_at_the_target_tip_merges_and_cleans_up() {
     );
     assert!(!w.worktree.exists(), "the worktree is removed");
     assert!(
-        !git_ok(
-            &w.repo,
-            &["rev-parse", "--verify", "--quiet", "refs/heads/fix--COM-02"]
-        ),
+        !branch_exists(&w.repo, "fix--COM-02"),
         "the branch is deleted"
     );
     assert_eq!(
@@ -271,13 +188,7 @@ fn tests_failing_on_the_rebased_head_fail_the_accept_and_leave_the_target_and_th
         "main stays where it moved to"
     );
     assert!(w.worktree.exists(), "the worktree is kept");
-    assert!(
-        git_ok(
-            &w.repo,
-            &["rev-parse", "--verify", "--quiet", "refs/heads/fix--COM-02"]
-        ),
-        "the branch is kept"
-    );
+    assert!(branch_exists(&w.repo, "fix--COM-02"), "the branch is kept");
     let failed = payloads(&w.store, "run.accept_failed").pop().unwrap();
     assert!(
         failed["reason"]

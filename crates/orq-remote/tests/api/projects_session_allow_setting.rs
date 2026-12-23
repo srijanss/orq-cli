@@ -2,113 +2,28 @@
 //! from its run settings, and a save writes them to the project's private run settings: a bad form is
 //! refused with its reason, and nothing is written.
 
-use crate::web_deps;
+use crate::support::{
+    git_repo_on_main as git_repo, plain_provider, read_ok, send, setup_with_actions as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
-        ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    std::fs::canonicalize(path).unwrap()
-}
+const SETTINGS: &str = "/api/projects/alpha/settings";
 
 fn get(s: &Setup) -> Value {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let request = Request {
-        method: "GET",
-        path: "/api/projects/alpha/settings",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &RemoteConfig {
-            token: "tok".into(),
-        },
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body["settings"].clone()
+    read_ok(&s.roots, &plain_provider(s), SETTINGS)["settings"].clone()
 }
 
 fn post(s: &Setup, session_allow: Value) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
     let body = json!({"implementer": null, "reviewer": null, "delivery": "review", "max_active_runs": null, "min_free_disk_gb": null, "session_allow": session_allow, "revision": get(s)["revision"]});
-    let request = Request {
-        method: "POST",
-        path: "/api/projects/alpha/settings",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
+    let body = body.to_string();
+    send(
         &s.roots,
-        &RemoteConfig {
-            token: "tok".into(),
-        },
-        "server-project",
-        "server",
-        &request,
-        body.to_string().as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
+        &plain_provider(s),
+        "POST",
+        SETTINGS,
+        body.as_bytes(),
+    )
 }
 
 #[test]

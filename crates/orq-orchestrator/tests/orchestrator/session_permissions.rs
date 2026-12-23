@@ -6,60 +6,10 @@ use std::fs;
 use std::path::Path;
 
 use orq_orchestrator::{refresh_run_permissions, write_run_permissions};
-use orq_test_support::GitFixture;
 
-fn checkout(tag: &str) -> (GitFixture, std::path::PathBuf) {
-    let repo = GitFixture::new();
-    let worktree = repo.add_linked_worktree(tag);
-    (repo, worktree)
-}
-
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
-}
-
-fn strings(value: &serde_json::Value) -> Vec<String> {
-    serde_json::from_value(value.clone()).unwrap()
-}
-
-fn git(worktree: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(worktree)
-        .args([
-            "-c",
-            "user.name=Orq Test",
-            "-c",
-            "user.email=test@example.invalid",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
-
-/// The commit the worktree is at: the run's base, until the run commits.
-fn head(worktree: &Path) -> String {
-    git(worktree, &["rev-parse", "HEAD"])
-}
-
-/// Writes `path` in the worktree and commits it.
-fn commit_file(worktree: &Path, path: &str, contents: &str) {
-    let file = worktree.join(path);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, contents).unwrap();
-    git(worktree, &["add", path]);
-    git(worktree, &["commit", "--quiet", "-m", path]);
-}
-
-fn allowed(worktree: &Path) -> Vec<String> {
-    strings(&read_json(&worktree.join(".claude/settings.local.json"))["permissions"]["allow"])
-}
+use crate::support::{
+    allowed, checkout, commit_path as commit_file, git, head, read_json, string_list as strings,
+};
 
 /// An interpreter running a fixed script of the repository cannot be told to publish: the script is
 /// what the run's base holds, and the run's own changes to it are seen.

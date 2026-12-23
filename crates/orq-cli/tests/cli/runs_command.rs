@@ -2,16 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use crate::support::{orq_with_state, project_id, stderr, text};
 use orq_orchestrator::{Event, RoleProfile, RunRecord, RunStore};
 use orq_test_support::GitFixture;
 
 fn runs(args: &[&str], state_home: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_orq"))
-        .arg("runs")
-        .args(args)
-        .env("XDG_STATE_HOME", state_home)
-        .output()
-        .unwrap()
+    orq_with_state(state_home, &[&["runs"], args].concat())
 }
 
 fn state_home(tag: &str) -> PathBuf {
@@ -20,22 +16,6 @@ fn state_home(tag: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     home
-}
-
-/// The id `orq` files this repository's runs under, as `project inspect` reports it.
-fn project_id(repo: &Path) -> String {
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_orq"))
-        .args(["project", "inspect", "--cwd"])
-        .arg(repo)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    value["id"].as_str().unwrap().to_string()
 }
 
 fn seed(
@@ -117,11 +97,7 @@ fn runs_prints_one_line_per_run_of_this_project_only() {
 
     let out = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
@@ -163,11 +139,7 @@ fn runs_json_lists_models_and_review_link() {
         &home,
     );
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let run = &value["runs"][0];
     assert_eq!(run["run_id"], "run-a");
@@ -199,7 +171,7 @@ fn runs_without_repo_is_a_usage_error() {
     let out = runs(&[], &home);
 
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("usage:"));
+    assert!(stderr(&out).contains("usage:"));
 }
 
 #[test]
@@ -211,55 +183,37 @@ fn runs_fails_when_the_repo_is_not_a_project() {
     let out = runs(&["--repo", dir.to_str().unwrap()], &home);
 
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot resolve project"));
+    assert!(stderr(&out).contains("cannot resolve project"));
 }
 
 #[test]
-fn a_corrupt_event_log_is_left_out_of_the_listing_instead_of_failing_the_command() {
-    let fixture = GitFixture::new();
-    let home = state_home("corrupt-events");
-    let mine = project_id(fixture.root());
-    seed(&home, &mine, "run-a", "COM-01", &[]);
-    std::fs::write(home.join("orq/runs/run-a/events.jsonl"), "not json\n").unwrap();
+fn a_run_with_a_corrupt_file_is_left_out_of_the_listing_instead_of_failing_the_command() {
+    for (tag, file, corrupt) in [
+        ("corrupt-events", "events.jsonl", "not json\n"),
+        ("corrupt-record", "run.json", "{"),
+    ] {
+        let fixture = GitFixture::new();
+        let repo = fixture.root().to_str().unwrap();
+        let home = state_home(tag);
+        let mine = project_id(fixture.root());
+        seed(&home, &mine, "run-a", "COM-01", &[]);
+        std::fs::write(home.join("orq/runs/run-a").join(file), corrupt).unwrap();
 
-    let out = runs(
-        &["--repo", fixture.root().to_str().unwrap(), "--json"],
-        &home,
-    );
+        let json = runs(&["--repo", repo, "--json"], &home);
+        assert_eq!(json.status.code(), Some(0), "{tag}: {}", stderr(&json));
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert!(value["runs"].as_array().unwrap().is_empty(), "{tag}");
+        assert_eq!(value["unreadable"], 1, "{tag}");
 
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(value["runs"].as_array().unwrap().is_empty());
-    assert_eq!(value["unreadable"], 1);
-}
-
-#[test]
-fn a_corrupt_run_record_is_left_out_of_the_listing_instead_of_failing_the_command() {
-    let fixture = GitFixture::new();
-    let home = state_home("corrupt-record");
-    let mine = project_id(fixture.root());
-    seed(&home, &mine, "run-a", "COM-01", &[]);
-    std::fs::write(home.join("orq/runs/run-a/run.json"), "{").unwrap();
-
-    let out = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
-
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!String::from_utf8_lossy(&out.stdout).contains("run-a"));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("1 run could not be read"),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        let out = runs(&["--repo", repo], &home);
+        assert_eq!(out.status.code(), Some(0), "{tag}: {}", stderr(&out));
+        assert!(!text(&out.stdout).contains("run-a"), "{tag}");
+        assert!(
+            stderr(&out).contains("1 run could not be read"),
+            "{tag}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 fn runs_without_xdg(repo: &Path, home: Option<&Path>) -> Output {
@@ -282,7 +236,7 @@ fn without_a_state_location_the_command_says_so() {
     let out = runs_without_xdg(fixture.root(), None);
 
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("state directory"));
+    assert!(stderr(&out).contains("state directory"));
 }
 
 #[test]
@@ -295,12 +249,8 @@ fn the_state_directory_falls_back_to_home_when_xdg_state_home_is_unset() {
 
     let out = runs_without_xdg(fixture.root(), Some(&home));
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains("run-a"));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(text(&out.stdout).contains("run-a"));
 }
 
 #[test]
@@ -337,8 +287,8 @@ fn a_run_continued_by_a_resume_is_listed_as_resumed_with_the_run_that_continued_
         ],
     );
 
-    let text = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
-    let stdout = String::from_utf8_lossy(&text.stdout).into_owned();
+    let listed = runs(&["--repo", fixture.root().to_str().unwrap()], &home);
+    let stdout = text(&listed.stdout);
     let line = stdout
         .lines()
         .find(|l| l.starts_with("run-a\t"))

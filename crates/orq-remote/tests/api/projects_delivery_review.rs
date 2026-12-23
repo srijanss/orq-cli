@@ -1,95 +1,26 @@
 //! The run page's endpoint includes the delivery review stored with the run, redacted, and nothing of
 //! one for a run that has none (the setting off).
 
-use crate::web_deps;
+use crate::support::{
+    self, plain_provider, project_id, read_ok, setup_with_project as setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::project_settings::Delivery;
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
+use orq_core::remote_inbox::{RemoteConfig, Request};
 use orq_core::review_lifecycle::ReviewLifecycle;
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore, DELIVERY_REVIEW_FILE};
-use orq_remote::projects::StoreProjects;
+use orq_orchestrator::{RunStore, DELIVERY_REVIEW_FILE};
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-    project: String,
+fn alpha_id(s: &Setup) -> String {
+    project_id(&s.scan.join("alpha"))
 }
 
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let scan = base.join("code");
-    let alpha = git_repo(&scan, "alpha");
-    let project = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
-    Setup {
-        scan,
-        roots,
-        project,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
+/// A run in its delivery review, with `review` as what that stored, if anything.
 fn add_run(s: &Setup, run: &str, review: Option<&Value>) {
-    add_run_delivering(s, run, review, Delivery::default());
-}
-
-fn add_run_delivering(s: &Setup, run: &str, review: Option<&Value>, delivery: Delivery) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery,
-        })
-        .unwrap();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-0"),
-            run_id: run.into(),
-            project_id: s.project.clone(),
-            feature_id: format!("f-{run}"),
-            kind: "stage.started".into(),
-            stage: Some("delivery_review".into()),
-            attempt: 1,
-            occurred_at: "2026-11-01T10:00:00Z".into(),
-            payload: json!({}),
-        })
-        .unwrap();
+    let events = [("stage.started", json!({}))];
+    support::add_run(s, run, &alpha_id(s), Some("delivery_review"), &events);
     if let Some(review) = review {
-        store
+        RunStore::new(&s.roots.state)
             .write_run_file(
                 run,
                 DELIVERY_REVIEW_FILE,
@@ -100,27 +31,8 @@ fn add_run_delivering(s: &Setup, run: &str, review: Option<&Value>, delivery: De
 }
 
 fn run_page(s: &Setup, run: &str) -> Value {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
     let path = format!("/api/projects/alpha/runs/{run}");
-    let request = Request {
-        method: "GET",
-        path: &path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    assert_eq!(r.status, 200, "{}", r.body);
-    r.body["run"].clone()
+    read_ok(&s.roots, &plain_provider(s), &path)["run"].clone()
 }
 
 #[test]
@@ -169,6 +81,43 @@ fn the_run_endpoint_includes_the_stored_delivery_review_redacted() {
 }
 
 #[test]
+fn the_run_endpoint_gives_the_summary_the_recommendation_and_the_fix_now_findings_to_preselect() {
+    let s = setup("delivery-review-recommended");
+    let finding = |action: &str, why: &str| {
+        json!({"area": "security", "severity": "high", "action": action, "why": why, "file": "src/a.rs",
+            "line": 3, "problem": "a problem", "failure_scenario": "it fails", "check": "a check"})
+    };
+    let stored = json!({
+        "status": "reviewed",
+        "review": {
+            "summary": "Adds the export. One real 500 to fix.",
+            "recommendation": "fix now",
+            "recommendation_reason": "A user meets the 500.",
+            "verdict": "hold",
+            "areas": [],
+            "findings": [finding("optional", "tidier"), finding("fix now", "a real 500")],
+            "where_to_look": [],
+        },
+    });
+    add_run(&s, "r-1", Some(&stored));
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(
+        shown["summary"], "Adds the export. One real 500 to fix.",
+        "{shown}"
+    );
+    assert_eq!(shown["recommendation"], "fix now", "{shown}");
+    assert_eq!(
+        shown["recommendation_reason"], "A user meets the 500.",
+        "{shown}"
+    );
+    assert_eq!(shown["findings"][1]["action"], "fix now", "{shown}");
+    assert_eq!(shown["findings"][1]["why"], "a real 500", "{shown}");
+    assert_eq!(shown["preselected"], json!([1]), "{shown}");
+}
+
+#[test]
 fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
     let s = setup("delivery-review-not-posted");
     add_run(
@@ -186,6 +135,22 @@ fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
         shown["not_posted"], "OrqReviews: glab exited with 1",
         "{shown}"
     );
+}
+
+#[test]
+fn the_run_endpoint_gives_the_tokens_the_delivery_review_used() {
+    let s = setup("delivery-review-usage");
+    let usage = json!({"input": 1200, "cached_input": 800, "output": 90, "cost_usd": 0.25});
+    add_run(
+        &s,
+        "r-1",
+        Some(&json!({"status": "reviewed", "usage": usage,
+            "review": {"verdict": "ready", "areas": [], "findings": [], "where_to_look": []}})),
+    );
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(shown["usage"], usage, "{shown}");
 }
 
 #[test]
@@ -218,6 +183,12 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
             json!({"status": "unavailable", "reason": "the reviewer timed out"}),
         ),
         ("r-none", Value::Null),
+        (
+            "r-rec",
+            json!({"status": "reviewed", "review": {"verdict": "hold", "recommendation": "fix now",
+                "summary": "Adds the export with ghp_abcdefghijklmnopqrstuvwxyz0123.",
+                "recommendation_reason": "A user meets the 500."}}),
+        ),
     ] {
         let mut report = json!({"status": "current", "summary": {"files_changed": 1, "added": 1, "deleted": 0}, "files": [], "tests": {"status": "passed", "commands": []}, "risks": [], "rounds": [], "gaps": []});
         if !delivery.is_null() {
@@ -227,7 +198,7 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
             .save_review(
                 &s.roots.data,
                 run,
-                &s.project,
+                &alpha_id(&s),
                 &format!("f-{run}"),
                 &"a".repeat(40),
                 &serde_json::to_vec(&report).unwrap(),
@@ -258,6 +229,37 @@ fn the_reviews_list_gives_each_run_the_verdict_of_its_delivery_review() {
     assert_eq!(verdict("r-hold"), "hold", "{list}");
     assert_eq!(verdict("r-out"), "unavailable", "{list}");
     assert_eq!(verdict("r-none"), Value::Null, "{list}");
+    for (run, recommendation, summary, reason) in [
+        (
+            "r-rec",
+            json!("fix now"),
+            json!(orq_core::redact::redact(
+                "Adds the export with ghp_abcdefghijklmnopqrstuvwxyz0123."
+            )),
+            json!("A user meets the 500."),
+        ),
+        ("r-hold", Value::Null, Value::Null, Value::Null),
+    ] {
+        let row = list["reviews"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["run_id"] == run)
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            row.get("delivery_recommendation"),
+            Some(&recommendation),
+            "{list}"
+        );
+        assert_eq!(row.get("delivery_summary"), Some(&summary), "{list}");
+        assert_eq!(
+            row.get("delivery_recommendation_reason"),
+            Some(&reason),
+            "{list}"
+        );
+    }
 }
 
 const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs

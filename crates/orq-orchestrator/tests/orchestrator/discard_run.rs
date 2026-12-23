@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -8,59 +7,28 @@ use orq_orchestrator::{
 };
 use orq_test_support::GitFixture;
 
+use crate::support::{self, bare_record, branch_exists, scratch};
+
+/// An event of `run-1` at the time the tests' later runs and finished features are compared with.
 fn event(kind: &str, payload: serde_json::Value) -> Event {
     Event {
-        schema_version: 1,
-        event_id: format!("e-{kind}"),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        kind: kind.into(),
-        stage: None,
-        attempt: 1,
         occurred_at: "2026-11-02T10:00:00Z".into(),
-        payload,
+        ..support::event(&bare_record("run-1"), kind, payload)
     }
 }
 
 fn record(worktree: &Path, branch: &str) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
-        base_sha: "abc".into(),
         branch: branch.into(),
         worktree: worktree.to_path_buf(),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..bare_record("run-1")
     }
 }
 
 fn store(tag: &str) -> (PathBuf, RunStore) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-discard-run-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-discard-run", tag);
     let store = RunStore::new(&root);
     (root, store)
-}
-
-fn branch_exists(repo: &Path, branch: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args([
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ])
-        .status()
-        .unwrap()
-        .success()
 }
 
 #[test]

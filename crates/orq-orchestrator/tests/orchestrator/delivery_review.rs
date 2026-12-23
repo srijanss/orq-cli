@@ -2,100 +2,23 @@
 //! branch to the run's head, once, before the run is delivered. It only reports: whatever its verdict, a
 //! merge-local run lands, and a failure of the review itself never fails the run.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use orq_orchestrator::{
-    land_on_target_reviewed, run_delivery_review, AgentDeliveryReviewer, DeliveryReviewOutcome,
-    DeliveryReviewRequest, DeliveryReviewer, Event, Landing, ReviewerAgent, ReviewerAnswer,
-    RunRecord, RunStore,
+    fix_now_findings, land_on_target_reviewed, review_ready_message, run_delivery_review,
+    AgentDeliveryReviewer, DeliveryReviewOutcome, DeliveryReviewRequest, DeliveryReviewer, Event,
+    Landing, ReviewerAgent, ReviewerAnswer,
 };
 use serde_json::{json, Value};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-struct World {
-    store: RunStore,
-    repo: PathBuf,
-    worktree: PathBuf,
-    base: String,
-}
+use crate::support::{git, repo_world, RepoWorld as World};
 
 /// A repository on `main` with a linked worktree on `fix--COM-02` holding one commit of its own.
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-delivery-review-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let base = git(&repo, &["rev-parse", "HEAD"]);
-    let worktree = root.join("worktree");
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
-
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base.clone(),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        repo,
-        worktree,
-        base,
-    }
+    repo_world("orq-delivery-review", tag, Default::default())
 }
 
 /// A reviewer that gives its answers in turn and keeps each prompt it was given.
@@ -121,7 +44,7 @@ impl DeliveryReviewer for FakeReviewer {
         } else {
             self.answers.remove(0)
         };
-        answer.map(|text| ReviewerAnswer { text })
+        answer.map(|text| ReviewerAnswer { text, usage: None })
     }
 }
 
@@ -669,7 +592,6 @@ fn the_projects_reviewer_agent_reviews_read_only() {
             thinking: None,
         },
         cwd: w.worktree.clone(),
-        log: bin.join("reviewer.log"),
         timeout: Duration::from_secs(30),
     };
 
@@ -804,12 +726,7 @@ fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReview
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let program = dir.join("pi");
-    fs::write(&program, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(
-        &program,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    orq_test_support::write_executable(&program, &format!("#!/bin/sh\n{body}"));
     let reviewer = AgentDeliveryReviewer {
         agent: ReviewerAgent {
             program,
@@ -818,7 +735,6 @@ fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReview
             thinking: Some("medium".to_string()),
         },
         cwd: dir.clone(),
-        log: dir.join("reviewer.log"),
         timeout,
     };
     (reviewer, dir)
@@ -933,14 +849,653 @@ fn a_reviewer_that_cannot_start_gives_no_answer() {
 }
 
 #[test]
-fn an_answer_over_the_size_limit_gives_no_answer() {
-    let (mut reviewer, _dir) = pi_reviewer(
-        "too-long",
-        "head -c 5000000 /dev/zero | tr '\\0' a\n",
+fn an_answer_without_end_is_stopped_at_the_size_limit() {
+    let line = "a".repeat(1000);
+    for (tag, body) in [
+        ("one-line", "exec tr '\\0' a < /dev/zero\n".to_string()),
+        ("many-lines", format!("exec yes {line}\n")),
+        // It does not end when its output is closed.
+        ("lingers", format!("yes {line}\nexec sleep 300\n")),
+    ] {
+        let tag = format!("too-long-{tag}");
+        let (mut reviewer, _dir) = pi_reviewer(&tag, &body, Duration::from_secs(20));
+
+        let reason = review_error(&mut reviewer);
+
+        assert!(reason.contains("bytes"), "{tag}: {reason}");
+    }
+}
+
+/// A finding in `area` the reviewer judged `severity`, with what to do about it.
+fn acted_finding(area: &str, severity: &str, action: &str, why: &str) -> Value {
+    json!({
+        "area": area,
+        "severity": severity,
+        "action": action,
+        "why": why,
+        "file": "mine.txt",
+        "line": 1,
+        "problem": format!("{action}: mine.txt is off"),
+        "failure_scenario": "a reader of mine.txt sees the wrong owner",
+        "check": "compare mine.txt with the spec",
+    })
+}
+
+/// An answer in the summary-and-recommendation form, with no overall verdict of its own.
+fn recommended_answer(recommendation: &str, findings: Value) -> String {
+    let mut answer: Value = serde_json::from_str(&answer("ready", findings)).unwrap();
+    let fields = answer.as_object_mut().unwrap();
+    fields.remove("verdict");
+    fields.insert(
+        "summary".to_string(),
+        json!("Adds mine.txt. Safe to keep; one wording point for later."),
+    );
+    fields.insert("recommendation".to_string(), json!(recommendation));
+    fields.insert(
+        "recommendation_reason".to_string(),
+        json!("The only finding is worth a small follow-up."),
+    );
+    answer.to_string()
+}
+
+#[test]
+fn an_answer_with_a_summary_a_recommendation_and_finding_actions_is_stored_with_them() {
+    let w = world("recommended");
+    let findings = json!([acted_finding(
+        "functional_correctness",
+        "low",
+        "new feature",
+        "only matters if mine.txt is read by a program later"
+    )]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let review = &stored(&w)["review"];
+    assert_eq!(
+        review["summary"],
+        "Adds mine.txt. Safe to keep; one wording point for later."
+    );
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(
+        review["recommendation_reason"],
+        "The only finding is worth a small follow-up."
+    );
+    let finding = &review["findings"][0];
+    assert_eq!(finding["action"], "new feature");
+    assert_eq!(
+        finding["why"],
+        "only matters if mine.txt is read by a program later"
+    );
+    assert_eq!(
+        finding["severity"], "low",
+        "the reviewer's own judgement, not the critical area's severity"
+    );
+    assert_eq!(review["verdict"], "check findings");
+}
+
+#[test]
+fn a_keep_recommendation_beside_a_fix_now_finding_is_stored_as_fix_now() {
+    let w = world("contradicted");
+    let findings = json!([
+        acted_finding(
+            "maintainability",
+            "medium",
+            "optional",
+            "only if the file grows"
+        ),
+        acted_finding(
+            "security",
+            "high",
+            "fix now",
+            "real leak for any reader of mine.txt"
+        ),
+    ]);
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer("keep", findings))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let review = &stored(&w)["review"];
+    assert_eq!(review["recommendation"], "fix now");
+    assert_eq!(
+        review["verdict"], "hold",
+        "the derived verdict follows the recommendation"
+    );
+}
+
+#[test]
+fn the_runs_detail_says_the_recommendation_and_how_many_findings_drive_it() {
+    let w = world("detail");
+    let findings = json!([
+        acted_finding("testing", "medium", "new feature", "a later caller"),
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("regression", "high", "new feature", "an old route"),
+    ]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let DeliveryReviewOutcome::Reviewed(review) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let detail = review.detail().expect("a recommended review has a detail");
+    assert!(detail.contains("keep, fix later"), "{detail}");
+    assert!(detail.contains("2 new-feature findings"), "{detail}");
+}
+
+#[test]
+fn the_review_ready_notification_says_the_delivery_reviews_recommendation() {
+    let w = world("notified");
+    let findings = json!([acted_finding(
+        "testing",
+        "medium",
+        "new feature",
+        "a later caller"
+    )]);
+    let mut reviewer =
+        FakeReviewer::answering(vec![Ok(recommended_answer("keep, fix later", findings))]);
+    let outcome = run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    let DeliveryReviewOutcome::Reviewed(review) = outcome else {
+        panic!("{outcome:?}");
+    };
+    let url = "https://gitlab.example/o/r/-/merge_requests/7";
+
+    let message = review_ready_message(
+        "my-repo",
+        "gitlab",
+        true,
+        url,
+        "fix--COM-01",
+        review.detail().as_deref(),
+    );
+
+    assert!(message.contains("keep, fix later"), "{message}");
+    assert!(message.contains("1 new-feature finding"), "{message}");
+    assert!(message.contains(url), "{message}");
+}
+
+#[test]
+fn the_note_posted_to_the_request_starts_with_the_summary_and_lists_findings_under_their_action() {
+    let w = world("posted");
+    let remote = "https://github.example/o/r.git";
+    git(&w.repo, &["remote", "add", "origin", remote]);
+    let mut later = acted_finding("testing", "medium", "new feature", "a later caller");
+    later["line"] = json!(40);
+    let urgent = acted_finding("security", "high", "fix now", "a real 500");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer(
+        "fix now",
+        json!([later, urgent]),
+    ))]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    w.store
+        .append_event(&Event {
+            schema_version: 1,
+            event_id: "evt-review".to_string(),
+            run_id: "run-1".to_string(),
+            project_id: "repo-1".to_string(),
+            feature_id: "COM-02".to_string(),
+            kind: "review.created".to_string(),
+            stage: Some("review".to_string()),
+            attempt: 1,
+            occurred_at: "2026-12-21T00:00:00Z".to_string(),
+            payload: json!({"url": "https://example/3", "id": "3"}),
+        })
+        .unwrap();
+    let reviews = "repos/o/r/pulls/3/reviews";
+    let graphql = |operation: &'static str| {
+        [
+            "api",
+            "--hostname",
+            "github.example",
+            "graphql",
+            "-f",
+            operation,
+        ]
+    };
+    let page = |connection: &str| {
+        json!({"data": {"repository": {"pullRequest": {connection: {"nodes": []}}}}}).to_string()
+    };
+    let provider = orq_test_support::FakeProvider::builder()
+        .reply(&graphql("operationName=OrqReviews"), &page("reviews"))
+        .reply(&graphql("operationName=OrqThreads"), &page("reviewThreads"))
+        .reply(
+            &[
+                "api",
+                "--hostname",
+                "github.example",
+                "--method",
+                "POST",
+                reviews,
+            ],
+            "{\"id\":1}",
+        )
+        .build();
+
+    let not_posted = orq_orchestrator::post_delivery_review(
+        &w.store,
+        "run-1",
+        &provider.gh(),
+        Duration::from_secs(10),
+    );
+
+    assert_eq!(not_posted, None);
+    let posted = provider
+        .calls()
+        .into_iter()
+        .find(|c| c.args[4] == "POST" && c.args[5] == reviews)
+        .expect("the review is posted");
+    let input = posted.args.iter().position(|a| a == "--input").unwrap();
+    let body: Value = serde_json::from_slice(&fs::read(&posted.args[input + 1]).unwrap()).unwrap();
+    let body = body["body"].as_str().unwrap();
+    let at = |text: &str| {
+        body.find(text)
+            .unwrap_or_else(|| panic!("{text:?} is not in {body}"))
+    };
+    let summary = at("Adds mine.txt. Safe to keep");
+    let recommendation = at("fix now");
+    let reason = at("The only finding is worth a small follow-up.");
+    let fix_now = at("fix now: mine.txt is off");
+    let new_feature = at("new feature: mine.txt is off");
+    assert!(
+        summary < recommendation && recommendation < reason,
+        "{body}"
+    );
+    assert!(
+        reason < fix_now,
+        "the findings come after the recommendation: {body}"
+    );
+    assert!(
+        fix_now < new_feature,
+        "findings are listed by action, fix now first: {body}"
+    );
+    assert!(body.contains("a real 500"), "each finding says why: {body}");
+}
+
+#[test]
+fn a_send_back_starts_with_the_fix_now_findings_chosen() {
+    let w = world("preselected");
+    let findings = json!([
+        acted_finding("testing", "medium", "new feature", "a later caller"),
+        acted_finding("security", "high", "fix now", "a real 500"),
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("regression", "critical", "fix now", "an old route breaks"),
+    ]);
+    let mut reviewer = FakeReviewer::answering(vec![
+        Ok(recommended_answer("fix now", findings)),
+        Ok(answer("hold", critical_finding())),
+    ]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    assert_eq!(fix_now_findings(&stored(&w)), vec![1, 3]);
+
+    // A review from before actions has none chosen for it.
+    fs::write(w.worktree.join("mine.txt"), "mine, again\n").unwrap();
+    git(&w.worktree, &["commit", "-qam", "again"]);
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    assert_eq!(fix_now_findings(&stored(&w)), Vec::<usize>::new());
+}
+
+#[test]
+fn the_reviewer_is_asked_for_a_summary_a_recommendation_and_an_action_per_finding() {
+    let w = world("asked");
+    let mut reviewer = FakeReviewer::answering(vec![Ok(recommended_answer("keep", json!([])))]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let schema = section(&reviewer.prompts[0], "Answer");
+    for key in [
+        "\"summary\"",
+        "\"recommendation\"",
+        "\"recommendation_reason\"",
+        "\"action\"",
+        "\"why\"",
+        "\"ok\"",
+        "\"not_applicable\"",
+    ] {
+        assert!(schema.contains(key), "the answer asks for {key}: {schema}");
+    }
+    assert!(
+        !schema.contains("\"checked\""),
+        "a clean area is only named: {schema}"
+    );
+    for value in [
+        "\"keep\"",
+        "\"keep, fix later\"",
+        "\"fix now\"",
+        "\"new feature\"",
+        "\"optional\"",
+        "\"no action\"",
+        "\"low\"",
+    ] {
+        assert!(
+            schema.contains(value),
+            "the answer offers {value}: {schema}"
+        );
+    }
+    assert!(
+        !schema.contains("<the area's severity>"),
+        "a finding's severity is the reviewer's own: {schema}"
+    );
+}
+
+// ---------------------------------------------------------------- findings only, and the tokens used
+
+/// An answer giving details only for `findings`, every other area named in one of two lists.
+fn findings_only_answer(recommendation: &str, findings: Value) -> String {
+    let found: Vec<&str> = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["area"].as_str().unwrap())
+        .collect();
+    let clean: Vec<&str> = AREAS
+        .into_iter()
+        .filter(|area| *area != "deployment" && !found.contains(area))
+        .collect();
+    json!({
+        "summary": "Adds mine.txt.",
+        "recommendation": recommendation,
+        "recommendation_reason": "One small point.",
+        "ok": clean,
+        "not_applicable": ["deployment"],
+        "findings": findings,
+        "where_to_look": [],
+    })
+    .to_string()
+}
+
+/// The event pi's JSON mode prints for a finished message of the assistant saying `text`.
+fn pi_message(text: &str, usage: Value) -> String {
+    json!({"type": "message_end", "message": {
+        "role": "assistant",
+        "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": text}],
+        "usage": usage,
+        "stopReason": "stop",
+    }})
+    .to_string()
+}
+
+fn pi_usage(input: u64, cached: u64, output: u64, cost: f64) -> Value {
+    json!({"input": input, "output": output, "cacheRead": cached, "cacheWrite": 0,
+        "totalTokens": input + cached + output, "cost": {"total": cost}})
+}
+
+/// The start of a reviewer's script: `json` is set when the arguments before the prompt, which is
+/// the last, hold the flag of `harness`'s own JSON mode and then `json`.
+fn json_mode_of(harness: &str) -> String {
+    let flag = match harness {
+        "pi" => "--mode",
+        "claude" => "--output-format",
+        other => panic!("no JSON mode for {other}"),
+    };
+    format!(
+        "json=\nwhile [ $# -gt 2 ]; do\n\
+         if [ \"$1\" = '{flag}' ] && [ \"$2\" = json ]; then json=yes; fi\nshift\ndone\n"
+    )
+}
+
+/// A pi reviewer that prints the events of `sessions`, as `json_session` does.
+fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+    json_session("pi", tag, sessions)
+}
+
+/// A reviewer of `harness` that prints the lines of `sessions`, one session per time it is asked for
+/// them in its own JSON mode; asked without it, it answers `the-answer` in plain text.
+fn json_session(harness: &str, tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
+    let (mut reviewer, dir) = pi_reviewer(
+        tag,
+        &format!(
+            "{}[ -n \"$json\" ] || {{ echo the-answer; exit; }}\n\
+             echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
+            json_mode_of(harness)
+        ),
+        Duration::from_secs(30),
+    );
+    reviewer.agent.harness = harness.to_string();
+    for (n, events) in sessions.iter().enumerate() {
+        let opening = json!({"type": "session", "version": 3});
+        let lines = format!("{opening}\n{}\n", events.join("\n"));
+        fs::write(dir.join(format!("session-{}", n + 1)), lines).unwrap();
+    }
+    reviewer
+}
+
+#[test]
+fn a_pi_session_far_over_the_answer_limit_still_gives_its_answer() {
+    let read = json!({"type": "message_end", "message": {
+        "role": "toolResult", "content": [{"type": "text", "text": "x".repeat(5_000_000)}]}});
+    let events = vec![read.to_string(), pi_message("the-answer", Value::Null)];
+    let mut reviewer = pi_events("long-session", &[events]);
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text, "the-answer");
+}
+
+#[test]
+fn what_pi_said_earlier_is_not_the_answer_when_a_later_event_is_too_long_to_read() {
+    let calling = json!({"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "toolUse", "usage": pi_usage(1, 1, 1, 0.1),
+        "content": [{"type": "text", "text": "Let me read it."}, {"type": "toolCall", "name": "read"}]}});
+    let finished = pi_message("an earlier answer", pi_usage(1, 1, 1, 0.1));
+    for (tag, earlier) in [("calling", calling.to_string()), ("finished", finished)] {
+        let last = pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1));
+        let mut reviewer = pi_events(&format!("last-too-long-{tag}"), &[vec![earlier, last]]);
+
+        let answer = reviewer.review("the prompt").unwrap();
+
+        assert_eq!(answer.text.trim(), "the-answer", "{tag}: asked as text");
+    }
+}
+
+#[test]
+fn a_readable_answer_after_an_event_too_long_to_read_is_used_without_a_token_total() {
+    let events = vec![
+        pi_message("reading", pi_usage(1, 1, 1, 0.1)),
+        pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1)),
+        pi_message("the last answer", pi_usage(1, 1, 1, 0.1)),
+    ];
+    let mut reviewer = pi_events("too-long-between", &[events]);
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text, "the last answer");
+    assert_eq!(answer.usage, None);
+}
+
+#[test]
+fn a_pi_whose_events_hold_no_answer_is_asked_again_for_plain_text() {
+    let other = json!({"type": "other"}).to_string();
+    let mut reviewer = pi_events("unknown-events", &[vec![other]]);
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text.trim(), "the-answer");
+    assert_eq!(answer.usage, None);
+}
+
+#[test]
+fn a_plain_text_answer_without_end_is_stopped_at_the_size_limit_though_it_starts_like_an_event() {
+    let body = format!(
+        "{}[ -z \"$json\" ] || {{ echo '{{\"type\":\"other\"}}'; exit; }}\n\
+         echo '{{\"type\":\"answer\"}}'\nexec yes {}\n",
+        json_mode_of("pi"),
+        "a".repeat(1000)
+    );
+    let (mut reviewer, _dir) = pi_reviewer("endless-text", &body, Duration::from_secs(20));
+
+    let reason = review_error(&mut reviewer);
+
+    assert!(reason.contains("bytes"), "{reason}");
+}
+
+#[test]
+fn a_pi_whose_model_failed_gives_no_answer_and_only_the_status_of_its_error() {
+    let cases = [
+        ("status", "error", "429 slow down", "failed (status 429)"),
+        ("no-status", "error", "4290 slow down", "failed"),
+        ("aborted", "aborted", "", "failed"),
+        ("length", "length", "", "stopped at its output limit"),
+    ];
+    for (tag, stop, error, expected) in cases {
+        let failed = json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "half an ans"}],
+            "stopReason": stop, "errorMessage": error}});
+        let events = vec![
+            pi_message("reading", pi_usage(1, 1, 1, 0.1)),
+            failed.to_string(),
+        ];
+        let mut reviewer = pi_events(&format!("model-{tag}"), &[events]);
+
+        let reason = review_error(&mut reviewer);
+
+        assert_eq!(
+            reason,
+            format!("the delivery reviewer's model {expected}"),
+            "{tag}"
+        );
+    }
+}
+
+#[test]
+fn the_text_of_the_models_error_is_never_stored() {
+    let w = world("secret-error");
+    let failed = json!({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": "401 Invalid API key: opaque-credential"}});
+    let mut reviewer = pi_events("secret-error", &[vec![failed.to_string()]]);
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let stored = stored(&w).to_string();
+    let events = format!("{:?}", w.store.events("run-1").unwrap());
+    for kept in [stored, events] {
+        assert!(kept.contains("401"), "{kept}");
+        assert!(!kept.contains("Invalid API key"), "{kept}");
+        assert!(!kept.contains("opaque-credential"), "{kept}");
+    }
+}
+
+#[test]
+fn what_a_failing_reviewer_prints_as_its_error_is_written_to_no_file() {
+    // The script holds the credential in two parts, so that only its output has the whole of it.
+    let (mut reviewer, dir) = pi_reviewer(
+        "secret-stderr",
+        "printf '401 Invalid API key: %s%s\\n' opaque- credential >&2\nexit 1\n",
         Duration::from_secs(30),
     );
 
     let reason = review_error(&mut reviewer);
 
-    assert!(reason.contains("bytes"), "{reason}");
+    assert!(!reason.contains("opaque-credential"), "{reason}");
+    for file in fs::read_dir(&dir).unwrap() {
+        let path = file.unwrap().path();
+        let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+        assert!(!text.contains("opaque-credential"), "{path:?}: {text}");
+    }
+}
+
+#[test]
+fn a_good_answer_is_used_with_only_the_token_numbers_that_can_be_read() {
+    let good = findings_only_answer("keep", json!([]));
+    let pi = |usage: Value| ("pi", pi_message(&good, usage));
+    let claude = |fields: Value| {
+        let mut result = json!({"type": "result", "result": good});
+        for (key, value) in fields.as_object().unwrap() {
+            result[key] = value.clone();
+        }
+        ("claude", result.to_string())
+    };
+    let used = |input: u64, cached: u64, output: u64| json!({"input": input, "cached_input": cached, "output": output});
+    let mut priced = used(107, 90, 3);
+    priced["cost_usd"] = json!(0.5);
+    let claude_usage = json!({"input_tokens": 7, "cache_creation_input_tokens": 100,
+        "cache_read_input_tokens": 90, "output_tokens": 3});
+    let cases = [
+        ("pi-none", pi(Value::Null), Value::Null),
+        (
+            "pi-words",
+            pi(json!({"input": "many", "output": 3})),
+            Value::Null,
+        ),
+        ("pi-zeros", pi(pi_usage(0, 0, 0, 0.0)), Value::Null),
+        ("pi-free", pi(pi_usage(5, 4, 3, 0.0)), used(5, 4, 3)),
+        (
+            "pi-no-cache",
+            pi(json!({"input": 5, "output": 3})),
+            used(5, 0, 3),
+        ),
+        ("claude-none", claude(json!({})), Value::Null),
+        (
+            "claude-negative",
+            claude(json!({"usage": {"input_tokens": -1, "output_tokens": 3}})),
+            Value::Null,
+        ),
+        (
+            "claude-priced",
+            claude(json!({"usage": claude_usage, "total_cost_usd": 0.5})),
+            priced,
+        ),
+        (
+            "claude-odd-cost",
+            claude(json!({"usage": claude_usage, "total_cost_usd": "a lot"})),
+            used(107, 90, 3),
+        ),
+    ];
+    for (tag, (harness, printed), expected) in cases {
+        let w = world(&format!("usage-{tag}"));
+        let mut reviewer = json_session(harness, &format!("usage-{tag}"), &[vec![printed]]);
+
+        run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+        let stored = stored(&w);
+        assert_eq!(stored["status"], "reviewed", "{tag}: {stored}");
+        assert_eq!(stored["usage"], expected, "{tag}");
+    }
+}
+
+#[test]
+fn a_findings_only_answer_is_stored_with_every_area_and_the_tokens_of_both_asks() {
+    let w = world("findings-only");
+    let findings = json!([acted_finding("testing", "low", "optional", "tidier")]);
+    let mut reviewer = pi_events(
+        "findings-only",
+        &[
+            vec![pi_message("looks fine", pi_usage(100, 1000, 10, 0.25))],
+            vec![
+                pi_message("reading", pi_usage(20, 200, 2, 0.5)),
+                pi_message(
+                    &findings_only_answer("keep", findings),
+                    pi_usage(3, 30, 4, 0.25),
+                ),
+            ],
+        ],
+    );
+
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+
+    let stored = stored(&w);
+    assert_eq!(stored["status"], "reviewed", "{stored}");
+    let judged: Vec<(&str, &str)> = stored["review"]["areas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["area"].as_str().unwrap(), a["verdict"].as_str().unwrap()))
+        .collect();
+    let named: Vec<&str> = judged.iter().map(|(area, _)| *area).collect();
+    assert_eq!(named, AREAS);
+    for (area, verdict) in judged {
+        let expected = match area {
+            "testing" => "findings",
+            "deployment" => "not applicable",
+            _ => "ok",
+        };
+        assert_eq!(verdict, expected, "{area}");
+    }
+    assert_eq!(
+        stored["usage"],
+        json!({"input": 123, "cached_input": 1230, "output": 16, "cost_usd": 1.0})
+    );
 }

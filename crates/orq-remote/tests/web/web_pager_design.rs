@@ -2,11 +2,10 @@
 //! A log shows it only when the log has more than one page; its line count and Download stay either way.
 //! Every button is drawn in the page's own font, not the browser's default.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, ledger_feature, projects, quiet_stream, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 const SELECTORS: [&str; 7] = [
     "nav.pager .pager-buttons button[data-page-prev] svg",
@@ -19,25 +18,9 @@ const SELECTORS: [&str; 7] = [
 ];
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": SELECTORS}),
+    )
 }
 
 fn timeline() -> Value {
@@ -48,31 +31,7 @@ fn timeline() -> Value {
 fn logs(next: Value) -> Vec<Value> {
     let files = json!({"status": 200, "json": {"files": [{"name": "implement.log", "bytes": 9}]}});
     let page = json!({"status": 200, "json": {"name": "implement.log", "lines": ["one", "two"], "next_cursor": next, "truncated": false}});
-    vec![
-        timeline(),
-        projects(),
-        json!({"status": 200, "stream": [], "end": "hold"}),
-        files,
-        page,
-    ]
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
+    vec![timeline(), projects(), quiet_stream(), files, page]
 }
 
 #[test]
@@ -109,7 +68,7 @@ fn a_longer_log_and_a_long_feature_list_share_one_pager_with_chevrons() {
     assert_eq!(count(shown, SELECTORS[3]), 1, "{out}");
     assert!(texts(shown).iter().any(|t| t == "Previous"), "{out}");
 
-    let feature = |n: u32| json!({"name": format!("f{n:02}"), "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |n: u32| ledger_feature(&format!("f{n:02}"), "pending");
     let many =
         json!({"status": 200, "json": {"features": (1..=12).map(feature).collect::<Vec<_>>()}});
     let Some(out) = run(

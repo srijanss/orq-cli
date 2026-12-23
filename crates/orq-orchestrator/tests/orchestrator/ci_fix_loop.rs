@@ -1,50 +1,22 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use orq_orchestrator::{
     run_ci_fix_loop, CiFixConfig, CiFixOutcome, CiFixSteps, CiOutcome, FixSessionSpec, Gate,
-    PushOutcome, RunRecord, RunStore, StoreError,
+    PushOutcome, RunStore, StoreError,
+};
+
+use crate::support::{
+    folder_world, gate_needing_fixed, pair, sh, stage_kinds, FolderWorld as World,
 };
 
 const SHA1: &str = "1111111111111111111111111111111111111111";
 const SHA2: &str = "2222222222222222222222222222222222222222";
 const SHA3: &str = "3333333333333333333333333333333333333333";
 
-struct World {
-    store: RunStore,
-    root: PathBuf,
-    worktree: PathBuf,
-}
-
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-ci-fix-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    World {
-        store,
-        root,
-        worktree,
-    }
+    folder_world("orq-ci-fix", tag)
 }
 
 /// The scripted world the loop talks to: what CI says each time it is asked, what a push
@@ -69,6 +41,8 @@ struct Script {
     /// The heads whose failed CI was retried, and why a retry cannot start (`None`: it starts).
     retried: Vec<String>,
     retry_refused: Option<String>,
+    /// What each fix session's needs-input hook puts on the run, as the session ends.
+    asks: Option<orq_orchestrator::NeedsInput>,
 }
 
 impl Script {
@@ -88,6 +62,7 @@ impl Script {
             ended: Vec::new(),
             retried: Vec::new(),
             retry_refused: None,
+            asks: None,
         }
     }
 }
@@ -122,6 +97,10 @@ impl CiFixSteps for Script {
             self.worktree.join("fixed").exists(),
             self.worktree.join("gated").exists(),
         ));
+        if let Some(need) = &self.asks {
+            let store = RunStore::new(&self.root.join("state"));
+            orq_orchestrator::record_needs_input(&store, "run-1", need).unwrap();
+        }
     }
     fn fix_session(
         &mut self,
@@ -148,23 +127,11 @@ impl CiFixSteps for Script {
     }
 }
 
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
-}
-
-/// A gate that passes once `fixed` exists in the worktree.
-fn gate_needing_fixed() -> Gate {
-    Gate::Steps {
-        steps: vec![sh("test -f fixed")],
-        notes: Vec::new(),
-    }
-}
-
 fn config<'a>(w: &'a World, gate: &'a Gate, max_attempts: u32) -> CiFixConfig<'a> {
     CiFixConfig {
         gate,
         gate_enabled: true,
-        gate_log: Box::leak(w.root.join("gate.log").into_boxed_path()),
+        gate_log: &w.gate_log,
         log_dir: Box::leak(w.worktree.join(".orq").into_boxed_path()),
         max_attempts,
         env: &[],
@@ -181,19 +148,6 @@ fn pushed(sha: &str) -> PushOutcome {
     PushOutcome::Pushed {
         head_sha: sha.to_string(),
     }
-}
-
-fn kinds(w: &World) -> Vec<(String, String)> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| (e.stage.unwrap_or_default(), e.kind))
-        .collect()
-}
-
-fn pair(stage: &str, kind: &str) -> (String, String) {
-    (stage.to_string(), kind.to_string())
 }
 
 #[test]
@@ -232,9 +186,9 @@ fn a_fix_session_that_cannot_be_prepared_is_not_started_and_the_loop_fails_sayin
     assert_eq!(script.waited, [SHA1]);
     assert_eq!(script.pushed, 0);
     assert!(
-        kinds(&w).is_empty(),
+        stage_kinds(&w.store).is_empty(),
         "no stage was started: {:?}",
-        kinds(&w)
+        stage_kinds(&w.store)
     );
 }
 
@@ -265,7 +219,7 @@ fn failing_checks_are_written_into_the_worktree_fixed_gated_pushed_and_waited_on
         "boom: build, lint\n"
     );
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [
             pair("ci_fix", "stage.started"),
             pair("ci_fix", "stage.completed"),
@@ -560,7 +514,11 @@ fn an_error_while_waiting_on_ci_propagates_before_anything_else_happens() {
     assert!(result.is_err(), "{result:?}");
     assert!(script.sessions.is_empty());
     assert_eq!(script.pushed, 0);
-    assert!(kinds(&w).is_empty(), "{:?}", kinds(&w));
+    assert!(
+        stage_kinds(&w.store).is_empty(),
+        "{:?}",
+        stage_kinds(&w.store)
+    );
 }
 
 #[test]
@@ -815,9 +773,11 @@ fn a_fix_session_that_reports_an_unrelated_failure_gets_ci_retried_once_and_a_fa
         )]
     );
     assert!(
-        !kinds(&w).iter().any(|(_, kind)| kind == "run.failed"),
+        !stage_kinds(&w.store)
+            .iter()
+            .any(|(_, kind)| kind == "run.failed"),
         "{:?}",
-        kinds(&w)
+        stage_kinds(&w.store)
     );
 }
 
@@ -924,4 +884,42 @@ fn the_fix_session_ended_step_runs_once_the_session_ends_before_the_gate() {
 
     assert_eq!(outcome, CiFixOutcome::Passed { fix_attempts: 1 });
     assert_eq!(script.ended, vec![(true, false)]);
+}
+
+/// Nobody answers a CI fix session: one that asked a question stops the loop with it, before its fix
+/// is gated or pushed.
+#[test]
+fn a_fix_session_that_asks_a_question_stops_the_loop_with_it_before_the_gate_and_the_push() {
+    let w = world("asks");
+    let gate = gate_needing_fixed();
+    let mut script = Script::new(
+        &w,
+        vec![red(&["build"]), CiOutcome::Passed],
+        vec![pushed(SHA2)],
+        "touch fixed",
+    );
+    script.asks = Some(
+        orq_orchestrator::parse_needs_input(
+            r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Should I skip the flaky check?"}]}}"#,
+        )
+        .unwrap(),
+    );
+
+    let outcome =
+        run_ci_fix_loop(&w.store, "run-1", SHA1, &config(&w, &gate, 2), &mut script).unwrap();
+
+    assert_eq!(
+        outcome,
+        CiFixOutcome::NeedsInput {
+            fix_attempts: 1,
+            reason: "asked a question in an unattended run: Should I skip the flaky check?"
+                .to_string(),
+        }
+    );
+    assert_eq!(script.pushed, 0, "the fix is not pushed");
+    assert!(
+        !stage_kinds(&w.store).contains(&pair("verify", "stage.started")),
+        "the gate does not run on the fix: {:?}",
+        stage_kinds(&w.store)
+    );
 }

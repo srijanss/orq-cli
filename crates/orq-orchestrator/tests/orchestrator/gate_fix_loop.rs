@@ -1,63 +1,19 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use orq_orchestrator::{
     rerun_gate, rerun_gate_scoped, run_gate_with_fixes, run_gate_with_fixes_env,
     run_gate_with_fixes_scoped, run_gate_with_fixes_then, FixSessionSpec, Gate, GateFixOutcome,
-    GateScope, RunRecord, RunStore,
+    GateScope,
 };
 
-struct World {
-    store: RunStore,
-    root: PathBuf,
-    worktree: PathBuf,
-    gate_log: PathBuf,
-}
+use crate::support::{
+    folder_world, gate_needing_fixed, pair, sh, stage_kinds, FolderWorld as World,
+};
 
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-gate-fix-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let store = RunStore::new(&root.join("state"));
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: "0".repeat(40),
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    let gate_log = root.join("gate.log");
-    World {
-        store,
-        root,
-        worktree,
-        gate_log,
-    }
-}
-
-fn sh(script: &str) -> Vec<String> {
-    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
-}
-
-/// A gate that passes once `fixed` exists in the worktree.
-fn gate_needing_fixed() -> Gate {
-    Gate::Steps {
-        steps: vec![sh("test -f fixed")],
-        notes: Vec::new(),
-    }
+    folder_world("orq-gate-fix", tag)
 }
 
 fn spec(w: &World, script: &str) -> FixSessionSpec {
@@ -71,19 +27,6 @@ fn spec(w: &World, script: &str) -> FixSessionSpec {
         terminal: false,
         exit_marker: None,
     }
-}
-
-fn kinds(w: &World) -> Vec<(String, String)> {
-    w.store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .map(|e| (e.stage.unwrap_or_default(), e.kind))
-        .collect()
-}
-
-fn pair(stage: &str, kind: &str) -> (String, String) {
-    (stage.to_string(), kind.to_string())
 }
 
 #[test]
@@ -109,7 +52,7 @@ fn a_passing_gate_starts_no_fix_session() {
     assert_eq!(outcome, GateFixOutcome::Passed { fix_attempts: 0 });
     assert_eq!(*calls.borrow(), 0);
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [
             pair("verify", "stage.started"),
             pair("verify", "stage.completed")
@@ -134,7 +77,7 @@ fn a_fix_session_that_repairs_the_failure_lets_the_gate_pass_on_the_rerun() {
 
     assert_eq!(outcome, GateFixOutcome::Passed { fix_attempts: 1 });
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [
             pair("verify", "stage.started"),
             pair("verify", "stage.failed"),
@@ -222,7 +165,7 @@ fn a_fixer_that_repairs_the_worktree_but_exits_nonzero_still_passes_on_the_rerun
         "the harness status is recorded but does not decide"
     );
     assert_eq!(
-        kinds(&w),
+        stage_kinds(&w.store),
         [
             pair("verify", "stage.started"),
             pair("verify", "stage.failed"),
@@ -377,7 +320,7 @@ fn a_fix_session_that_cannot_start_still_uses_up_an_attempt() {
             exit_code: Some(1)
         }
     );
-    assert!(kinds(&w).contains(&pair("gate_fix", "stage.failed")));
+    assert!(stage_kinds(&w.store).contains(&pair("gate_fix", "stage.failed")));
 }
 
 #[test]
@@ -603,9 +546,9 @@ fn a_fix_session_that_reports_an_unrelated_failure_stops_the_loop_without_fixing
     );
     assert_eq!(*calls.borrow(), 1);
     assert!(
-        !kinds(&w).contains(&pair("gate", "run.failed")),
+        !stage_kinds(&w.store).contains(&pair("gate", "run.failed")),
         "{:?}",
-        kinds(&w)
+        stage_kinds(&w.store)
     );
 }
 
@@ -935,6 +878,45 @@ fn the_after_session_step_runs_once_each_session_ends_before_the_gate_reruns() {
     );
 }
 
+/// Nobody is there to answer a fix session's question: the loop stops with it, before the gate runs
+/// again on whatever the session left.
+#[test]
+fn a_fix_session_that_asks_a_question_stops_the_loop_with_it_before_the_gate_reruns() {
+    let w = world("asks");
+    let question = orq_orchestrator::parse_needs_input(
+        r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which cache should I use?"}]}}"#,
+    )
+    .unwrap();
+
+    let outcome = run_gate_with_fixes_then(
+        &w.store,
+        "run-1",
+        &gate_needing_fixed(),
+        true,
+        &w.gate_log,
+        2,
+        &[],
+        |_, _| Ok(spec(&w, "touch fixed")),
+        || {
+            orq_orchestrator::record_needs_input(&w.store, "run-1", &question).unwrap();
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        outcome,
+        GateFixOutcome::NeedsInput {
+            fix_attempts: 1,
+            reason: "asked a question in an unattended run: Which cache should I use?".to_string(),
+        }
+    );
+    let verify_starts = stage_kinds(&w.store)
+        .into_iter()
+        .filter(|kind| *kind == pair("verify", "stage.started"))
+        .count();
+    assert_eq!(verify_starts, 1, "the gate does not run again");
+}
+
 /// After a fix session reports the failure unrelated, the gate runs once more with no change, as
 /// the next attempt: a pass is recorded as a flake, a second failure as a failed re-run.
 #[test]
@@ -966,7 +948,7 @@ fn a_re_run_after_an_unrelated_report_records_a_flake_when_it_passes_and_a_faile
         assert_eq!(outcome, passed, "{tag}");
         let events = w.store.events("run-1").unwrap();
         let noted: Vec<_> = events.iter().filter(|e| e.kind == kind).collect();
-        assert_eq!(noted.len(), 1, "{tag}: {:?}", kinds(&w));
+        assert_eq!(noted.len(), 1, "{tag}: {:?}", stage_kinds(&w.store));
         assert_eq!(noted[0].stage.as_deref(), Some("verify"), "{tag}");
         assert_eq!(
             noted[0].attempt, 2,
@@ -1040,7 +1022,7 @@ fn each_start_of_a_scoped_gate_says_its_scope_and_so_does_its_re_run() {
         .filter(|e| e.kind == "stage.started" && e.stage.as_deref() == Some("verify"))
         .map(|e| e.payload)
         .collect();
-    assert_eq!(starts.len(), 3, "{:?}", kinds(&w));
+    assert_eq!(starts.len(), 3, "{:?}", stage_kinds(&w.store));
     for start in &starts[..2] {
         assert_eq!(start["scope"], "member");
         assert_eq!(start["member"], "std");

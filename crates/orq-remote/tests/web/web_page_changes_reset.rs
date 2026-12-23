@@ -3,7 +3,9 @@
 //! brings the list's top back into view and says which page it shows.
 
 use crate::web_chromium::{self, get, Reply};
-use crate::web_deps;
+use crate::web_deps::{
+    self, ledger_feature, ok, project_card, settled as last, two_projects as project_list, TOKEN,
+};
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -32,7 +34,7 @@ document.addEventListener('DOMContentLoaded', function () {
 const WHERE: &str = "var at = document.activeElement; return {left: window.__left, y: Math.round(window.scrollY), tag: at.tagName, text: at.textContent, title: document.title, path: location.pathname};";
 
 fn project(id: &str) -> Value {
-    json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24})
+    project_card(id, 1)
 }
 
 fn projects() -> Reply {
@@ -277,31 +279,11 @@ fn an_unknown_page_opened_in_the_app_gives_its_heading_the_focus() {
     assert_eq!(evals["ring"], "none", "{}", out.result);
 }
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 /// The page in jsdom: what `steps` drew, frame by frame, with `selectors` counted and matched to the focus.
 fn app(url: &str, responses: Value, steps: Value, selectors: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let bundle = concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.react.js").to_string();
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors});
-    let output = web_deps::react_harness(bundle, scenario.to_string()).unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn ok(body: Value) -> Value {
-    json!({"status": 200, "json": body})
-}
-
-fn project_list() -> Value {
-    ok(json!({"projects": [project("alpha"), project("beta")]}))
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": steps, "selectors": selectors}),
+    )
 }
 
 #[test]
@@ -374,10 +356,6 @@ fn a_project_chosen_where_there_is_no_section_to_keep_opens_its_features() {
     }
 }
 
-fn last(out: &Value) -> &Value {
-    &out["frames"].as_array().unwrap().last().unwrap()["settled"]
-}
-
 /// A project removed since the dashboard was read: its page is drawn, and given up once the list comes without it.
 #[test]
 fn a_page_that_turns_out_not_to_exist_passes_the_focus_on_to_its_heading() {
@@ -409,9 +387,7 @@ fn a_page_that_turns_out_not_to_exist_passes_the_focus_on_to_its_heading() {
 
 #[test]
 fn the_title_keeps_the_focus_when_its_count_arrives() {
-    let ledger = ok(
-        json!({"features": [{"name": "busy", "description": null, "status": "in_progress", "depends_on": [], "recorded_at": null}]}),
-    );
+    let ledger = ok(json!({"features": [ledger_feature("busy", "in_progress")]}));
     let count = "h1 + [data-in-progress-count]";
     let Some(out) = app(
         "/dashboard",

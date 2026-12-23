@@ -1,37 +1,19 @@
 //! The copies of the run's logs a fix or explain session reads inside its worktree.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use orq_orchestrator::{
     copy_session_files, finish_session_files, remove_session_files, SESSION_FILES_DIR,
     UNRELATED_FAILURE_FILE,
 };
-use orq_test_support::GitFixture;
+use orq_test_support::{git, GitFixture};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
+use crate::support::scratch;
 
 /// A folder of run logs outside the repository.
 fn logs(tag: &str) -> PathBuf {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-session-files-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("orq-session-files", tag)
 }
 
 #[test]

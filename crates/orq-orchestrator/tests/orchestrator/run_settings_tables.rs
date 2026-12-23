@@ -1,10 +1,10 @@
 //! One `.orq/run.toml`, every reader: the run settings, the release and after-merge parsers.
 
-use std::fs;
-
 use orq_core::project_settings::{AfterMergeCommands, ReleaseSettings};
 use orq_orchestrator::load_run_settings;
 use orq_test_support::GitFixture;
+
+use crate::support::repo_with;
 
 /// This project's real shape.
 const REAL: &str = r#"gate = ["cargo", "test"]
@@ -22,13 +22,6 @@ commands = [["cargo", "check"]]
 [after_merge]
 commands = [["cargo", "install", "--path", "."]]
 "#;
-
-fn repo_with(run_toml: &str) -> GitFixture {
-    let repo = GitFixture::new();
-    fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    fs::write(repo.root().join(".orq/run.toml"), run_toml).unwrap();
-    repo
-}
 
 fn settings_error(repo: &GitFixture) -> String {
     match load_run_settings(repo.root(), &|_| None) {

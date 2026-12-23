@@ -2,11 +2,13 @@
 //! one "Promote N" button. It asks first, then sends one promote request per marked feature in ledger order
 //! (there is no bulk route, so each is audited on its own) and reports each result.
 
-use crate::web_deps;
+use crate::web_deps::{
+    count, last, ledger_feature as feature, posts, project_card, project_list, run, texts,
+    with_token, TOKEN,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 5] = [
     "[data-mark]",
     "[data-promote-marked]",
@@ -15,67 +17,20 @@ const SELECTORS: [&str; 5] = [
     "[data-marked-result]",
 ];
 
-fn run(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 4, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 4)])
 }
 
 fn ledger(actions: bool, a_status: &str) -> Value {
-    let feature = |name: &str, status: &str| json!({"name": name, "description": null, "status": status, "depends_on": [], "recorded_at": null});
     json!({"status": 200, "json": {"features": [feature("a-draft", a_status), feature("b-pending", "pending"), feature("c-draft", "draft"), feature("d-draft", "draft")], "remote_actions": actions}})
 }
 
 fn list(actions: bool, extra: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     let mut responses = vec![ledger(actions, "draft"), projects()];
     responses.extend(extra);
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     run(
-        json!({"url": "/projects/alpha/features", "responses": responses, "steps": all, "selectors": SELECTORS}),
+        json!({"url": "/projects/alpha/features", "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
     )
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
 }
 
 fn mark(name: &str) -> Value {

@@ -2,6 +2,8 @@
 //! of the set it would remove; a prune plans again and removes only when the set still has that hash, so a
 //! set that changed since the preview is refused and nothing is removed.
 
+use crate::support::{git_repo, project_id, roots_under};
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -77,13 +79,7 @@ fn roots(tag: &str) -> StorageRoots {
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&base);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     roots
 }
@@ -245,28 +241,12 @@ fn a_server_without_cleanup_does_not_know_it() {
     assert_eq!(prune(&roots, &provider, "h").0, 404);
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) {
-    assert!(
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "git {args:?}"
-    );
-}
-
 #[test]
 fn the_preview_counts_snapshots_in_its_sizes_and_names_the_newest_for_the_database_and_each_project(
 ) {
     let roots = roots("snapshots");
     let code = roots.data.join("code");
-    let app = code.join("app");
-    std::fs::create_dir_all(&app).unwrap();
-    git(&app, &["init", "-q"]);
-    let id = orq_git::project_id(&orq_git::resolve_project(&app).unwrap());
+    let id = project_id(&git_repo(&code, "app"));
     let ledgers = roots.data.join("snapshots").join(&id);
     std::fs::create_dir_all(&ledgers).unwrap();
     std::fs::write(ledgers.join("ledger-20261117T080000Z-aaaaaaaa.json"), "[]").unwrap();

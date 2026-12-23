@@ -14,7 +14,6 @@ import { DeliveryReview } from "../components/delivery-review.jsx";
 import { DirtyCheckout } from "../components/dirty-checkout.jsx";
 import { FeatureLink } from "../components/feature-state.jsx";
 import { RunLogs } from "../components/logs.jsx";
-import { QuickFix } from "../components/quick-fix.jsx";
 import { Moment } from "../components/moment.jsx";
 import { Unpushed } from "../components/push.jsx";
 import { RowActions } from "../components/row-actions.jsx";
@@ -872,7 +871,6 @@ export function RunTimeline({ timeline, listPath, runPath, follow, logs, control
           <RunImplementer run={run} />
         </div>
       </div>
-      <QuickFix run={run} control={control} />
       {typeof run.delivery_review === "object" && run.delivery_review !== null ? <DeliveryReview review={run.delivery_review} runId={run.run_id} control={control} /> : null}
       <InvestigateReport run={run} control={control} projectId={projectId} />
       <div className="feature-tabs" role="tablist" aria-label="Run details">

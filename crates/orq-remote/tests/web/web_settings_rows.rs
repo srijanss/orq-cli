@@ -4,35 +4,11 @@
 //! the same while editing, Edit sits in the page header and Save and Cancel at the bottom of the last card.
 //! Passkey rows use the same buttons as the other rows, and their name field is a `.field` with its label.
 
-use crate::web_chromium;
-use crate::web_deps;
+use crate::web_chromium::{self, rects, Rect};
+use crate::web_deps::{count, machine_settings, project_card, run as harness, TOKEN};
 
 use serde_json::{json, Value};
 use std::path::Path;
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn harness(scenario: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}"))
-}
 
 fn project_settings_json() -> Value {
     json!({"settings": {
@@ -47,7 +23,7 @@ fn project_settings_json() -> Value {
 }
 
 fn projects_json() -> Value {
-    json!({"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]})
+    json!({"projects": [project_card("alpha", 1)]})
 }
 
 fn machine_json() -> Value {
@@ -271,7 +247,7 @@ const PASSKEY_SELECTORS: [&str; 5] = [
 
 #[test]
 fn a_passkey_row_uses_the_same_buttons_as_other_rows_and_its_name_is_a_field() {
-    let settings = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": false, "version": "v-1"}}});
+    let settings = machine_settings(false);
     let Some(out) = harness(json!({
         "url": "/settings", "auth": {"passkeys": true, "signed_in": true, "csrf": "c-1"},
         "auth_replies": {"/auth/passkeys": {"passkeys": [{"label": "phone", "id": "AAAAphoneID"}, {"label": "laptop", "id": "BBBBlaptopID"}]}},
@@ -305,28 +281,6 @@ fn a_passkey_row_uses_the_same_buttons_as_other_rows_and_its_name_is_a_field() {
         1,
         "the name is a field with its label: {out}"
     );
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    left: i64,
-    top: i64,
-    right: i64,
-    bottom: i64,
-}
-
-fn rects(result: &Value, selector: &str) -> Vec<Rect> {
-    result["boxes"][selector]
-        .as_array()
-        .unwrap_or_else(|| panic!("no boxes for {selector}: {result}"))
-        .iter()
-        .map(|b| Rect {
-            left: b["left"].as_i64().unwrap(),
-            top: b["top"].as_i64().unwrap(),
-            right: b["right"].as_i64().unwrap(),
-            bottom: b["bottom"].as_i64().unwrap(),
-        })
-        .collect()
 }
 
 const LABELS: &str = "[data-project-role=\"implementer\"] [data-setting-label]";

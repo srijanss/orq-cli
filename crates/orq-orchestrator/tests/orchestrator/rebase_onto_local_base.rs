@@ -1,36 +1,16 @@
 //! A merge-local run is rebased before its gate onto the local base branch, which other runs
 //! merge into, not onto the remote's copy of it.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use orq_core::project_settings::Delivery;
 use orq_orchestrator::{rebase_onto_target, RebaseOutcome, RunRecord, RunStore};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{
+    add_worktree, clone, commit_file, git, remote_and_clone, run_record, scratch,
+};
 
 struct World {
     store: RunStore,
@@ -43,87 +23,24 @@ struct World {
 }
 
 fn world(tag: &str, delivery: Delivery, remote_override: Option<&str>) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-rebase-local-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    let remote = root.join("remote.git");
-    git(
-        &root,
-        &[
-            "init",
-            "-q",
-            "--bare",
-            "-b",
-            "main",
-            remote.to_str().unwrap(),
-        ],
-    );
-    let project = root.join("project");
-    git(
-        &root,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().unwrap(),
-            project.to_str().unwrap(),
-        ],
-    );
-    for (key, value) in [
-        ("user.name", "t"),
-        ("user.email", "t@example.com"),
-        ("commit.gpgsign", "false"),
-    ] {
-        git(&project, &["config", key, value]);
-    }
-    fs::write(project.join("a.txt"), "a\n").unwrap();
-    git(&project, &["add", "."]);
-    git(&project, &["commit", "-q", "-m", "base"]);
+    let root = scratch("orq-rebase-local", tag);
+    let (remote, project) = remote_and_clone(&root, "project");
+    let base = commit_file(&project, "a.txt", "a\n", "base");
     git(&project, &["push", "-q", "origin", "HEAD:main"]);
-    let base = git(&project, &["rev-parse", "HEAD"]);
     let worktree = root.join("worktree");
-    git(
-        &project,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--COM-02",
-            worktree.to_str().unwrap(),
-        ],
-    );
-    fs::write(worktree.join("mine.txt"), "mine\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "mine"]);
+    add_worktree(&project, "fix--COM-02", &worktree);
+    commit_file(&worktree, "mine.txt", "mine\n", "mine");
     let other = root.join("other");
-    git(
-        &root,
-        &[
-            "clone",
-            "-q",
-            remote.to_str().unwrap(),
-            other.to_str().unwrap(),
-        ],
-    );
+    clone(&remote, &other);
 
     let store = RunStore::new(&root.join("state"));
+    let remote = remote_override.unwrap_or(remote.to_str().unwrap());
     store
         .create(&RunRecord {
             delivery,
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: remote_override
-                .map(str::to_string)
-                .unwrap_or_else(|| remote.to_str().unwrap().to_string()),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
+            remote: remote.to_string(),
             base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", &worktree)
         })
         .unwrap();
     World {
@@ -136,22 +53,14 @@ fn world(tag: &str, delivery: Delivery, remote_override: Option<&str>) -> World 
 
 /// Commit `file` on the local `main`, as another run's local merge does.
 fn advance_local(w: &World, file: &str, content: &str) -> String {
-    fs::write(w.project.join(file), content).unwrap();
-    git(&w.project, &["add", "."]);
-    git(
-        &w.project,
-        &["commit", "-q", "-m", &format!("local {file}")],
-    );
-    git(&w.project, &["rev-parse", "HEAD"])
+    commit_file(&w.project, file, content, &format!("local {file}"))
 }
 
 /// Commit `file` in the other clone and push it to the remote's `main`.
 fn advance_remote(w: &World, file: &str, content: &str) -> String {
-    fs::write(w.other.join(file), content).unwrap();
-    git(&w.other, &["add", "."]);
-    git(&w.other, &["commit", "-q", "-m", &format!("remote {file}")]);
+    let commit = commit_file(&w.other, file, content, &format!("remote {file}"));
     git(&w.other, &["push", "-q", "origin", "HEAD:main"]);
-    git(&w.other, &["rev-parse", "HEAD"])
+    commit
 }
 
 #[test]

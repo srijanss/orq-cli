@@ -206,6 +206,290 @@ fn the_delivery_review_is_kept_with_the_review_rounds_and_rendered() {
     assert!(md.contains("Testing: findings"), "{md}");
 }
 
+/// An answer in the summary-and-recommendation form, with `findings` and no verdict of its own.
+fn recommended(recommendation: &str, flagged: &[&str], findings: Value) -> String {
+    json!({
+        "summary": "Counts refunds. Safe to keep.",
+        "recommendation": recommendation,
+        "recommendation_reason": "Nothing blocks it.",
+        "areas": areas(flagged),
+        "findings": findings,
+        "where_to_look": [],
+    })
+    .to_string()
+}
+
+fn acted(area: &str, severity: &str, action: &str) -> Value {
+    let mut finding = finding(area);
+    finding["severity"] = json!(severity);
+    finding["action"] = json!(action);
+    finding["why"] = json!(format!("why {action}"));
+    finding
+}
+
+#[test]
+fn a_recommended_answer_keeps_the_reviewers_severity_actions_and_summary() {
+    let text = recommended(
+        "keep, fix later",
+        &["security"],
+        json!([acted("security", "medium", "new feature")]),
+    );
+
+    let review = parse_delivery_review(&text).unwrap();
+
+    assert_eq!(review["summary"], "Counts refunds. Safe to keep.");
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(review["recommendation_reason"], "Nothing blocks it.");
+    assert_eq!(review["findings"][0]["severity"], "medium");
+    assert_eq!(review["findings"][0]["action"], "new feature");
+    assert_eq!(review["findings"][0]["why"], "why new feature");
+    assert_eq!(review["verdict"], "check findings");
+}
+
+#[test]
+fn a_recommendation_its_findings_contradict_is_corrected_to_the_strictest_action() {
+    let cases = [
+        ("keep", vec!["optional", "fix now"], "fix now", "hold"),
+        (
+            "keep",
+            vec!["no action", "new feature"],
+            "keep, fix later",
+            "check findings",
+        ),
+        ("fix now", vec!["optional", "no action"], "keep", "ready"),
+    ];
+    for (said, actions, corrected, verdict) in cases {
+        let findings: Vec<Value> = actions
+            .iter()
+            .map(|action| acted("testing", "medium", action))
+            .collect();
+        let flagged: &[&str] = if findings.is_empty() {
+            &[]
+        } else {
+            &["testing"]
+        };
+
+        let review = parse_delivery_review(&recommended(said, flagged, json!(findings))).unwrap();
+
+        assert_eq!(
+            review["recommendation"], corrected,
+            "{said} with {actions:?}"
+        );
+        assert_eq!(review["verdict"], verdict, "{said} with {actions:?}");
+        assert_eq!(
+            review["reviewer_recommendation"], said,
+            "{said} with {actions:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recommended_answer_with_no_findings_is_refused_when_an_area_or_the_recommendation_says_it_has_some(
+) {
+    let lost = [
+        (
+            "a flagged critical area",
+            recommended("keep", &["security"], json!([])),
+        ),
+        (
+            "a flagged area",
+            recommended("keep", &["maintainability"], json!([])),
+        ),
+        (
+            "keep, fix later",
+            recommended("keep, fix later", &[], json!([])),
+        ),
+        ("fix now", recommended("fix now", &[], json!([]))),
+    ];
+    for (what, text) in lost {
+        let parsed = parse_delivery_review(&text);
+        assert!(
+            parsed.is_err(),
+            "{what} with no finding is refused, not read as {parsed:?}"
+        );
+    }
+
+    let clean = parse_delivery_review(&recommended("keep", &[], json!([]))).unwrap();
+    assert_eq!(clean["recommendation"], "keep");
+    assert_eq!(clean["verdict"], "ready");
+}
+
+#[test]
+fn a_recommended_answer_with_a_bad_action_or_recommendation_is_refused() {
+    let mut no_action = acted("testing", "medium", "fix now");
+    no_action.as_object_mut().unwrap().remove("action");
+    let mut null_action = acted("testing", "medium", "fix now");
+    null_action["action"] = Value::Null;
+    let malformed = [
+        (
+            "a finding with no action beside one with an action",
+            recommended(
+                "fix now",
+                &["testing"],
+                json!([acted("testing", "medium", "fix now"), no_action]),
+            ),
+        ),
+        (
+            "a null action",
+            recommended("fix now", &["testing"], json!([null_action])),
+        ),
+        (
+            "an unknown action",
+            recommended(
+                "fix now",
+                &["testing"],
+                json!([acted("testing", "medium", "fix soon")]),
+            ),
+        ),
+        (
+            "a finding with no action under a recommendation",
+            recommended("keep", &["testing"], json!([finding("testing")])),
+        ),
+        (
+            "an unknown recommendation",
+            recommended(
+                "ship it",
+                &["testing"],
+                json!([acted("testing", "medium", "optional")]),
+            ),
+        ),
+    ];
+    for (what, text) in malformed {
+        let parsed = parse_delivery_review(&text);
+        assert!(parsed.is_err(), "{what} is refused, not read as {parsed:?}");
+    }
+
+    let mut not_text = serde_json::from_str::<Value>(&recommended(
+        "keep",
+        &["testing"],
+        json!([acted("testing", "medium", "optional")]),
+    ))
+    .unwrap();
+    not_text["recommendation"] = json!(1);
+    let parsed = parse_delivery_review(&not_text.to_string());
+    assert!(
+        parsed.is_err(),
+        "a recommendation that is not text is refused, not read as {parsed:?}"
+    );
+}
+
+#[test]
+fn an_answer_with_actions_and_no_recommendation_gets_the_recommendation_of_its_strictest_action() {
+    let mut text = serde_json::from_str::<Value>(&recommended(
+        "keep",
+        &["testing"],
+        json!([
+            acted("testing", "low", "optional"),
+            acted("testing", "medium", "new feature")
+        ]),
+    ))
+    .unwrap();
+    text.as_object_mut().unwrap().remove("recommendation");
+
+    let review = parse_delivery_review(&text.to_string()).unwrap();
+
+    assert_eq!(review["recommendation"], "keep, fix later");
+    assert_eq!(review["verdict"], "check findings");
+    assert!(review.get("reviewer_recommendation").is_none());
+}
+
+/// An answer with one finding, in testing, and the areas without one named in the two lists.
+fn findings_only() -> Value {
+    let clean: Vec<&str> = DELIVERY_REVIEW_AREAS
+        .iter()
+        .map(|a| a.id)
+        .filter(|id| !["testing", "deployment"].contains(id))
+        .collect();
+    json!({
+        "summary": "Counts refunds.",
+        "recommendation": "keep",
+        "recommendation_reason": "Nothing blocks it.",
+        "ok": clean,
+        "not_applicable": ["deployment"],
+        "findings": [acted("testing", "low", "optional")],
+        "where_to_look": [],
+    })
+}
+
+#[test]
+fn a_findings_only_answer_that_does_not_account_for_each_area_once_is_refused() {
+    assert!(parse_delivery_review(&findings_only().to_string()).is_ok());
+    let without = |id: &str| {
+        let ok = findings_only()["ok"].as_array().unwrap().clone();
+        Value::from_iter(ok.into_iter().filter(|area| area != id))
+    };
+    let with = |id: Value| {
+        let mut ok = findings_only()["ok"].as_array().unwrap().clone();
+        ok.push(id);
+        Value::Array(ok)
+    };
+    // What is wrong, the field that says it, and what the reviewer is told of.
+    let cases = [
+        ("an area left out", "ok", without("security"), "security"),
+        ("an unknown area", "ok", with(json!("styling")), "styling"),
+        ("an entry that is no name", "ok", with(json!(7)), "7"),
+        (
+            "an ok area with a finding",
+            "ok",
+            with(json!("testing")),
+            "testing",
+        ),
+        (
+            "an area that does not apply with a finding",
+            "not_applicable",
+            json!(["deployment", "testing"]),
+            "testing",
+        ),
+        (
+            "an area in both lists",
+            "ok",
+            with(json!("deployment")),
+            "deployment",
+        ),
+        (
+            "a list that is no list",
+            "not_applicable",
+            json!("deployment"),
+            "not_applicable",
+        ),
+    ];
+
+    for (what, field, value, named) in cases {
+        let mut answer = findings_only();
+        answer[field] = value;
+        let refused = parse_delivery_review(&answer.to_string()).expect_err(what);
+        assert!(refused.contains(named), "{what}: {refused}");
+    }
+}
+
+#[test]
+fn a_findings_only_review_is_reported_with_its_findings_then_one_line_per_list_of_areas() {
+    let review = parse_delivery_review(&findings_only().to_string()).unwrap();
+    let mut report = json!({});
+
+    attach_delivery_review(
+        &mut report,
+        &json!({"status": "reviewed", "review": review}),
+    );
+
+    let md = render_markdown(&report);
+    let line_of = |text: &str| {
+        let lines: Vec<usize> = md
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(text))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(lines.len(), 1, "{text} is on one line: {md}");
+        lines[0]
+    };
+    let finding = line_of("the total ignores refunds");
+    let ok = line_of("Security");
+    assert_eq!(line_of("MR hygiene"), ok, "{md}");
+    let not_applicable = line_of("Deployment");
+    assert!(finding < ok && ok < not_applicable, "{md}");
+}
+
 #[test]
 fn an_unavailable_delivery_review_is_reported_with_its_reason() {
     let mut report = json!({});

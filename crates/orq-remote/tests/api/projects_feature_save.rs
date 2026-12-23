@@ -2,79 +2,13 @@
 //! changes only the fields that differ and keeps every other byte of the ledger. The save goes ahead only if
 //! the ledger still has the version the editor read, so nobody's change is overwritten.
 
-use crate::web_deps;
+use crate::support::{git_repo, plain_provider, send, setup_with_actions as setup, sha256, Setup};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
 fn post(s: &Setup, path: &str, body: Value) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "POST",
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
     let body = body.to_string();
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body.as_bytes(),
-        &provider,
-    );
-    (r.status, r.body)
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    send(&s.roots, &plain_provider(s), "POST", path, body.as_bytes())
 }
 
 const LEDGER: &str = r#"[
@@ -349,26 +283,8 @@ fn the_redacted_fields_the_editor_read_sent_back_unchanged_keep_the_originals() 
         "[\n  {{\"featureName\":\"f-base\",\"status\":\"completed\"}},\n  {{\"featureName\":\"f-one\",\"status\":\"pending\",\"description\":\"uses {secret}\",\"testFile\":\"tests/{secret}.rs\",\"targetFiles\":[\"src/{secret}.rs\",\"src/plain.rs\"]}}\n]\n"
     );
     std::fs::write(&file, &ledger).unwrap();
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method: "GET",
-        path: "/api/projects/alpha/features/f-one/fields",
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let read = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        b"",
-        &provider,
-    )
-    .body;
+    let path = "/api/projects/alpha/features/f-one/fields";
+    let (_, read) = send(&s.roots, &plain_provider(&s), "GET", path, b"");
     assert!(!read.to_string().contains(secret), "{read}");
     let mut fields = read["fields"].clone();
     fields["parallelizable"] = json!(true);

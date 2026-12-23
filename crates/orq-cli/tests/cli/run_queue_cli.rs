@@ -3,9 +3,11 @@
 //! queued, and a pause from the terminal holds the server's queue until resumed.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
-use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+use orq_test_support::{process_temp_dir, write_ledger, GitFixture, LedgerEntry};
+
+use crate::support::{head_of, orq_in, stderr};
 
 struct Sandbox {
     home: PathBuf,
@@ -13,32 +15,27 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(tag: &str) -> Sandbox {
-        let home = orq_test_support::process_temp_dir()
-            .join(format!("orq-queue-cli-{}-{tag}", std::process::id()));
+        let home = process_temp_dir().join(format!("orq-queue-cli-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         Sandbox { home }
     }
 
     fn queue(&self, repo: &Path, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.arg("queue").args(args).arg("--repo").arg(repo);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.env_remove("TDD_FEATURES_PATH");
-        command.output().unwrap()
+        orq_in(&self.home)
+            .arg("queue")
+            .args(args)
+            .arg("--repo")
+            .arg(repo)
+            .env("HOME", &self.home)
+            .env_remove("TDD_FEATURES_PATH")
+            .output()
+            .unwrap()
     }
 
     fn ok(&self, repo: &Path, args: &[&str]) -> String {
         let out = self.queue(repo, args);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "{args:?}: {}", stderr(&out));
         String::from_utf8(out.stdout).unwrap()
     }
 }
@@ -68,7 +65,7 @@ fn features_are_queued_listed_in_start_order_paused_resumed_and_removed_from_the
 
     let refused = s.queue(repo.root(), &["add", "COM-03"]);
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr)
+    assert!(stderr(&refused)
         .contains("COM-03 is draft: only an approved (pending) feature can be queued"));
 
     assert_eq!(s.ok(repo.root(), &["pause"]), "The queue is paused.\n");
@@ -84,7 +81,7 @@ fn features_are_queued_listed_in_start_order_paused_resumed_and_removed_from_the
     );
     let gone = s.queue(repo.root(), &["remove", "COM-01"]);
     assert!(!gone.status.success());
-    assert!(String::from_utf8_lossy(&gone.stderr).contains("COM-01 is not queued"));
+    assert!(stderr(&gone).contains("COM-01 is not queued"));
     let listed: serde_json::Value = s
         .ok(repo.root(), &["list", "--json"])
         .trim_end()
@@ -103,11 +100,6 @@ fn features_are_queued_listed_in_start_order_paused_resumed_and_removed_from_the
 fn seed_run(s: &Sandbox, repo: &Path, run: &str, feature: &str, ending: Option<&str>) {
     use orq_orchestrator::{Event, RunRecord, RunStore};
     let store = RunStore::new(&s.home.join("state").join("orq"));
-    let head = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(repo)
-        .output()
-        .unwrap();
     let record = RunRecord {
         delivery: Default::default(),
         run_id: run.into(),
@@ -116,7 +108,7 @@ fn seed_run(s: &Sandbox, repo: &Path, run: &str, feature: &str, ending: Option<&
         remote: "origin".into(),
         provider: "gitlab".into(),
         target_branch: "main".into(),
-        base_sha: String::from_utf8_lossy(&head.stdout).trim().to_string(),
+        base_sha: head_of(repo),
         branch: format!("orq/{run}"),
         worktree: repo.join(".claude/worktrees").join(run),
         repository: String::new(),
@@ -186,17 +178,15 @@ fn a_resume_with_an_answer_and_an_accept_of_existing_runs_are_queued_from_the_te
     let unknown = s.queue(repo.root(), &["add", "--accept", "run-nope"]);
     assert!(!unknown.status.success());
     assert!(
-        String::from_utf8_lossy(&unknown.stderr)
-            .contains("run-nope is not one of the project's runs"),
+        stderr(&unknown).contains("run-nope is not one of the project's runs"),
         "{}",
-        String::from_utf8_lossy(&unknown.stderr)
+        stderr(&unknown)
     );
     let going = s.queue(repo.root(), &["add", "--resume", "run-going"]);
     assert!(
-        String::from_utf8_lossy(&going.stderr)
-            .contains("Resume run-going cannot be queued: run-going is running"),
+        stderr(&going).contains("Resume run-going cannot be queued: run-going is running"),
         "{}",
-        String::from_utf8_lossy(&going.stderr)
+        stderr(&going)
     );
     assert_eq!(
         s.queue(repo.root(), &["add", "--accept", "run-b", "--answer", "x"])
@@ -239,99 +229,4 @@ fn a_queued_feature_whose_run_waits_for_design_files_is_listed_paused_with_its_r
     store.queue_started(&root, "landing-page", "run-d").unwrap();
 
     assert_eq!(s.ok(repo.root(), &["list"]), "landing-page  paused (run-d): Waiting for design files: add the files the run page lists, then resume\n");
-}
-
-#[test]
-fn approving_a_quick_fix_from_the_terminal_queues_it_and_a_normal_entry_not() {
-    let s = Sandbox::new("quick-fix-approve");
-    let repo = GitFixture::new();
-    orq_test_support::write_ledger_bytes(
-        repo.root(),
-        serde_json::json!([
-            {"featureName": "Q-01", "dependsOn": [], "status": "draft", "quickFix": true},
-            {"featureName": "N-01", "dependsOn": [], "status": "draft", "quickFix": false},
-        ])
-        .to_string()
-        .as_bytes(),
-    );
-    for id in ["Q-01", "N-01"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command
-            .args(["feature", "set-status", "--repo"])
-            .arg(repo.nested_dir())
-            .args(["--id", id, "--status", "pending"]);
-        command.env("HOME", &s.home);
-        command.env("XDG_DATA_HOME", s.home.join("data"));
-        command.env("XDG_STATE_HOME", s.home.join("state"));
-        command.env("XDG_CONFIG_HOME", s.home.join("config"));
-        command.env("XDG_CACHE_HOME", s.home.join("cache"));
-        command.env_remove("TDD_FEATURES_PATH");
-        let out = command.output().unwrap();
-        assert!(
-            out.status.success(),
-            "{id}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    let listed: serde_json::Value = s
-        .ok(repo.root(), &["list", "--json"])
-        .trim_end()
-        .parse()
-        .unwrap();
-    let names: Vec<&str> = listed["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["feature"].as_str().unwrap())
-        .collect();
-    assert_eq!(names, ["Q-01"], "{listed}");
-    assert_eq!(listed["entries"][0]["added_by"], "cli", "{listed}");
-}
-
-/// A quick fix whose queue cannot be reached is still approved: the terminal says it was not queued
-/// and how to queue it.
-#[test]
-fn a_quick_fix_approved_when_its_queue_cannot_be_opened_stays_approved_and_says_how_to_queue_it() {
-    let s = Sandbox::new("quick-fix-unqueued");
-    let repo = GitFixture::new();
-    orq_test_support::write_ledger_bytes(
-        repo.root(),
-        serde_json::json!([
-            {"featureName": "Q-01", "dependsOn": [], "status": "draft", "quickFix": true},
-        ])
-        .to_string()
-        .as_bytes(),
-    );
-    // A file where the data folder should be: the queue's database cannot be opened.
-    let not_a_folder = s.home.join("data-file");
-    std::fs::write(&not_a_folder, "").unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-    command
-        .args(["feature", "set-status", "--repo"])
-        .arg(repo.root())
-        .args(["--id", "Q-01", "--status", "pending"]);
-    command.env("HOME", &s.home);
-    command.env("XDG_DATA_HOME", &not_a_folder);
-    command.env("XDG_STATE_HOME", s.home.join("state"));
-    command.env("XDG_CONFIG_HOME", s.home.join("config"));
-    command.env("XDG_CACHE_HOME", s.home.join("cache"));
-    command.env_remove("TDD_FEATURES_PATH");
-    let out = command.output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "the approval stands: {stderr}");
-
-    let ledger: serde_json::Value = std::fs::read_to_string(repo.root().join(".tdd-features.json"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(ledger[0]["status"], "pending", "{ledger}");
-    assert!(
-        stderr.contains("the quick fix Q-01 was approved but could not be queued"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("orq queue add Q-01"),
-        "it says how to queue it: {stderr}"
-    );
 }

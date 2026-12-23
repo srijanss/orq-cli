@@ -1,11 +1,7 @@
 //! The sidebar's type, spacing, selected colour, single-cog Settings icon and sun/moon switch follow
 //! the reference image, and its bottom items are never cut off.
 
-fn css() -> String {
-    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/web/app.css"))
-        .unwrap()
-        .to_lowercase()
-}
+use crate::web_cascade::css;
 
 fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
     let start = css

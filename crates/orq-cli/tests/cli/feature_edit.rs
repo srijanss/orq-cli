@@ -1,8 +1,9 @@
-use std::fs;
 use std::path::Path;
 use std::process::Output;
 
 use orq_test_support::{write_ledger, GitFixture, LedgerEntry};
+
+use crate::support::{ledger, ledger_text, stderr};
 
 fn edit(repo: &Path, args: &[&str]) -> Output {
     orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"))
@@ -12,10 +13,6 @@ fn edit(repo: &Path, args: &[&str]) -> Output {
         .env_remove("TDD_FEATURES_PATH")
         .output()
         .unwrap()
-}
-
-fn ledger_text(repo: &Path) -> String {
-    fs::read_to_string(repo.join(".tdd-features.json")).unwrap()
 }
 
 #[test]
@@ -28,7 +25,7 @@ fn given_fields_change_and_everything_else_is_kept_byte_for_byte() {
             LedgerEntry::new("alpha", "draft").description("old"),
         ],
     );
-    let before = ledger_text(repo.root());
+    let before = ledger(repo.root());
 
     let out = edit(
         repo.root(),
@@ -44,23 +41,16 @@ fn given_fields_change_and_everything_else_is_kept_byte_for_byte() {
         ],
     );
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(printed["name"], "alpha");
     assert_eq!(printed["description"], "new text");
-    let file: serde_json::Value = serde_json::from_str(&ledger_text(repo.root())).unwrap();
+    let file = ledger(repo.root());
     assert_eq!(file[1]["description"], "new text");
     assert_eq!(file[1]["dependsOn"], serde_json::json!(["base"]));
     assert_eq!(file[1]["parallelizable"], true);
     assert_eq!(file[1]["status"], "draft");
-    assert_eq!(
-        file[0],
-        serde_json::from_str::<serde_json::Value>(&before).unwrap()[0]
-    );
+    assert_eq!(file[0], before[0]);
 }
 
 #[test]
@@ -71,11 +61,7 @@ fn an_edit_without_field_flags_changes_nothing() {
 
     let out = edit(repo.root(), &["--name", "alpha"]);
 
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(ledger_text(repo.root()), before);
 }
 
@@ -96,7 +82,7 @@ fn there_is_no_rename_flag_and_unknown_features_are_rejected() {
     ] {
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = stderr(out);
         assert!(stderr.contains(needle), "{stderr}");
     }
     assert_eq!(ledger_text(repo.root()), before);
@@ -112,8 +98,8 @@ fn validation_errors_leave_the_file_unchanged() {
     let ghost = edit(repo.root(), &["--name", "alpha", "--depends-on", "ghost"]);
 
     assert!(!selfdep.status.success());
-    assert!(String::from_utf8_lossy(&selfdep.stderr).contains("itself"));
+    assert!(stderr(&selfdep).contains("itself"));
     assert!(!ghost.status.success());
-    assert!(String::from_utf8_lossy(&ghost.stderr).contains("ghost"));
+    assert!(stderr(&ghost).contains("ghost"));
     assert_eq!(ledger_text(repo.root()), before);
 }

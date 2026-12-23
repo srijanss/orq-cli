@@ -2,54 +2,33 @@
 //! by severity, the ones that do not apply collapsed.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, last, projects, with_token, TOKEN};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 /// The page of a run whose delivery review is `review` (none when null) after `steps`, with
 /// `selectors` counted; `None` when the web dependencies are not installed.
 fn page(review: Value, steps: Vec<Value>, selectors: &[&str]) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let mut run = json!({"run_id": "r-rev", "feature": "f-r-rev", "state": "needs_review", "stage": null, "started_at": null, "updated_at": null, "target_branch": "main"});
     if !review.is_null() {
         run["delivery_review"] = review;
     }
-    let projects = json!({"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]});
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
     let scenario = json!({
         "url": "/projects/alpha/orchestrations/r-rev",
         "responses": [
             {"status": 200, "json": {"run": run, "events": [], "next_cursor": null, "remote_actions": true}},
-            {"status": 200, "json": projects},
+            projects(),
             {"status": 200, "stream": [], "end": "hold"},
             {"status": 202, "json": {"run": "r-rev"}},
         ],
-        "steps": all,
+        "steps": with_token(steps),
         "selectors": selectors,
     });
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    web_deps::run(scenario)
 }
 
 fn count(out: &Value, selector: &str) -> u64 {
-    last(out)["settled"]["matches"][selector].as_u64().unwrap()
+    web_deps::count(last(out), selector)
 }
 
 /// The page's texts that are one of `wanted`, in page order.
@@ -124,6 +103,194 @@ fn each_finding_shows_what_is_wrong_and_points_at_the_review_request_line_or_ope
     assert_eq!(count(&out, "[data-delivery-hunk]"), 1);
     let opened = out["frames"][1]["settled"]["matches"]["[data-delivery-hunk]"].clone();
     assert_eq!(opened, 0, "the hunk is closed until its place is clicked");
+}
+
+fn acted(severity: &str, action: &str, problem: &str, why: &str) -> Value {
+    let mut found = finding(severity, "testing", "src/a.rs", 3, problem);
+    found["action"] = json!(action);
+    found["why"] = json!(why);
+    found
+}
+
+#[test]
+fn the_summary_and_recommendation_come_first_then_the_findings_grouped_by_action() {
+    let review = json!({"status": "reviewed", "verdict": "hold",
+        "summary": "Adds the export. One real 500 to fix.",
+        "recommendation": "fix now", "recommendation_reason": "A user meets the 500.",
+        "areas": [area("Testing", "high", "findings")],
+        "findings": [
+            acted("low", "optional", "a tidier name", "only reads better"),
+            acted("medium", "new feature", "no paging", "only past 1000 rows"),
+            acted("high", "fix now", "a 500 on export", "every export fails"),
+            acted("low", "no action", "a long line", "the formatter keeps it"),
+        ],
+        "where_to_look": []});
+
+    let Some(out) = page(
+        review,
+        vec![],
+        &[
+            "[data-delivery-summary]",
+            "[data-delivery-recommendation=\"fix now\"]",
+            "[data-delivery-action-group]",
+            "[data-delivery-action-group=\"fix now\"] [data-delivery-finding]",
+            "[data-delivery-action-group=\"optional\"] [data-delivery-finding]",
+        ],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-delivery-summary]"), 1);
+    assert_eq!(count(&out, "[data-delivery-recommendation=\"fix now\"]"), 1);
+    assert_eq!(count(&out, "[data-delivery-action-group]"), 4);
+    assert_eq!(
+        count(
+            &out,
+            "[data-delivery-action-group=\"fix now\"] [data-delivery-finding]"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &out,
+            "[data-delivery-action-group=\"optional\"] [data-delivery-finding]"
+        ),
+        1
+    );
+    let shown = [
+        "Adds the export. One real 500 to fix.",
+        "A user meets the 500.",
+        "a 500 on export",
+        "every export fails",
+        "no paging",
+        "only past 1000 rows",
+        "a tidier name",
+        "only reads better",
+        "a long line",
+        "the formatter keeps it",
+    ];
+    assert_eq!(in_page_order(&out, &shown), shown);
+}
+
+#[test]
+fn a_findings_only_review_shows_its_findings_then_one_line_per_list_of_areas() {
+    let mut areas = [
+        area("Testing", "high", "findings"),
+        area("Security", "critical", "ok"),
+        area("Architecture", "high", "ok"),
+        area("Deployment", "medium", "not applicable"),
+    ];
+    for area in &mut areas {
+        area.as_object_mut().unwrap().remove("checked");
+    }
+    let review = json!({"status": "reviewed", "verdict": "hold",
+        "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": areas,
+        "findings": [acted("high", "fix now", "a 500 on export", "every export fails")],
+        "where_to_look": [{"file": "src/a.rs", "line": 9, "why": "permissions"}]});
+
+    let Some(out) = page(
+        review,
+        vec![],
+        &[
+            "[data-delivery-area]",
+            "[data-delivery-not-applicable]",
+            "[data-delivery-areas]",
+        ],
+    ) else {
+        return;
+    };
+
+    assert_eq!(count(&out, "[data-delivery-area]"), 0);
+    assert_eq!(count(&out, "[data-delivery-not-applicable]"), 0);
+    assert_eq!(count(&out, "[data-delivery-areas]"), 2);
+    let texts = last(&out)["settled"]["texts"].as_array().unwrap();
+    let naming = |wanted: &str| {
+        texts
+            .iter()
+            .position(|text| text.as_str().unwrap().contains(wanted))
+            .unwrap_or_else(|| panic!("{wanted} is not shown: {texts:?}"))
+    };
+    let order = [
+        naming("a 500 on export"),
+        naming("Security"),
+        naming("Deployment"),
+        naming("permissions"),
+    ];
+    assert!(order.is_sorted(), "{order:?}: {texts:?}");
+    assert_eq!(naming("Architecture"), naming("Security"), "{texts:?}");
+}
+
+#[test]
+fn the_tokens_a_review_used_show_in_one_line_and_a_review_without_numbers_has_none() {
+    let used = |usage: Value| {
+        let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],
+            "where_to_look": [], "usage": usage});
+        page(review, vec![], &["[data-delivery-usage]"])
+    };
+    let Some(priced) =
+        used(json!({"input": 1234, "cached_input": 56789, "output": 321, "cost_usd": 0.25}))
+    else {
+        return;
+    };
+    let unpriced = used(json!({"input": 1234, "cached_input": 0, "output": 321})).unwrap();
+    let none = used(Value::Null).unwrap();
+
+    let line = |out: &Value| {
+        let texts = last(out)["settled"]["texts"].as_array().unwrap().clone();
+        let mut lines = texts
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|text| text.contains("1,234"));
+        let line = lines.next().unwrap_or_default().to_string();
+        assert_eq!(lines.next(), None, "one line: {texts:?}");
+        line
+    };
+    for number in ["56,789", "321", "0.25"] {
+        assert!(line(&priced).contains(number), "{}", line(&priced));
+    }
+    assert!(line(&unpriced).contains("321"), "{}", line(&unpriced));
+    assert!(!line(&unpriced).contains('$'), "{}", line(&unpriced));
+    assert_eq!(count(&none, "[data-delivery-usage]"), 0);
+}
+
+#[test]
+fn send_back_starts_with_the_fix_now_findings_chosen() {
+    let review = json!({"status": "reviewed", "verdict": "hold", "send_back": {"left": 2},
+        "summary": "Adds the export.", "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": [area("Testing", "high", "findings")],
+        "findings": [
+            acted("medium", "new feature", "no paging", "only past 1000 rows"),
+            acted("high", "fix now", "a 500 on export", "every export fails"),
+        ],
+        "preselected": [1], "where_to_look": []});
+    let steps = vec![
+        json!({"click": "[data-send-back]"}),
+        json!({"click": "[data-confirm]"}),
+    ];
+
+    let Some(out) = page(review, steps, &["[data-send-back-finding]"]) else {
+        return;
+    };
+
+    let sent: Vec<(String, Value)> = out["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|request| request["method"] == "POST")
+        .map(|request| {
+            let body = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+            (request["url"].as_str().unwrap().to_string(), body)
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [(
+            "/api/projects/alpha/runs/r-rev/send-back".to_string(),
+            json!({"findings": [1], "note": ""})
+        )],
+        "{out}"
+    );
 }
 
 #[test]
@@ -208,9 +375,6 @@ fn an_unavailable_review_says_why_and_a_run_without_one_shows_nothing_of_it() {
 
 #[test]
 fn each_review_row_names_the_verdict_of_its_delivery_review_and_a_row_without_one_none() {
-    if !web_deps::ready() {
-        return;
-    }
     let verdicts = [
         json!("hold"),
         json!("check findings"),
@@ -232,16 +396,9 @@ fn each_review_row_names_the_verdict_of_its_delivery_review_and_a_row_without_on
     ];
     let scenario = json!({"url": "/reviews", "responses": [{"status": 200, "json": {"reviews": rows}}],
         "steps": [{"submit": TOKEN}], "selectors": selectors});
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(out) = web_deps::run(scenario) else {
+        return;
+    };
 
     assert_eq!(count(&out, selectors[0]), 4);
     assert_eq!(count(&out, selectors[1]), 1);

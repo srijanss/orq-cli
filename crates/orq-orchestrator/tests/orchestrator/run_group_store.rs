@@ -1,35 +1,18 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use orq_orchestrator::{RunRecord, RunStore, StoreError};
 
+use crate::support::{add_run_worktree, init_repo, run_record, scratch, strings as members};
+
 fn store(tag: &str) -> RunStore {
-    let dir = orq_test_support::process_temp_dir()
-        .join(format!("orq-group-store-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    RunStore::new(&dir)
+    RunStore::new(&scratch("orq-group-store", tag))
 }
 
 fn record(run_id: &str, feature: &str) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: feature.to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0123456789abcdef0123456789abcdef01234567".to_string(),
-        branch: format!("fix--{feature}"),
-        worktree: PathBuf::from(format!(".claude/worktrees/fix--{feature}")),
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..run_record(feature, format!(".claude/worktrees/fix--{feature}"))
     }
-}
-
-fn members(ids: &[&str]) -> Vec<String> {
-    ids.iter().map(|s| s.to_string()).collect()
 }
 
 #[test]
@@ -91,57 +74,16 @@ fn finishing_a_group_releases_every_member_it_still_owns_and_reports_the_rest() 
     );
 }
 
-fn git(dir: &std::path::Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 /// A stopped (failed) run of feature `a`, in a real worktree, that ran as `group` when one is given.
 fn stopped_run(tag: &str, group: Option<&[&str]>) -> (RunStore, PathBuf) {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-group-resume-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = scratch("orq-group-resume", tag);
     let repo = root.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
-    let worktree = repo.join(".claude/worktrees/fix--a");
-    std::fs::create_dir_all(worktree.parent().unwrap()).unwrap();
-    git(
-        &repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "fix--a",
-            worktree.to_str().unwrap(),
-        ],
-    );
+    let base_sha = init_repo(&repo);
+    let rec = RunRecord {
+        base_sha,
+        ..run_record("a", add_run_worktree(&repo, "fix--a"))
+    };
     let store = RunStore::new(&root.join("state"));
-    let mut rec = record("run-1", "a");
-    rec.base_sha = git(&repo, &["rev-parse", "main"]);
-    rec.worktree = worktree;
     store.create(&rec).unwrap();
     if let Some(group) = group {
         orq_orchestrator::record_group(&store, &rec, &members(group)).unwrap();

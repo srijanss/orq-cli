@@ -9,44 +9,11 @@ use std::process::Command;
 use orq_orchestrator::{escalated_review, last_review};
 use serde_json::{json, Value};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
-fn commit(dir: &Path, file: &str, message: &str) -> String {
-    fs::write(dir.join(file), message).unwrap();
-    git(dir, &["add", file]);
-    git(dir, &["commit", "-q", "-m", message]);
-    git(dir, &["rev-parse", "HEAD"])
-}
+use crate::support::{bare_record, commit, git, scratch};
 
 /// A repository with a base commit; the run's work goes on top of it.
 fn repo(tag: &str) -> (PathBuf, String) {
-    let dir = orq_test_support::process_temp_dir().join(format!(
-        "orq-review-escalation-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = scratch("orq-review-escalation", tag);
     git(&dir, &["init", "-q", "-b", "main"]);
     let base = commit(&dir, "base.txt", "base");
     (dir, base)
@@ -216,25 +183,12 @@ fn stored_run(
     let base = git(repo.root(), &["rev-parse", "HEAD"]);
     let worktree = repo.add_linked_worktree("orq-run-1");
     commit(&worktree, "work.txt", "work");
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-review-escalation-store-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let store = orq_orchestrator::RunStore::new(&root);
+    let store = orq_orchestrator::RunStore::new(&scratch("orq-review-escalation-store", tag));
     let record = orq_orchestrator::RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
         base_sha: base,
         branch: "orq-run-1".into(),
         worktree: worktree.clone(),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..bare_record("run-1")
     };
     store.start_run(&record).unwrap();
     (repo, worktree, store, record)
@@ -542,25 +496,12 @@ fn resumable_run(
         ],
     );
     commit(&worktree, "work.txt", "work");
-    let root = orq_test_support::process_temp_dir().join(format!(
-        "orq-review-again-store-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
-    let store = orq_orchestrator::RunStore::new(&root);
+    let store = orq_orchestrator::RunStore::new(&scratch("orq-review-again-store", tag));
     let record = orq_orchestrator::RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
         base_sha: base,
         branch: "orq/run-1".into(),
         worktree: worktree.clone(),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..bare_record("run-1")
     };
     store.start_run(&record).unwrap();
     (repo, worktree, store, record)

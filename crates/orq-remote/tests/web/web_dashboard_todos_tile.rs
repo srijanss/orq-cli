@@ -2,11 +2,10 @@
 //! same fields as Add; text areas take the inputs' design tokens; at phone width the tiles fit.
 
 use crate::web_chromium;
-use crate::web_deps;
+use crate::web_deps::{self, count, has, last, projects, todo_item as item, todos, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 8] = [
     ".stats > .stat",
     ".stats > [data-stat-link=\"todos\"]",
@@ -18,57 +17,15 @@ const SELECTORS: [&str; 8] = [
     ".feature-modal .feature-editor-fields > .feature-editor-actions > [data-todo-save].primary-button + [data-cancel]",
 ];
 
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha")]}})
-}
-
-fn item(id: i64) -> Value {
-    json!({"id": id, "name": format!("idea {id}"), "description": "", "created_at": id * 10, "updated_at": id * 10, "version": 1})
-}
-
-fn todos(count: i64) -> Value {
-    json!({"status": 200, "json": {"todos": (1..=count).rev().map(item).collect::<Vec<_>>(), "remote_actions": true}})
-}
-
 fn run(todo: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
     run_at("/dashboard", todo, steps)
 }
 
 /// As `run`, on the page at `url` (the Todos page for an item's own buttons).
 fn run_at(url: &str, todo: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let scenario = json!({"url": url, "responses": [projects()], "todo": todo, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn has(frame: &Value, text: &str) -> bool {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|t| t == text)
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
+    web_deps::run(
+        json!({"url": url, "responses": [projects()], "todo": todo, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 #[test]

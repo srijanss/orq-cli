@@ -1,52 +1,13 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use orq_orchestrator::{request_pause, summarize_run, RunPhase, RunStore};
 
-use orq_orchestrator::{request_pause, summarize_run, Event, RunPhase, RunRecord, RunStore};
+use crate::support::{append, phase, stored_run};
 
 fn store(tag: &str) -> RunStore {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-pause-req-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let store = RunStore::new(&root);
-    store
-        .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".into(),
-            project_id: "repo-1".into(),
-            feature_id: "COM-02".into(),
-            remote: "origin".into(),
-            provider: "github".into(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: "fix--COM-02".into(),
-            worktree: PathBuf::from("/w"),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
-        })
-        .unwrap();
-    store
+    stored_run("orq-pause-req", tag, "/w").0
 }
 
 fn add(store: &RunStore, kind: &str, stage: Option<&str>, payload: serde_json::Value) {
-    let n = store.events("run-1").unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("e{n}"),
-            run_id: "run-1".into(),
-            project_id: "repo-1".into(),
-            feature_id: "COM-02".into(),
-            kind: kind.into(),
-            stage: stage.map(str::to_string),
-            attempt: 1,
-            occurred_at: "2026-11-02T10:00:00Z".into(),
-            payload,
-        })
-        .unwrap();
-}
-
-fn phase(store: &RunStore) -> RunPhase {
-    summarize_run(&store.events("run-1").unwrap()).phase
+    append(store, "run-1", stage, kind, payload);
 }
 
 #[test]

@@ -240,7 +240,6 @@ function PromoteMarked({ names, control, onFinished, place = null }) {
         if (response.status === 401) return;
         const body = await jsonOrNull(response);
         ok = response.ok;
-        // A quick fix approved but not queued says so and how to queue it.
         if (ok) text = withWarning("Promoted " + name + "; it is pending.", body);
         else if (response.status === 403) text = name + ": Not allowed.";
         else if (body !== null && typeof body.error === "string") text = name + ": " + body.error;
@@ -455,9 +454,9 @@ function startNote(text, body) {
 const queuedDetail = (feature) => (feature.queued === true ? QUEUED_START_DETAIL : null);
 
 // blockedNote: whether Start shows why it is held back beside it; a feature's page shows that once under its actions instead.
-function FeatureAction({ feature, control, asking = false, onCancel = null, blockedNote = true }) {
+function FeatureAction({ feature, control, asking = false, onCancel = null, blockedNote = true, offered = true }) {
   const name = encodeURIComponent(feature.name);
-  const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote };
+  const shared = { token: control.token, onDone: control.onDone, tone: "primary", asking, onCancel, blockedNote, offered };
   return feature.status === "pending"
     ? <RunAction {...shared} kind="start" label="Start" icon="play" opensIn={control.projectId} waits={blockedOf(control)} question={control.restartPending === true ? RESTART_START_QUESTION : "Start " + feature.name + "?"} detail={queuedDetail(feature)} path={controlPath(control, "features/" + name + "/runs")} done={(run, body) => startNote(run === "" ? "Started." : "Started run " + run + ".", body)} />
     : <RunAction {...shared} kind="promote" label="Promote" icon="arrowUp" question={"Promote " + feature.name + "?"} path={controlPath(control, "features/" + name + "/promote")} done={(_, reply) => withWarning("Promoted " + (typeof reply.feature === "string" ? reply.feature : feature.name) + "; it is pending.", reply)} />;
@@ -527,6 +526,9 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
   const controlOf = (feature) => (feature.control === undefined ? control : feature.control);
   const keyOf = (feature) => feature.projectId + "/" + feature.name;
   const markable = (feature) => controlOf(feature) !== null && (feature.status === "draft" || feature.status === "pending");
+  // A swiped row's question closes when a refresh finds actions switched off or the feature gone; one whose
+  // state moved is closed by the action itself, which keeps the result of a request already sent.
+  if (asking !== null && !features.some((entry) => keyOf(entry) === asking.key && controlOf(entry) !== null)) setAsking(null);
   const groups = [...new Set(features.filter(markable).map((feature) => feature.projectId))].map((projectId) => {
     const own = features.filter((feature) => feature.projectId === projectId && markable(feature));
     const names = own.filter((feature) => marked.includes(keyOf(feature))).map((feature) => feature.name);
@@ -670,19 +672,18 @@ function FeatureList({ features, showProject = false, control = null, scope = nu
                   <td>
                     {markable(feature) ? <input type="checkbox" className="feature-mark" data-mark={feature.name} aria-label={"Mark " + feature.name} checked={marked.includes(keyOf(feature))} onChange={() => toggle(keyOf(feature))} /> : null}
                     <a className="feature-link" href={featureHref(feature.projectId, feature.name)} data-feature-open={feature.name} onClick={(event) => { if (selecting && markable(feature)) return; if (isPlainLeftClick(event)) { event.preventDefault(); navigate(featureHref(feature.projectId, feature.name)); } }}>{feature.name}</a>
-                    {feature.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
                     {showProject ? <span className="feature-project"data-feature-project={feature.projectId}>{feature.projectName}</span> : null}
                   </td>
                   <td>
                     <span className="feature-state-cell">
                       <FeatureState status={feature.status} />
-                      {swiped === keyOf(feature) && markable(feature) ? <SwipeButton feature={feature} onPress={() => { setSwiped(null); setAsking(keyOf(feature)); }} /> : null}
+                      {swiped === keyOf(feature) && markable(feature) ? <SwipeButton feature={feature} onPress={() => { setSwiped(null); setAsking({ key: keyOf(feature), status: feature.status }); }} /> : null}
                     </span>
                   </td>
                 </tr>
-                {asking === keyOf(feature) ? (
+                {asking?.key === keyOf(feature) && controlOf(feature) !== null ? (
                   <tr>
-                    <td colSpan={2} className="row-question"><FeatureAction feature={feature} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
+                    <td colSpan={2} className="row-question"><FeatureAction key={asking.status} feature={{ ...feature, status: asking.status }} offered={feature.status === asking.status} control={controlOf(feature)} asking onCancel={() => setAsking(null)} /></td>
                   </tr>
                 ) : null}
                 </Fragment>
@@ -795,7 +796,6 @@ function FeatureDetail({ feature, features, runs, projectId, control }) {
             <div className="feature-detail-line">
               <h2>{feature.name}</h2>
               <FeatureState status={feature.status} />
-              {feature.quick_fix === true ? <StatusPill label="Quick fix" icon="sparkle" tone="neutral" data-quick-fix /> : null}
             </div>
             <p className="feature-detail-sub">{[...(validTime(facts.updated) === null ? [] : [<Fragment key="u">{"Updated "}<Moment at={facts.updated} /></Fragment>]), ...(validTime(feature.recorded_at ?? null) === null ? [] : [<Fragment key="r">{"Recorded "}<Moment at={feature.recorded_at} /></Fragment>])].flatMap((part, index) => (index === 0 ? [part] : [" · ", part]))}</p>
             <p className="feature-detail-sub" data-ledger-kind>{"Kind: " + ledgerKindOf(feature.ledger_kind)}</p>

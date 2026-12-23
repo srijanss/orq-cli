@@ -2,7 +2,7 @@
 //! formatting of the whole workspace or a package, and after the implement step a file outside the
 //! features' declared files whose change is formatting only is put back in a commit of its own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -11,26 +11,7 @@ use orq_orchestrator::{
 };
 use orq_test_support::GitFixture;
 
-fn git(worktree: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(worktree)
-        .args([
-            "-c",
-            "user.name=Orq Test",
-            "-c",
-            "user.email=test@example.invalid",
-        ])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
-}
+use crate::support::{bare_record, git, payloads};
 
 /// Well formatted, and the same code written so rustfmt changes it.
 const TIDY: &str = "pub fn tidy(a: u32) -> u32 {\n    a + 1\n}\n";
@@ -61,18 +42,10 @@ fn run_with(
     commit(changes, "session");
     let store = RunStore::new(&repo.root().join(format!("state-{tag}")));
     let record = RunRecord {
-        delivery: Default::default(),
-        run_id: "run-1".into(),
-        project_id: "p".into(),
-        feature_id: "F".into(),
-        remote: "origin".into(),
-        provider: "github".into(),
-        target_branch: "main".into(),
         base_sha: base,
         branch: "orq-run-1".into(),
         worktree,
-        repository: String::new(),
-        profiles: BTreeMap::new(),
+        ..bare_record("run-1")
     };
     store.start_run(&record).unwrap();
     (repo, store, record)
@@ -83,13 +56,7 @@ fn declared(files: &[&str]) -> BTreeSet<String> {
 }
 
 fn reverted_events(store: &RunStore) -> Vec<serde_json::Value> {
-    store
-        .events("run-1")
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.kind == "session.format_reverted")
-        .map(|event| event.payload)
-        .collect()
+    payloads(store, "session.format_reverted")
 }
 
 #[test]

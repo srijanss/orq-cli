@@ -150,10 +150,6 @@ pub struct ImplementRequest<'a> {
     /// The features whose ledger kind is `chore`: the session is told to make each change without the TDD
     /// cycle, check it with run_tests in check mode, and that its review is a chore's. Empty says nothing.
     pub chore_features: &'a [&'a str],
-    /// The run is a quick fix (its ledger entry has `quickFix: true`): the session is told to make the
-    /// smallest change, test only what it changed and have one review round, instead of the full-suite and
-    /// crate-sweep wording.
-    pub quick_fix: bool,
 }
 
 /// The crates an implement session's branch changed, as orq knows them when it builds the prompt. Each form
@@ -794,7 +790,8 @@ const FINISH_RULE: &str = "\n\nFinish rule: finish with OK, listing what was ski
 const LEAVE_FULL_SUITE_TO_GATE: &str = "Testing: run only the tests for what you changed, through run_tests; don't run the full suite or workspace-wide test commands (including a full-suite regression sweep), because orq's gate runs the full suite after review and a gate-fix session repairs what it finds.";
 
 /// The refusal rule; `{report}` is where the session names a file it changed outside the features.
-const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, drill_down into it if the change is behaviour that needs its own test; otherwise make the change with Edit and name the file and why in {report}. Never edit around a refusal silently.";
+/// The TDD phase guard's refusals (orq-orchestrator) give the same advice: change both together.
+const REFUSAL_RULE: &str = "Files: when write_code refuses a file because it is outside the feature's files, go by what the change is. New code, or new behaviour in an existing file: drill_down into it, with its own failing test first. A cleanup, a docs or config edit, or updating an existing test for the intended change: make it with Edit in the REFACTOR phase, and name the file and why in {report}. Never edit around a refusal silently.";
 
 /// The paragraph right after the refusal rule: a refused edit or command is never got around by
 /// changing the TDD ledger's state, and the run's feature is never completed with work left to do.
@@ -1108,15 +1105,6 @@ fn chore_wording(features: &[&str]) -> Result<String, AdapterError> {
     ))
 }
 
-/// How the session does a quick fix: the smallest change, one regression test where behaviour changes, only
-/// the related tests (the full suite is left to CI) and one review round. The features are already checked.
-fn quick_fix_wording(features: &[&str]) -> String {
-    format!(
-        "\n\nQuick fix: {names}. It runs light, whatever the skill says: no planning step, and no TDD feature for the change itself. Open none for it: make the smallest change that gives the expected result, with your own file tools. Then add or adjust one regression test when behaviour changes (none for pure styling or CI config). Testing: run only the tests related to what changed, through run_tests with no feature open (a check, with a regressionScope naming them); don't run the full suite, crate suites or workspace-wide test commands, as the full suite is left to CI. Commit the change. Review: one external review round, then fix its findings as the review loop says, each with init_feature(reviewFindingId=..., reviewFindingScope=...) under the finding's own name; run no second round. The finish rule applies.",
-        names = features.join(", "),
-    )
-}
-
 fn implement_prompt(
     harness: &'static str,
     command: &str,
@@ -1190,20 +1178,16 @@ fn implement_prompt(
     prompt.push_str(&reopened_findings_wording(request.reopened_findings)?);
     prompt.push_str(&refactor_wording(request.refactor_features)?);
     prompt.push_str(&chore_wording(request.chore_features)?);
-    if request.quick_fix {
-        prompt.push_str(&quick_fix_wording(request.features));
-    } else {
-        if request.leave_full_suite_to_gate {
-            prompt.push_str("\n\n");
-            prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);
-        }
-        if let Some(changed) = &request.changed_crates {
-            prompt.push_str(&changed_crates_wording(
-                changed,
-                chores_only,
-                request.leave_full_suite_to_gate,
-            )?);
-        }
+    if request.leave_full_suite_to_gate {
+        prompt.push_str("\n\n");
+        prompt.push_str(LEAVE_FULL_SUITE_TO_GATE);
+    }
+    if let Some(changed) = &request.changed_crates {
+        prompt.push_str(&changed_crates_wording(
+            changed,
+            chores_only,
+            request.leave_full_suite_to_gate,
+        )?);
     }
     prompt.push_str(&feature_specs_wording(request.feature_specs)?);
     let report = if request.exit_marker.is_some() {

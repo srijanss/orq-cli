@@ -1,36 +1,16 @@
 //! A run that failed because its feature was already marked 'completed' says so in plain words under the
 //! failed step, and what resuming does about it; any other failure gets no such note.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, projects, quiet_stream as stream, texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": RUN, "responses": responses, "steps": steps, "selectors": ["[data-step-completed-note]"]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
-fn stream() -> Value {
-    json!({"status": 200, "stream": [], "end": "hold"})
+    web_deps::run(
+        json!({"url": RUN, "responses": responses, "steps": steps, "selectors": ["[data-step-completed-note]"]}),
+    )
 }
 
 fn failed_with(reason: &str) -> Value {
@@ -43,20 +23,8 @@ fn failed_with(reason: &str) -> Value {
 }
 
 fn shown(out: &Value) -> (Vec<String>, u64) {
-    let frame = &out["frames"][1]["settled"];
-    let texts = frame["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect();
-    (
-        texts,
-        frame["matches"]["[data-step-completed-note]"]
-            .as_u64()
-            .unwrap(),
-    )
+    let frame = &out["frames"][1];
+    (texts(frame), count(frame, "[data-step-completed-note]"))
 }
 
 #[test]

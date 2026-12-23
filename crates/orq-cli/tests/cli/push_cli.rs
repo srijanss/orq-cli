@@ -5,9 +5,11 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
-use orq_test_support::FakeProvider;
+use orq_test_support::{git, FakeProvider};
+
+use crate::support::{head_of, orq_in, path_with, stderr, text};
 
 const ORIGIN: &str = "https://github.com/acme/alpha.git";
 const LOOKUP: [&str; 2] = ["api", "repos/acme/alpha/branches/main"];
@@ -21,33 +23,15 @@ struct Sandbox {
     gh: FakeProvider,
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 fn commit(dir: &Path, name: &str, subject: &str) -> String {
     std::fs::write(dir.join(name), format!("{subject}\n")).unwrap();
     git(dir, &["add", name]);
-    git(dir, &["commit", "-q", "-m", subject]);
-    git(dir, &["rev-parse", "HEAD"])
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(
+        dir,
+        &[&identity[..], &["commit", "-q", "-m", subject]].concat(),
+    );
+    head_of(dir)
 }
 
 /// A checkout on `main` with two commits origin does not have; `protected` is what GitHub says.
@@ -102,22 +86,13 @@ fn sandbox(tag: &str, protected: bool) -> Sandbox {
 
 impl Sandbox {
     fn push(&self, args: &[&str], answer: &str) -> Output {
-        let path = format!(
-            "{}:{}",
-            self.gh.bin_dir().display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
-        let mut child = Command::new(env!("CARGO_BIN_EXE_orq"))
+        let mut child = orq_in(&self.home)
             .arg("push")
             .arg("--repo")
             .arg(&self.repo)
             .args(args)
-            .env("PATH", path)
+            .env("PATH", path_with(&[self.gh.bin_dir()]))
             .env("HOME", &self.home)
-            .env("XDG_DATA_HOME", self.home.join("data"))
-            .env("XDG_STATE_HOME", self.home.join("state"))
-            .env("XDG_CONFIG_HOME", self.home.join("config"))
-            .env("XDG_CACHE_HOME", self.home.join("cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -130,6 +105,8 @@ impl Sandbox {
 
     fn origin_main(&self) -> String {
         git(&self.origin, &["rev-parse", "refs/heads/main"])
+            .trim()
+            .to_string()
     }
 
     fn audit(&self) -> Vec<serde_json::Value> {
@@ -147,7 +124,7 @@ fn the_commits_are_listed_and_only_a_yes_answer_pushes_them() {
     let s = sandbox("yes", false);
 
     let declined = s.push(&[], "no\n");
-    let stdout = String::from_utf8_lossy(&declined.stdout);
+    let stdout = text(&declined.stdout);
     assert!(!declined.status.success(), "{stdout}");
     assert!(stdout.contains("origin/main..main"), "{stdout}");
     assert!(
@@ -161,15 +138,11 @@ fn the_commits_are_listed_and_only_a_yes_answer_pushes_them() {
     assert_eq!(s.origin_main(), s.base, "a no pushes nothing");
 
     let accepted = s.push(&[], "yes\n");
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
     assert!(
-        accepted.status.success(),
+        text(&accepted.stdout).contains("Pushed 2 commits to origin/main"),
         "{}",
-        String::from_utf8_lossy(&accepted.stderr)
-    );
-    assert!(
-        String::from_utf8_lossy(&accepted.stdout).contains("Pushed 2 commits to origin/main"),
-        "{}",
-        String::from_utf8_lossy(&accepted.stdout)
+        text(&accepted.stdout)
     );
     assert_eq!(s.origin_main(), s.head, "origin has the local target");
     let lines = s.audit();
@@ -185,11 +158,7 @@ fn the_commits_are_listed_and_only_a_yes_answer_pushes_them() {
 fn yes_flag_pushes_without_asking() {
     let s = sandbox("yes-flag", false);
     let out = s.push(&["--yes", "--branch", "main"], "");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(s.origin_main(), s.head);
 }
 
@@ -198,7 +167,7 @@ fn a_refusal_prints_its_reason_and_pushes_nothing() {
     let s = sandbox("protected", true);
     let out = s.push(&["--yes"], "");
     assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr(&out);
     assert!(
         stderr.contains("main is protected on GitHub: deliver by review instead"),
         "{stderr}"

@@ -5,11 +5,13 @@
 //! in the queue to wait there; a stale page's Start
 //! shows the server's 409 reason; and the dashboard card says "1 of 1" Active runs under a limit.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, last, ledger_feature, machine_settings, posts, project_list as projects, texts,
+    with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const REASON: &str = "alpha already has 1 active run (run-seed, COM-02): wait for it to finish, or raise the limit in project settings";
 const SELECTORS: [&str; 12] = [
     "[data-start]",
@@ -27,69 +29,23 @@ const SELECTORS: [&str; 12] = [
 ];
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 fn project(id: &str, active: u64, max: Value, blocked: Value) -> Value {
     json!({"id": id, "name": id, "available": true, "features": 2, "active_runs": active, "max_active_runs": max, "start_blocked": blocked, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24})
 }
 
-fn projects(list: Vec<Value>) -> Value {
-    json!({"status": 200, "json": {"projects": list}})
-}
-
 /// alpha's ledger, COM-01 and COM-03 pending, with remote actions on and `blocked` as the reply's start_blocked.
 fn ledger(blocked: Value) -> Value {
-    let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |name: &str| ledger_feature(name, "pending");
     json!({"status": 200, "json": {"features": [feature("COM-01"), feature("COM-03")], "remote_actions": true, "start_blocked": blocked}})
 }
 
 fn no_runs() -> Value {
     json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}})
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<Value> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .cloned()
-        .collect()
 }
 
 #[test]
@@ -228,7 +184,7 @@ fn the_features_lists_start_n_stays_open_with_the_reason_in_the_project_and_acro
         project("alpha", 1, json!(1), json!(REASON)),
         project("beta", 0, Value::Null, Value::Null),
     ]);
-    let beta = json!({"status": 200, "json": {"features": [{"name": "B-01", "description": null, "status": "pending", "depends_on": [], "recorded_at": null}], "remote_actions": true}});
+    let beta = json!({"status": 200, "json": {"features": [ledger_feature("B-01", "pending")], "remote_actions": true}});
     let both = vec![mark, json!({"click": "[data-mark=\"B-01\"]"})];
     let Some(out) = run("/features", vec![listing, ledger(Value::Null), beta], both) else {
         return;
@@ -277,7 +233,7 @@ fn project_settings(max: Value, floor: Value, revision: u64) -> Value {
 
 #[test]
 fn settings_show_both_limits_edit_offers_no_limit_and_save_sends_both() {
-    let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let machine = machine_settings(true);
     let options =
         json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
     let ok = json!({"status": 200, "json": {"settings": {}}});

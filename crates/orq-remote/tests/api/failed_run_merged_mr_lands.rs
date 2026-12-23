@@ -2,8 +2,9 @@
 //! run delivered for review is: a run that failed watching CI may still have its work merged.
 
 use crate::queue_dependency_lands::{
-    entry_b, event, git, merge_on_origin, mr, push_a, round, run_a, send, setup, started, Setup,
+    entry_b, event, merge_on_origin, mr, push_a, round, run_a, send, setup, started, Setup,
 };
+use crate::support::git;
 
 use orq_core::project_settings::Delivery;
 use orq_core::review_lifecycle::{ProviderState, ReviewLifecycle};

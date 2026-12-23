@@ -1,71 +1,20 @@
 //! `/api/projects/{id}/features`: that project's ledger features, read-only, behind the same checks.
 
+use crate::support::{git_repo, plain_provider, request_with, setup, Setup};
 use crate::web_deps;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
+fn ask(s: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
+    let provider = plain_provider(s);
+    request_with(&s.roots, &provider, method, path, authorization, b"")
 }
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn ask(setup: &Setup, method: &str, path: &str, authorization: Option<&str>) -> (u16, Value) {
-    let provider = StoreProjects::new(setup.roots.clone(), setup.scan.clone());
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization,
-    };
-    let r = handle_with(
-        &setup.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        &provider,
-    );
-    (r.status, r.body)
-}
-
-fn get(setup: &Setup, path: &str) -> (u16, Value) {
-    ask(setup, "GET", path, Some("Bearer tok"))
+fn get(s: &Setup, path: &str) -> (u16, Value) {
+    ask(s, "GET", path, Some("Bearer tok"))
 }
 
 #[test]
@@ -97,9 +46,9 @@ fn a_project_lists_its_own_ledger_features_in_order_with_status_and_dependencies
     assert_eq!(
         features,
         json!([
-            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "ledger_kind": "tdd", "quick_fix": false},
-            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "ledger_kind": "tdd", "quick_fix": false},
-            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "ledger_kind": "tdd", "quick_fix": false}
+            {"name": "first", "description": "does one", "status": "completed", "depends_on": [], "test_file": null, "recorded_at": "2026-11-01T00:00:00Z", "ledger_kind": "tdd"},
+            {"name": "second", "description": "does two", "status": "pending", "depends_on": ["first"], "test_file": "-p x --test second", "recorded_at": null, "ledger_kind": "tdd"},
+            {"name": "odd", "description": null, "status": "waiting", "depends_on": [], "test_file": null, "recorded_at": null, "ledger_kind": "tdd"}
         ]),
         "{body}"
     );

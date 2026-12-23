@@ -1,11 +1,11 @@
 //! The project Queue page's actions ask and match the rest of the app: Resume asks first, naming the
 //! feature the server starts next; Remove asks inside the entry it removes, not after the list.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, has as shows, last, posted as posts, project_card, project_list, texts, with_token,
+};
 
 use serde_json::{json, Value};
-
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 
 fn selectors() -> Vec<String> {
     [
@@ -51,69 +51,17 @@ fn reply(queue: Value) -> Value {
 }
 
 fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 5, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
+    project_list(vec![project_card("alpha", 5)])
 }
 
 fn run(responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": "/projects/alpha/queue", "responses": responses, "steps": all, "selectors": selectors()});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no count for {selector}: {frame}"))
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t == wanted)
+    web_deps::run(
+        json!({"url": "/projects/alpha/queue", "responses": responses, "steps": with_token(steps), "selectors": selectors()}),
+    )
 }
 
 fn frame(out: &Value, at: usize) -> &Value {
     &out["frames"][at]
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<(String, Value)> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| {
-            (
-                r["url"].as_str().unwrap().to_string(),
-                serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap(),
-            )
-        })
-        .collect()
 }
 
 #[test]

@@ -1,17 +1,18 @@
 //! Posting the stored delivery review to the run's review request, through a fake provider CLI.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use orq_core::review_report::DELIVERY_REVIEW_AREAS;
 use orq_orchestrator::{
     post_delivery_review, run_delivery_review, stored_delivery_review, DeliveryReviewRequest,
-    DeliveryReviewer, Event, ReviewerAnswer, RunRecord, RunStore,
+    DeliveryReviewer, ReviewerAnswer, RunRecord, RunStore,
 };
 use orq_test_support::{FakeProvider, ProviderCall};
 use serde_json::{json, Value};
+
+use crate::support::{append_stage_event, git, run_record, scratch};
 
 const RUN: &str = "run-1";
 const WAIT: Duration = Duration::from_secs(10);
@@ -21,24 +22,13 @@ struct World {
     head: String,
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
-
 struct Answers(String);
 
 impl DeliveryReviewer for Answers {
     fn review(&mut self, _prompt: &str) -> Result<ReviewerAnswer, String> {
         Ok(ReviewerAnswer {
             text: self.0.clone(),
+            usage: None,
         })
     }
 }
@@ -80,9 +70,7 @@ fn answer(findings: &[Value]) -> String {
 /// A run whose branch changes line 3 of `src/lib.rs` and adds line 6, with `findings` reviewed and
 /// its review request number 3 recorded.
 fn world(tag: &str, provider: &str, findings: &[Value]) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-review-post-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-review-post", tag);
     let worktree = root.join("worktree");
     fs::create_dir_all(worktree.join("src")).unwrap();
     git(&worktree, &["init", "-q", "-b", "main"]);
@@ -101,35 +89,14 @@ fn world(tag: &str, provider: &str, findings: &[Value]) -> World {
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: RUN.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
             provider: provider.to_string(),
-            target_branch: "main".to_string(),
             base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree,
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            ..run_record("COM-02", worktree)
         })
         .unwrap();
     review(&store, findings);
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: "evt-review".to_string(),
-            run_id: RUN.to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            kind: "review.created".to_string(),
-            stage: Some("review".to_string()),
-            attempt: 1,
-            occurred_at: "2026-12-11T00:00:00Z".to_string(),
-            payload: json!({"url": "https://example/3", "id": "3"}),
-        })
-        .unwrap();
+    let created = json!({"url": "https://example/3", "id": "3"});
+    append_stage_event(&store, RUN, "review", "review.created", created);
     World { store, head }
 }
 
@@ -223,6 +190,52 @@ fn a_finding_whose_line_is_not_in_the_diff_goes_into_the_summary() {
     assert!(summary.contains("`src/lib.rs:40`"), "{summary}");
     assert!(summary.contains("past the end"), "{summary}");
     assert!(summary.contains("`README.md:1`"), "{summary}");
+}
+
+#[test]
+fn a_findings_only_review_is_posted_with_its_findings_then_one_line_per_list_of_areas() {
+    let w = world(
+        "gitlab-findings-only",
+        "gitlab",
+        &[finding("README.md", 1, "the docs are silent")],
+    );
+    let mut stored = stored_delivery_review(&w.store, RUN).unwrap().unwrap();
+    for area in stored["review"]["areas"].as_array_mut().unwrap() {
+        area.as_object_mut().unwrap().remove("checked");
+        if area["area"] == "deployment" {
+            area["verdict"] = json!("not applicable");
+        }
+    }
+    w.store
+        .write_run_file(RUN, "delivery-review.json", stored.to_string().as_bytes())
+        .unwrap();
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let summary = notes[0]["note"].as_str().unwrap();
+    let lines: Vec<&str> = summary.lines().collect();
+    let naming = |text: &str| -> Vec<usize> {
+        (0..lines.len())
+            .filter(|n| lines[*n].contains(text))
+            .collect()
+    };
+    let (found, ok, not_applicable) = (
+        naming("the docs are silent"),
+        naming("Security"),
+        naming("Deployment"),
+    );
+    assert_eq!(
+        (found.len(), ok.len(), not_applicable.len()),
+        (1, 1, 1),
+        "{summary}"
+    );
+    assert!(found[0] < ok[0] && ok[0] < not_applicable[0], "{summary}");
+    assert_eq!(naming("Performance"), ok, "one line for all: {summary}");
+    assert!(naming("| Verdict |").is_empty(), "no table: {summary}");
+    assert!(!naming("the new value").is_empty(), "{summary}");
 }
 
 #[test]

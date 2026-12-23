@@ -18,7 +18,6 @@ mod gate_fix_prompt;
 mod gate_fix_rerun_rule;
 mod handoff_argv;
 mod implementer_contract;
-mod quick_fix_prompt;
 mod refactor_prompt;
 mod release_level;
 mod resumed_tdd_phase_prompt;

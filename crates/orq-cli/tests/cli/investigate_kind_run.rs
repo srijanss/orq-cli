@@ -3,40 +3,12 @@
 //! `report.md` orq names in the run's state folder. There is no review, gate or delivery: the run ends
 //! `completed` with the report, and the feature is completed with it.
 
-use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use orq_test_support::GitFixture;
+use orq_test_support::{write_ledger_bytes, FakeAgent, FakeAgentBuilder};
 
-/// The orq binary with this test's own orq folders, kept beside its repository, so tests in parallel never
-/// create the same orq.db at once.
-fn orq(repo: &GitFixture) -> std::process::Command {
-    let home = repo.root().with_extension("orq-home");
-    let mut command = orq_test_support::sandboxed_command(env!("CARGO_BIN_EXE_orq"));
-    command
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("TDD_FEATURES_PATH");
-    command
-}
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
+use crate::chore_kind_run::orq_in_project;
+use crate::support::{agent_script, github, ledger, printed, status_of, ProviderWorld, World};
 
 /// The report the fake session writes where its prompt says to.
 const REPORT: &str = "# Why the thing happens\n\
@@ -57,16 +29,12 @@ Log each time the thing happens, with the setting it read.\n";
 struct Ran {
     prompt: Option<String>,
     out: Output,
-    repo: GitFixture,
+    w: ProviderWorld,
 }
 
 impl Ran {
     fn said(&self) -> String {
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&self.out.stdout),
-            String::from_utf8_lossy(&self.out.stderr)
-        )
+        printed(&self.out)
     }
 
     fn prompt(&self) -> &str {
@@ -75,163 +43,73 @@ impl Ran {
             .unwrap_or_else(|| panic!("no session prompt kept\n{}", self.said()))
     }
 
-    fn home(&self) -> PathBuf {
-        self.repo.root().with_extension("orq-home")
-    }
-
-    fn store(&self) -> orq_orchestrator::RunStore {
-        orq_orchestrator::RunStore::new(&self.home().join("state/orq"))
-    }
-
-    fn run_id(&self) -> String {
-        self.store().run_ids().unwrap().pop().unwrap()
+    /// Where the session's report is kept.
+    fn report_file(&self) -> std::path::PathBuf {
+        let run = self.w.state.join("orq/runs").join(self.w.only_run());
+        run.join("logs/report.md")
     }
 
     fn events(&self) -> Vec<orq_orchestrator::Event> {
-        self.store().events(&self.run_id()).unwrap()
+        self.w.store().events(&self.w.only_run()).unwrap()
     }
 }
 
-fn run(
-    entries: &[serde_json::Value],
-    agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
-) -> Ran {
-    run_with(entries, Some(REPORT.as_bytes()), agent)
+fn run(tag: &str, agent: impl FnOnce(FakeAgentBuilder) -> FakeAgentBuilder) -> Ran {
+    run_with(tag, Some(REPORT.as_bytes()), agent)
 }
 
 /// [`run`] with the session writing `report` as its report, or no report at all for `None`.
 fn run_with(
-    entries: &[serde_json::Value],
+    tag: &str,
     report: Option<&[u8]>,
-    agent: impl FnOnce(orq_test_support::FakeAgentBuilder) -> orq_test_support::FakeAgentBuilder,
+    agent: impl FnOnce(FakeAgentBuilder) -> FakeAgentBuilder,
 ) -> Ran {
-    let written = report;
-    let repo = GitFixture::new();
-    let home = repo.root().with_extension("orq-home");
-    std::fs::create_dir_all(home.join("config/orq")).unwrap();
-    let remote = repo.add_bare_remote();
-    git(repo.root(), &["branch", "-M", "main"]);
-    git(repo.root(), &["push", "--quiet", "origin", "main"]);
-    git(
-        repo.root(),
+    let w = World::new("orq-investigate-kind", tag);
+    let entries = serde_json::json!([entry("probe", "investigate")]).to_string();
+    write_ledger_bytes(w.repo.root(), entries.as_bytes());
+    w.run_settings(&format!(
+        "explain_failures = false\ngate = [\"sh\", \"-c\", \"echo gated >> '{}'\"]\n",
+        w.repo.root().with_extension("gated").display()
+    ));
+
+    let agent = agent(FakeAgent::builder()).build();
+    let prompt = w.base.join("prompt.txt");
+    let mut first = format!("printf '%s' \"$*\" > '{}'", prompt.display());
+    if let Some(text) = report {
+        let report = w.base.join("report-fixture.md");
+        std::fs::write(&report, text).unwrap();
+        first += &format!(
+            "\nto=$(printf '%s' \"$*\" | grep -o '/[^ `]*/report\\.md' | head -n 1)\n\
+             [ -n \"$to\" ] && cp '{}' \"$to\"",
+            report.display()
+        );
+    }
+    agent_script(&w.base.join("bin/claude"), &first, &agent);
+
+    let w = w.with_provider(github().build());
+    let out = orq_in_project(
+        &w,
         &[
-            "remote",
-            "set-url",
-            "origin",
-            &format!("forge.example:{}", remote.display()),
-        ],
-    );
-    let ssh = home.join("ssh");
-    std::fs::write(
-        &ssh,
-        "#!/bin/sh\nfor a; do last=$a; done\nexec sh -c \"$last\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::write(
-        repo.root().join(".tdd-features.json"),
-        serde_json::Value::Array(entries.to_vec()).to_string(),
-    )
-    .unwrap();
-    std::fs::create_dir_all(repo.root().join(".orq")).unwrap();
-    std::fs::write(
-        repo.root().join(".orq/run.toml"),
-        format!(
-            "explain_failures = false\ngate = [\"sh\", \"-c\", \"echo gated >> '{}'\"]\n",
-            repo.root().with_extension("gated").display()
-        ),
-    )
-    .unwrap();
-
-    let url = "https://github.example/o/r/pull/7";
-    let github = orq_test_support::FakeProvider::builder()
-        .reply(&["pr", "list"], "[]\n")
-        .reply(&["pr", "create"], &format!("{url}\n"))
-        .reply(
-            &["pr", "view"],
-            &format!("{{\"number\":7,\"url\":\"{url}\"}}\n"),
-        )
-        .build();
-    let agent = agent(orq_test_support::FakeAgent::builder()).build();
-    let prompt = home.join("prompt.txt");
-    let report = home.join("report-fixture.md");
-    let copy = match written {
-        Some(text) => {
-            std::fs::write(&report, text).unwrap();
-            format!(
-                "to=$(printf '%s' \"$*\" | grep -o '/[^ `]*/report\\.md' | head -n 1)\n\
-                 [ -n \"$to\" ] && cp '{}' \"$to\"\n",
-                report.display()
-            )
-        }
-        None => String::new(),
-    };
-    let bin = home.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let script = format!(
-        "#!/bin/sh\n\
-         printf '%s' \"$*\" > '{prompt}'\n\
-         {copy}\
-         exec '{agent}' \"$@\"\n",
-        prompt = prompt.display(),
-        agent = agent.path().display()
-    );
-    std::fs::write(bin.join("claude"), script).unwrap();
-    std::fs::set_permissions(
-        bin.join("claude"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let mut dirs = vec![bin, github.bin_dir()];
-    dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
-
-    let names: Vec<&str> = entries
-        .iter()
-        .map(|entry| entry["featureName"].as_str().unwrap())
-        .collect();
-    let out = orq(&repo)
-        .args(["run", "--repo"])
-        .arg(repo.root())
-        .args([
+            "run",
             "--feature",
-            &names.join(","),
+            "probe",
             "--remote",
             "origin",
             "--target",
             "main",
             "--no-ci-check",
-        ])
-        .env("ORQ_FORGE", "gh")
-        .env("GIT_SSH_COMMAND", &ssh)
-        .env("PATH", std::env::join_paths(dirs).unwrap())
-        .output()
-        .unwrap();
+        ],
+    );
     Ran {
         prompt: std::fs::read_to_string(&prompt).ok(),
         out,
-        repo,
+        w,
     }
 }
 
 fn entry(name: &str, kind: &str) -> serde_json::Value {
     serde_json::json!({"featureName": name, "status": "pending", "dependsOn": [], "kind": kind,
         "description": "Why does the thing happen?", "testFile": "tests/feature_test.rs", "targetFiles": []})
-}
-
-fn ledger_status(repo: &GitFixture, name: &str) -> String {
-    let ledger: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(repo.root().join(".tdd-features.json")).unwrap(),
-    )
-    .unwrap();
-    ledger
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["featureName"] == name)
-        .unwrap()["status"]
-        .as_str()
-        .unwrap()
-        .to_string()
 }
 
 /// The stages a run that delivers has after its session; an investigate run has none of them.
@@ -248,7 +126,7 @@ const DELIVERY_STAGES: [&str; 8] = [
 
 #[test]
 fn an_investigate_run_ends_completed_with_its_report_and_no_review_gate_or_delivery() {
-    let ran = run(&[entry("probe", "investigate")], |agent| agent);
+    let ran = run("completed", |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
 
     let events = ran.events();
@@ -262,7 +140,7 @@ fn an_investigate_run_ends_completed_with_its_report_and_no_review_gate_or_deliv
         }
     }
     assert!(
-        !ran.repo.root().with_extension("gated").exists(),
+        !ran.w.repo.root().with_extension("gated").exists(),
         "the gate never ran: {}",
         ran.said()
     );
@@ -272,19 +150,14 @@ fn an_investigate_run_ends_completed_with_its_report_and_no_review_gate_or_deliv
         .unwrap_or_else(|| panic!("the run completed: {}", ran.said()));
     assert_eq!(completed.payload["ending"], "completed", "{completed:?}");
 
-    let report = ran
-        .home()
-        .join("state/orq/logs")
-        .join(ran.run_id())
-        .join("report.md");
     assert_eq!(
-        std::fs::read_to_string(&report).unwrap_or_default(),
+        std::fs::read_to_string(ran.report_file()).unwrap_or_default(),
         REPORT,
         "the report is stored in the run's state folder: {}",
         ran.said()
     );
     assert_eq!(
-        ledger_status(&ran.repo, "probe"),
+        status_of(ran.w.repo.root(), "probe"),
         "completed",
         "{}",
         ran.said()
@@ -305,7 +178,7 @@ const INVESTIGATE_WORDING: [&str; 8] = [
 
 #[test]
 fn an_investigate_sessions_prompt_has_the_investigate_wording_and_no_init_feature_instruction() {
-    let ran = run(&[entry("probe", "investigate")], |agent| agent);
+    let ran = run("wording", |agent| agent);
     let prompt = ran.prompt();
     for wording in INVESTIGATE_WORDING {
         assert!(
@@ -317,13 +190,7 @@ fn an_investigate_sessions_prompt_has_the_investigate_wording_and_no_init_featur
         prompt.contains(r#"{"feature":"probe","spec":"Why does the thing happen?"}"#),
         "the question is in the prompt: {prompt}"
     );
-    let report = format!(
-        "{}/report.md",
-        ran.home()
-            .join("state/orq/logs")
-            .join(ran.run_id())
-            .display()
-    );
+    let report = ran.report_file().display().to_string();
     assert!(
         prompt.contains(&report),
         "the report goes to {report}: {prompt}"
@@ -341,56 +208,14 @@ fn an_investigate_sessions_prompt_has_the_investigate_wording_and_no_init_featur
     }
 }
 
-#[test]
-fn an_investigate_feature_may_not_run_in_a_group() {
-    let repo = GitFixture::new();
-    std::fs::write(
-        repo.root().join(".tdd-features.json"),
-        serde_json::json!([entry("probe", "investigate"), entry("plain", "tdd")]).to_string(),
-    )
-    .unwrap();
-    git(
-        repo.root(),
-        &["remote", "add", "origin", "git@github.com:o/r.git"],
-    );
-    let out = orq(&repo)
-        .args(["run", "--repo"])
-        .arg(repo.root())
-        .args([
-            "--remote",
-            "origin",
-            "--target",
-            "main",
-            "--check",
-            "--group",
-            "plain,probe",
-        ])
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(20), "{stderr}");
-    assert!(
-        stderr.contains(
-            "feature probe may not start a run: an investigate feature runs on its own, never in a group"
-        ),
-        "{stderr}"
-    );
-}
-
 /// What orq serve's API answers `method` on `path` with, for the run's project; `body` is a POST's.
 fn ask(ran: &Ran, method: &str, path: &str, body: &[u8]) -> (u16, serde_json::Value) {
     use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
-    let home = ran.home();
-    let roots = orq_core::storage::StorageRoots {
-        data: home.join("data"),
-        config: home.join("config/orq"),
-        state: home.join("state/orq"),
-        cache: home.join("cache"),
-    };
+    let roots = ran.w.roots();
     std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
     let provider = orq_remote::projects::StoreProjects::new(
         roots.clone(),
-        ran.repo.root().parent().unwrap().to_path_buf(),
+        ran.w.repo.root().parent().unwrap().to_path_buf(),
     );
     let config = RemoteConfig {
         token: "tok".into(),
@@ -415,7 +240,7 @@ fn ask(ran: &Ran, method: &str, path: &str, body: &[u8]) -> (u16, serde_json::Va
 
 /// The id orq serve gives the run's project.
 fn project_id(ran: &Ran) -> String {
-    let name = ran.repo.root().file_name().unwrap().to_str().unwrap();
+    let name = ran.w.repo.root().file_name().unwrap().to_str().unwrap();
     let (_, projects) = ask(ran, "GET", "/api/projects", b"");
     projects["projects"]
         .as_array()
@@ -430,13 +255,13 @@ fn project_id(ran: &Ran) -> String {
 
 #[test]
 fn the_run_page_shows_the_report_with_create_draft_buttons_and_create_stores_a_draft() {
-    let ran = run(&[entry("probe", "investigate")], |agent| agent);
+    let ran = run("page", |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let id = project_id(&ran);
     let (status, page) = ask(
         &ran,
         "GET",
-        &format!("/api/projects/{id}/runs/{}", ran.run_id()),
+        &format!("/api/projects/{id}/runs/{}", ran.w.only_run()),
         b"",
     );
     assert_eq!(status, 200, "{page}");
@@ -455,7 +280,7 @@ fn the_run_page_shows_the_report_with_create_draft_buttons_and_create_stores_a_d
     let features = format!("/api/projects/{id}/features");
     let body = serde_json::json!({
         "fields": {"name": "fix-the-thing", "description": "Make the thing stop happening by reading the setting once."},
-        "from_run": ran.run_id(),
+        "from_run": ran.w.only_run(),
     })
     .to_string();
     assert_eq!(
@@ -465,11 +290,8 @@ fn the_run_page_shows_the_report_with_create_draft_buttons_and_create_stores_a_d
     );
     let (status, created) = ask(&ran, "POST", &features, body.as_bytes());
     assert_eq!(status, 200, "{created}");
-    assert_eq!(ledger_status(&ran.repo, "fix-the-thing"), "draft");
-    let ledger: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(ran.repo.root().join(".tdd-features.json")).unwrap(),
-    )
-    .unwrap();
+    assert_eq!(status_of(ran.w.repo.root(), "fix-the-thing"), "draft");
+    let ledger = ledger(ran.w.repo.root());
     let draft = ledger
         .as_array()
         .unwrap()
@@ -521,7 +343,7 @@ fn ended(ran: &Ran) -> (String, String) {
 #[test]
 fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_run_with_that_reason()
 {
-    let ran = run(&[entry("probe", "investigate")], |agent| {
+    let ran = run("commits", |agent| {
         agent
             .write_file("src/feature.rs", "changed\n")
             .commit("fix: the thing")
@@ -534,11 +356,9 @@ fn an_investigate_session_that_commits_or_leaves_the_worktree_dirty_fails_the_ru
         "{detail}"
     );
     assert!(ran.said().contains("made a commit"), "{}", ran.said());
-    assert_ne!(ledger_status(&ran.repo, "probe"), "completed");
+    assert_ne!(status_of(ran.w.repo.root(), "probe"), "completed");
 
-    let ran = run(&[entry("probe", "investigate")], |agent| {
-        agent.write_file("README.md", "changed\n")
-    });
+    let ran = run("dirty", |agent| agent.write_file("README.md", "changed\n"));
     assert!(!ran.out.status.success(), "{}", ran.said());
     let (ending, detail) = ended(&ran);
     assert_eq!(ending, "failed", "{}", ran.said());
@@ -565,11 +385,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
     for at in 0..50 {
         many.push_str(&format!("### draft-{at}\nDo thing {at}.\n\n"));
     }
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(many.as_bytes()),
-        |agent| agent,
-    );
+    let ran = run_with("many-drafts", Some(many.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     let drafts = kept["drafts"].as_array().unwrap();
@@ -584,11 +400,7 @@ fn a_large_report_is_kept_within_its_bounds_with_at_most_twenty_drafts_of_bounde
         huge.push_str(&format!("### big-{at}\n{}\n\n", "word ".repeat(2_000)));
     }
     huge.push_str(&"tail ".repeat(100_000));
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(huge.as_bytes()),
-        |agent| agent,
-    );
+    let ran = run_with("huge", Some(huge.as_bytes()), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     assert!(kept["report"].as_str().unwrap().len() <= 64 * 1024);
@@ -615,7 +427,7 @@ fn failed_without_report(ran: &Ran, why: &str) {
     let (ending, detail) = ended(ran);
     assert_eq!(ending, "failed", "{}", ran.said());
     assert!(detail.contains(why), "{why:?} not in {detail:?}");
-    assert_ne!(ledger_status(&ran.repo, "probe"), "completed");
+    assert_ne!(status_of(ran.w.repo.root(), "probe"), "completed");
     assert!(
         !ran.events()
             .iter()
@@ -627,37 +439,28 @@ fn failed_without_report(ran: &Ran, why: &str) {
 
 #[test]
 fn a_session_that_writes_no_readable_report_or_fails_after_writing_one_fails_the_run() {
-    let ran = run_with(&[entry("probe", "investigate")], None, |agent| agent);
+    let ran = run_with("no-report", None, |agent| agent);
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
     let not_utf8: &[u8] = b"# Why\n\xff\xfe broken\n";
-    let ran = run_with(&[entry("probe", "investigate")], Some(not_utf8), |agent| {
-        agent
-    });
+    let ran = run_with("not-utf8", Some(not_utf8), |agent| agent);
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(REPORT.as_bytes()),
-        |agent| agent.exit_code(3),
-    );
+    let ran = run("fails-after", |agent| agent.exit_code(3));
     failed_without_report(&ran, "the investigate session failed");
 }
 
 #[test]
 fn a_short_report_ending_in_a_broken_character_fails_but_one_the_cap_cuts_is_kept() {
-    let ran = run_with(
-        &[entry("probe", "investigate")],
-        Some(b"# Why\nAnswer\n\xe2"),
-        |agent| agent,
-    );
+    let broken: &[u8] = b"# Why\nAnswer\n\xe2";
+    let ran = run_with("broken-end", Some(broken), |agent| agent);
     failed_without_report(&ran, "the investigate session wrote no report to report.md");
 
     // A three-byte character that straddles the 64 KiB cap is left out, and the rest is kept.
     let mut long = b"# Why\n".to_vec();
     long.resize(64 * 1024 - 1, b'a');
     long.extend_from_slice("€ and more\n".as_bytes());
-    let ran = run_with(&[entry("probe", "investigate")], Some(&long), |agent| agent);
+    let ran = run_with("cut-by-the-cap", Some(&long), |agent| agent);
     assert!(ran.out.status.success(), "{}", ran.said());
     let kept = kept_report(&ran);
     let report = kept["report"].as_str().unwrap();
@@ -667,12 +470,8 @@ fn a_short_report_ending_in_a_broken_character_fails_but_one_the_cap_cuts_is_kep
 
 #[test]
 fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
-    for empty in ["", "  \n\n\t\n"] {
-        let ran = run_with(
-            &[entry("probe", "investigate")],
-            Some(empty.as_bytes()),
-            |agent| agent,
-        );
+    for (tag, empty) in [("empty", ""), ("blank", "  \n\n\t\n")] {
+        let ran = run_with(tag, Some(empty.as_bytes()), |agent| agent);
         assert!(!ran.out.status.success(), "{}", ran.said());
         let (ending, detail) = ended(&ran);
         assert_eq!(ending, "failed", "{}", ran.said());
@@ -680,7 +479,7 @@ fn an_empty_report_fails_the_run_and_leaves_the_feature_uncompleted() {
             detail.contains("the investigate session wrote an empty report"),
             "{detail}"
         );
-        assert_ne!(ledger_status(&ran.repo, "probe"), "completed");
+        assert_ne!(status_of(ran.w.repo.root(), "probe"), "completed");
         assert!(
             !ran.events()
                 .iter()

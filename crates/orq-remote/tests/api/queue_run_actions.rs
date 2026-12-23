@@ -4,22 +4,20 @@
 //! (resumed, accepted, discarded or merged meanwhile, or its feature started again) is marked "No longer
 //! needed" and skipped. Each round is driven here with a fake launcher.
 
-use crate::web_deps;
+use crate::support::{self, git, git_repo_on_main, repo_run, write_ledger, NOON};
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orq_core::project_settings::{Delivery, ProjectSettings};
-use orq_core::remote_inbox::{handle_with_body, RemoteConfig, Request};
 use orq_core::storage::StorageRoots;
-use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
-use orq_remote::projects::{
-    AcceptTests, LaunchError, QueueRound, ResumeRequest, RunLauncher, StoreProjects,
-};
+use orq_orchestrator::{RunRecord, RunStore};
+use orq_remote::projects::{AcceptTests, LaunchError, ResumeRequest, RunLauncher, StoreProjects};
 use serde_json::{json, Value};
+
+/// When a run starts; each later event of it is a second after the one before.
+const SEEDED_AT: &str = "2026-11-18T10:00:00Z";
 
 /// What the fake launcher was asked to resume: the run and the answer given.
 type Resumed = (String, Option<String>);
@@ -82,65 +80,28 @@ fn setup_with(
     change: impl FnOnce(&mut ProjectSettings),
     extra: impl FnOnce(StoreProjects, AcceptOutcomes) -> StoreProjects,
 ) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    std::fs::write(roots.config_file(), "remote_actions = true\n").unwrap();
+    let support::Setup { scan, roots } = support::setup_with_actions(label);
     let launcher = Arc::new(Launcher {
         state: roots.state.clone(),
         started: Mutex::default(),
         resumed: Mutex::default(),
     });
-    let scan = base.join("code");
-    let path = scan.join("alpha");
-    std::fs::create_dir_all(&path).unwrap();
-    for args in [
-        &["init", "-q", "-b", "main"][..],
+    let repo = git_repo_on_main(&scan, "alpha");
+    write_ledger(
+        &repo,
         &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "start",
+            ("COM-00", "in_progress", &[]),
+            ("COM-01", "pending", &[]),
+            ("COM-02", "pending", &[]),
         ],
-    ] {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(&path)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    let repo = std::fs::canonicalize(path).unwrap();
-    let ledger = json!([
-        {"featureName": "COM-00", "dependsOn": [], "status": "in_progress"},
-        {"featureName": "COM-01", "dependsOn": [], "status": "pending"},
-        {"featureName": "COM-02", "dependsOn": [], "status": "pending"},
-    ]);
-    std::fs::write(repo.join(".tdd-features.json"), ledger.to_string()).unwrap();
+    );
     let mut settings = ProjectSettings {
         delivery: Delivery::MergeLocal,
         max_active_runs: Some(1),
         ..ProjectSettings::default()
     };
     change(&mut settings);
-    let mut store = Store::open(&roots.database()).unwrap();
-    store.save_project_settings(&repo, 0, &settings).unwrap();
+    support::save_settings(&roots, &repo, &settings);
     let accept_outcomes = Arc::new(Mutex::new(Vec::<Result<(), String>>::new()));
     let outcomes = accept_outcomes.clone();
     let tests: AcceptTests = Arc::new(move |_: &Path| loop {
@@ -187,25 +148,7 @@ fn finish_accept(s: &Setup, run: &str, outcome: Result<(), String>) {
 }
 
 fn send(s: &Setup, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization: Some("Bearer tok"),
-    };
-    let r = handle_with_body(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        body,
-        &s.projects,
-    );
-    (r.status, r.body)
+    support::send(&s.roots, &s.projects, method, path, body)
 }
 
 /// Adds to the queue as the page does, and checks it was added.
@@ -221,9 +164,7 @@ fn add(s: &Setup, body: Value) {
 
 /// The queue as the page reads it.
 fn queue(s: &Setup) -> Value {
-    let (status, body) = send(s, "GET", "/api/projects/alpha/queue", b"");
-    assert_eq!(status, 200, "{body}");
-    body["queue"].clone()
+    support::queue(&s.roots, &s.projects)
 }
 
 /// Each entry's kind, what it is for (feature or run) and state, in queue order.
@@ -252,10 +193,7 @@ fn triples(list: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 
 /// One round of the queue at noon, with no restart pending.
 fn round(s: &Setup) {
-    s.projects.queue_round(&QueueRound {
-        minute_of_day: 12 * 60,
-        restart_pending: false,
-    });
+    s.projects.queue_round(&NOON);
 }
 
 fn started(s: &Setup) -> Vec<String> {
@@ -267,66 +205,14 @@ fn resumed(s: &Setup) -> Vec<Resumed> {
 }
 
 fn event(store: &RunStore, run: &str, kind: &str, payload: Value) {
-    let record = store.load(run).unwrap();
-    let n = store.events(run).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run}-{n}"),
-            run_id: run.into(),
-            project_id: record.project_id.clone(),
-            feature_id: record.feature_id.clone(),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: format!("2026-11-18T10:00:{n:02}Z"),
-            payload,
-        })
-        .unwrap();
+    support::event_counted(store, run, kind, payload, "2026-11-18T10:00");
 }
 
 /// A run of `feature` in the project at `repo`, started and still running.
 fn seed_run(state: &Path, repo: &Path, run: &str, feature: &str) {
-    let store = RunStore::new(state);
-    let record = RunRecord {
-        delivery: Default::default(),
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(repo, &["rev-parse", "HEAD"]),
-        branch: format!("orq/{run}"),
-        worktree: repo.join(".claude/worktrees").join(run),
-        repository: String::new(),
-        profiles: Default::default(),
-    };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
-}
-
-/// Runs git in `repo` and gives back what it printed, trimmed.
-fn git(repo: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    let head = git(repo, &["rev-parse", "HEAD"]);
+    let record = repo_run(repo, run, feature, "gitlab", head);
+    support::seed_run(state, &record, SEEDED_AT);
 }
 
 /// Ends `run` with `ending` (`review_ready`, `needs_review`, `failed`, `merged`, ...).
@@ -389,23 +275,13 @@ fn merge_local_run(s: &Setup, run: &str, feature: &str, ending: &str) -> PathBuf
         &worktree,
         &["commit", "-q", "-m", &format!("work of {run}")],
     );
-    let store = RunStore::new(&s.roots.state);
+    let head = git(&s.repo, &["rev-parse", "HEAD"]);
     let record = RunRecord {
         delivery: Delivery::MergeLocal,
-        run_id: run.into(),
-        project_id: orq_git::project_id(&orq_git::resolve_project(&s.repo).unwrap()),
-        feature_id: feature.into(),
-        remote: "origin".into(),
-        provider: "gitlab".into(),
-        target_branch: "main".into(),
-        base_sha: git(&s.repo, &["rev-parse", "HEAD"]),
-        branch: format!("orq/{run}"),
         worktree: worktree.clone(),
-        repository: String::new(),
-        profiles: Default::default(),
+        ..repo_run(&s.repo, run, feature, "gitlab", head)
     };
-    store.create(&record).unwrap();
-    event(&store, run, "stage.started", json!({}));
+    support::seed_run(&s.roots.state, &record, SEEDED_AT);
     end_run(s, run, ending);
     worktree
 }
@@ -825,10 +701,7 @@ fn a_queued_resume_of_a_paused_run_starts_on_the_slot_the_paused_run_still_holds
 
 /// A second project `name` next to alpha, with alpha's settings and features, as its main checkout.
 fn second_project(s: &Setup, name: &str) -> PathBuf {
-    let path = s.repo.parent().unwrap().join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    git(&path, &["init", "-q", "-b", "main"]);
-    git(&path, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let path = git_repo_on_main(s.repo.parent().unwrap(), name);
     std::fs::copy(
         s.repo.join(".tdd-features.json"),
         path.join(".tdd-features.json"),
@@ -838,10 +711,7 @@ fn second_project(s: &Setup, name: &str) -> PathBuf {
         delivery: Delivery::MergeLocal,
         ..ProjectSettings::default()
     };
-    Store::open(&s.roots.database())
-        .unwrap()
-        .save_project_settings(&path, 0, &settings)
-        .unwrap();
+    support::save_settings(&s.roots, &path, &settings);
     path
 }
 

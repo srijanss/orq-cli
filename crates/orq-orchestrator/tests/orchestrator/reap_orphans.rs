@@ -1,49 +1,18 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use orq_orchestrator::{
     plan_orphans, private_ref_name, reap_orphan_ref, record_run_completed, RunRecord, RunStore,
 };
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{git, init_repo, run_record, scratch};
 
 fn record(run_id: &str, branch: &str, worktree: PathBuf) -> RunRecord {
     RunRecord {
-        delivery: Default::default(),
         run_id: run_id.to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: branch.to_string(),
-        remote: "origin".to_string(),
-        provider: "github".to_string(),
-        target_branch: "main".to_string(),
-        base_sha: "0".repeat(40),
         branch: branch.to_string(),
-        worktree,
         repository: "https://github.example/o/r".to_string(),
-        profiles: BTreeMap::new(),
+        ..run_record(branch, worktree)
     }
 }
 
@@ -54,15 +23,9 @@ struct World {
 
 /// Runs: `kept` (worktree present), `gone` (finished, worktree removed), `busy` (still running, worktree removed).
 fn world(tag: &str) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-orphans-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-orphans", tag);
     let repo = root.join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    fs::write(repo.join("a.txt"), "a\n").unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-q", "-m", "base"]);
+    init_repo(&repo);
     let store = RunStore::new(&root.join("state"));
     let present = repo.join(".claude/worktrees/kept");
     fs::create_dir_all(&present).unwrap();

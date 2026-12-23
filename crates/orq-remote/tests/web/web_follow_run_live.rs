@@ -1,33 +1,14 @@
 //! A run page that is at the end of its events keeps following them: new events appear as they are
 //! sent, and a dropped stream is reopened from the last event seen without losing or repeating any.
 
-use crate::web_deps;
+use crate::web_deps::{self, texts, two_projects as projects, urls, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const RUN: &str = "/projects/alpha/orchestrations/run-1";
 
 fn run(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
-}
-
-fn projects() -> Value {
-    let project = |id: &str| json!({"id": id, "name": id, "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24});
-    json!({"status": 200, "json": {"projects": [project("alpha"), project("beta")]}})
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 fn event(id: &str, kind: &str) -> Value {
@@ -47,27 +28,8 @@ fn stream(chunks: Vec<String>, end: &str) -> Value {
     json!({"status": 200, "stream": chunks, "end": end})
 }
 
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
 fn count(frame: &Value, text: &str) -> usize {
     texts(frame).iter().filter(|t| t.as_str() == text).count()
-}
-
-fn urls(out: &Value) -> Vec<String> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["url"].as_str().unwrap().to_string())
-        .collect()
 }
 
 #[test]

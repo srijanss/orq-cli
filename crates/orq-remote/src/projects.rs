@@ -11,8 +11,8 @@ mod push_target;
 mod queue;
 pub use queue::release::{HarnessAgent, ReleaseAgent};
 pub use queue::{
-    action_label, change_queue, project_queue_json, queue_approved_quick_fix, queue_json,
-    start_queue_rounds, QueueRound, QueueRounds, QUEUE_ROUND_EVERY,
+    action_label, change_queue, project_queue_json, queue_json, start_queue_rounds, QueueRound,
+    QueueRounds, QUEUE_ROUND_EVERY,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,7 +335,11 @@ fn resumed_from(events: &[orq_orchestrator::Event]) -> Option<String> {
 
 /// The answer the person who resumed this run gave its session, redacted: kept in the run's logs, and shown only
 /// when its `run.launched` says it was resumed with one. `None` for a run given none, or whose answer cannot be read.
-fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path) -> Option<String> {
+fn resume_answer(
+    events: &[orq_orchestrator::Event],
+    state: &std::path::Path,
+    logs_dir: &std::path::Path,
+) -> Option<String> {
     use std::io::Read;
     // An answer is at most 8000 characters, each at most four bytes.
     const MOST: u64 = 4 * 8000;
@@ -345,6 +349,7 @@ fn resume_answer(events: &[orq_orchestrator::Event], logs_dir: &std::path::Path)
     }
     let (_, file) = open_run_log_with(
         &logs_dir.join(orq_orchestrator::RESUME_ANSWER_LOG),
+        state,
         logs_dir,
         || {},
     )?;
@@ -399,9 +404,10 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The delivery review stored with `run`, for its page: why there is none, or its verdict, areas, findings and
-/// places to look, redacted. Each finding and place carries a `link` to its line at the reviewed head (at the
-/// base for a deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
+/// The delivery review stored with `run`, for its page: why there is none, or its summary and recommendation
+/// (a review from before them has neither), verdict, areas, findings, places to look and tokens used,
+/// redacted. Each finding and place carries a `link` to its line at the reviewed head (at the base for a
+/// deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
 /// `None` when the run has none (the setting is off, or the stage never ran).
 fn delivery_review_shown(
     roots: &orq_core::storage::StorageRoots,
@@ -454,433 +460,24 @@ fn delivery_review_shown(
     let shown = serde_json::json!({
         "status": stored["status"],
         "reason": stored["reason"],
+        "summary": review["summary"],
+        "recommendation": review["recommendation"],
+        "recommendation_reason": review["recommendation_reason"],
         "verdict": review["verdict"],
         "areas": review["areas"],
         "findings": placed(&review["findings"]),
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
+        "usage": stored["usage"],
         "not_posted": stored["not_posted"],
         "send_back": send_back,
+        // The findings a send back starts with chosen.
+        "preselected": orq_orchestrator::fix_now_findings(&stored),
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()
 }
 
-/// What the page of a quick fix ready to merge shows at its top, redacted: its diff against its target, the related
-/// tests its gate ran and their result, its review round's findings and how each was settled, that the full suite is
-/// left to CI, each round it went (with the note it was sent back with and that round's diff), and the actions it
-/// takes (a change to CI files is pushed and watched first: `ci` says how that stands, and `ci_watching` that this
-/// server is watching it now). Only a merge-local project's quick fix is merged here: one of a project that delivers by review that
-/// stopped ready to merge is offered Drop and why it is not merged, and one that opened its review (`quick_fix`,
-/// the ledger marks its feature a quick fix) shows that review's link. `None` for any other run.
-fn quick_fix_shown(
-    store: &orq_orchestrator::RunStore,
-    record: &orq_orchestrator::RunRecord,
-    events: &[orq_orchestrator::Event],
-    logs_root: &Path,
-    quick_fix: bool,
-    ci_watching: bool,
-) -> Option<serde_json::Value> {
-    if !orq_orchestrator::quick_fix_ready(events) {
-        let review_url = orq_orchestrator::review_url(events).filter(|_| quick_fix)?;
-        let shown = serde_json::json!({
-            "ready": false,
-            "delivery": record.delivery.as_str(),
-            "target": record.target_branch,
-            "branch": record.branch,
-            "review_url": review_url,
-            "full_suite": "full suite left to CI",
-            "actions": [],
-        });
-        let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
-        return serde_json::from_slice(&redacted).ok();
-    }
-    let refused = orq_orchestrator::quick_fix_merge_refusal(record, events);
-    let worktree = &record.worktree;
-    let target = format!("refs/heads/{}", record.target_branch);
-    let base = git_text(worktree, &["merge-base", &target, "HEAD"])
-        .unwrap_or_else(|| record.base_sha.clone());
-    let review: Vec<serde_json::Value> =
-        orq_orchestrator::last_review(worktree, &record.base_sha)
-            .ok()
-            .flatten()
-            .map(|review| {
-                review
-                    .findings
-                    .iter()
-                    .map(|finding| {
-                        serde_json::json!({
-                            "id": finding.id, "severity": finding.severity, "category": finding.category,
-                            "file": finding.file, "line": finding.line, "claim": finding.claim,
-                            "status": finding.status,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    // One budget for the whole diff and each round's, so the rounds do not multiply what is read.
-    let mut budget = MAX_QUICK_FIX_DIFF;
-    let diff = diff_shown(worktree, &base, "HEAD", &mut budget);
-    let rounds = quick_fix_rounds(store, record, events, &base, logs_root, &mut budget);
-    let mut shown = serde_json::json!({
-        "ready": true,
-        "target": record.target_branch,
-        "base": base,
-        "branch": record.branch,
-        "tests": quick_fix_tests(events),
-        "review": review,
-        "full_suite": "full suite left to CI",
-        "rounds": rounds,
-        "delivery": record.delivery.as_str(),
-    });
-    match refused {
-        None => {
-            let ci_files = orq_orchestrator::quick_fix_changed_files(record)
-                .map(|names| orq_orchestrator::ci_files_changed(&names))
-                .unwrap_or_default();
-            if ci_files.is_empty() {
-                shown["actions"] = serde_json::json!(["merge", "send_back", "drop"]);
-            } else {
-                // A change to CI files is merged once its pipeline passed: it is pushed and watched first.
-                let head = git_text(worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
-                let mut ci = orq_orchestrator::quick_fix_ci_state(events, &head);
-                if ci.state == "watching" && !ci_watching {
-                    // Nothing is watching: the server went down in the middle of it.
-                    ci.state = "errored".into();
-                    ci.reason = "the watch ended before it found a result; push it again".into();
-                }
-                shown["actions"] = match ci.state.as_str() {
-                    "passed" => serde_json::json!(["merge", "send_back", "drop"]),
-                    "failed" => serde_json::json!(["send_back", "drop"]),
-                    "watching" => serde_json::json!([]),
-                    _ => serde_json::json!(["push_and_watch_ci", "send_back", "drop"]),
-                };
-                let send_back_note = ci_send_back_note(&ci);
-                shown["ci"] = serde_json::json!({
-                    "files": ci_files, "state": ci.state, "failing": ci.failing,
-                    "log_tail": ci.log_tail, "reason": ci.reason, "send_back_note": send_back_note,
-                });
-            }
-        }
-        Some(why) => {
-            shown["actions"] = serde_json::json!(["drop"]);
-            shown["merge_refused"] = why.into();
-        }
-    }
-    diff.add_to(&mut shown);
-    let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
-    serde_json::from_slice(&redacted).ok()
-}
-
-/// The note a quick fix whose pipeline failed is sent back with, filled in for the person to edit: what failed and the
-/// end of the failing job's log. Empty for a pipeline that did not fail.
-fn ci_send_back_note(ci: &orq_orchestrator::QuickFixCi) -> String {
-    if ci.state != "failed" {
-        return String::new();
-    }
-    let mut note = format!(
-        "The CI pipeline failed after the branch was pushed: {}.",
-        ci.failing.join(", ")
-    );
-    if !ci.log_tail.trim().is_empty() {
-        note.push_str("\n\nThe end of the failing job's log:\n");
-        note.push_str(ci.log_tail.trim_end());
-    }
-    note.push_str("\n\nFix it so the pipeline passes.");
-    note
-}
-
-/// The related tests a quick fix's gate last ran, from its last verify stage event: `passed`, `failed` or `skipped`,
-/// with each command as one line and the reason it gave.
-fn quick_fix_tests(events: &[orq_orchestrator::Event]) -> serde_json::Value {
-    let Some(last) = events.iter().rev().find(|event| {
-        event.stage.as_deref() == Some("verify")
-            && matches!(
-                event.kind.as_str(),
-                "stage.completed" | "stage.failed" | "stage.skipped"
-            )
-    }) else {
-        return serde_json::Value::Null;
-    };
-    let result = match last.kind.as_str() {
-        "stage.completed" => "passed",
-        "stage.failed" => "failed",
-        _ => "skipped",
-    };
-    let commands: Vec<String> = last.payload["commands"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|command| match command.as_array() {
-            Some(words) => words
-                .iter()
-                .filter_map(|word| word.as_str())
-                .collect::<Vec<_>>()
-                .join(" "),
-            None => command.as_str().unwrap_or_default().to_string(),
-        })
-        .collect();
-    serde_json::json!({"result": result, "commands": commands, "reason": last.payload["reason"]})
-}
-
-/// The head a run's gate last checked: the `head_sha` of its last verify stage event.
-fn gate_head(events: &[orq_orchestrator::Event]) -> Option<String> {
-    events
-        .iter()
-        .rev()
-        .filter(|event| event.stage.as_deref() == Some("verify"))
-        .find_map(|event| event.payload["head_sha"].as_str().map(str::to_string))
-}
-
-/// Each round of the quick fix `record`, oldest first: the run it went in, the note it was sent back with (none for
-/// the first) and its diff, from the head the round before ended at (`base` for the first) to the head this one did,
-/// read from what is left of `budget`.
-fn quick_fix_rounds(
-    store: &orq_orchestrator::RunStore,
-    record: &orq_orchestrator::RunRecord,
-    events: &[orq_orchestrator::Event],
-    base: &str,
-    logs_root: &Path,
-    budget: &mut usize,
-) -> Vec<serde_json::Value> {
-    // The runs it went round in, newest first: each resumed the one before, in the same worktree.
-    let mut chain = vec![(record.run_id.clone(), events.to_vec())];
-    while let Some(from) = resumed_from(&chain[chain.len() - 1].1) {
-        // A broken or looping chain stops where it breaks.
-        if chain.len() > 50 || chain.iter().any(|(run, _)| *run == from) {
-            break;
-        }
-        let Ok(earlier) = store.events(&from) else {
-            break;
-        };
-        chain.push((from, earlier));
-    }
-    chain.reverse();
-    let mut from = base.to_string();
-    chain
-        .iter()
-        .map(|(run, events)| {
-            let head = gate_head(events).unwrap_or_else(|| "HEAD".to_string());
-            let mut shown = serde_json::json!({
-                "run": run,
-                "note": resume_answer(events, &logs_root.join(run)),
-            });
-            diff_shown(&record.worktree, &from, &head, budget).add_to(&mut shown);
-            from = head;
-            shown
-        })
-        .collect()
-}
-
-/// A diff as the quick fix's page shows it: the files read, how complete that is, and the files it did not show.
-struct DiffShown {
-    files: Vec<serde_json::Value>,
-    /// `complete`, `no_changes`, `truncated` (the limit stopped the read), `not_shown` (the limit was reached before
-    /// it) or `unreadable` (git could not say).
-    state: &'static str,
-    /// The files not shown whole, by name, when git can name them.
-    omitted: Vec<String>,
-}
-
-impl DiffShown {
-    fn empty(state: &'static str) -> Self {
-        Self {
-            files: Vec::new(),
-            state,
-            omitted: Vec::new(),
-        }
-    }
-
-    /// Whether the person is not seeing everything that changed.
-    fn cut(&self) -> bool {
-        matches!(self.state, "truncated" | "not_shown" | "unreadable")
-    }
-
-    fn note(&self) -> &'static str {
-        match self.state {
-            "no_changes" => "no changes",
-            "truncated" => "diff limit reached: the files listed are not shown whole",
-            "not_shown" => "not shown: diff limit reached",
-            "unreadable" => "could not read the diff",
-            _ => "",
-        }
-    }
-
-    /// Adds this diff to the page object `into`: the files as `diff`, and what is said of how complete it is.
-    fn add_to(&self, into: &mut serde_json::Value) {
-        if let Some(into) = into.as_object_mut() {
-            into.insert("diff".into(), self.files.clone().into());
-            into.insert("diff_state".into(), self.state.into());
-            into.insert("diff_note".into(), self.note().into());
-            into.insert("truncated".into(), self.cut().into());
-            into.insert("omitted".into(), self.omitted.clone().into());
-        }
-    }
-}
-
-/// The most files named as not shown.
-const MAX_OMITTED_FILES: usize = 50;
-
-/// The names of the files `git diff from to` changes in `worktree` (as many as fit in 64 KiB of names).
-fn changed_names(worktree: &Path, from: &str, to: &str) -> Vec<String> {
-    let Some(out) = git_bytes_at_most(
-        worktree,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-ext-diff",
-            "--no-textconv",
-            from,
-            to,
-            "--",
-        ],
-        64 * 1024,
-    ) else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out)
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// The files `git diff from to` changes in `worktree`, in order, each with its hunks (header and lines, as text).
-/// At most `budget` bytes of it are read, and what is read is taken from `budget`; what the limit cut, or git could
-/// not say, is marked so the page never shows a partial diff as complete.
-fn diff_shown(worktree: &Path, from: &str, to: &str, budget: &mut usize) -> DiffShown {
-    let named = |name: &str| {
-        (!name.is_empty() && name.chars().all(|c| c.is_ascii_hexdigit())) || name == "HEAD"
-    };
-    if !named(from) || !named(to) {
-        return DiffShown::empty("unreadable");
-    }
-    if from == to {
-        return DiffShown::empty("no_changes");
-    }
-    if *budget == 0 {
-        return DiffShown {
-            omitted: changed_names(worktree, from, to)
-                .into_iter()
-                .take(MAX_OMITTED_FILES)
-                .collect(),
-            ..DiffShown::empty("not_shown")
-        };
-    }
-    // Reading the page runs no program the project configures: no external diff and no textconv driver.
-    // One byte more than the budget says whether the limit cut anything.
-    let Some(mut diff) = git_bytes_at_most(
-        worktree,
-        &[
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            from,
-            to,
-            "--",
-        ],
-        *budget + 1,
-    ) else {
-        return DiffShown::empty("unreadable");
-    };
-    let truncated = diff.len() > *budget;
-    diff.truncate(*budget);
-    *budget -= diff.len();
-    let diff = String::from_utf8_lossy(&diff);
-    let mut files: Vec<(String, Vec<String>)> = Vec::new();
-    for line in diff.lines() {
-        if line.starts_with("diff --git ") {
-            let path = line
-                .rsplit_once(" b/")
-                .map(|(_, path)| path.to_string())
-                .unwrap_or_default();
-            files.push((path, Vec::new()));
-        } else if let Some((path, hunks)) = files.last_mut() {
-            if let Some(named) = line.strip_prefix("+++ b/") {
-                *path = named.to_string();
-            } else if line.starts_with("@@") {
-                hunks.push(format!("{line}\n"));
-            } else if let Some(hunk) = hunks.last_mut() {
-                hunk.push_str(line);
-                hunk.push('\n');
-            }
-        }
-    }
-    let mut omitted = Vec::new();
-    if truncated {
-        // The last file read is cut inside, so it is named with the ones never reached.
-        let whole: Vec<&str> = files
-            .iter()
-            .rev()
-            .skip(1)
-            .map(|(path, _)| path.as_str())
-            .collect();
-        omitted = changed_names(worktree, from, to)
-            .into_iter()
-            .filter(|name| !whole.contains(&name.as_str()))
-            .take(MAX_OMITTED_FILES)
-            .collect();
-    }
-    let state = if truncated {
-        "truncated"
-    } else if files.is_empty() {
-        "no_changes"
-    } else {
-        "complete"
-    };
-    DiffShown {
-        files: files
-            .into_iter()
-            .map(|(path, hunks)| serde_json::json!({"path": path, "hunks": hunks}))
-            .collect(),
-        state,
-        omitted,
-    }
-}
-
-/// What `git args` prints in `dir`, trimmed at its end; `None` when it fails.
-fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
-/// What `git args` prints in `dir`, at most `limit` bytes of it: git is stopped once that much is read, so a large
-/// output is never held whole. `None` when git fails before then.
-fn git_bytes_at_most(dir: &Path, args: &[&str], limit: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut out = Vec::new();
-    let read = child.stdout.take().map(|stdout| {
-        // The pipe closes when this is dropped, so git stops writing even before it is killed.
-        stdout.take(limit as u64).read_to_end(&mut out)
-    });
-    let full = out.len() >= limit;
-    if full {
-        let _ = child.kill();
-    }
-    let status = child.wait().ok()?;
-    (matches!(read, Some(Ok(_))) && (full || status.success())).then_some(out)
-}
-
-/// The most of a quick fix's diff its page reads, for its whole diff and its rounds' together.
-const MAX_QUICK_FIX_DIFF: usize = 1024 * 1024;
 /// The most of a run's reviewed diff read to show hunks of it.
 const MAX_SHOWN_DIFF: u64 = 16 * 1024 * 1024;
 /// How many lines of a hunk are shown before and after the line asked for.
@@ -1033,6 +630,7 @@ fn add_accept(
     row: &mut serde_json::Value,
     events: &[orq_orchestrator::Event],
     summary: &orq_orchestrator::RunSummary,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
 ) {
     use orq_core::redact::redact;
@@ -1048,7 +646,7 @@ fn add_accept(
         {
             let log = failed.payload.get("log").and_then(|v| v.as_str());
             if let Some(name) =
-                log.and_then(|log| run_log_name(std::path::Path::new(log), logs_dir))
+                log.and_then(|log| run_log_name(std::path::Path::new(log), state, logs_dir))
             {
                 shown["log"] = serde_json::json!(name);
             }
@@ -1184,40 +782,6 @@ fn merge_after_accept_pending(store: &orq_orchestrator::RunStore, run: &str) -> 
         return false;
     };
     orq_orchestrator::merge_after_accept_pending(&record, &events)
-}
-
-/// Whether run `run` in `store` is a quick fix ready to merge: the page's Merge and Drop act on it.
-fn quick_fix_ready(store: &orq_orchestrator::RunStore, run: &str) -> bool {
-    store
-        .events(run)
-        .is_ok_and(|events| orq_orchestrator::quick_fix_ready(&events))
-}
-
-/// Why the ready quick fix `run` in `store` is not merged yet: it changed CI files and its pipeline has not passed
-/// at its head. `None` when it may be merged as far as CI goes.
-fn quick_fix_ci_unmerged(store: &orq_orchestrator::RunStore, run: &str) -> Option<String> {
-    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else {
-        return None;
-    };
-    let head = git_text(&record.worktree, &["rev-parse", "HEAD"])?;
-    orq_orchestrator::quick_fix_ci_merge_refusal(&record, &events, &head)
-}
-
-/// Whether run `run` in `store` is a quick fix that opened its PR/MR: the ledger of the project at `repo` marks its
-/// feature a quick fix and the run has a review.
-fn quick_fix_in_review(repo: &Path, store: &orq_orchestrator::RunStore, run: &str) -> bool {
-    let (Ok(record), Ok(events)) = (store.load(run), store.events(run)) else {
-        return false;
-    };
-    orq_orchestrator::review_url(&events).is_some()
-        && orq_git::resolve_project(repo)
-            .ok()
-            .and_then(|git| read_ledger(&orq_features::ledger_path(&git)).ok())
-            .is_some_and(|ledger| {
-                ledger
-                    .iter()
-                    .any(|entry| entry.feature_name == record.feature_id && entry.quick_fix)
-            })
 }
 
 /// Whether `run` stopped for design files at the design_package stage, before the implementer ran: an
@@ -1603,30 +1167,39 @@ impl StoreProjects {
             .map(|project| project.id)
     }
 
-    /// One look at what runs recorded since the last: each event worth a notification is pushed, under its
-    /// project's id as the web shows it, off this thread. The handles give how many devices each reached.
+    /// One look at what runs recorded since the last: each event worth a notification is pushed, and so is each
+    /// run that stopped moving, under its project's id as the web shows it, off this thread. The handles give
+    /// how many devices each reached.
     pub fn push_round(
         &self,
         watch: &mut crate::web_push::RunWatch,
     ) -> Vec<crate::web_push::Sending> {
-        let mut web_ids: Option<std::collections::HashMap<String, String>> = None;
+        self.push_round_at(watch, std::time::SystemTime::now())
+    }
+
+    /// [`push_round`](Self::push_round), with how long a run has been quiet judged at `now`.
+    pub fn push_round_at(
+        &self,
+        watch: &mut crate::web_push::RunWatch,
+        now: std::time::SystemTime,
+    ) -> Vec<crate::web_push::Sending> {
+        // The projects are scanned once a look, and only when there is something to send.
+        let web_ids = std::cell::LazyCell::new(|| {
+            discover(&self.scan_root)
+                .into_iter()
+                .filter_map(|project| {
+                    Some((
+                        orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
+                        project.id,
+                    ))
+                })
+                .collect::<std::collections::HashMap<String, String>>()
+        });
         let mut sends = Vec::new();
         for event in watch.new_events(&self.roots) {
             let Some(kind) = crate::web_push::kind_of(&event) else {
                 continue;
             };
-            // The projects are scanned once a look, and only when there is something to send.
-            let web_ids = web_ids.get_or_insert_with(|| {
-                discover(&self.scan_root)
-                    .into_iter()
-                    .filter_map(|project| {
-                        Some((
-                            orq_git::project_id(&orq_git::resolve_project(&project.path).ok()?),
-                            project.id,
-                        ))
-                    })
-                    .collect()
-            });
             let Some(project_id) = web_ids.get(&event.project_id) else {
                 continue;
             };
@@ -1638,6 +1211,25 @@ impl StoreProjects {
                 once: None,
             };
             sends.extend(crate::web_push::notify_later(&self.roots, push));
+        }
+        for quiet in watch.quiet_runs(&self.roots, now) {
+            // The project may be back later, as when its checkout is on a disk not mounted yet.
+            let Some(project_id) = web_ids.get(&quiet.git_project_id) else {
+                watch.put_off(quiet.run_id, now);
+                continue;
+            };
+            let push = crate::web_push::Push {
+                kind: "stalled",
+                project_id: project_id.clone(),
+                run_id: Some(quiet.run_id.clone()),
+                event_id: Some(quiet.spell()),
+                once: Some(quiet.spell()),
+            };
+            // A push dropped because too many wait is tried again at the next look.
+            if let Some(sending) = crate::web_push::notify_later(&self.roots, push) {
+                sends.push(sending);
+                watch.dealt_with(quiet);
+            }
         }
         sends
     }
@@ -1701,6 +1293,13 @@ impl StoreProjects {
         if event.starts_with("stale:") {
             return Ok(Some(push_text("review", true, &feature, None, review)));
         }
+        if event.starts_with("stalled:") {
+            let page = PushPage::Run {
+                project: &project.id,
+                run,
+            };
+            return Ok(Some(push_text("stalled", false, &feature, None, page)));
+        }
         let events = store
             .events(run)
             .map_err(|error| format!("run {run}'s events are unreadable: {error:?}"))?;
@@ -1754,10 +1353,6 @@ pub struct StoreProjects {
     plan_timeout: Option<std::time::Duration>,
     /// The program the target push's GitHub branch lookup runs; `gh` when unset.
     gh: Option<PathBuf>,
-    /// The program a quick fix's CI watch asks GitLab through; `glab` when unset.
-    glab: Option<PathBuf>,
-    /// How a quick fix's CI watch waits; the pipeline's own waits (15 s polls, 30 min) when unset.
-    ci_wait: Option<orq_orchestrator::CiWaitConfig>,
     /// The program a `pi` planning run or model check starts; `pi` on PATH when unset.
     pi: Option<PathBuf>,
 }
@@ -1797,11 +1392,7 @@ fn note_report_log(roots: &orq_core::storage::StorageRoots, run_id: &str, note: 
 }
 
 fn report_log(roots: &orq_core::storage::StorageRoots, run_id: &str) -> std::path::PathBuf {
-    roots
-        .state
-        .join("logs")
-        .join(run_id)
-        .join("review-report.log")
+    orq_core::storage::run_log_dir(&roots.state, run_id).join("review-report.log")
 }
 
 /// The report `run_id` ended without: it ended review_ready or merged, the last line its review-report log has about a
@@ -1887,8 +1478,6 @@ impl StoreProjects {
             plan_agent: None,
             plan_timeout: None,
             gh: None,
-            glab: None,
-            ci_wait: None,
             pi: None,
         }
     }
@@ -1896,18 +1485,6 @@ impl StoreProjects {
     /// Has the target push ask GitHub about its branch through `gh` instead of the `gh` on PATH.
     pub fn with_gh(mut self, gh: PathBuf) -> Self {
         self.gh = Some(gh);
-        self
-    }
-
-    /// Has a quick fix's CI watch ask GitLab through `glab` instead of the `glab` on PATH.
-    pub fn with_glab(mut self, glab: PathBuf) -> Self {
-        self.glab = Some(glab);
-        self
-    }
-
-    /// Has a quick fix's CI watch wait as `config` says instead of the pipeline's own waits.
-    pub fn with_ci_wait(mut self, config: orq_orchestrator::CiWaitConfig) -> Self {
-        self.ci_wait = Some(config);
         self
     }
 
@@ -2209,35 +1786,12 @@ impl StoreProjects {
     }
 
     /// Why project `git`'s settings refuse a run start now, redacted for the page; `None` when it may start.
-    /// With a `start` (the project's quick fixes, and whether it starts one), its runs are counted as
-    /// the quick-fix lane counts them.
-    fn start_blocked_of(
-        &self,
-        git: &orq_git::Project,
-        start: Option<(&queue::QuickFixes, bool)>,
-    ) -> Result<Option<String>, String> {
+    fn start_blocked_of(&self, git: &orq_git::Project) -> Result<Option<String>, String> {
         let settings = self.settings_of_git(git)?;
-        // One quick fix at a time holds with no run limit as well.
-        let quick_lane = start.is_some_and(|(quick, _)| !quick.ids().is_empty());
-        let active = if settings.max_active_runs.is_some() || quick_lane {
-            let runs = orq_orchestrator::RunStore::new(&self.roots.state);
-            let project_id = orq_git::project_id(git);
-            let counted = match start {
-                Some((quick, starting_quick)) => {
-                    let active = quick.active_runs(&runs, &project_id)?;
-                    match queue::counted_for_start(quick, Some(starting_quick), active) {
-                        Ok(counted) => counted,
-                        Err(why) => return Ok(Some(orq_core::redact::redact(&why))),
-                    }
-                }
-                None => runs
-                    .active_project_runs(&project_id)
-                    .map_err(|error| format!("{error:?}"))?,
-            };
-            match settings.max_active_runs {
-                Some(_) => counted,
-                None => Vec::new(),
-            }
+        let active = if settings.max_active_runs.is_some() {
+            orq_orchestrator::RunStore::new(&self.roots.state)
+                .active_project_runs(&orq_git::project_id(git))
+                .map_err(|error| format!("{error:?}"))?
         } else {
             Vec::new()
         };
@@ -2491,25 +2045,12 @@ impl StoreProjects {
                 orq_orchestrator::merge_accepted_check,
                 orq_orchestrator::merge_accepted_run,
             )
-        } else if quick_fix_ready(&store, run) || quick_fix_in_review(repo, &store, run) {
-            // The page's Merge into {target}: merged locally, its full suite left to CI. A quick fix whose project
-            // delivers by review is refused, so its PR/MR is merged instead.
-            (
-                orq_orchestrator::merge_quick_fix_check,
-                orq_orchestrator::merge_quick_fix_run,
-            )
         } else {
             (
                 orq_orchestrator::accept_check,
                 orq_orchestrator::accept_run_delivering,
             )
         };
-        // A quick fix that changed CI files is merged once its pipeline passed, whatever a client asks.
-        if quick_fix_ready(&store, run) {
-            if let Some(why) = quick_fix_ci_unmerged(&store, run) {
-                return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
-            }
-        }
         // A failed git command is for this machine's operator; any other answer is why the run cannot be accepted.
         match check(&store, run) {
             Ok(()) => {}
@@ -2535,63 +2076,6 @@ impl StoreProjects {
                 eprintln!(
                     "orq serve: accepting {run_id} failed: {}",
                     orq_core::redact::redact(&why)
-                );
-            }
-        });
-        Ok(RunControlOutcome::Done(run.to_string()))
-    }
-
-    /// The page's Push and watch CI of a ready quick fix that changed CI files: the run is checked now (its CI
-    /// files parse), and its branch (never its target) is then pushed and its pipeline watched in the background,
-    /// recorded on the run for every device. The run is held like an accept's, so nothing else acts on it meanwhile.
-    fn push_and_watch_ci(
-        &self,
-        store: orq_orchestrator::RunStore,
-        run: &str,
-    ) -> Result<orq_core::remote_inbox::RunControlOutcome, String> {
-        use orq_core::remote_inbox::RunControlOutcome;
-        let mut accepting = self
-            .accepting
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if accepting.contains(run) {
-            return Ok(RunControlOutcome::Refused(format!(
-                "{run} is already being pushed or merged"
-            )));
-        }
-        // A failed git command is for this machine's operator; any other answer is why it cannot be pushed.
-        match orq_orchestrator::quick_fix_ci_check(&store, run) {
-            Ok(_) => {}
-            Err(why) if why.starts_with("git ") => return Err(why),
-            Err(why) => return Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why))),
-        }
-        let record = store.load(run).map_err(|error| format!("{error:?}"))?;
-        let program = match record.provider.as_str() {
-            "github" => self.gh.clone().unwrap_or_else(|| PathBuf::from("gh")),
-            _ => self.glab.clone().unwrap_or_else(|| PathBuf::from("glab")),
-        };
-        let config = self
-            .ci_wait
-            .clone()
-            .unwrap_or_else(|| orq_orchestrator::CiWaitConfig {
-                enabled: true,
-                poll_interval: std::time::Duration::from_secs(15),
-                timeout: std::time::Duration::from_secs(30 * 60),
-                command_timeout: std::time::Duration::from_secs(60),
-                no_ci_grace: std::time::Duration::from_secs(90),
-            });
-        accepting.insert(run.to_string());
-        drop(accepting);
-        let (in_flight, run_id) = (self.accepting.clone(), run.to_string());
-        let logs = self.roots.state.join("logs").join(run);
-        std::thread::spawn(move || {
-            let _release = Released(in_flight, run_id.clone());
-            if let Err(why) = orq_orchestrator::push_and_watch_quick_fix_ci(
-                &store, &run_id, &program, &logs, &config,
-            ) {
-                eprintln!(
-                    "orq serve: watching the CI of {run_id} failed: {}",
-                    orq_core::redact::redact(&format!("{why:?}"))
                 );
             }
         });
@@ -2695,13 +2179,6 @@ impl StoreProjects {
                 "this server cannot start runs".to_string(),
             ));
         };
-        // Checked here so a refusal is the reason itself; the run checks again as it is recorded.
-        // A group is never a quick fix, whichever feature leads it.
-        let quick = queue::QuickFixes::of(&ledger);
-        let starting_quick = match target {
-            Launch::One(feature) => quick.named(feature),
-            Launch::Group(_) => false,
-        };
         // A person starting one feature by hand may start it before its dependency has landed, but is
         // told so, in the words the queue page uses.
         let waiting = match target {
@@ -2716,24 +2193,24 @@ impl StoreProjects {
                 &ordered,
                 profiles,
                 waiting.clone(),
+                !by_hand,
             )
         };
         // The web's Start goes through the queue: first in it, started at once when a slot is free. A
         // group is one entry, named by its first member.
         if by_hand {
             return match target {
-                Launch::One(feature) => {
-                    self.start_first(id, &git, &quick, feature, None, profiles, launch)
-                }
+                Launch::One(feature) => self.start_first(id, &git, feature, None, profiles, launch),
                 Launch::Group(_) => match ordered.first() {
                     Some(lead) => {
-                        self.start_first(id, &git, &quick, lead, Some(&ordered), profiles, launch)
+                        self.start_first(id, &git, lead, Some(&ordered), profiles, launch)
                     }
                     None => Ok(RunStart::Refused("the group has no features".to_string())),
                 },
             };
         }
-        if let Some(why) = self.start_blocked_of(&git, Some((&quick, starting_quick)))? {
+        // Checked here so a refusal is the reason itself; the run checks again as it is recorded.
+        if let Some(why) = self.start_blocked_of(&git)? {
             return Ok(RunStart::Refused(why));
         }
         launch()
@@ -2742,6 +2219,7 @@ impl StoreProjects {
     /// Starts `target` (whose members, for a group, are `ordered`) in the project at `repo` through
     /// `launcher`, with the chosen `profiles` or the launch defaults: the run, with what the starter
     /// should know about it (`waiting`, and the launcher's own warning), or why it did not start.
+    /// `queued` when the queue starts it, having pulled its target already.
     fn launch_now(
         launcher: &dyn RunLauncher,
         repo: &Path,
@@ -2749,9 +2227,16 @@ impl StoreProjects {
         ordered: &[String],
         profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
         waiting: Option<String>,
+        queued: bool,
     ) -> Result<orq_core::remote_inbox::RunStart, String> {
         use orq_core::remote_inbox::RunStart;
         let started = match (target, profiles) {
+            (Launch::Group(_), profiles) if queued => {
+                launcher.start_queued(repo, ordered, true, profiles)
+            }
+            (Launch::One(feature), profiles) if queued => {
+                launcher.start_queued(repo, &[feature.to_string()], false, profiles)
+            }
             (Launch::Group(_), profiles) => launcher.start_group(repo, ordered, profiles),
             (Launch::One(feature), Some(chosen)) => launcher.start_with(repo, feature, chosen),
             (Launch::One(feature), None) => launcher.start(repo, feature),
@@ -2937,6 +2422,26 @@ pub trait RunLauncher {
         Err(LaunchError::Refused(
             "this server cannot start a group run".to_string(),
         ))
+    }
+
+    /// Starts the queue's run, whose target the queue pulled just before, as `start`, `start_with` or
+    /// `start_group` would: one group run of `features` when `group`, else a run of its one feature. A
+    /// launcher that can tell the run so does, and the run does not pull its target again.
+    fn start_queued(
+        &self,
+        repo: &Path,
+        features: &[String],
+        group: bool,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
+        match (group, profiles, features) {
+            (true, profiles, _) => self.start_group(repo, features, profiles),
+            (false, Some(chosen), [feature]) => self.start_with(repo, feature, chosen),
+            (false, None, [feature]) => self.start(repo, feature),
+            (false, _, _) => Err(LaunchError::Refused(
+                "a run of one feature names exactly one".to_string(),
+            )),
+        }
     }
 
     /// What whoever started a run in the project at `repo` should know about it, such as commits only the
@@ -3352,25 +2857,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(RunControlOutcome::Refused(busy));
         }
         match control {
-            // A ready quick fix's Drop: ended unmerged, its entry back to pending, its branch kept.
-            RunControl::Stop if quick_fix_ready(&store, run) => {
-                let git = orq_git::resolve_project(&project.path)
-                    .map_err(|error| format!("{error:?}"))?;
-                let ledger = orq_features::ledger_path(&git);
-                let reopen = |_: &str, features: &[String]| {
-                    orq_features::reopen_discarded_features(&ledger, features, features)
-                };
-                match orq_orchestrator::drop_quick_fix(&store, run, "web", &reopen) {
-                    Ok(_) => Ok(RunControlOutcome::Done(run.to_string())),
-                    Err(why)
-                        if why.starts_with(&format!("{run} is "))
-                            || why.starts_with("an accept") =>
-                    {
-                        Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)))
-                    }
-                    Err(why) => Err(why),
-                }
-            }
             // The popup's Stop: the owner process is ended only when its recorded start time proves it is the run's.
             // The orchestrator words its own refusals "<run> is ..."; any other failure is for this machine's operator.
             RunControl::Stop => match orq_orchestrator::stop_run(
@@ -3388,7 +2874,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             },
             RunControl::Resume => self.resume_now(&project, &store, run, &ResumeRequest::default()),
             RunControl::Accept => self.accept(&project.path, store, run),
-            RunControl::PushAndWatchCi => self.push_and_watch_ci(store, run),
             RunControl::BuildReport => self.build_report_now(&project, run),
             RunControl::MergeSetAside => {
                 // Only a run whose last merge was refused over the checkout's changes may set them aside.
@@ -3700,7 +3185,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             "test_file": entry.test_file.as_deref().map(redact),
             "target_files": entry.target_files.iter().map(|path| redact(path)).collect::<Vec<_>>(),
             "kind": entry.kind.as_str(),
-            "quick_fix": entry.quick_fix,
             "effort": entry.effort.as_deref().map(redact),
             "model": entry.model.as_deref().map(redact),
         });
@@ -3727,32 +3211,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
         let refused = |why: String| Ok(RunControlOutcome::Refused(orq_core::redact::redact(&why)));
         match orq_features::promote_feature(&orq_features::ledger_path(&git), feature) {
-            Ok(entry) if !entry.quick_fix => Ok(RunControlOutcome::Done(feature.to_string())),
-            Ok(entry) => {
-                // A quick fix is approved once: it joins the queue as it becomes pending.
-                let root = orq_git::main_checkout_root(&git).unwrap_or_else(|| git.root.clone());
-                let queued = orq_core::store::Store::open(&self.roots.database())
-                    .map_err(|error| error.to_string())
-                    .and_then(|store| {
-                        queue::queue_approved_quick_fix(&store, &root, &entry, "web")
-                    });
-                match queued {
-                    Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
-                    // The approval stands; the person is told it was not queued and how to queue it.
-                    // Why can name this machine's paths, so only the server's log has it.
-                    Err(why) => {
-                        eprintln!(
-                            "orq: the quick fix {feature} was approved but could not be queued: {}",
-                            orq_core::redact::redact(&why)
-                        );
-                        Ok(RunControlOutcome::Done(format!(
-                            "The quick fix {feature} was approved but could not be queued. \
-                             Queue it from the project's queue page, or with \
-                             `orq queue add {feature} --repo <path>`"
-                        )))
-                    }
-                }
-            }
+            Ok(_) => Ok(RunControlOutcome::Done(feature.to_string())),
             Err(PromoteError::UnknownFeature(_))
             | Err(PromoteError::Ledger(LedgerError::Missing { .. })) => {
                 Ok(RunControlOutcome::Unknown)
@@ -3859,7 +3318,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     .clone()
                     .filter(|paths| !paths.is_empty()),
                 kind,
-                quick_fix: fields.quick_fix.unwrap_or(false),
                 effort: nonempty(&fields.effort),
                 model: nonempty(&fields.model),
             };
@@ -3909,7 +3367,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             target_files: list(&fields.target_files, &current.target_files)
                 .filter(|paths| *paths != current.target_files),
             kind: kind.filter(|kind| *kind != current.kind),
-            quick_fix: fields.quick_fix.filter(|flag| *flag != current.quick_fix),
             effort: differs(text(&fields.effort, &current.effort), &current.effort),
             model: differs(text(&fields.model, &current.model), &current.model),
         };
@@ -3928,9 +3385,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             Ok(_) => Ok(FeatureSave::Saved),
             Err(EditFieldsError::UnknownFeature) => Ok(FeatureSave::Unknown),
             Err(EditFieldsError::Invalid(why)) => refused(why.to_string()),
-            Err(
-                why @ (EditFieldsError::KindLocked { .. } | EditFieldsError::QuickFixLocked { .. }),
-            ) => refused(why.to_string()),
+            Err(why @ EditFieldsError::KindLocked { .. }) => refused(why.to_string()),
             Err(EditFieldsError::Save(error)) => save_error(error),
             Err(EditFieldsError::Malformed) => {
                 Err("the ledger could not be edited safely".to_string())
@@ -4228,7 +3683,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             return Ok(None);
         };
         let git = orq_git::resolve_project(&project.path).map_err(|error| format!("{error:?}"))?;
-        self.start_blocked_of(&git, None)
+        self.start_blocked_of(&git)
     }
 
     fn features(&self, id: &str) -> Result<Option<serde_json::Value>, String> {
@@ -4254,7 +3709,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         let list = entries
             .into_iter()
             .map(|entry| {
-                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "ledger_kind": entry.kind.as_str(), "quick_fix": entry.quick_fix});
+                let mut shown = serde_json::json!({"name": orq_core::redact::redact(&entry.feature_name), "description": entry.description.as_deref().map(orq_core::redact::redact), "status": orq_core::redact::redact(entry.status.as_str()), "depends_on": entry.depends_on.iter().map(|name| orq_core::redact::redact(name)).collect::<Vec<_>>(), "test_file": entry.test_file.as_deref().map(orq_core::redact::redact), "recorded_at": entry.recorded_at.as_deref().map(orq_core::redact::redact), "ledger_kind": entry.kind.as_str()});
                 if queued.contains(&entry.feature_name) {
                     shown["queued"] = serde_json::Value::Bool(true);
                 }
@@ -4461,14 +3916,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if record.project_id != key {
             return Ok(None);
         }
-        let logs_root = self.roots.state.join("logs");
-        let dir = logs_root.join(run);
-        // A link in place of either directory would lead outside the run's own logs.
-        let real_dir = |path: &std::path::Path| match path.symlink_metadata() {
-            Ok(meta) => Some(meta.is_dir()),
-            Err(_) => None,
-        };
-        if real_dir(&logs_root) == Some(false) || real_dir(&dir) == Some(false) {
+        let dir = orq_core::storage::run_log_dir(&self.roots.state, run);
+        // A link in place of any folder on the way to the logs would lead outside the run's own logs.
+        if !no_link_below(&self.roots.state, &dir) {
             return Ok(None);
         }
         // Only plain, non-hidden `.log` files that are not links are logs.
@@ -4500,10 +3950,12 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if !plain(file) {
             return Ok(None);
         }
-        let skip: usize = match after {
-            None => 0,
+        // `None` here is the last page, where it starts being known once the log is read.
+        let skip: Option<usize> = match after {
+            None => Some(0),
+            Some("latest") => None,
             Some(cursor) => match cursor.parse() {
-                Ok(lines) => lines,
+                Ok(lines) => Some(lines),
                 Err(_) => return Ok(None),
             },
         };
@@ -4521,7 +3973,8 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = match slot.as_ref().filter(|known| {
-            after.is_some()
+            // Opening a log, at its start or its end, reads it afresh.
+            after.is_some_and(|cursor| cursor != "latest")
                 && known.path == path
                 && known.len == len
                 && known.modified == modified
@@ -4553,6 +4006,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         drop(slot);
         let (text, truncated) = snapshot;
         let total = text.lines().count();
+        let skip = skip.unwrap_or_else(|| total.saturating_sub(LOG_PAGE));
         if skip > total {
             return Ok(None);
         }
@@ -4563,7 +4017,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             None
         };
         Ok(Some(
-            serde_json::json!({"name": file, "lines": page, "next_cursor": next, "truncated": truncated}),
+            serde_json::json!({"name": file, "lines": page, "start": skip, "total": total, "next_cursor": next, "truncated": truncated}),
         ))
     }
 
@@ -4592,9 +4046,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
         if record.project_id != key {
             return Ok(None);
         }
-        // Asked before the events are read: a watch of CI that ends in between has written its result by then, so a
-        // run still "watching" in its events and no longer in flight cannot be one that just finished.
-        let ci_watching = self.being_accepted(run).is_some();
         let events = match store.events(run) {
             Ok(events) => events,
             Err(StoreError::NotFound(_)) => return Ok(None),
@@ -4630,7 +4081,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             .iter()
             .filter(|event| is_review(event))
             .fold(0, advance);
-        let logs_dir = self.roots.state.join("logs").join(run);
+        let logs_dir = orq_core::storage::run_log_dir(&self.roots.state, run);
         let listed: Vec<_> = page
             .iter()
             .enumerate()
@@ -4671,7 +4122,9 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
                     listed["pushed"] = serde_json::json!({"remote": event.payload["remote"], "target": event.payload["target"]});
                 }
                 if event.kind.ends_with(".failed") {
-                    if let Some(failure) = failure_shown(&events, start + n, &logs_dir) {
+                    if let Some(failure) =
+                        failure_shown(&events, start + n, &self.roots.state, &logs_dir)
+                    {
                         listed["failure"] = failure;
                     }
                 }
@@ -4689,7 +4142,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             handed_over_to(&summary).as_ref(),
             resumed_from(&events).as_ref(),
         );
-        if let Some(answer) = resume_answer(&events, &logs_dir) {
+        if let Some(answer) = resume_answer(&events, &self.roots.state, &logs_dir) {
             shown["answer"] = answer.into();
         }
         // The implementer the run used: its effort and model, and where each came from when the run recorded it,
@@ -4719,7 +4172,7 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             }
             shown["ending_reason"] = reason.into();
         }
-        add_accept(&mut shown, &events, &summary, &logs_dir);
+        add_accept(&mut shown, &events, &summary, &self.roots.state, &logs_dir);
         // A merge-local run accepted before an accept merged it, whose work its target lacks (the page's Merge).
         if orq_orchestrator::merge_after_accept_pending(&record, &events)
             && !orq_orchestrator::work_is_on_target(&project.path, &record)
@@ -4743,13 +4196,6 @@ impl orq_core::remote_inbox::ProjectsProvider for StoreProjects {
             let entry = ledger
                 .iter()
                 .find(|entry| entry.feature_name == record.feature_id);
-            let logs_root = self.roots.state.join("logs");
-            let quick_fix = entry.is_some_and(|entry| entry.quick_fix);
-            if let Some(quick_fix) =
-                quick_fix_shown(&store, &record, &events, &logs_root, quick_fix, ci_watching)
-            {
-                shown["quick_fix"] = quick_fix;
-            }
             // How the run's feature is done (its ledger kind), so the page says a chore is one.
             if let Some(entry) = entry {
                 shown["ledger_kind"] = serde_json::json!(entry.kind.as_str());
@@ -5197,14 +4643,28 @@ fn plain_log_name(name: &str) -> bool {
     name.ends_with(".log") && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
+/// Whether every folder on the way from `state` down to `dir`, `dir` too, is a real folder and no link; one not
+/// made yet is fine. `false` for a `dir` that is not under `state`.
+fn no_link_below(state: &std::path::Path, dir: &std::path::Path) -> bool {
+    let Ok(below) = dir.strip_prefix(state) else {
+        return false;
+    };
+    let mut at = state.to_path_buf();
+    below.components().all(|part| {
+        at.push(part);
+        matches!(part, std::path::Component::Normal(_))
+            && at.symlink_metadata().map_or(true, |meta| meta.is_dir())
+    })
+}
+
 /// The name of the log at `path` when it is a plain `.log` file, not a link, directly inside `logs_dir`,
-/// itself no link either; `None` for anything else.
-fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<String> {
-    let is_dir = |path: &std::path::Path| path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-    if path.parent() != Some(logs_dir)
-        || !logs_dir.parent().is_some_and(is_dir)
-        || !is_dir(logs_dir)
-    {
+/// which is under `state` with no link on the way to it; `None` for anything else.
+fn run_log_name(
+    path: &std::path::Path,
+    state: &std::path::Path,
+    logs_dir: &std::path::Path,
+) -> Option<String> {
+    if path.parent() != Some(logs_dir) || !no_link_below(state, logs_dir) {
         return None;
     }
     let name = path.file_name()?.to_str()?;
@@ -5213,22 +4673,23 @@ fn run_log_name(path: &std::path::Path, logs_dir: &std::path::Path) -> Option<St
 }
 
 /// The run's own log at `path`, checked by `run_log_name` and then opened through handles that follow no
-/// link: the logs directory, the run's directory in it and the file itself. A path swapped for a link or
-/// a pipe after it was checked is not opened, or not read. `between` runs between the check and the open.
+/// link: each folder from `state` down to `logs_dir`, and the file. A path swapped for a link or a pipe
+/// after it was checked is not opened, or not read. `between` runs between the check and the open.
 fn open_run_log_with(
     path: &std::path::Path,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
     between: impl FnOnce(),
 ) -> Option<(String, std::fs::File)> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
-    let name = run_log_name(path, logs_dir)?;
+    let name = run_log_name(path, state, logs_dir)?;
     between();
-    let open_dir = std::fs::OpenOptions::new()
+    let state_dir = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(logs_dir.parent()?)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open(state)
         .ok()?;
     let at = |dir: &std::fs::File,
               entry: &std::ffi::OsStr,
@@ -5244,7 +4705,13 @@ fn open_run_log_with(
         };
         (fd >= 0).then(|| unsafe { std::fs::File::from_raw_fd(fd) })
     };
-    let run_dir = at(&open_dir, logs_dir.file_name()?, libc::O_DIRECTORY)?;
+    let mut run_dir = state_dir;
+    for part in logs_dir.strip_prefix(state).ok()?.components() {
+        let std::path::Component::Normal(part) = part else {
+            return None;
+        };
+        run_dir = at(&run_dir, part, libc::O_DIRECTORY)?;
+    }
     let file = at(&run_dir, std::ffi::OsStr::new(&name), libc::O_NONBLOCK)?;
     file.metadata()
         .is_ok_and(|meta| meta.is_file())
@@ -5257,6 +4724,7 @@ fn open_run_log_with(
 fn failure_shown(
     events: &[orq_orchestrator::Event],
     at: usize,
+    state: &std::path::Path,
     logs_dir: &std::path::Path,
 ) -> Option<serde_json::Value> {
     use orq_core::redact::redact;
@@ -5272,7 +4740,7 @@ fn failure_shown(
         return reason.map(|_| failure);
     };
     let path = std::path::Path::new(log);
-    let Some((file, opened)) = open_run_log_with(path, logs_dir, || {}) else {
+    let Some((file, opened)) = open_run_log_with(path, state, logs_dir, || {}) else {
         return Some(failure);
     };
     let starts_of_log = |event: &&orq_orchestrator::Event| {
@@ -5632,7 +5100,12 @@ mod failure_log_open_tests {
 
     fn open(dir: &Path, between: impl FnOnce()) -> Option<(String, String)> {
         let logs = dir.join("logs/r1");
-        read(open_run_log_with(&logs.join("gate.log"), &logs, between))
+        read(open_run_log_with(
+            &logs.join("gate.log"),
+            dir,
+            &logs,
+            between,
+        ))
     }
 
     /// A log that gives `good` and then fails to read.
@@ -5700,6 +5173,26 @@ mod failure_log_open_tests {
             std::os::unix::fs::symlink(dir.join("private/gate.log"), dir.join("logs/r1/gate.log"))
                 .unwrap();
         });
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn failure_log_open_never_follows_a_runs_folder_swapped_for_a_link_after_it_was_checked() {
+        let dir = root("runs-swap");
+        let logs = dir.join("runs/r1/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("gate.log"), "gate\n").unwrap();
+        std::fs::create_dir_all(dir.join("elsewhere/r1/logs")).unwrap();
+        std::fs::write(dir.join("elsewhere/r1/logs/gate.log"), "secret\n").unwrap();
+        let got = read(open_run_log_with(
+            &logs.join("gate.log"),
+            &dir,
+            &logs,
+            || {
+                std::fs::rename(dir.join("runs"), dir.join("runs-old")).unwrap();
+                std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("runs")).unwrap();
+            },
+        ));
         assert_eq!(got, None);
     }
 

@@ -5,7 +5,9 @@
 //! runs no git. Each test drives the look's follow-up as `orq serve` does, against a temporary
 //! project cloned from a bare origin, with a second clone standing for the person who pushed.
 
-use std::path::{Path, PathBuf};
+use crate::support::{git, repo_run, roots_under};
+
+use std::path::PathBuf;
 use std::process::Command;
 
 use orq_core::remote_inbox::{handle, RemoteConfig, Request};
@@ -40,13 +42,7 @@ fn setup(label: &str) -> Setup {
         .join(format!("orq-stale-change-{}-{label}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
+    let roots = roots_under(&base);
     let origin = base.join("origin.git");
     git(
         &base,
@@ -85,21 +81,11 @@ fn setup(label: &str) -> Setup {
         ],
     );
     git(&person, &["checkout", "-q", BRANCH]);
-    let store = RunStore::new(&roots.state);
-    store
+    let base_sha = git(&repo, &["rev-parse", "main"]);
+    RunStore::new(&roots.state)
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: RUN.into(),
-            project_id: orq_git::project_id(&orq_git::resolve_project(&repo).unwrap()),
-            feature_id: "F".into(),
-            remote: "origin".into(),
-            provider: "gitlab".into(),
-            target_branch: "main".into(),
-            base_sha: git(&repo, &["rev-parse", "main"]),
             branch: BRANCH.into(),
-            worktree: repo.join(".claude/worktrees").join(RUN),
-            repository: String::new(),
-            profiles: Default::default(),
+            ..repo_run(&repo, RUN, "F", "gitlab", base_sha)
         })
         .unwrap();
     let body = serde_json::to_vec(&json!({"status": "current", "summary": {"files_changed": 1, "added": 1, "deleted": 0}, "files": [], "tests": {"status": "passed", "commands": []}, "risks": [], "rounds": [], "gaps": []})).unwrap();
@@ -233,31 +219,6 @@ fn both(s: &Setup) -> (Value, Value) {
         .cloned()
         .unwrap_or_else(|| panic!("{list}"));
     (detail, row)
-}
-
-/// Runs git in `dir` and gives back what it printed, trimmed.
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "init.defaultBranch=main",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// The comparison the detail shows, which the list row shows too.

@@ -1,22 +1,14 @@
 //! orq serve does not apply a breaking orq.db migration under runs whose Orq could no longer use it, unless told to.
 
-use crate::web_deps;
+use crate::support::{self, run_record};
 
 use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_orchestrator::{Event, RunRecord, RunStore};
+use orq_orchestrator::{RunRecord, RunStore};
 use serde_json::{json, Value};
 
 fn roots(label: &str) -> StorageRoots {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    roots
+    support::setup(label).roots
 }
 
 /// A database an Orq that understands up to `version` left behind.
@@ -32,21 +24,7 @@ fn version(roots: &StorageRoots) -> u32 {
 }
 
 fn event(store: &RunStore, run_id: &str, kind: &str, payload: Value) {
-    let n = store.events(run_id).unwrap().len();
-    store
-        .append_event(&Event {
-            schema_version: 1,
-            event_id: format!("{run_id}-{n}"),
-            run_id: run_id.into(),
-            project_id: "alpha-1".into(),
-            feature_id: format!("feat-{run_id}"),
-            kind: kind.into(),
-            stage: Some("implement".into()),
-            attempt: 1,
-            occurred_at: "2026-11-18T05:44:00Z".into(),
-            payload,
-        })
-        .unwrap();
+    support::event(store, run_id, kind, payload, "2026-11-18T05:44:00Z");
 }
 
 /// A running run launched by an Orq that understands schema `schema`; `None` for one launched before runs said.
@@ -54,18 +32,10 @@ fn running_run(roots: &StorageRoots, run_id: &str, schema: Option<u32>) -> RunSt
     let store = RunStore::new(&roots.state);
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: run_id.into(),
-            project_id: "alpha-1".into(),
             feature_id: format!("feat-{run_id}"),
             remote: "origin".into(),
             provider: "gitlab".into(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run_id}"),
-            worktree: roots.state.join("worktrees").join(run_id),
-            repository: String::new(),
-            profiles: Default::default(),
+            ..run_record(&roots.state.join("worktrees"), "alpha-1", run_id)
         })
         .unwrap();
     let mut launched = json!({"pid": 1});

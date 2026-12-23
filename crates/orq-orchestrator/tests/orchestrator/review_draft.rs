@@ -1,34 +1,12 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use orq_orchestrator::{draft_review_description, DraftSession, DraftSource, RunRecord, RunStore};
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
+use crate::support::{append_stage_event, commit_file, git, init_repo, run_record, scratch};
 
 struct World {
     store: RunStore,
@@ -37,37 +15,18 @@ struct World {
 
 /// A worktree whose branch has the commits `subjects` on top of a base commit.
 fn world(tag: &str, subjects: &[&str]) -> World {
-    let root = orq_test_support::process_temp_dir()
-        .join(format!("orq-draft-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = scratch("orq-draft", tag);
     let worktree = root.join("worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    git(&worktree, &["init", "-q", "-b", "main"]);
-    fs::write(worktree.join("a.txt"), "a\n").unwrap();
-    git(&worktree, &["add", "."]);
-    git(&worktree, &["commit", "-q", "-m", "base"]);
-    let base = git(&worktree, &["rev-parse", "HEAD"]);
+    let base_sha = init_repo(&worktree);
     git(&worktree, &["checkout", "-q", "-b", "fix--COM-02"]);
     for (index, subject) in subjects.iter().enumerate() {
-        fs::write(worktree.join(format!("f{index}.txt")), "x\n").unwrap();
-        git(&worktree, &["add", "."]);
-        git(&worktree, &["commit", "-q", "-m", subject]);
+        commit_file(&worktree, &format!("f{index}.txt"), "x\n", subject);
     }
     let store = RunStore::new(&root.join("state"));
     store
         .create(&RunRecord {
-            delivery: Default::default(),
-            run_id: "run-1".to_string(),
-            project_id: "repo-1".to_string(),
-            feature_id: "COM-02".to_string(),
-            remote: "origin".to_string(),
-            provider: "github".to_string(),
-            target_branch: "main".to_string(),
-            base_sha: base,
-            branch: "fix--COM-02".to_string(),
-            worktree: worktree.clone(),
-            repository: String::new(),
-            profiles: BTreeMap::new(),
+            base_sha,
+            ..run_record("COM-02", &worktree)
         })
         .unwrap();
     World { store, worktree }
@@ -108,19 +67,13 @@ fn the_agents_first_line_is_the_title_and_the_rest_the_description() {
 #[test]
 fn tasks_a_session_left_for_a_person_are_listed_under_for_you_in_the_description() {
     let w = world("for-you", &["add the thing"]);
-    let event = orq_orchestrator::Event {
-        schema_version: 1,
-        event_id: "e-1".to_string(),
-        run_id: "run-1".to_string(),
-        project_id: "repo-1".to_string(),
-        feature_id: "COM-02".to_string(),
-        kind: "session.tasks_for_you".to_string(),
-        stage: Some("implement_and_review".to_string()),
-        attempt: 1,
-        occurred_at: "2026-12-01T10:00:00Z".to_string(),
-        payload: serde_json::json!({ "tasks": ["check the payment page on staging"] }),
-    };
-    w.store.append_event(&event).unwrap();
+    append_stage_event(
+        &w.store,
+        "run-1",
+        "implement_and_review",
+        "session.tasks_for_you",
+        serde_json::json!({ "tasks": ["check the payment page on staging"] }),
+    );
 
     for script in [
         "printf 'Add the thing\\n\\nIt adds the thing.\\n'",

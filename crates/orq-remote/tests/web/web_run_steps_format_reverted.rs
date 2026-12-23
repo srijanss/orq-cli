@@ -1,58 +1,20 @@
 //! Files whose formatting orq undid after a session, outside its features' files, are listed under
 //! the step on the Timeline with the files the session changed outside them, each marked as undone.
 
-use crate::web_deps;
+use crate::web_deps::{self, count, last, projects, texts, with_token};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
-fn projects() -> Value {
-    json!({"status": 200, "json": {"projects": [{"id": "alpha", "name": "alpha", "available": true, "features": 1, "active_runs": 0, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24}]}})
-}
-
 fn open_run(events: Value, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
     let run = json!({"run_id": "run-1", "feature": "login", "target_branch": "main", "state": "completed", "stage": "implement_and_review", "started_at": "2026-11-16T15:05:49Z", "updated_at": "2026-11-16T15:35:11Z"});
     let page = json!({"status": 200, "json": {"run": run, "events": events, "next_cursor": null}});
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let all: Vec<Value> = std::iter::once(json!({"submit": TOKEN}))
-        .chain(steps)
-        .collect();
     let selectors = [
         "[data-step-undeclared]",
         "[data-step-format-reverted]",
         ".run-step [data-step-format-reverted]",
     ];
-    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": all, "selectors": selectors});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
-    Some(out["frames"].as_array().unwrap().last().unwrap().clone())
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{selector} not counted"))
+    let scenario = json!({"url": "/projects/alpha/orchestrations/run-1", "responses": [page, projects()], "steps": with_token(steps), "selectors": selectors});
+    web_deps::run(scenario).map(|out| last(&out).clone())
 }
 
 fn implement_events(undeclared: Option<Value>, reverted: Value) -> Value {

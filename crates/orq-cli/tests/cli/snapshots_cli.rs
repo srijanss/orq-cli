@@ -1,6 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use orq_test_support::git;
+
+use crate::support::{orq_in, printed, wait_until};
+
 struct Sandbox {
     home: PathBuf,
     repo: PathBuf,
@@ -13,24 +17,18 @@ impl Sandbox {
         let _ = std::fs::remove_dir_all(&home);
         let repo = home.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let status = Command::new("git")
-            .args(["init", "-q"])
-            .arg(&repo)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        git(&repo, &["init", "-q"]);
         Sandbox { home, repo }
     }
 
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = orq_in(&self.home);
+        command.args(args).env("HOME", &self.home);
+        command
+    }
+
     fn orq(&self, args: &[&str]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args(args);
-        command.env("HOME", &self.home);
-        command.env("XDG_DATA_HOME", self.home.join("data"));
-        command.env("XDG_STATE_HOME", self.home.join("state"));
-        command.env("XDG_CONFIG_HOME", self.home.join("config"));
-        command.env("XDG_CACHE_HOME", self.home.join("cache"));
-        command.output().unwrap()
+        self.command(args).output().unwrap()
     }
 
     fn repo_arg(&self) -> &str {
@@ -39,7 +37,7 @@ impl Sandbox {
 
     fn add_feature(&self, name: &str) {
         let out = self.orq(&["feature", "add", "--repo", self.repo_arg(), "--name", name]);
-        assert!(out.status.success(), "{}", text(&out));
+        assert!(out.status.success(), "{}", printed(&out));
     }
 
     /// `orq serve` on a free port, started in this sandbox; killed when dropped.
@@ -49,37 +47,20 @@ impl Sandbox {
         assert!(
             status.status.success() && self.home.join("data/orq/orq.db").exists(),
             "{}",
-            text(&status)
+            printed(&status)
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_orq"));
-        command.args([
-            "serve",
-            "--repo",
-            self.repo_arg(),
-            "--listen",
-            "127.0.0.1:0",
-        ]);
-        for (name, dir) in [
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_STATE_HOME", "state"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_CACHE_HOME", "cache"),
-        ] {
-            command.env(name, self.home.join(dir));
-        }
-        // No installed orq: a server looks at it from its start, and would restart into the machine's.
-        command.env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"));
-        command
-            .env("HOME", &self.home)
+        let args = ["serve", "--repo", self.repo_arg(), "--listen"];
+        let server = self
+            .command(&args)
+            .arg("127.0.0.1:0")
+            // No installed orq: a server looks at it from its start, and would restart into the machine's.
+            .env("ORQ_INSTALLED_BINARY", self.home.join("no-installed-orq"))
             .env_remove("INVOCATION_ID")
-            .env_remove("NOTIFY_SOCKET");
-        ServeGuard(
-            command
-                .stdout(Stdio::null())
-                .stderr(Stdio::inherit())
-                .spawn()
-                .unwrap(),
-        )
+            .env_remove("NOTIFY_SOCKET")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn();
+        ServeGuard(server.unwrap())
     }
 
     /// The database snapshots under the data folder, by name.
@@ -122,26 +103,6 @@ impl Drop for ServeGuard {
     }
 }
 
-/// Polls `check` for up to twenty seconds.
-fn wait_until(what: &str, check: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !check() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-}
-
-fn text(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 fn name_of(path: &Path) -> String {
     path.file_name().unwrap().to_string_lossy().into_owned()
 }
@@ -159,9 +120,9 @@ fn storage_prune_leaves_every_snapshot_alone() {
 
     let pruned = s.orq(&["storage", "prune"]);
 
-    assert!(pruned.status.success(), "{}", text(&pruned));
+    assert!(pruned.status.success(), "{}", printed(&pruned));
     assert_eq!(s.ledger_snapshots(), before);
-    assert_eq!(s.db_snapshots().len(), 1, "{}", text(&pruned));
+    assert_eq!(s.db_snapshots().len(), 1, "{}", printed(&pruned));
 }
 
 #[test]
@@ -174,7 +135,7 @@ fn list_shows_each_snapshot_with_its_time_size_and_feature_counts_by_status() {
 
     let out = s.orq(&["snapshots", "list", "--project", s.repo_arg()]);
 
-    let shown = text(&out);
+    let shown = printed(&out);
     assert!(out.status.success(), "{shown}");
     assert!(shown.contains(&name_of(snapshot)), "{shown}");
     assert!(shown.contains(&format!("{size} bytes")), "{shown}");
@@ -200,7 +161,7 @@ fn diff_names_features_added_removed_or_changed_since_the_snapshot() {
 
     let out = s.orq(&["snapshots", "diff", &snapshot, "--repo", s.repo_arg()]);
 
-    let shown = text(&out);
+    let shown = printed(&out);
     assert!(out.status.success(), "{shown}");
     assert!(shown.contains("added: fresh"), "{shown}");
     assert!(shown.contains("added: third"), "{shown}");
@@ -227,7 +188,7 @@ fn diff_names_a_feature_whose_description_changed_though_its_status_did_not() {
 
     let out = s.orq(&["snapshots", "diff", &snapshot, "--repo", s.repo_arg()]);
 
-    let shown = text(&out);
+    let shown = printed(&out);
     assert!(out.status.success(), "{shown}");
     assert!(shown.contains("changed: kept"), "{shown}");
     assert!(!shown.contains("other"), "{shown}");
@@ -252,11 +213,11 @@ fn restore_without_confirmation_changes_nothing_and_with_yes_snapshots_then_repl
         s.repo_arg(),
     ]);
 
-    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(!refused.status.success(), "{}", printed(&refused));
     assert!(
-        text(&refused).contains("added: second"),
+        printed(&refused).contains("added: second"),
         "{}",
-        text(&refused)
+        printed(&refused)
     );
     assert_eq!(std::fs::read(&ledger).unwrap(), current);
 
@@ -269,7 +230,7 @@ fn restore_without_confirmation_changes_nothing_and_with_yes_snapshots_then_repl
         "--yes",
     ]);
 
-    assert!(done.status.success(), "{}", text(&done));
+    assert!(done.status.success(), "{}", printed(&done));
     assert_eq!(std::fs::read(&ledger).unwrap(), wanted);
     let held: Vec<Vec<u8>> = s
         .ledger_snapshots()
@@ -314,20 +275,20 @@ fn restoring_the_database_is_refused_while_serve_runs_and_replaces_it_once_it_ha
 
     let refused = s.orq(&["snapshots", "restore", &name, "--yes"]);
 
-    assert!(!refused.status.success(), "{}", text(&refused));
+    assert!(!refused.status.success(), "{}", printed(&refused));
     assert!(
-        text(&refused).contains("orq serve is running"),
+        printed(&refused).contains("orq serve is running"),
         "{}",
-        text(&refused)
+        printed(&refused)
     );
-    assert!(text(&refused).contains("stop"), "{}", text(&refused));
+    assert!(printed(&refused).contains("stop"), "{}", printed(&refused));
 
     drop(serve);
     let database = s.home.join("data/orq/orq.db");
     std::fs::write(&database, b"damaged").unwrap();
     let done = s.orq(&["snapshots", "restore", &name, "--yes"]);
 
-    assert!(done.status.success(), "{}", text(&done));
+    assert!(done.status.success(), "{}", printed(&done));
     assert!(std::fs::read(&database)
         .unwrap()
         .starts_with(b"SQLite format 3\0"));
@@ -345,13 +306,17 @@ fn restoring_the_database_without_confirmation_changes_nothing_and_with_yes_repl
 
     let declined = s.orq(&["snapshots", "restore", "orq-db-2026-01-01.sqlite"]);
 
-    assert!(!declined.status.success(), "{}", text(&declined));
-    assert!(text(&declined).contains("unchanged"), "{}", text(&declined));
+    assert!(!declined.status.success(), "{}", printed(&declined));
+    assert!(
+        printed(&declined).contains("unchanged"),
+        "{}",
+        printed(&declined)
+    );
     assert_eq!(std::fs::read(&database).unwrap(), b"current");
 
     let done = s.orq(&["snapshots", "restore", "orq-db-2026-01-01.sqlite", "--yes"]);
 
-    assert!(done.status.success(), "{}", text(&done));
+    assert!(done.status.success(), "{}", printed(&done));
     assert_eq!(std::fs::read(&database).unwrap(), b"from the snapshot");
 }
 
@@ -366,7 +331,7 @@ fn list_without_a_project_shows_the_database_snapshots_and_every_projects_ledger
 
     let out = s.orq(&["snapshots", "list"]);
 
-    let shown = text(&out);
+    let shown = printed(&out);
     assert!(out.status.success(), "{shown}");
     assert!(shown.contains(&name_of(&s.db_snapshots()[0])), "{shown}");
     assert!(

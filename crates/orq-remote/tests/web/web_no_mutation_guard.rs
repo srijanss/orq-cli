@@ -3,16 +3,12 @@
 //! mutating routes, no more and no fewer: a web action is added by adding its route there, and this guard fails only
 //! when a mutation bypasses the module or a route is missing on either side.
 
-use crate::web_deps;
+use crate::web_deps::{self, crate_dir};
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const MUTATING: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
-
-fn crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
-}
 
 fn read(path: PathBuf) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))

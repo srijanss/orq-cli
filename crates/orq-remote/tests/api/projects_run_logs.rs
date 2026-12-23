@@ -1,84 +1,15 @@
 //! `/api/projects/{id}/runs/{run}/logs`: a run's log files and their lines in pages, redacted,
 //! read-only and scoped to the run's own project.
 
-use crate::web_deps;
+use crate::support::{
+    add_run_of_kinds, git_repo, plain_provider, project_id, request_with, setup, Setup,
+};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
-use orq_orchestrator::{Event, RunRecord, RunStore};
 use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-struct Setup {
-    scan: PathBuf,
-    roots: StorageRoots,
-}
-
-fn setup(label: &str) -> Setup {
-    let base = web_deps::private_temp_dir(label);
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    Setup {
-        scan: base.join("code"),
-        roots,
-    }
-}
-
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
-fn project_id(repo: &Path) -> String {
-    orq_git::project_id(&orq_git::resolve_project(repo).unwrap())
-}
-
 fn add_run(s: &Setup, run: &str, project: &str) {
-    let store = RunStore::new(&s.roots.state);
-    store
-        .create(&RunRecord {
-            run_id: run.into(),
-            project_id: project.into(),
-            feature_id: format!("f-{run}"),
-            remote: String::new(),
-            provider: String::new(),
-            target_branch: "main".into(),
-            base_sha: "a".repeat(40),
-            branch: format!("orq/{run}"),
-            worktree: s.scan.join(run),
-            repository: String::new(),
-            profiles: Default::default(),
-            delivery: Default::default(),
-        })
-        .unwrap();
-    let event = Event {
-        schema_version: 1,
-        event_id: format!("{run}-0"),
-        run_id: run.into(),
-        project_id: project.into(),
-        feature_id: format!("f-{run}"),
-        kind: "run.started".into(),
-        stage: None,
-        attempt: 1,
-        occurred_at: "2026-11-01T10:00:00Z".into(),
-        payload: json!({}),
-    };
-    store.append_event(&event).unwrap();
+    add_run_of_kinds(s, run, project, &["run.started"]);
 }
 
 fn log(s: &Setup, run: &str, name: &str, text: &str) {
@@ -88,8 +19,7 @@ fn log(s: &Setup, run: &str, name: &str, text: &str) {
 }
 
 fn get(s: &Setup, path: &str) -> (u16, Value) {
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
-    ask(&provider, s, "GET", path, Some("Bearer tok"))
+    ask(&plain_provider(s), s, "GET", path, Some("Bearer tok"))
 }
 
 fn ask(
@@ -99,24 +29,7 @@ fn ask(
     path: &str,
     authorization: Option<&str>,
 ) -> (u16, Value) {
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    let request = Request {
-        method,
-        path,
-        peer: "127.0.0.1".parse().unwrap(),
-        authorization,
-    };
-    let r = handle_with(
-        &s.roots,
-        &config,
-        "server-project",
-        "server",
-        &request,
-        provider,
-    );
-    (r.status, r.body)
+    request_with(&s.roots, provider, method, path, authorization, b"")
 }
 
 #[test]
@@ -188,6 +101,35 @@ fn a_long_log_is_paged_by_line_and_a_secret_spanning_lines_is_removed_wherever_t
 }
 
 #[test]
+fn the_latest_page_holds_the_last_lines_and_says_how_many_lines_come_before_them() {
+    let s = setup("logs-latest");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "r1", &project_id(&alpha));
+    let text: String = (0..1200).map(|n| format!("line {n}\n")).collect();
+    log(&s, "r1", "gate.log", &text);
+    log(&s, "r1", "push.log", "pushed\n");
+
+    let (status, latest) = get(&s, "/api/projects/alpha/runs/r1/logs/gate.log/after/latest");
+    assert_eq!(status, 200, "{latest}");
+    assert_eq!(latest["start"], 700);
+    assert_eq!(latest["lines"].as_array().unwrap().len(), 500);
+    assert_eq!(latest["lines"][499], "line 1199");
+    assert_eq!(latest["next_cursor"], Value::Null);
+    // A page asked for by its cursor says where it starts too.
+    let (_, earlier) = get(&s, "/api/projects/alpha/runs/r1/logs/gate.log/after/200");
+    assert_eq!(earlier["start"], 200, "{earlier}");
+    // And how many lines the log has, so a page held still can count what arrives past it.
+    assert_eq!(earlier["total"], 1200, "{earlier}");
+    // A log shorter than a page is all of it.
+    let (_, short) = get(&s, "/api/projects/alpha/runs/r1/logs/push.log/after/latest");
+    assert_eq!(
+        (&short["start"], &short["lines"]),
+        (&json!(0), &json!(["pushed"])),
+        "{short}"
+    );
+}
+
+#[test]
 fn only_the_runs_own_plain_log_files_are_served_to_a_valid_token() {
     let s = setup("logs-scope");
     let alpha = git_repo(&s.scan, "alpha");
@@ -230,7 +172,7 @@ fn only_the_runs_own_plain_log_files_are_served_to_a_valid_token() {
         );
     }
     let _ = beta;
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    let provider = plain_provider(&s);
     assert_eq!(
         ask(
             &provider,
@@ -379,7 +321,7 @@ fn a_log_that_has_not_changed_is_not_read_and_redacted_again_for_the_next_page()
     add_run(&s, "r1", &project_id(&alpha));
     let text: String = (0..600).map(|n| format!("line {n:04}\n")).collect();
     log(&s, "r1", "gate.log", &text);
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    let provider = plain_provider(&s);
     let page = |p: &StoreProjects, path: &str| ask(p, &s, "GET", path, Some("Bearer tok"));
     let (_, first) = page(&provider, "/api/projects/alpha/runs/r1/logs/gate.log");
     assert_eq!(first["next_cursor"], "500");
@@ -416,7 +358,7 @@ fn a_log_that_has_not_changed_is_not_read_and_redacted_again_for_the_next_page()
         .unwrap()
         .set_modified(modified)
         .unwrap();
-    let fresh = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    let fresh = plain_provider(&s);
     assert_eq!(
         page(
             &fresh,
@@ -434,7 +376,7 @@ fn starting_a_log_again_reads_it_afresh_even_when_its_size_and_time_are_unchange
     add_run(&s, "r1", &project_id(&alpha));
     let text: String = (0..600).map(|n| format!("line {n:04}\n")).collect();
     log(&s, "r1", "gate.log", &text);
-    let provider = StoreProjects::new(s.roots.clone(), s.scan.clone());
+    let provider = plain_provider(&s);
     let first = ask(
         &provider,
         &s,
@@ -462,4 +404,48 @@ fn starting_a_log_again_reads_it_afresh_even_when_its_size_and_time_are_unchange
     )
     .1;
     assert_eq!(again["lines"][0], "LINE 0000", "{again}");
+}
+
+#[cfg(unix)]
+#[test]
+fn logs_reached_through_a_link_in_place_of_the_runs_folder_are_not_served() {
+    let s = setup("logs-linked-runs");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "r1", &project_id(&alpha));
+    let dir = orq_core::storage::run_log_dir(&s.roots.state, "r1");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gate.log"), "outside secret\n").unwrap();
+    // The runs folder moved out of the state folder, a link left in its place.
+    let outside = s.scan.join("outside-runs");
+    std::fs::rename(s.roots.state.join("runs"), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, s.roots.state.join("runs")).unwrap();
+
+    assert_eq!(get(&s, "/api/projects/alpha/runs/r1/logs").0, 404);
+    assert_eq!(get(&s, "/api/projects/alpha/runs/r1/logs/gate.log").0, 404);
+}
+
+#[test]
+fn a_new_runs_logs_live_in_its_run_folder_and_an_old_runs_logs_are_still_served() {
+    let s = setup("logs-in-run-folder");
+    let alpha = git_repo(&s.scan, "alpha");
+    add_run(&s, "new", &project_id(&alpha));
+    add_run(&s, "old", &project_id(&alpha));
+
+    // A new run writes its gate log where every reader looks: in the run's own folder.
+    let dir = orq_core::storage::run_log_dir(&s.roots.state, "new");
+    assert_eq!(dir, s.roots.state.join("runs").join("new").join("logs"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gate.log"), "new gate\n").unwrap();
+    // A run written before keeps its logs in the old place.
+    log(&s, "old", "gate.log", "old gate\n");
+
+    for (run, line) in [("new", "new gate"), ("old", "old gate")] {
+        let (status, files) = get(&s, &format!("/api/projects/alpha/runs/{run}/logs"));
+        assert_eq!(status, 200, "{files}");
+        assert_eq!(files["files"][0]["name"], "gate.log", "{run}: {files}");
+        let (status, page) = get(&s, &format!("/api/projects/alpha/runs/{run}/logs/gate.log"));
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["lines"][0], line, "{run}: {page}");
+    }
+    assert!(!s.roots.state.join("logs").join("new").exists());
 }

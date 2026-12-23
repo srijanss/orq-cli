@@ -21,6 +21,6 @@ fn a_valid_explicit_cwd_works_when_the_process_directory_was_deleted() {
     assert!(
         output.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        crate::support::stderr(&output)
     );
 }

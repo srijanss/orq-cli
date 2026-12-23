@@ -766,12 +766,39 @@ pub fn push_text(
     }
 }
 
+/// Opens `file` to read it, when it is a regular file: opening anything else, such as a pipe, must not wait.
+fn open_regular(file: &std::path::Path) -> Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(file)?;
+    if !f.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    Ok(f)
+}
+
+/// Every event of the events file `file`, and when it was last written as of the end of the read; an error when
+/// it is not a regular file or a line of it is not an event.
+fn all_events(
+    file: &std::path::Path,
+) -> Result<(Vec<orq_orchestrator::Event>, std::time::SystemTime)> {
+    let f = open_regular(file)?;
+    let text = std::io::read_to_string(&f)?;
+    let written = f.metadata()?.modified()?;
+    let events = text
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(Error::from))
+        .collect::<Result<_>>()?;
+    Ok((events, written))
+}
+
 /// How many bytes of `file` are whole lines: up to and with its last newline, so a line still being written
 /// is read in full once it ends. Read back from the end a block at a time; 0 when there is none.
 fn whole_lines_len(file: &std::path::Path) -> u64 {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK: u64 = 64 * 1024;
-    let Ok(mut f) = std::fs::File::open(file) else {
+    let Ok(mut f) = open_regular(file) else {
         return 0;
     };
     let Ok(mut end) = f.metadata().map(|meta| meta.len()) else {
@@ -794,11 +821,56 @@ fn whole_lines_len(file: &std::path::Path) -> u64 {
     0
 }
 
+/// How long a running run may record no event and write no log output before it is said to have stalled.
+const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+/// How long a quiet run that could not be told about is left alone, so its events are not read at every look.
+const LOOK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// A run that should be moving and is not.
+pub(crate) struct QuietRun {
+    pub(crate) run_id: String,
+    /// The git project id its events name.
+    pub(crate) git_project_id: String,
+    /// When it last moved, which tells one quiet spell from the next.
+    pub(crate) since: std::time::SystemTime,
+}
+
+impl QuietRun {
+    /// What names this quiet spell, the same after a restart of the server.
+    pub(crate) fn spell(&self) -> String {
+        let since = self
+            .since
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        format!("stalled:{since}")
+    }
+}
+
+/// When any file of the run's log folder was last written. Links are not followed.
+fn last_output(roots: &StorageRoots, run: &str) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(orq_core::storage::run_log_dir(&roots.state, run))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| entry.metadata().ok())
+        .filter(|meta| meta.is_file())
+        .filter_map(|meta| meta.modified().ok())
+        .max()
+}
+
 /// Follows every run's `events.jsonl` from where it was when the watch began, reading only what was appended.
 pub struct RunWatch {
     runs: std::path::PathBuf,
     /// How far into each run's events have been read, in bytes.
     read: std::collections::HashMap<String, u64>,
+    /// When each run's events were last written, as the latest [`new_events`](Self::new_events) saw them.
+    written: Vec<(String, std::time::SystemTime)>,
+    /// When each quiet run that could not be told about was last looked into: it is not expected to move, or
+    /// its project could not be seen. A new event needs no earlier look, as it starts the quiet time anew.
+    put_off: std::collections::HashMap<String, std::time::SystemTime>,
+    /// When the events of each run found ended or stopped were last written: only another event sets it going.
+    settled: std::collections::HashMap<String, std::time::SystemTime>,
+    /// Since when each run was quiet when its stall was last dealt with.
+    told: std::collections::HashMap<String, std::time::SystemTime>,
 }
 
 impl RunWatch {
@@ -807,6 +879,10 @@ impl RunWatch {
         let mut watch = RunWatch {
             runs: roots.state.join("runs"),
             read: Default::default(),
+            written: Default::default(),
+            put_off: Default::default(),
+            settled: Default::default(),
+            told: Default::default(),
         };
         for run in orq_orchestrator::RunStore::new(&roots.state)
             .run_ids()
@@ -826,14 +902,20 @@ impl RunWatch {
     pub fn new_events(&mut self, roots: &StorageRoots) -> Vec<orq_orchestrator::Event> {
         use std::io::{Read, Seek, SeekFrom};
         let mut found = Vec::new();
+        self.written.clear();
         for run in orq_orchestrator::RunStore::new(&roots.state)
             .run_ids()
             .unwrap_or_default()
         {
             let file = self.events_file(&run);
-            let Ok(len) = std::fs::metadata(&file).map(|meta| meta.len()) else {
+            // Opening anything but a regular file, such as a pipe, could wait forever.
+            let Some(meta) = std::fs::metadata(&file).ok().filter(|meta| meta.is_file()) else {
                 continue;
             };
+            if let Ok(at) = meta.modified() {
+                self.written.push((run.clone(), at));
+            }
+            let len = meta.len();
             let from = self.read.get(&run).copied().unwrap_or(0);
             if len <= from {
                 // A log that shrank was rewritten: what it holds now was seen in some form already.
@@ -841,7 +923,7 @@ impl RunWatch {
                 continue;
             }
             let mut bytes = Vec::new();
-            let read = std::fs::File::open(&file).and_then(|mut f| {
+            let read = open_regular(&file).and_then(|mut f| {
                 f.seek(SeekFrom::Start(from))?;
                 f.take(len - from).read_to_end(&mut bytes)
             });
@@ -862,6 +944,75 @@ impl RunWatch {
             self.read.insert(run, from + end as u64 + 1);
         }
         found
+    }
+
+    /// The runs that should be moving but, at `now`, have been quiet for [`STALLED_AFTER`], less those whose
+    /// quiet spell was already [dealt with](Self::dealt_with). Goes over the runs the latest
+    /// [`new_events`](Self::new_events) saw, once; a run's events are read only once its files are that old.
+    pub(crate) fn quiet_runs(
+        &mut self,
+        roots: &StorageRoots,
+        now: std::time::SystemTime,
+    ) -> Vec<QuietRun> {
+        use orq_orchestrator::RunPhase;
+        let passed = |since, time| now.duration_since(since).is_ok_and(|passed| passed >= time);
+        let mut found = Vec::new();
+        for (run_id, last_event) in std::mem::take(&mut self.written) {
+            let put_off = self.put_off.get(&run_id);
+            if !passed(last_event, STALLED_AFTER)
+                || put_off.is_some_and(|at| !passed(*at, LOOK_AGAIN_AFTER))
+                || self.settled.get(&run_id) == Some(&last_event)
+            {
+                continue;
+            }
+            let since = last_output(roots, &run_id).map_or(last_event, |at| at.max(last_event));
+            if !passed(since, STALLED_AFTER) || self.told.get(&run_id) == Some(&since) {
+                continue;
+            }
+            let Ok((events, written)) = all_events(&self.events_file(&run_id)) else {
+                continue;
+            };
+            // It moved since the look began, so its quiet time starts anew.
+            if written != last_event {
+                continue;
+            }
+            match events.first() {
+                Some(first)
+                    if orq_orchestrator::expected_to_move(
+                        &events,
+                        &orq_orchestrator::process_is_alive,
+                    ) =>
+                {
+                    found.push(QuietRun {
+                        git_project_id: first.project_id.clone(),
+                        run_id,
+                        since,
+                    })
+                }
+                // Still running by its events: what it waits for, such as CI, can end without another event.
+                _ if matches!(
+                    orq_orchestrator::summarize_run(&events).phase,
+                    RunPhase::Running | RunPhase::PauseRequested
+                ) =>
+                {
+                    self.put_off(run_id, now)
+                }
+                _ => {
+                    self.settled.insert(run_id, last_event);
+                }
+            }
+        }
+        found
+    }
+
+    /// Leaves the quiet run `run_id` out of the looks for a while.
+    pub(crate) fn put_off(&mut self, run_id: String, now: std::time::SystemTime) {
+        self.put_off.insert(run_id, now);
+    }
+
+    /// Leaves `run`'s quiet spell out of the next looks.
+    pub(crate) fn dealt_with(&mut self, run: QuietRun) {
+        self.told.insert(run.run_id, run.since);
     }
 }
 
@@ -1183,5 +1334,63 @@ mod tests {
             );
             let _ = std::fs::remove_dir_all(roots.config.parent().unwrap());
         }
+    }
+
+    /// Makes a run that started a stage just now; its events file.
+    fn started_run(roots: &StorageRoots) -> PathBuf {
+        let run = roots.state.join("runs/run-1");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("run.json"), "{}").unwrap();
+        let events = run.join("events.jsonl");
+        let started = orq_orchestrator::Event {
+            schema_version: 1,
+            event_id: "run-1-0".into(),
+            run_id: "run-1".into(),
+            project_id: "alpha".into(),
+            feature_id: "COM-01".into(),
+            kind: "stage.started".into(),
+            stage: Some("implement".into()),
+            attempt: 1,
+            occurred_at: "2026-12-01T10:00:00Z".into(),
+            payload: serde_json::json!({}),
+        };
+        let line = serde_json::to_string(&started).unwrap();
+        std::fs::write(&events, line + "\n").unwrap();
+        events
+    }
+
+    #[test]
+    fn events_replaced_by_a_pipe_during_a_look_do_not_hold_it_up() {
+        let roots = roots("swapped-pipe");
+        let events = started_run(&roots);
+        let mut watch = RunWatch::new(&roots);
+        watch.new_events(&roots);
+        std::fs::remove_file(&events).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&events).status();
+        assert!(made.unwrap().success());
+
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let now = std::time::SystemTime::now() + STALLED_AFTER;
+            let _ = tell.send(watch.quiet_runs(&roots, now).len());
+        });
+        let quiet = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(quiet, Ok(0), "the look opened the pipe and never came back");
+    }
+
+    #[test]
+    fn a_run_that_moves_during_a_look_is_quiet_only_from_then_on() {
+        let roots = roots("moved-during-look");
+        let events = started_run(&roots);
+        let mut watch = RunWatch::new(&roots);
+        watch.new_events(&roots);
+        let moved = std::time::SystemTime::now() + STALLED_AFTER;
+        let file = std::fs::File::options().append(true).open(&events).unwrap();
+        file.set_modified(moved).unwrap();
+        assert_eq!(watch.quiet_runs(&roots, moved).len(), 0);
+
+        watch.new_events(&roots);
+        assert_eq!(watch.quiet_runs(&roots, moved + STALLED_AFTER).len(), 1);
+        let _ = std::fs::remove_dir_all(roots.config.parent().unwrap());
     }
 }

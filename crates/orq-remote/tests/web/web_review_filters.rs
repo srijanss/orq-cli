@@ -1,27 +1,12 @@
 //! The review list filters by status, risk and freshness and lists the newest review first; the
 //! stale or unverified marker stays on every row it applies to.
 
-use crate::web_deps;
+use crate::web_deps::{self, joined_texts as texts, TOKEN};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
-
 fn run(responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": "/reviews", "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    run_at("/reviews", responses, steps)
 }
 
 fn list() -> Value {
@@ -35,24 +20,10 @@ fn list() -> Value {
 
 /// The feature names on the rows, in the order shown.
 fn rows(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|b| b.as_str())
+    web_deps::texts(frame)
+        .into_iter()
         .filter(|b| b.starts_with("f-"))
-        .map(String::from)
         .collect()
-}
-
-fn texts(frame: &Value) -> String {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 fn filtered(filter: &str, value: &str) -> Value {
@@ -151,20 +122,7 @@ fn some_done() -> Value {
 }
 
 fn run_at(url: &str, responses: Value, steps: Value) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario = json!({"url": url, "responses": responses, "steps": steps});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(json!({"url": url, "responses": responses, "steps": steps}))
 }
 
 #[test]
@@ -226,20 +184,11 @@ fn a_review_with_every_finding_fixed_shows_risks_fixed_naming_the_worst_and_sort
     if !web_deps::ready() {
         return;
     }
-    let dir = env!("CARGO_MANIFEST_DIR");
     let steps =
         json!([{"submit": TOKEN}, {"set": "select[data-filter=risk]", "value": "resolved"}]);
     let scenario =
         json!({"url": "/reviews", "responses": [reviews], "steps": steps, "selectors": [badge]});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let out: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let out = web_deps::run(scenario).unwrap();
     let listed = &out["frames"][1];
     assert_eq!(listed["settled"]["matches"][&badge], 1, "{out}");
     assert!(texts(listed).contains("Risks fixed"), "{out}");

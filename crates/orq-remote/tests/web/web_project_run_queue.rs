@@ -4,11 +4,13 @@
 //! a pending feature's page offers Queue, the Features list offers "Queue N" for the marked features; and
 //! the project's settings show and save the queue hours and whether a failed run pauses the queue.
 
-use crate::web_deps;
+use crate::web_deps::{
+    self, count, last, ledger_feature, machine_settings, posted as posts, project_list as projects,
+    shows, texts, with_token,
+};
 
 use serde_json::{json, Value};
 
-const TOKEN: &str = "typed-token-0123456789abcdef0123456789";
 const SELECTORS: [&str; 24] = [
     "[data-queue-entry]",
     "[data-queue-link]",
@@ -37,23 +39,9 @@ const SELECTORS: [&str; 24] = [
 ];
 
 fn run(url: &str, responses: Vec<Value>, steps: Vec<Value>) -> Option<Value> {
-    if !web_deps::ready() {
-        return None;
-    }
-    let mut all = vec![json!({"submit": TOKEN})];
-    all.extend(steps);
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let scenario =
-        json!({"url": url, "responses": responses, "steps": all, "selectors": SELECTORS});
-    let output =
-        crate::web_deps::react_harness(format!("{dir}/web/app.react.js"), scenario.to_string())
-            .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(serde_json::from_slice(&output.stdout).unwrap())
+    web_deps::run(
+        json!({"url": url, "responses": responses, "steps": with_token(steps), "selectors": SELECTORS}),
+    )
 }
 
 fn entry(feature: &str, state: &str, run: Value, reason: Value) -> Value {
@@ -91,54 +79,13 @@ fn project(id: &str, queue: Value) -> Value {
     json!({"id": id, "name": id, "available": true, "features": 4, "active_runs": 0, "max_active_runs": null, "start_blocked": null, "reviews_waiting": 0, "failed_runs": 0, "failed_window_hours": 24, "queue": queue})
 }
 
-fn projects(list: Vec<Value>) -> Value {
-    json!({"status": 200, "json": {"projects": list}})
-}
-
 fn ledger() -> Value {
-    let feature = |name: &str| json!({"name": name, "description": null, "status": "pending", "depends_on": [], "recorded_at": null});
+    let feature = |name: &str| ledger_feature(name, "pending");
     json!({"status": 200, "json": {"features": [feature("COM-01"), feature("COM-03")], "remote_actions": true, "start_blocked": null}})
 }
 
 fn no_runs() -> Value {
     json!({"status": 200, "json": {"runs": [], "next_cursor": null, "total": 0, "running": 0, "remote_actions": true}})
-}
-
-fn count(frame: &Value, selector: &str) -> u64 {
-    frame["settled"]["matches"][selector].as_u64().unwrap()
-}
-
-fn texts(frame: &Value) -> Vec<String> {
-    frame["settled"]["texts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.as_str())
-        .map(String::from)
-        .collect()
-}
-
-fn shows(frame: &Value, wanted: &str) -> bool {
-    texts(frame).iter().any(|t| t.contains(wanted))
-}
-
-fn last(out: &Value) -> &Value {
-    out["frames"].as_array().unwrap().last().unwrap()
-}
-
-fn posts(out: &Value) -> Vec<(String, Value)> {
-    out["requests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["method"] == "POST")
-        .map(|r| {
-            (
-                r["url"].as_str().unwrap().to_string(),
-                serde_json::from_str(r["body"].as_str().unwrap_or("null")).unwrap(),
-            )
-        })
-        .collect()
 }
 
 #[test]
@@ -427,7 +374,7 @@ fn settings_show_the_queue_hours_and_stop_on_failure_and_save_sends_both() {
         texts(frame)
     );
 
-    let machine = json!({"status": 200, "json": {"settings": {"implementer": null, "reviewer": null, "models": [], "remote_actions": true, "version": "v-1"}}});
+    let machine = machine_settings(true);
     let options =
         json!({"status": 200, "json": {"options": [{"harness": "claude", "models": ["opus"]}]}});
     let ok = json!({"status": 200, "json": {"settings": {}}});

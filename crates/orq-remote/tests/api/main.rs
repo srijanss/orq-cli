@@ -8,8 +8,9 @@
 //! comment says so). In one binary, under `cargo test`'s threads, the four would race on it and every
 //! other test that starts a run would see the faked disk.
 
-// Shared helper, declared once. `web_deps` stays in the tests folder because the web test binary and
-// the four separate binaries use it too.
+// Shared helpers, declared once. `web_deps` stays in the tests folder because the web test binary and
+// the four separate binaries use it too; those four also declare `support`.
+mod support;
 #[path = "../web_deps/mod.rs"]
 mod web_deps;
 
@@ -35,7 +36,6 @@ mod projects_feature_effort_model;
 mod projects_feature_fields;
 mod projects_feature_implementer;
 mod projects_feature_promote;
-mod projects_feature_quick_fix;
 mod projects_feature_save;
 mod projects_features;
 mod projects_features_archive;
@@ -76,21 +76,19 @@ mod projects_test_time_limit;
 mod projects_todo;
 mod queue_adopts_manual_run;
 mod queue_dependency_lands;
+mod queue_held_status;
 mod queue_paused_run_state;
 mod queue_pulls_merged_target;
 mod queue_run_actions;
 mod queue_run_limit_race;
 mod queue_start_race_limit;
 mod queue_waits_for_review_merge;
-mod quick_fix_ci;
-mod quick_fix_drafting;
-mod quick_fix_queue;
-mod quick_fix_run_page;
 mod release_on_merge;
 mod removed_routes;
 mod review_generated_at;
 mod review_refresher;
 mod review_stale_change;
+mod run_watchdog;
 mod serve_repairs_missing_reviews;
 mod serve_upgrade_under_runs;
 mod server;

@@ -1,7 +1,7 @@
 //! `/api/projects/{id}/runs/{run}/events`: new events of a run over server-sent events, behind the
 //! same token check, resuming after an event id given in the address or in `Last-Event-ID`.
 
-use crate::web_deps;
+use crate::support;
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use orq_core::remote_inbox::{ProjectsProvider, RemoteConfig};
-use orq_core::storage::StorageRoots;
 use orq_remote::{Server, ServerState};
 
 const TOKEN: &str = "test-token-value";
@@ -70,16 +69,8 @@ fn start(ids: &[&str]) -> (Server, Arc<Mutex<Vec<String>>>) {
 }
 
 fn start_with(ids: &[&str], page: usize) -> (Server, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
-    let base = web_deps::private_temp_dir("event-stream");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
     let state = Arc::new(ServerState {
-        roots,
+        roots: support::setup("event-stream").roots,
         config: RemoteConfig {
             token: TOKEN.to_string(),
         },

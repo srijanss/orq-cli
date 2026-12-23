@@ -20,17 +20,16 @@ function featureDraft(fields) {
     parallelizable: fields.parallelizable === true ? "yes" : fields.parallelizable === false ? "no" : "",
     depends_on: list(fields.depends_on),
     kind: ledgerKindOf(fields.kind),
-    quick_fix: fields.quick_fix === true,
     effort: text(fields.effort),
     model: text(fields.model),
   };
 }
 
 // The kind is sent only when it is not the default, so a feature added as tdd gets no "kind" in the ledger, and
-// the quick-fix flag only when on; the implementer effort and model only when given.
+// the implementer effort and model only when given.
 function withoutDefaults(fields) {
-  const { kind, quick_fix, effort, model, ...rest } = fields;
-  return { ...rest, ...(kind === "tdd" ? {} : { kind }), ...(quick_fix ? { quick_fix } : {}), ...(effort === null ? {} : { effort }), ...(model === null ? {} : { model }) };
+  const { kind, effort, model, ...rest } = fields;
+  return { ...rest, ...(kind === "tdd" ? {} : { kind }), ...(effort === null ? {} : { effort }), ...(model === null ? {} : { model }) };
 }
 
 // What the editor sends: a blank box is null, the target files one path per comma or line, and the
@@ -103,7 +102,6 @@ function featureFields(draft, features, empty = null) {
     test_file: blank(draft.test_file),
     target_files: draft.target_files.split(/[,\n]/).map((path) => path.trim()).filter((path) => path !== ""),
     kind: draft.kind,
-    quick_fix: draft.quick_fix,
     effort: blank(draft.effort),
     model: blank(draft.model),
   };
@@ -358,15 +356,6 @@ export function FeatureEditor({ name = null, features, control, embedded = false
                 <option value="investigate">Investigate</option>
               </select>
             </label>
-          ) : null}
-          {/* A quick fix runs in the light lane; the drafter's call, switched here until a run works the feature. */}
-          {offersImplementer ? (
-            <div className="settings-row settings-check">
-              <button type="button" role="switch" className="follow-switch" data-field-quick-fix aria-checked={draft.quick_fix ? "true" : "false"} onClick={() => setDraft({ ...draft, quick_fix: !draft.quick_fix })}>
-                <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>
-                <span>Quick fix</span>
-              </button>
-            </div>
           ) : null}
           {/* The implementer's effort and model for this feature, before a run's own flags and after the profile's;
               chosen on a new feature, a draft or a pending one. Empty leaves the profile's. */}

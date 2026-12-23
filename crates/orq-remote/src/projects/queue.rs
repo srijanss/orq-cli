@@ -43,8 +43,6 @@ struct RoundStart {
     run: String,
     /// The queue entry it was started for.
     feature: String,
-    /// Started for a quick fix: it holds the project's quick-fix lane as well as its slot.
-    quick_fix: bool,
 }
 
 /// What became of a queued feature's run.
@@ -112,9 +110,8 @@ impl StoreProjects {
         let mut round_runs = Vec::new();
         loop {
             if one_at_a_time {
-                projects.sort_by_cached_key(|(_, git, root)| {
-                    oldest_waiting(&store, &runs, git, root, &round_runs)
-                });
+                projects
+                    .sort_by_cached_key(|(_, git, root)| oldest_waiting(&store, &runs, git, root));
             }
             let mut started = false;
             for (project, git, root) in &projects {
@@ -357,7 +354,7 @@ impl StoreProjects {
             self.push_queue_news(id, "queue_paused", Some(&run));
         }
         // A merge's release lands, or is refused, before the next run starts: its worktree is cut from the target.
-        // A run waiting for review holds every start, a quick fix's as well.
+        // A run waiting for review holds every start.
         if queue.paused.is_some()
             || round.restart_pending
             || after_merge::release_pending(root)
@@ -372,13 +369,11 @@ impl StoreProjects {
         }
         let ledger = read_ledger(&orq_features::ledger_path(git))?;
         let unlanded = unlanded_dependencies(Some(store), &runs, git, &queue, &ledger)?;
-        let quick_fixes = QuickFixes::of(&ledger);
         let mut started = false;
-        for entry in ordered(&queue.entries, &ledger, &quick_fixes) {
+        for entry in ordered(&queue.entries, &ledger) {
             if entry.run.is_some() || entry.skipped.is_some() {
                 continue;
             }
-            let quick = quick_fixes.starts(entry);
             match &entry.action {
                 None if entry_start_wait(&ledger, &unlanded, entry).is_err() => continue,
                 None => {}
@@ -418,54 +413,33 @@ impl StoreProjects {
             // A queued Accept holds a slot while its tests run, though an accepting run holds none; one
             // this round read as going or started holds it until the round ends.
             // A run this round started holds its slot too, though its runner may not have recorded it yet.
-            // An Accept is never a quick fix; a run this round started is one when its entry was.
-            let lane_run =
-                |(run_id, feature_id): (String, String), quick_fix| orq_orchestrator::LaneRun {
-                    run_id,
-                    feature_id,
-                    quick_fix,
-                };
-            let mut accepting: Vec<_> = accepts_going
-                .iter()
-                .cloned()
-                .map(|going| lane_run(going, false))
-                .collect();
+            let mut accepting: Vec<(String, String)> = accepts_going.clone();
             let started_here = round_runs
                 .iter()
                 .filter(|start| start.project == project_id)
-                .map(|start| lane_run((start.run.clone(), start.feature.clone()), start.quick_fix));
-            let accepts_queued = self
-                .queued_accepts_going(&now, &runs)
-                .into_iter()
-                .map(|going| lane_run(going, false));
-            for going in started_here.chain(accepts_queued) {
-                if !accepting.iter().any(|run| run.run_id == going.run_id) {
+                .map(|start| (start.run.clone(), start.feature.clone()));
+            for going in started_here.chain(self.queued_accepts_going(&now, &runs)) {
+                if !accepting.iter().any(|(run, _)| *run == going.0) {
                     accepting.push(going);
                 }
             }
             let active = match keeps_slot {
                 true => Vec::new(),
                 false => {
-                    let mut active = quick_fixes.active_runs(&runs, &project_id)?;
+                    let mut active = runs
+                        .active_project_runs(&project_id)
+                        .map_err(|error| format!("{error:?}"))?;
                     for going in accepting {
-                        if !active.iter().any(|run| run.run_id == going.run_id) {
+                        if !active.iter().any(|(run, _)| *run == going.0) {
                             active.push(going);
                         }
                     }
                     active
                 }
             };
-            let start = entry.action.is_none().then_some(quick);
-            let Ok(active) = counted_for_start(&quick_fixes, start, active) else {
-                continue;
-            };
             if orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
                 .is_some()
             {
-                // A quick fix the limit holds says it waits for a free slot: it was approved to go at once.
-                if start == Some(true) {
-                    LimitWaits::of(&self.roots, git).add(&entry.feature);
-                }
                 return Ok(started);
             }
             let machine_active = match machine.limits.max_active {
@@ -524,7 +498,6 @@ impl StoreProjects {
                                     project: project_id.clone(),
                                     run: run.clone(),
                                     feature: entry.feature.clone(),
-                                    quick_fix: false,
                                 });
                             }
                             if action.kind == QueueKind::Accept {
@@ -606,7 +579,6 @@ impl StoreProjects {
                                 project: project_id.clone(),
                                 run,
                                 feature: entry.feature.clone(),
-                                quick_fix: quick,
                             });
                             started = true;
                             None
@@ -750,19 +722,17 @@ impl StoreProjects {
             .unwrap_or_default()
     }
 
-    /// The web's Start of `feature` in project `id` (`git`, whose quick fixes are `quick`), with the
-    /// chosen `profiles`, checked already: it goes first in the queue, and is started at once through
-    /// `launch` when the run limits and the disk allow, as the queue starts an entry, its entry then
-    /// holding the run, recorded as started from the web. Otherwise it waits there, and the reply says
-    /// why: a run limit is waited out, anything else pauses the queue, as in a round. A paused queue
-    /// does not hold it: a Start is an explicit ask. A group's Start passes its `members` in order,
-    /// `feature` the first: one entry, started as one group run.
-    #[allow(clippy::too_many_arguments)]
+    /// The web's Start of `feature` in project `id` (`git`), with the chosen `profiles`, checked
+    /// already: it goes first in the queue, and is started at once through `launch` when the run
+    /// limits and the disk allow, as the queue starts an entry, its entry then holding the run,
+    /// recorded as started from the web. Otherwise it waits there, and the reply says why: a run limit
+    /// is waited out, anything else pauses the queue, as in a round. A paused queue does not hold it:
+    /// a Start is an explicit ask. A group's Start passes its `members` in order, `feature` the first:
+    /// one entry, started as one group run.
     pub(super) fn start_first(
         &self,
         id: &str,
         git: &orq_git::Project,
-        quick: &QuickFixes,
         feature: &str,
         members: Option<&[String]>,
         profiles: Option<&LaunchProfiles>,
@@ -788,33 +758,26 @@ impl StoreProjects {
         let machine = self.machine_runs_now()?;
         let waits = LimitWaits::of(&self.roots, git);
         // The slots are counted as a round counts them: a queued Accept running its tests holds one.
-        let mut active = quick.active_runs(&runs, &orq_git::project_id(git))?;
+        let mut active = runs
+            .active_project_runs(&orq_git::project_id(git))
+            .map_err(|error| format!("{error:?}"))?;
         let queue = store.queue(&root).map_err(failed)?;
-        for (run_id, feature_id) in self.queued_accepts_going(&queue, &runs) {
-            if !active.iter().any(|run| run.run_id == run_id) {
-                active.push(orq_orchestrator::LaneRun {
-                    run_id,
-                    feature_id,
-                    quick_fix: false,
-                });
+        for going in self.queued_accepts_going(&queue, &runs) {
+            if !active.iter().any(|(run, _)| *run == going.0) {
+                active.push(going);
             }
         }
-        let starting_quick = members.is_none() && quick.named(feature);
-        let hold = match counted_for_start(quick, Some(starting_quick), active) {
-            Err(why) => Some(Hold::Lane(why)),
-            Ok(active) => {
-                match orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
-                    .or_else(|| {
-                        orq_orchestrator::machine_limit_refusal(
-                            machine.limits.max_active,
-                            &machine.active,
-                        )
-                    }) {
-                    Some(why) => Some(Hold::Limit(why)),
-                    None => start_blocked(git, &settings, &active, &machine)?.map(Hold::Blocked),
-                }
-            }
-        };
+        let hold =
+            match orq_orchestrator::limit_refusal(&git.name, settings.max_active_runs, &active)
+                .or_else(|| {
+                    orq_orchestrator::machine_limit_refusal(
+                        machine.limits.max_active,
+                        &machine.active,
+                    )
+                }) {
+                Some(why) => Some(Hold::Limit(why)),
+                None => start_blocked(git, &settings, &active, &machine)?.map(Hold::Blocked),
+            };
         let was_queued = match store.queue_put_first(&root, feature, chosen.as_ref(), "web", now) {
             Ok(was_queued) => was_queued,
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -833,7 +796,6 @@ impl StoreProjects {
             Ok(RunStart::Queued(orq_core::redact::redact(why)))
         };
         match hold {
-            Some(Hold::Lane(why)) => return queued(&why),
             Some(Hold::Limit(why)) => {
                 waits.add(feature);
                 return queued(&why);
@@ -1339,7 +1301,8 @@ impl StoreProjects {
             return Ok(None);
         };
         let queue = self.read_queue(&root)?;
-        let wait = self.settings_of_git(&git)?.queue_wait_for_review;
+        let settings = self.settings_of_git(&git)?;
+        let wait = settings.queue_wait_for_review;
         let ledger = read_ledger(&orq_features::ledger_path(&git))?;
         let mut review = if self.roots.database().exists() {
             let store = Store::open(&self.roots.database()).map_err(|error| error.to_string())?;
@@ -1383,13 +1346,9 @@ impl StoreProjects {
             &ledger,
         )?;
         let paused = paused_runs(&RunStore::new(&self.roots.state), &queue);
-        let quick = QuickFixes::of(&ledger);
-        let running = quick.running(&RunStore::new(&self.roots.state), &git);
         let mut answer = queue_json_with(
             &queue,
             &ledger,
-            &quick,
-            running,
             &review,
             &paused,
             &unlanded,
@@ -1402,7 +1361,35 @@ impl StoreProjects {
         if let Some(unpushed) = super::cleanup::unpushed(&root) {
             answer["unpushed"] = unpushed;
         }
+        if queue.paused.is_none() && answer["waiting_for_review"].is_null() && has_next(&answer) {
+            if let Some(held) = self.held_reason(&root, settings.queue_hours.as_deref()) {
+                answer["held"] = json!(held);
+            }
+        }
         Ok(Some(answer))
+    }
+
+    /// Why the queue's next entry is not being started, when the queue page would not say otherwise.
+    fn held_reason(&self, root: &Path, hours: Option<&str>) -> Option<String> {
+        if let Some(server) = self.server.as_deref().filter(|s| s.restart_pending()) {
+            // "Up to": past its `restart_max_wait` a restart waits only for some of the active runs.
+            let waiting = match server.status()["waiting_for"].as_u64().unwrap_or(0) {
+                0 => String::new(),
+                1 => ", waiting for up to 1 run".to_string(),
+                count => format!(", waiting for up to {count} runs"),
+            };
+            return Some(format!("Held: orq serve restarts first{waiting}."));
+        }
+        if after_merge::release_pending(root) {
+            return Some("Held: a merge's release is still landing.".to_string());
+        }
+        let hours = hours.filter(|hours| {
+            !orq_core::project_settings::within_queue_hours(hours, local_minute_of_day())
+        })?;
+        let start = hours.split('-').next().unwrap_or(hours);
+        Some(format!(
+            "Held: outside the queue hours; starts begin at {start}."
+        ))
     }
 
     /// Why a start of `feature` in project `git`, whose ledger is `ledger`, would wait in the queue
@@ -1705,31 +1692,6 @@ pub fn change_queue(
     })
 }
 
-/// Adds `entry`, just approved, to the queue in `store` of the project whose main checkout is `root`
-/// when it is a pending quick fix, so the person approves it once; any other entry is approved, then
-/// queued. Whether it was added (not when it was queued already).
-pub fn queue_approved_quick_fix(
-    store: &Store,
-    root: &Path,
-    entry: &FeatureEntry,
-    by: &str,
-) -> Result<bool, String> {
-    if !entry.quick_fix || entry.status.as_str() != "pending" {
-        return Ok(false);
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs() as i64);
-    let addition = QueueAddition {
-        feature: entry.feature_name.clone(),
-        profiles: None,
-    };
-    store
-        .queue_add(root, &[addition], by, now)
-        .map(|added| !added.is_empty())
-        .map_err(|error| error.to_string())
-}
-
 /// Project `git`'s queue in `store`, whose main checkout is `root`, as `orq queue list` shows it: as
 /// the page does, with the runs in `runs` that wait for review shown so when the project waits for them.
 pub fn project_queue_json(
@@ -1746,13 +1708,9 @@ pub fn project_queue_json(
         .project_settings(root)
         .map_or(true, |stored| stored.settings.queue_wait_for_review);
     let unlanded = unlanded_dependencies(Some(store), runs, git, &queue, &ledger)?;
-    let quick = QuickFixes::of(&ledger);
-    let running = quick.running(runs, git);
     let mut listed = queue_json_with(
         &queue,
         &ledger,
-        &quick,
-        running,
         &in_review(store, runs, &queue, git, wait),
         &paused_runs(runs, &queue),
         &unlanded,
@@ -2089,8 +2047,6 @@ pub fn queue_json(queue: &RunQueue, ledger: &[FeatureEntry]) -> Value {
     queue_json_with(
         queue,
         ledger,
-        &QuickFixes::of(ledger),
-        None,
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
@@ -2139,19 +2095,25 @@ fn paused_reason(runs: &RunStore, run: &str) -> Option<&'static str> {
     None
 }
 
+/// Whether `answer`, a queue as [`queue_json_with`] shows it, has an entry that only a hold on the
+/// whole queue may keep from starting: the next one, or one shown waiting for a slot, which stays so
+/// shown after the slot frees for as long as no round gets to start it.
+fn has_next(answer: &Value) -> bool {
+    answer["entries"].as_array().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry["state"] == "next" || entry["reason"] == LIMIT_WAIT_REASON)
+    })
+}
+
 /// [`queue_json`], with the entries whose run waits for a person's review (`review`: feature to its
 /// open MR's address, if any) shown waiting for review, those whose dependency's work has not
 /// landed (`unlanded`: dependency to why) shown waiting for it, and those whose start was refused
 /// for a run limit (`limit_waits`) shown waiting for a slot, and those whose run is paused
 /// (`paused`: feature to why, see [`paused_runs`]) shown paused.
-/// The quick fixes of the `ledger` are `quick`, and `running` is the quick fix one of the project's
-/// active runs is going on, which the queued quick fixes wait for (see [`QuickFixes::running`]).
-#[allow(clippy::too_many_arguments)]
 fn queue_json_with(
     queue: &RunQueue,
     ledger: &[FeatureEntry],
-    quick: &QuickFixes,
-    running: Option<String>,
     review: &std::collections::HashMap<String, Option<String>>,
     paused: &std::collections::HashMap<String, &'static str>,
     unlanded: &std::collections::HashMap<String, String>,
@@ -2159,28 +2121,11 @@ fn queue_json_with(
 ) -> Value {
     let mut next_given = false;
     let mut waiting_for_review = None;
-    // The quick fix whose run is going, which the other quick fixes wait for: one of the project's
-    // active runs, or else a queued one whose run has not recorded itself yet.
-    let quick_going = running.or_else(|| {
-        queue
-            .entries
-            .iter()
-            .find(|entry| {
-                entry.run.is_some()
-                    && !entry.failed
-                    && entry.skipped.is_none()
-                    && !review.contains_key(&entry.feature)
-                    && quick.starts(entry)
-            })
-            .map(|entry| entry.feature.clone())
-    });
-    let quick_going = quick_going.as_deref();
     // Each entry with where it is listed: those with a run going first, by when it started. The
     // states (and the one `next`) are worked out in the order the queue starts them, not this one.
-    let mut listed: Vec<((u8, (i64, i64)), Value)> = ordered(&queue.entries, ledger, quick)
+    let mut listed: Vec<((u8, (i64, i64)), Value)> = ordered(&queue.entries, ledger)
         .into_iter()
         .map(|entry| {
-            let quick_fix = quick.starts(entry);
             let eligible = || match &entry.action {
                 Some(_) => Ok(()),
                 None => entry_start_wait(ledger, unlanded, entry),
@@ -2192,11 +2137,6 @@ fn queue_json_with(
                 (Some(_), false) if paused.contains_key(&entry.feature) => ("paused", paused.get(&entry.feature).map(|why| why.to_string())),
                 (Some(_), false) => ("running", None),
                 (None, _) => match eligible() {
-                    // One quick fix runs at a time.
-                    Ok(_) if quick_fix && quick_going.is_some() => (
-                        "waiting",
-                        quick_going.map(|going| format!("waiting for the quick fix {going} to finish")),
-                    ),
                     // Still the one to start next, once a slot frees.
                     Ok(_) if limit_waits.contains(&entry.feature) => {
                         next_given = true;
@@ -2223,7 +2163,6 @@ fn queue_json_with(
             let json = json!({
                 "feature": entry.feature,
                 "kind": action.map_or("start", |action| action.kind.as_str()),
-                "quick_fix": quick_fix,
                 "label": entry_label(entry),
                 "members": entry.members,
                 "target_run": action.map(|action| &action.run),
@@ -2411,116 +2350,18 @@ fn run_started_at(run: &str) -> (i64, i64) {
     }
 }
 
-/// The quick fixes of a project's ledger, read from it once per queue operation: each by the id runs
-/// and locks file it under ([`orq_orchestrator::feature_id`]), to its name in the ledger.
-#[derive(Debug, Default)]
-pub(super) struct QuickFixes(std::collections::HashMap<String, String>);
-
-impl QuickFixes {
-    pub(super) fn of(ledger: &[FeatureEntry]) -> Self {
-        Self(
-            orq_orchestrator::quick_fix_ids(
-                ledger
-                    .iter()
-                    .map(|entry| (entry.feature_name.as_str(), entry.quick_fix)),
-            )
-            .into_iter()
-            .collect(),
-        )
-    }
-
-    /// Whether `feature`, a ledger name or a run's feature id, is a quick fix.
-    pub(super) fn named(&self, feature: &str) -> bool {
-        self.0.contains_key(&orq_orchestrator::feature_id(feature))
-    }
-
-    /// Whether queued `entry` starts a quick fix; a group never is one.
-    fn starts(&self, entry: &QueuedFeature) -> bool {
-        entry.action.is_none() && entry.members.is_none() && self.named(&entry.feature)
-    }
-
-    /// The quick fixes' feature ids, as the run store takes them.
-    pub(super) fn ids(&self) -> Vec<String> {
-        self.0.keys().cloned().collect()
-    }
-
-    /// The ledger name of the quick fix a run files under `id`; `id` itself when there is none.
-    fn name_of(&self, id: &str) -> String {
-        self.0.get(id).cloned().unwrap_or_else(|| id.to_string())
-    }
-
-    /// The project's active runs in `runs`, each told a quick fix or not as a start is checked
-    /// against them ([`orq_orchestrator::RunStore::active_lane_runs`]).
-    pub(super) fn active_runs(
-        &self,
-        runs: &RunStore,
-        project_id: &str,
-    ) -> Result<Vec<orq_orchestrator::LaneRun>, String> {
-        runs.active_lane_runs(project_id, &self.ids())
-            .map_err(|error| format!("{error:?}"))
-    }
-
-    /// The ledger name of the quick fix an active run of project `git` in `runs` is going on, if
-    /// any: the one the next quick fix waits for.
-    fn running(&self, runs: &RunStore, git: &orq_git::Project) -> Option<String> {
-        if self.0.is_empty() {
-            return None;
-        }
-        self.active_runs(runs, &orq_git::project_id(git))
-            .ok()?
-            .into_iter()
-            .find(|run| run.quick_fix)
-            .map(|run| self.name_of(&run.feature_id))
-    }
-}
-
 /// Why a Start put first in the queue waits there instead of starting now.
 enum Hold {
-    /// Another quick fix is going.
-    Lane(String),
     /// The project or the machine is at its run limit: waited out, as a round waits.
     Limit(String),
     /// Too little disk, or settings that cannot be read: the queue pauses, as a round pauses.
     Blocked(String),
 }
 
-/// The project's `active` runs, as (run, feature), that count against its run limit for a start
-/// (`start`: whether it starts a quick fix): every run counts, a running quick fix as one like any
-/// other, and a quick fix's start waits (why, as the error) while another quick fix is going: one
-/// quick fix runs at a time.
-pub(super) fn counted_for_start(
-    quick: &QuickFixes,
-    start: Option<bool>,
-    active: Vec<orq_orchestrator::LaneRun>,
-) -> Result<Vec<(String, String)>, String> {
-    let Some(starting_quick) = start else {
-        return Ok(active
-            .into_iter()
-            .map(|run| (run.run_id, run.feature_id))
-            .collect());
-    };
-    orq_orchestrator::quick_fix_lane(starting_quick, active).map_err(|(run, going)| {
-        format!(
-            "the quick fix {} is running ({run}): one quick fix runs at a time",
-            quick.name_of(&going)
-        )
-    })
-}
-
 /// The entries in the order they may start: one never comes before a queued feature it depends on;
-/// otherwise quick fixes come first, the oldest first, and then the queue's own order holds.
-fn ordered<'a>(
-    entries: &'a [QueuedFeature],
-    ledger: &[FeatureEntry],
-    quick: &QuickFixes,
-) -> Vec<&'a QueuedFeature> {
+/// otherwise the queue's own order holds.
+fn ordered<'a>(entries: &'a [QueuedFeature], ledger: &[FeatureEntry]) -> Vec<&'a QueuedFeature> {
     use std::collections::BTreeSet;
-    let quick_at: Vec<bool> = entries.iter().map(|entry| quick.starts(entry)).collect();
-    // What picks among the entries free to go: a quick fix by when it was added, then the position.
-    let rank = |at: usize| {
-        let quick = quick_at[at];
-        (!quick, if quick { entries[at].added_at } else { 0 }, at)
-    };
     // A group's entry stands for each of its members, and waits on what they depend on outside it.
     let position: HashMap<&str, usize> = entries
         .iter()
@@ -2545,20 +2386,19 @@ fn ordered<'a>(
         }
     }
     let mut remaining: BTreeSet<usize> = (0..entries.len()).collect();
-    let mut free: BTreeSet<(bool, i64, usize)> = (0..entries.len())
+    let mut free: BTreeSet<usize> = (0..entries.len())
         .filter(|&at| waiting_on[at] == 0)
-        .map(rank)
         .collect();
     let mut placed = Vec::with_capacity(entries.len());
     while let Some(&first) = remaining.first() {
         // A cycle among queued features keeps the queue's own order for what is left.
-        let at = free.pop_first().map_or(first, |(_, _, at)| at);
+        let at = free.pop_first().unwrap_or(first);
         remaining.remove(&at);
         placed.push(&entries[at]);
         for &next in &dependents[at] {
             waiting_on[next] -= 1;
             if waiting_on[next] == 0 && remaining.contains(&next) {
-                free.insert(rank(next));
+                free.insert(next);
             }
         }
     }
@@ -3034,46 +2874,27 @@ fn local_minute_of_day() -> u16 {
     (tm.tm_hour * 60 + tm.tm_min) as u16
 }
 
-/// When the first entry of project `git`'s queue at `root` that may start now was added, a quick fix
-/// before any other entry; a queue with none comes last. A quick fix may not start while one of the
-/// project's runs, or one this round started (`round_runs`), holds its quick-fix lane.
-fn oldest_waiting(
-    store: &Store,
-    runs: &RunStore,
-    git: &orq_git::Project,
-    root: &Path,
-    round_runs: &[RoundStart],
-) -> (bool, i64) {
+/// When the first entry of project `git`'s queue at `root` that may start now was added; a queue with
+/// none comes last.
+fn oldest_waiting(store: &Store, runs: &RunStore, git: &orq_git::Project, root: &Path) -> i64 {
     let queue = store.queue(root).unwrap_or_default();
     // An entry still waiting on its dependencies cannot take a slot, so it does not count.
     let ledger = read_ledger(&orq_features::ledger_path(git)).unwrap_or_default();
     let unlanded =
         unlanded_dependencies(Some(store), runs, git, &queue, &ledger).unwrap_or_default();
-    let quick = QuickFixes::of(&ledger);
-    let project_id = orq_git::project_id(git);
-    let lane_taken = || {
-        round_runs
-            .iter()
-            .any(|start| start.project == project_id && start.quick_fix)
-            || quick
-                .active_runs(runs, &project_id)
-                .is_ok_and(|active| active.iter().any(|run| run.quick_fix))
-    };
-    let lane_taken = queue.entries.iter().any(|entry| quick.starts(entry)) && lane_taken();
     let may_start = |entry: &&QueuedFeature| {
         entry.run.is_none()
             && !entry.failed
             && entry.skipped.is_none()
-            && !(lane_taken && quick.starts(entry))
             && (entry.action.is_some() || entry_start_wait(&ledger, &unlanded, entry).is_ok())
     };
     queue
         .entries
         .iter()
         .filter(may_start)
-        .map(|entry| (!quick.starts(entry), entry.added_at))
+        .map(|entry| entry.added_at)
         .min()
-        .unwrap_or((true, i64::MAX))
+        .unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
@@ -3115,7 +2936,6 @@ mod tests {
             held_on: None,
             held_by: None,
             kind: Default::default(),
-            quick_fix: false,
             effort: None,
             model: None,
         }
@@ -3155,7 +2975,7 @@ mod tests {
             .collect();
         let entries: Vec<_> = (0..3000).rev().map(|i| queued(name(i))).collect();
         let started = std::time::Instant::now();
-        let order: Vec<&str> = super::ordered(&entries, &ledger, &super::QuickFixes::of(&ledger))
+        let order: Vec<&str> = super::ordered(&entries, &ledger)
             .into_iter()
             .map(|e| e.feature.as_str())
             .collect();
@@ -3252,7 +3072,7 @@ mod tests {
             .into_iter()
             .map(queued)
             .collect();
-        let order: Vec<&str> = super::ordered(&entries, &ledger, &super::QuickFixes::of(&ledger))
+        let order: Vec<&str> = super::ordered(&entries, &ledger)
             .into_iter()
             .map(|e| e.feature.as_str())
             .collect();

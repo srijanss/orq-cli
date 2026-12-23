@@ -1,46 +1,19 @@
 //! `/api/projects/{id}/reviews` takes the same filter, sort and cursor parameters as the runs list.
 
-use crate::web_deps;
+use crate::support::{self, git_repo, plain_provider, project_id, send};
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use orq_core::remote_inbox::{handle_with, RemoteConfig, Request};
-use orq_core::storage::StorageRoots;
 use orq_core::store::Store;
-use orq_remote::projects::StoreProjects;
 use serde_json::{json, Value};
 
-fn git_repo(root: &Path, name: &str) -> PathBuf {
-    let path = root.join(name);
-    std::fs::create_dir_all(&path).unwrap();
-    assert!(Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&path)
-        .status()
-        .unwrap()
-        .success());
-    path
-}
-
 fn setup(label: &str) -> impl Fn(&str) -> (u16, Value) {
-    let base = web_deps::private_temp_dir(label);
-    let scan = base.join("code");
-    let alpha = git_repo(&scan, "alpha");
-    let roots = StorageRoots {
-        data: base.join("data"),
-        config: base.join("config"),
-        state: base.join("state"),
-        cache: base.join("cache"),
-    };
-    roots.create_all().unwrap();
-    let key = orq_git::project_id(&orq_git::resolve_project(&alpha).unwrap());
-    let store = Store::open(&roots.database()).unwrap();
+    let s = support::setup(label);
+    let key = project_id(&git_repo(&s.scan, "alpha"));
+    let store = Store::open(&s.roots.database()).unwrap();
     for (n, status) in [(1, "current"), (2, "stale"), (3, "current")] {
         let report = serde_json::to_vec(&json!({"status": status, "summary": {"files_changed": 1, "added": 1, "deleted": 0}, "files": [], "tests": {"status": "passed", "commands": []}, "risks": [], "rounds": [], "gaps": []})).unwrap();
         store
             .save_review(
-                &roots.data,
+                &s.roots.data,
                 &format!("run-{n}"),
                 &key,
                 &format!("f{n}"),
@@ -49,27 +22,8 @@ fn setup(label: &str) -> impl Fn(&str) -> (u16, Value) {
             )
             .unwrap();
     }
-    let provider = StoreProjects::new(roots.clone(), scan);
-    let config = RemoteConfig {
-        token: "tok".into(),
-    };
-    move |path: &str| {
-        let request = Request {
-            method: "GET",
-            path,
-            peer: "127.0.0.1".parse().unwrap(),
-            authorization: Some("Bearer tok"),
-        };
-        let r = handle_with(
-            &roots,
-            &config,
-            "server-project",
-            "server",
-            &request,
-            &provider,
-        );
-        (r.status, r.body)
-    }
+    let provider = plain_provider(&s);
+    move |path: &str| send(&s.roots, &provider, "GET", path, b"")
 }
 
 fn ids(body: &Value) -> Vec<String> {

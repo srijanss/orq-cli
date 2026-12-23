@@ -150,11 +150,13 @@ impl CliLauncher {
     /// Checks and then starts a detached `orq run` of `features`, one feature or a group run of several
     /// in the order given, with the chosen profiles or, without a choice, none named, so the run picks
     /// its agents as it does on the command line: the project's own, else the machine's.
+    /// `target_pulled` when the queue pulled the target just before, so the run does not pull it again.
     fn launch(
         &self,
         repo: &Path,
         features: &[String],
         chosen: Option<&orq_core::remote_inbox::LaunchProfiles>,
+        target_pulled: bool,
     ) -> Result<String, LaunchError> {
         let feature = features.first().map(String::as_str).unwrap_or_default();
         let refused = |reason: String| LaunchError::Refused(without_paths(&reason));
@@ -190,6 +192,9 @@ impl CliLauncher {
                 args[at + 1] = features.join(",").into();
             }
         }
+        if target_pulled {
+            args.push("--target-pulled".into());
+        }
         let mut check = args.clone();
         check.push("--check".into());
         let (checked, _, check_err) = self.run(&check)?;
@@ -207,7 +212,7 @@ impl CliLauncher {
 
 impl RunLauncher for CliLauncher {
     fn start(&self, repo: &Path, feature: &str) -> Result<String, LaunchError> {
-        self.launch(repo, &[feature.to_string()], None)
+        self.launch(repo, &[feature.to_string()], None, false)
     }
 
     fn start_group(
@@ -216,7 +221,7 @@ impl RunLauncher for CliLauncher {
         features: &[String],
         profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
     ) -> Result<String, LaunchError> {
-        self.launch(repo, features, profiles)
+        self.launch(repo, features, profiles, false)
     }
 
     fn start_with(
@@ -225,7 +230,17 @@ impl RunLauncher for CliLauncher {
         feature: &str,
         profiles: &orq_core::remote_inbox::LaunchProfiles,
     ) -> Result<String, LaunchError> {
-        self.launch(repo, &[feature.to_string()], Some(profiles))
+        self.launch(repo, &[feature.to_string()], Some(profiles), false)
+    }
+
+    fn start_queued(
+        &self,
+        repo: &Path,
+        features: &[String],
+        _group: bool,
+        profiles: Option<&orq_core::remote_inbox::LaunchProfiles>,
+    ) -> Result<String, LaunchError> {
+        self.launch(repo, features, profiles, true)
     }
 
     fn start_warning(&self, repo: &Path) -> Option<String> {

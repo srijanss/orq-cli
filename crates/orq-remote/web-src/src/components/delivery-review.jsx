@@ -1,5 +1,7 @@
-// A run's delivery review: its verdict, a row per area (those with findings first and by severity, the
-// ones that do not apply collapsed) and what was found where.
+// A run's delivery review: its summary and recommendation (or, for a review from before them, its verdict),
+// what was found where, by what to do about it when the reviewer said so, and a line naming the areas without
+// a finding. A review that says what it checked in each area has a row per area first (those with findings
+// first and by severity, the ones that do not apply collapsed).
 import { useState } from "react";
 import { actionRequest, controlPath, jsonOrNull } from "../api.js";
 import { StatusPill } from "../badge.jsx";
@@ -7,16 +9,26 @@ import { Icon } from "../icons.jsx";
 import { Confirm } from "./dialogs.jsx";
 
 const VERDICTS = { ready: "Ready", "check findings": "Check findings", hold: "Hold" };
+const RECOMMENDATIONS = { keep: "Keep", "keep, fix later": "Keep, fix later", "fix now": "Fix now" };
+// What a finding calls for, in the order the page lists them, each with its heading.
+const ACTIONS = [["fix now", "Fix now"], ["new feature", "New feature"], ["optional", "Optional"], ["no action", "No action"]];
 const AREA_VERDICTS = { ok: "OK", findings: "Findings", "not applicable": "Not applicable" };
-const SEVERITIES = ["critical", "high", "medium"];
-const SEVERITY_NAMES = { critical: "Critical", high: "High", medium: "Medium" };
+const SEVERITIES = ["critical", "high", "medium", "low"];
+const SEVERITY_NAMES = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
 
 const named = (names, value) => (Object.hasOwn(names, value) ? names[value] : String(value));
 
 const VERDICT_PILLS = { ready: ["check", "status-completed"], "check findings": ["alert", "status-waiting"], hold: ["pause", "status-failed"], unavailable: ["flag", "neutral"] };
 
-// The verdict beside a run in a list, in words and an icon; nothing for a run without a delivery review.
-export function DeliveryPill({ verdict }) {
+const RECOMMENDATION_PILLS = { keep: ["check", "status-completed"], "keep, fix later": ["alert", "status-waiting"], "fix now": ["pause", "status-failed"] };
+
+// The recommendation beside a run in a list, or for a review from before them its verdict, in words and an
+// icon; nothing for a run without a delivery review.
+export function DeliveryPill({ verdict, recommendation }) {
+  if (Object.hasOwn(RECOMMENDATION_PILLS, recommendation)) {
+    const [icon, tone] = RECOMMENDATION_PILLS[recommendation];
+    return <StatusPill label={"Delivery: " + RECOMMENDATIONS[recommendation].toLowerCase()} icon={icon} tone={tone} data-delivery-recommendation={recommendation} />;
+  }
   if (!Object.hasOwn(VERDICT_PILLS, verdict)) return null;
   const [icon, tone] = VERDICT_PILLS[verdict];
   const word = verdict === "unavailable" ? "Unavailable" : VERDICTS[verdict];
@@ -41,6 +53,23 @@ function Area({ area }) {
       <p className="muted">{area.checked}</p>
     </li>
   );
+}
+
+// One line naming the areas with `verdict`; nothing when there are none.
+function CleanAreas({ verdict, areas }) {
+  const titles = areas.filter((area) => area.verdict === verdict).map((area) => area.title);
+  if (titles.length === 0) return null;
+  return <p className="muted" data-delivery-areas={verdict}>{AREA_VERDICTS[verdict] + ": " + titles.join(", ")}</p>;
+}
+
+// The tokens the review used, and what they cost when that is known; nothing for a review without the numbers.
+function Usage({ usage }) {
+  if (usage === null || typeof usage !== "object") return null;
+  const parts = [["input", "input"], ["cached_input", "cached input"], ["output", "output"]];
+  if (!parts.every(([key]) => Number.isFinite(usage[key]))) return null;
+  const tokens = parts.map(([key, name]) => usage[key].toLocaleString("en-US") + " " + name).join(", ");
+  const cost = !Number.isFinite(usage.cost_usd) ? "" : usage.cost_usd < 0.01 ? " · under $0.01" : " · $" + usage.cost_usd.toFixed(2);
+  return <p className="muted" data-delivery-usage>{"Tokens: " + tokens + cost}</p>;
 }
 
 // A place in the diff: a link to its line in the review request, or a button that opens its hunk here.
@@ -70,6 +99,7 @@ function Finding({ finding, title, index, choose }) {
       </p>
       <Place place={finding} />
       <p>{finding.problem}</p>
+      {typeof finding.why === "string" ? <p className="muted" data-delivery-why>{finding.why}</p> : null}
       <dl>
         <dt>Failure scenario</dt>
         <dd>{finding.failure_scenario}</dd>
@@ -127,6 +157,19 @@ function SendBack({ runId, control, chosen, left }) {
   );
 }
 
+// The reviewer's summary, then what it recommends and why.
+export function DeliverySummary({ summary, recommendation, reason }) {
+  return (
+    <div data-delivery-summary>
+      {typeof summary === "string" ? <p>{summary}</p> : null}
+      <p data-delivery-recommendation={recommendation}>
+        <strong>{named(RECOMMENDATIONS, recommendation)}</strong>
+        {typeof reason === "string" ? <span className="muted">{reason}</span> : null}
+      </p>
+    </div>
+  );
+}
+
 export function DeliveryReview({ review, runId, control }) {
   if (review.status === "unavailable") {
     return (
@@ -142,7 +185,8 @@ function Reviewed({ review, runId, control }) {
   const areas = Array.isArray(review.areas) ? review.areas : [];
   // Each finding keeps its place in the review, which a send back names, however the page orders them.
   const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
-  const [chosen, setChosen] = useState(() => new Set());
+  // A send back starts with the findings the reviewer says to fix now.
+  const [chosen, setChosen] = useState(() => new Set(Array.isArray(review.preselected) ? review.preselected.filter((index) => Number.isInteger(index) && index >= 0 && index < found.length) : []));
   const toggle = (index) => setChosen((was) => {
     const now = new Set(was);
     if (now.has(index)) now.delete(index);
@@ -155,17 +199,28 @@ function Reviewed({ review, runId, control }) {
   const titles = new Map(areas.map((area) => [area.area, area.title]));
   const look = Array.isArray(review.where_to_look) ? review.where_to_look : [];
   const fixes = Array.isArray(review.fix_commits) ? review.fix_commits : [];
+  // A review that says what it checked in each area shows them all; a later one only names those without a finding.
+  const described = areas.some((area) => typeof area.checked === "string");
   const apply = areas.filter((area) => area.verdict !== "not applicable");
   const rest = areas.filter((area) => area.verdict === "not applicable");
   const clean = (area) => (area.verdict === "findings" ? 0 : 1);
   const ordered = [...apply].sort((a, b) => clean(a) - clean(b) || rank(a.severity) - rank(b.severity));
+  // A review from before recommendations has none, and shows its verdict and its findings by severity.
+  const recommended = typeof review.recommendation === "string";
+  const shownFinding = ({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />;
+  const known = (action) => ACTIONS.some(([name]) => name === action);
+  const groups = ACTIONS.map(([action, heading]) => [action, heading, found.filter(({ finding }) => (known(finding.action) ? finding.action : "no action") === action)]).filter(([, , items]) => items.length > 0);
   return (
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
-      <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
+      {recommended ? (
+        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} />
+      ) : (
+        <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
+      )}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
-      <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul>
-      {rest.length > 0 ? (
+      {described ? <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul> : null}
+      {described && rest.length > 0 ? (
         <details data-delivery-not-applicable>
           <summary>{"Not applicable (" + rest.length + ")"}</summary>
           <ul className="delivery-areas">{rest.map((area) => <Area key={area.area} area={area} />)}</ul>
@@ -174,11 +229,22 @@ function Reviewed({ review, runId, control }) {
       {found.length > 0 ? (
         <>
           <h4>Findings</h4>
-          <ul className="delivery-findings">{found.map(({ finding, index }) => <Finding key={index} finding={finding} index={index} choose={choose} title={titles.get(finding.area) ?? finding.area} />)}</ul>
+          {recommended ? groups.map(([action, heading, items]) => (
+            <div key={action} data-delivery-action-group={action}>
+              <h5>{heading}</h5>
+              <ul className="delivery-findings">{items.map(shownFinding)}</ul>
+            </div>
+          )) : <ul className="delivery-findings">{found.map(shownFinding)}</ul>}
           {sending ? <SendBack runId={runId} control={control} chosen={chosen} left={left} /> : null}
           {left === 0 ? <p className="muted" data-send-back-spent>Sent back twice already: it cannot be sent back again.</p> : null}
         </>
       ) : null}
+      {described ? null : (
+        <>
+          <CleanAreas verdict="ok" areas={areas} />
+          <CleanAreas verdict="not applicable" areas={areas} />
+        </>
+      )}
       {look.length > 0 ? (
         <>
           <h4>Where to look</h4>
@@ -208,6 +274,7 @@ function Reviewed({ review, runId, control }) {
           </ul>
         </>
       ) : null}
+      <Usage usage={review.usage} />
     </section>
   );
 }
