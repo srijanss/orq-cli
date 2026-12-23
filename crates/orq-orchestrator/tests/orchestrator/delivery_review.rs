@@ -1299,39 +1299,49 @@ fn a_pi_whose_events_hold_no_answer_is_asked_again_for_plain_text() {
 }
 
 #[test]
-fn a_pi_whose_model_failed_gives_no_answer_and_says_why() {
-    let failed = json!({"type": "message_end", "message": {
-        "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "429 slow down"}});
-    let events = vec![
-        pi_message("reading", pi_usage(1, 1, 1, 0.1)),
-        failed.to_string(),
+fn a_pi_whose_model_failed_gives_no_answer_and_only_the_status_of_its_error() {
+    let cases = [
+        ("status", "error", "429 slow down", "failed (status 429)"),
+        ("no-status", "error", "4290 slow down", "failed"),
+        ("aborted", "aborted", "", "failed"),
+        ("length", "length", "", "stopped at its output limit"),
     ];
-    let mut reviewer = pi_events("model-failed", &[events]);
+    for (tag, stop, error, expected) in cases {
+        let failed = json!({"type": "message_end", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "half an ans"}],
+            "stopReason": stop, "errorMessage": error}});
+        let events = vec![
+            pi_message("reading", pi_usage(1, 1, 1, 0.1)),
+            failed.to_string(),
+        ];
+        let mut reviewer = pi_events(&format!("model-{tag}"), &[events]);
 
-    let reason = review_error(&mut reviewer);
+        let reason = review_error(&mut reviewer);
 
-    assert!(reason.contains("429 slow down"), "{reason}");
+        assert_eq!(
+            reason,
+            format!("the delivery reviewer's model {expected}"),
+            "{tag}"
+        );
+    }
 }
 
 #[test]
-fn a_secret_in_the_models_error_is_not_stored_even_when_the_error_is_cut_inside_it() {
-    let secret = "ghp_0123456789abcdefghij0123";
-    for padding in [0, 1000] {
-        let tag = format!("secret-error-{padding}");
-        let w = world(&tag);
-        let error = format!("{} refused {secret}", "x".repeat(padding));
-        let failed = json!({"type": "message_end", "message": {
-            "role": "assistant", "content": [], "stopReason": "error", "errorMessage": error}});
-        let mut reviewer = pi_events(&tag, &[vec![failed.to_string()]]);
+fn the_text_of_the_models_error_is_never_stored() {
+    let w = world("secret-error");
+    let failed = json!({"type": "message_end", "message": {
+        "role": "assistant", "content": [], "stopReason": "error",
+        "errorMessage": "401 Invalid API key: opaque-credential"}});
+    let mut reviewer = pi_events("secret-error", &[vec![failed.to_string()]]);
 
-        run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
+    run_delivery_review(&w.store, "run-1", &request(), &mut reviewer).unwrap();
 
-        let stored = stored(&w).to_string();
-        let events = format!("{:?}", w.store.events("run-1").unwrap());
-        for kept in [stored, events] {
-            assert!(kept.contains("refused"), "{kept}");
-            assert!(!kept.contains("ghp_"), "{kept}");
-        }
+    let stored = stored(&w).to_string();
+    let events = format!("{:?}", w.store.events("run-1").unwrap());
+    for kept in [stored, events] {
+        assert!(kept.contains("401"), "{kept}");
+        assert!(!kept.contains("Invalid API key"), "{kept}");
+        assert!(!kept.contains("opaque-credential"), "{kept}");
     }
 }
 

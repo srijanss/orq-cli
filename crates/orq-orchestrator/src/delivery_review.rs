@@ -93,7 +93,7 @@ enum Printed {
     Answer(ReviewerAnswer),
     /// Events, none of them an answer orq can read.
     NoAnswer,
-    /// The model failed, and why.
+    /// The model failed, and how, in orq's own words.
     Failed(String),
     /// More than the answer limit.
     TooLong,
@@ -153,9 +153,10 @@ fn pi_output(out: ChildStdout) -> Printed {
                     answer = match message["stopReason"].as_str() {
                         // pi's JSON mode can end well although its model failed.
                         Some("error" | "aborted") => {
-                            let why = message["errorMessage"].as_str().unwrap_or("");
-                            Some(Err(why.to_string()))
+                            Some(Err(model_failure(&message["errorMessage"])))
                         }
+                        // Cut short: what it said is not a whole answer.
+                        Some("length") => Some(Err("stopped at its output limit".to_string())),
                         // Said on the way to a tool call: the answer is still to come, and may be
                         // on a line that is passed over.
                         Some("toolUse") => None,
@@ -177,6 +178,17 @@ fn pi_output(out: ChildStdout) -> Printed {
     };
     let usage = TokenUsage::total(used);
     Printed::Answer(ReviewerAnswer { text, usage })
+}
+
+/// What orq says of a model's error: that it failed, and the HTTP status its text starts with, if
+/// any. The rest of the provider's text is never kept, as it can hold a secret.
+fn model_failure(error: &Value) -> String {
+    let first = error.as_str().and_then(|e| e.split_whitespace().next());
+    let status = first.and_then(|word| word.trim_end_matches(':').parse::<u16>().ok());
+    match status.filter(|status| (400..600).contains(status)) {
+        Some(status) => format!("failed (status {status})"),
+        None => "failed".to_string(),
+    }
 }
 
 /// The text parts of a pi message, without its thinking and tool calls.
@@ -242,12 +254,7 @@ fn run_agent_logged(
         Some(Printed::TooLong) => {
             return Err(format!("the {role}'s answer is over {MAX_ANSWER} bytes"))
         }
-        Some(Printed::Failed(why)) => {
-            // Redacted before it is cut: part of a secret is not known for one.
-            let why = orq_core::redact::redact(&why);
-            let why = cut(&why, INVALID_REASON_LIMIT);
-            return Err(format!("the {role}'s model failed: {why}"));
-        }
+        Some(Printed::Failed(how)) => return Err(format!("the {role}'s model {how}")),
         Some(Printed::Answer(answer)) => Some(answer),
         Some(Printed::NoAnswer) | None => None,
     };
