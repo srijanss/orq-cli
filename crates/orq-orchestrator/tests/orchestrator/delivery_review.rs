@@ -1224,11 +1224,13 @@ fn pi_usage(input: u64, cached: u64, output: u64, cost: f64) -> Value {
         "totalTokens": input + cached + output, "cost": {"total": cost}})
 }
 
-/// A pi reviewer that prints the events of `sessions`, one session per time it is asked.
+/// A pi reviewer that prints the events of `sessions`, one session per time it is asked for them;
+/// asked without its (or claude's) JSON mode, it answers `the-answer` in plain text.
 fn pi_events(tag: &str, sessions: &[Vec<String>]) -> AgentDeliveryReviewer {
     let (reviewer, dir) = pi_reviewer(
         tag,
-        "echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
+        "case \"$*\" in *'--mode json'*|*'--output-format json'*) ;; *) echo the-answer; exit;; esac\n\
+         echo asked >> asked\ncat \"session-$(wc -l < asked | tr -d ' ')\"\n",
         Duration::from_secs(30),
     );
     for (n, events) in sessions.iter().enumerate() {
