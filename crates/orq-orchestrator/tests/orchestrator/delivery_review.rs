@@ -1137,6 +1137,222 @@ fn a_send_back_starts_with_the_fix_now_findings_chosen() {
     assert_eq!(fix_now_findings(&stored(&w)), Vec::<usize>::new());
 }
 
+// ---------------------------------------------------------------- the second look at "fix now"
+
+/// A reviewer, and the second agent asked to judge its "fix now" findings.
+struct FakeAgents<Second> {
+    reviewer: FakeReviewer,
+    second: Second,
+}
+
+impl<Second: DeliveryReviewer> DeliveryReviewer for FakeAgents<Second> {
+    fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+        self.reviewer.review(prompt)
+    }
+
+    fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
+        self.second.review(prompt)
+    }
+}
+
+/// A review whose findings 1 and 2 are "fix now" and 0 is not, with `second` to judge them.
+fn fix_now_review<Second>(second: Second) -> FakeAgents<Second> {
+    let findings = json!([
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("security", "high", "fix now", "a real 500"),
+        acted_finding("regression", "critical", "fix now", "an old route breaks"),
+    ]);
+    FakeAgents {
+        reviewer: FakeReviewer::answering(vec![Ok(recommended_answer("fix now", findings))]),
+        second,
+    }
+}
+
+/// The run's detail after `agents` reviewed the run.
+fn reviewed_detail(w: &World, agents: &mut dyn DeliveryReviewer) -> String {
+    match run_delivery_review(&w.store, "run-1", &request(), agents).unwrap() {
+        DeliveryReviewOutcome::Reviewed(review) => review.detail().unwrap(),
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+#[test]
+fn a_fix_now_finding_the_second_look_skips_is_stored_with_why_and_not_ticked() {
+    let w = world("second-look");
+    let judged = json!({"answers": [
+        {"finding": 1, "answer": "skip", "reason": "mine.txt is never served."},
+        {"finding": 2, "answer": "worth fixing", "reason": "The old route reads mine.txt."},
+    ]});
+    let second = pi_events(
+        "second-look",
+        &[vec![pi_message(
+            &judged.to_string(),
+            pi_usage(10, 20, 3, 0.5),
+        )]],
+    );
+    let mut agents = fix_now_review(second);
+
+    let detail = reviewed_detail(&w, &mut agents);
+
+    let first = stored(&w);
+    assert_eq!(first["second_look"]["answers"], judged["answers"]);
+    assert_eq!(
+        first["second_look"]["usage"],
+        json!({"input": 10, "cached_input": 20, "output": 3, "cost_usd": 0.5})
+    );
+    assert_eq!(first["review"]["recommendation"], "fix now");
+    assert_eq!(first["review"]["findings"][1]["action"], "fix now");
+    assert_eq!(fix_now_findings(&first), vec![2]);
+    assert!(detail.contains("1 of 2 worth fixing"), "{detail}");
+
+    // The same diff again: the review stands with its second look, and nobody is asked.
+    reviewed_detail(&w, &mut agents);
+    assert_eq!(stored(&w)["second_look"], first["second_look"]);
+}
+
+#[test]
+fn a_second_look_that_gives_no_answer_keeps_the_review_and_its_ticks() {
+    let wait = Duration::from_secs(30);
+    let unanswered = r#"{"answers": [{"finding": 0, "answer": "skip", "reason": "not asked"}]}"#;
+    let cases = [
+        ("failed", "exit 3\n".to_string(), wait),
+        ("late", "sleep 60\n".to_string(), Duration::from_secs(1)),
+        ("unreadable", "echo looks fine\n".to_string(), wait),
+        ("other-findings", format!("echo '{unanswered}'\n"), wait),
+    ];
+    for (tag, body, timeout) in cases {
+        let w = world(&format!("second-look-{tag}"));
+        let (second, _dir) = pi_reviewer(&format!("second-look-{tag}"), &body, timeout);
+
+        let detail = reviewed_detail(&w, &mut fix_now_review(second));
+
+        let stored = stored(&w);
+        assert_eq!(stored["status"], "reviewed", "{tag}: {stored}");
+        assert_eq!(stored["second_look"]["status"], "missing", "{tag}");
+        let reason = stored["second_look"]["reason"].as_str().unwrap();
+        assert!(!reason.is_empty(), "{tag}");
+        assert_eq!(fix_now_findings(&stored), vec![1, 2], "{tag}");
+        assert!(!detail.contains("worth fixing"), "{tag}: {detail}");
+    }
+}
+
+#[test]
+fn a_finding_the_second_look_does_not_judge_clearly_stays_ticked_without_an_answer() {
+    let skip = json!({"finding": 2, "answer": "skip", "reason": "No route changed."});
+    let cases = [
+        ("left-out", json!([])),
+        (
+            "other-word",
+            json!([{"finding": 1, "answer": "maybe", "reason": "hm"}]),
+        ),
+        ("no-reason", json!([{"finding": 1, "answer": "skip"}])),
+        (
+            "both",
+            json!([
+                {"finding": 1, "answer": "skip", "reason": "wrong"},
+                {"finding": 1, "answer": "worth fixing", "reason": "right"},
+            ]),
+        ),
+    ];
+    for (tag, mut answers) in cases {
+        let w = world(&format!("not-judged-{tag}"));
+        answers.as_array_mut().unwrap().push(skip.clone());
+        let said = json!({ "answers": answers }).to_string();
+        let mut agents = fix_now_review(FakeReviewer::answering(vec![Ok(said)]));
+
+        let detail = reviewed_detail(&w, &mut agents);
+
+        let stored = stored(&w);
+        assert_eq!(stored["second_look"]["answers"], json!([skip]), "{tag}");
+        assert_eq!(fix_now_findings(&stored), vec![1], "{tag}");
+        assert!(detail.contains("none worth fixing"), "{tag}: {detail}");
+        assert!(detail.contains("1 not judged"), "{tag}: {detail}");
+    }
+}
+
+#[test]
+fn a_review_with_nothing_to_fix_now_asks_no_second_agent() {
+    let w = world("no-second-look");
+    let findings = json!([acted_finding("testing", "low", "optional", "tidier")]);
+    let mut agents = FakeAgents {
+        reviewer: FakeReviewer::answering(vec![Ok(recommended_answer("keep", findings))]),
+        second: FakeReviewer::answering(vec![]),
+    };
+
+    reviewed_detail(&w, &mut agents);
+
+    assert!(agents.second.prompts.is_empty());
+    assert!(stored(&w).get("second_look").is_none());
+}
+
+#[test]
+fn a_review_stored_before_second_looks_ticks_every_fix_now_finding() {
+    let findings = json!([
+        acted_finding("security", "high", "fix now", "a real 500"),
+        acted_finding("complexity", "low", "optional", "tidier"),
+        acted_finding("regression", "high", "fix now", "an old route"),
+    ]);
+    let old = json!({"status": "reviewed", "review": {"findings": findings}});
+
+    assert_eq!(fix_now_findings(&old), vec![0, 2]);
+}
+
+#[test]
+fn the_second_agent_is_given_the_fix_now_findings_the_features_and_the_diff() {
+    let w = world("second-look-asked");
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+    reviewed_detail(&w, &mut agents);
+
+    let [asked] = &agents.second.prompts[..] else {
+        panic!("asked once: {:?}", agents.second.prompts);
+    };
+    for given in [
+        "a real 500",
+        "an old route breaks",
+        "COM-02: write mine.txt",
+        "+mine",
+    ] {
+        assert!(asked.contains(given), "{given} is in {asked}");
+    }
+    assert!(!asked.contains("tidier"), "only the fix now ones: {asked}");
+}
+
+#[test]
+fn a_secret_cut_by_the_reasons_length_limit_is_not_stored() {
+    let w = world("second-look-secret");
+    let reason = format!("{} ghp_0123456789abcdefghij0123", "a".repeat(1005));
+    let said = json!({"answers": [{"finding": 1, "answer": "skip", "reason": reason}]});
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![Ok(said.to_string())]));
+
+    reviewed_detail(&w, &mut agents);
+
+    let stored = stored(&w)["second_look"]["answers"][0]["reason"].clone();
+    let stored = stored.as_str().unwrap();
+    assert!(!stored.contains("ghp_"), "{stored}");
+    assert!(stored.len() <= 1024, "{}", stored.len());
+}
+
+#[test]
+fn the_second_agent_gets_no_tool_that_can_write_or_run_commands() {
+    for (harness, tools) in [("pi", "read,grep,find,ls"), ("claude", "Read,Grep,Glob")] {
+        let (mut agent, dir) = pi_reviewer(
+            &format!("second-agent-{harness}"),
+            "printf '%s\\n' \"$@\" > args\necho the-answer\n",
+            Duration::from_secs(30),
+        );
+        agent.agent.harness = harness.to_string();
+
+        let answer = agent.second_look("the prompt").unwrap();
+
+        assert_eq!(answer.text.trim(), "the-answer", "{harness}");
+        let args = fs::read_to_string(dir.join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        let at = args.iter().position(|a| *a == "--tools").expect("--tools");
+        assert_eq!(args[at + 1], tools, "{args:?}");
+    }
+}
+
 #[test]
 fn the_reviewer_is_asked_for_a_summary_a_recommendation_and_an_action_per_finding() {
     let w = world("asked");

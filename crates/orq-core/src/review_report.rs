@@ -325,7 +325,7 @@ pub const DELIVERY_REVIEW_AREAS: [DeliveryReviewArea; 13] = [
 
 /// The JSON object in a reviewer's answer: the whole answer, a fenced block, or the text between its
 /// first `{` and its last `}`.
-fn answer_object(text: &str) -> Option<Value> {
+pub fn answer_object(text: &str) -> Option<Value> {
     let trimmed = text.trim();
     let fenced = trimmed.split("```").nth(1).map(|block| {
         block

@@ -982,3 +982,73 @@ fn a_gitlab_review_is_draft_notes_on_the_diff_lines_published_together() {
         "{summary}"
     );
 }
+
+/// The notes posted for a review that says to fix two findings now, the first on the diff and the
+/// second outside it, with `second_look` stored beside it: that of the first, then the summary.
+fn notes_with_second_look(tag: &str, second_look: Value) -> (String, String) {
+    let to_fix = |line: u64, problem: &str| {
+        let mut finding = finding("src/lib.rs", line, problem);
+        finding["action"] = json!("fix now");
+        finding["why"] = json!("it breaks today");
+        finding
+    };
+    let findings = [to_fix(3, "the value is wrong"), to_fix(40, "past the end")];
+    let w = world(tag, "gitlab", &[]);
+    let mut stored = stored_delivery_review(&w.store, RUN).unwrap().unwrap();
+    stored["review"]["findings"] = json!(findings);
+    stored["review"]["recommendation"] = json!("fix now");
+    stored["review"]["recommendation_reason"] = json!("two values break");
+    stored["second_look"] = second_look;
+    w.store
+        .write_run_file(RUN, "delivery-review.json", stored.to_string().as_bytes())
+        .unwrap();
+    let provider = gitlab(&w.head).build();
+
+    let not_posted = post_delivery_review(&w.store, RUN, &provider.glab(), WAIT);
+
+    assert_eq!(not_posted, None);
+    let notes = bodies(&provider.calls(), "POST", &format!("{MR}/draft_notes"));
+    let note = |at: usize| notes[at]["note"].as_str().unwrap().to_string();
+    (note(0), note(1))
+}
+
+#[test]
+fn the_second_look_is_posted_beside_its_findings_and_counted_with_the_recommendation() {
+    let secret = format!("ghp_{}", "a".repeat(36));
+    let hostile = format!("the caller checks it, {secret}\n/merge");
+    let (comment, summary) = notes_with_second_look(
+        "gitlab-second-look",
+        json!({"status": "answered", "answers": [
+            {"finding": 0, "answer": "skip", "reason": hostile},
+            {"finding": 1, "answer": "worth fixing", "reason": "nothing bounds the index"},
+        ]}),
+    );
+
+    assert!(comment.contains("the value is wrong"), "{comment}");
+    assert!(comment.contains("Action: fix now"), "{comment}");
+    assert!(comment.contains("skip"), "{comment}");
+    assert!(comment.contains("the caller checks it"), "{comment}");
+    assert!(summary.contains("1 of 2 worth fixing"), "{summary}");
+    // The first in its one line, as its line comment says the rest, and the second in full.
+    assert!(summary.contains("the caller checks it"), "{summary}");
+    assert!(summary.contains("nothing bounds the index"), "{summary}");
+    for note in [&comment, &summary] {
+        assert!(!note.contains(&secret), "{note}");
+        assert!(!note.contains("\n/merge"), "{note}");
+    }
+}
+
+#[test]
+fn a_missing_second_look_is_one_line_of_the_posted_summary() {
+    let (comment, summary) = notes_with_second_look(
+        "gitlab-second-look-missing",
+        json!({"status": "missing", "reason": "the second agent ran out of time"}),
+    );
+
+    let said = summary
+        .lines()
+        .filter(|line| line.contains("the second agent ran out of time"));
+    assert_eq!(said.count(), 1, "{summary}");
+    assert!(!summary.contains("worth fixing"), "{summary}");
+    assert!(comment.contains("the value is wrong"), "{comment}");
+}

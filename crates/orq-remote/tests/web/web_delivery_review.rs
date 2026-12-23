@@ -293,6 +293,91 @@ fn send_back_starts_with_the_fix_now_findings_chosen() {
     );
 }
 
+/// The texts of the page of a review with a "fix now" finding for each of `judged` (what the second
+/// look said of it, if anything) and `second_look`, with `selectors` counted.
+fn second_looked(
+    judged: &[Value],
+    second_look: Value,
+    selectors: &[&str],
+) -> Option<(Value, Vec<String>)> {
+    let findings: Vec<Value> = judged
+        .iter()
+        .map(|judged| {
+            let mut found = acted("high", "fix now", "a 500 on export", "every export fails");
+            if !judged.is_null() {
+                found["second_look"] = judged.clone();
+            }
+            found
+        })
+        .collect();
+    let review = json!({"status": "reviewed", "verdict": "hold", "summary": "Adds the export.",
+        "recommendation": "fix now", "recommendation_reason": "A 500.",
+        "areas": [area("Testing", "high", "findings")], "findings": findings, "where_to_look": [],
+        "usage": {"input": 1234, "cached_input": 0, "output": 321}, "second_look": second_look});
+    let out = page(review, vec![], selectors)?;
+    let texts = last(&out)["settled"]["texts"].as_array().unwrap().iter();
+    let texts = texts.filter_map(Value::as_str).map(str::to_string);
+    let texts = texts.collect();
+    Some((out, texts))
+}
+
+#[test]
+fn the_second_look_shows_beside_its_findings_with_its_count_and_its_tokens_apart() {
+    let judged = [
+        json!({"answer": "skip", "reason": "the caller checks it"}),
+        json!({"answer": "worth fixing", "reason": "nothing catches it"}),
+        Value::Null,
+    ];
+    let looked = json!({"status": "answered", "reason": null,
+        "worth_fixing": "1 of 3 worth fixing, 1 not judged",
+        "usage": {"input": 5678, "cached_input": 0, "output": 90}});
+    let selectors = [
+        "[data-delivery-finding]",
+        "[data-second-look=\"skip\"]",
+        "[data-second-look=\"worth fixing\"]",
+        "[data-second-look]",
+        "[data-second-look-missing]",
+    ];
+
+    let Some((out, texts)) = second_looked(&judged, looked, &selectors) else {
+        return;
+    };
+
+    let counts = selectors.map(|selector| count(&out, selector));
+    assert_eq!(counts, [3, 1, 1, 2, 0], "{texts:?}");
+    let said = |wanted: &[&str]| {
+        let holds = |text: &&String| wanted.iter().all(|word| text.contains(word));
+        texts.iter().filter(holds).count()
+    };
+    assert_eq!(said(&["skip", "the caller checks it"]), 1, "{texts:?}");
+    assert_eq!(
+        said(&["worth fixing", "nothing catches it"]),
+        1,
+        "{texts:?}"
+    );
+    assert_eq!(said(&["Fix now", "1 of 3 worth fixing"]), 1, "{texts:?}");
+    assert_eq!(said(&["1,234"]), 1, "{texts:?}");
+    assert_eq!(said(&["5,678"]), 1, "{texts:?}");
+    assert_eq!(said(&["1,234", "5,678"]), 0, "{texts:?}");
+}
+
+#[test]
+fn a_missing_second_look_is_said_in_one_line() {
+    let missing = json!({"status": "missing", "reason": "it ran out of time", "worth_fixing": null, "usage": null});
+    let selectors = ["[data-second-look-missing]", "[data-second-look]"];
+
+    let Some((out, texts)) = second_looked(&[Value::Null], missing, &selectors) else {
+        return;
+    };
+
+    let counts = selectors.map(|selector| count(&out, selector));
+    assert_eq!(counts, [1, 0], "{texts:?}");
+    let said = texts
+        .iter()
+        .filter(|text| text.contains("it ran out of time"));
+    assert_eq!(said.count(), 1, "{texts:?}");
+}
+
 #[test]
 fn a_review_that_could_not_be_posted_says_so_with_why() {
     let review = json!({"status": "reviewed", "verdict": "ready", "areas": [], "findings": [],

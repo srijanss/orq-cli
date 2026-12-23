@@ -406,8 +406,9 @@ fn texts(list: &serde_json::Value) -> Vec<String> {
 
 /// The delivery review stored with `run`, for its page: why there is none, or its summary and recommendation
 /// (a review from before them has neither), verdict, areas, findings, places to look and tokens used,
-/// redacted. Each finding and place carries a `link` to its line at the reviewed head (at the base for a
-/// deleted file) when the run has a PR/MR, else the `hunk` of the reviewed diff that holds it.
+/// redacted, with what the second look said of its "fix now" findings. Each finding and place carries a
+/// `link` to its line at the reviewed head (at the base for a deleted file) when the run has a PR/MR, else
+/// the `hunk` of the reviewed diff that holds it.
 /// `None` when the run has none (the setting is off, or the stage never ran).
 fn delivery_review_shown(
     roots: &orq_core::storage::StorageRoots,
@@ -415,7 +416,17 @@ fn delivery_review_shown(
     run: &str,
 ) -> Option<serde_json::Value> {
     let stored = orq_orchestrator::stored_delivery_review(store, run).ok()??;
+    let delivered = orq_orchestrator::DeliveryReview { stored };
+    let stored = &delivered.stored;
     let review = &stored["review"];
+    let second_look = stored.get("second_look").map(|looked| {
+        serde_json::json!({
+            "status": looked["status"],
+            "reason": looked["reason"],
+            "usage": looked["usage"],
+            "worth_fixing": delivered.worth_fixing(),
+        })
+    });
     let blobs = |commit: &str| {
         stored[commit]
             .as_str()
@@ -465,14 +476,15 @@ fn delivery_review_shown(
         "recommendation_reason": review["recommendation_reason"],
         "verdict": review["verdict"],
         "areas": review["areas"],
-        "findings": placed(&review["findings"]),
+        "findings": placed(&delivered.judged_findings()),
+        "second_look": second_look,
         "where_to_look": placed(&review["where_to_look"]),
         "fix_commits": stored["fix_commits"],
         "usage": stored["usage"],
         "not_posted": stored["not_posted"],
         "send_back": send_back,
         // The findings a send back starts with chosen.
-        "preselected": orq_orchestrator::fix_now_findings(&stored),
+        "preselected": orq_orchestrator::fix_now_findings(stored),
     });
     let redacted = orq_core::redact::redact_bytes(&serde_json::to_vec(&shown).ok()?);
     serde_json::from_slice(&redacted).ok()

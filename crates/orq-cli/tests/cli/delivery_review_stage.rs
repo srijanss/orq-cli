@@ -261,6 +261,53 @@ fn merging_a_run_anyway_answers_404() {
     assert_eq!(answer.status, 404, "{}", answer.body);
 }
 
+/// The run's implementer (claude), asked with the reviewer's read-only tools, records the arguments
+/// it was started with and answers with `judged`; asked otherwise, it does the run's work.
+fn implementer_judges(w: &World, agent: &FakeAgent, judged: Value) {
+    let bin = w.base.join("bin");
+    let result = json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "result": json!({"answers": judged}).to_string(),
+        "usage": {"input_tokens": 900, "output_tokens": 40},
+    });
+    std::fs::write(bin.join("judged.json"), format!("{result}\n")).unwrap();
+    let second_look = format!(
+        "case \"$*\" in *'--tools Read,Grep,Glob'*) printf '%s\\n' \"$*\" >> '{dir}/second-looks'; cat '{dir}/judged.json'; exit 0;; esac\n{SKIP_GATE_FIX}",
+        dir = bin.display()
+    );
+    agent_script(&bin.join("claude"), &second_look, agent);
+}
+
+#[test]
+fn a_fix_now_finding_is_judged_by_the_runs_implementer_in_a_read_only_session() {
+    let (w, agent) = world("second-look");
+    let mut findings = critical_finding();
+    findings[0]["action"] = json!("fix now");
+    findings[0]["why"] = json!("any user is an admin");
+    reviewer_answers(&w, &answer("hold", findings));
+    implementer_judges(
+        &w,
+        &agent,
+        json!([{"finding": 0, "answer": "skip", "reason": "feature.txt grants nothing."}]),
+    );
+
+    let out = run(&w, &["--delivery", "merge-local", "--model", "run-model"]);
+
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let stored = orq_orchestrator::stored_delivery_review(&w.store(), &w.only_run())
+        .unwrap()
+        .expect("the delivery review is stored with the run");
+    assert_eq!(
+        stored["second_look"]["answers"],
+        json!([{"finding": 0, "answer": "skip", "reason": "feature.txt grants nothing."}]),
+        "{stored}"
+    );
+    let started = std::fs::read_to_string(w.base.join("bin/second-looks")).unwrap();
+    assert!(started.contains("--model run-model"), "{started}");
+}
+
 /// The project's reviewer fails: it says why and exits non-zero.
 fn reviewer_fails(w: &World) {
     write_executable(

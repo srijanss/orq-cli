@@ -62,14 +62,14 @@ function CleanAreas({ verdict, areas }) {
   return <p className="muted" data-delivery-areas={verdict}>{AREA_VERDICTS[verdict] + ": " + titles.join(", ")}</p>;
 }
 
-// The tokens the review used, and what they cost when that is known; nothing for a review without the numbers.
-function Usage({ usage }) {
+// The tokens used, named by `label`, and what they cost when that is known; nothing without the numbers.
+function Usage({ usage, label }) {
   if (usage === null || typeof usage !== "object") return null;
   const parts = [["input", "input"], ["cached_input", "cached input"], ["output", "output"]];
   if (!parts.every(([key]) => Number.isFinite(usage[key]))) return null;
   const tokens = parts.map(([key, name]) => usage[key].toLocaleString("en-US") + " " + name).join(", ");
   const cost = !Number.isFinite(usage.cost_usd) ? "" : usage.cost_usd < 0.01 ? " · under $0.01" : " · $" + usage.cost_usd.toFixed(2);
-  return <p className="muted" data-delivery-usage>{"Tokens: " + tokens + cost}</p>;
+  return <p className="muted" data-delivery-usage>{label + ": " + tokens + cost}</p>;
 }
 
 // A place in the diff: a link to its line in the review request, or a button that opens its hunk here.
@@ -88,8 +88,10 @@ function Place({ place }) {
   );
 }
 
-// A finding; with `choose`, a checkbox that picks it (by `index`, its place in the review) for a send back.
+// A finding, with what the second look said of it; with `choose`, a checkbox that picks it (by `index`, its
+// place in the review) for a send back.
 function Finding({ finding, title, index, choose }) {
+  const looked = finding.second_look;
   return (
     <li data-delivery-finding>
       <p className="delivery-area-head">
@@ -100,6 +102,7 @@ function Finding({ finding, title, index, choose }) {
       <Place place={finding} />
       <p>{finding.problem}</p>
       {typeof finding.why === "string" ? <p className="muted" data-delivery-why>{finding.why}</p> : null}
+      {looked ? <p data-second-look={looked.answer}>{"Second look: " + looked.answer + ". " + looked.reason}</p> : null}
       <dl>
         <dt>Failure scenario</dt>
         <dd>{finding.failure_scenario}</dd>
@@ -157,13 +160,14 @@ function SendBack({ runId, control, chosen, left }) {
   );
 }
 
-// The reviewer's summary, then what it recommends and why.
-export function DeliverySummary({ summary, recommendation, reason }) {
+// The reviewer's summary, then what it recommends and why; with `worth`, how many of the findings to fix now
+// the second look says are worth fixing.
+export function DeliverySummary({ summary, recommendation, reason, worth }) {
   return (
     <div data-delivery-summary>
       {typeof summary === "string" ? <p>{summary}</p> : null}
       <p data-delivery-recommendation={recommendation}>
-        <strong>{named(RECOMMENDATIONS, recommendation)}</strong>
+        <strong>{named(RECOMMENDATIONS, recommendation) + (typeof worth === "string" ? ": " + worth : "")}</strong>
         {typeof reason === "string" ? <span className="muted">{reason}</span> : null}
       </p>
     </div>
@@ -185,7 +189,8 @@ function Reviewed({ review, runId, control }) {
   const areas = Array.isArray(review.areas) ? review.areas : [];
   // Each finding keeps its place in the review, which a send back names, however the page orders them.
   const found = Array.isArray(review.findings) ? review.findings.map((finding, index) => ({ finding, index })).sort((a, b) => rank(a.finding.severity) - rank(b.finding.severity)) : [];
-  // A send back starts with the findings the reviewer says to fix now.
+  const looked = review.second_look ?? null;
+  // A send back starts with the findings to fix now, but for those the second look says to skip.
   const [chosen, setChosen] = useState(() => new Set(Array.isArray(review.preselected) ? review.preselected.filter((index) => Number.isInteger(index) && index >= 0 && index < found.length) : []));
   const toggle = (index) => setChosen((was) => {
     const now = new Set(was);
@@ -214,10 +219,11 @@ function Reviewed({ review, runId, control }) {
     <section className="delivery-review" data-delivery-review aria-label="Delivery review">
       <h3>Delivery review</h3>
       {recommended ? (
-        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} />
+        <DeliverySummary summary={review.summary} recommendation={review.recommendation} reason={review.recommendation_reason} worth={looked?.worth_fixing} />
       ) : (
         <p data-delivery-verdict={review.verdict}><strong>{named(VERDICTS, review.verdict)}</strong></p>
       )}
+      {looked?.status === "missing" ? <p className="muted" data-second-look-missing>{"The second look is missing: " + looked.reason}</p> : null}
       {typeof review.not_posted === "string" ? <p className="muted" data-delivery-not-posted>{"Not posted to the MR: " + review.not_posted}</p> : null}
       {described ? <ul className="delivery-areas">{ordered.map((area) => <Area key={area.area} area={area} />)}</ul> : null}
       {described && rest.length > 0 ? (
@@ -274,7 +280,8 @@ function Reviewed({ review, runId, control }) {
           </ul>
         </>
       ) : null}
-      <Usage usage={review.usage} />
+      <Usage usage={review.usage} label="Tokens" />
+      <Usage usage={looked?.usage} label="Second look tokens" />
     </section>
   );
 }

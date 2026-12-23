@@ -118,6 +118,61 @@ fn the_run_endpoint_gives_the_summary_the_recommendation_and_the_fix_now_finding
 }
 
 #[test]
+fn the_run_endpoint_gives_the_second_look_beside_its_findings_and_its_tokens_apart() {
+    let s = setup("delivery-review-second-look");
+    let finding = json!({"area": "security", "severity": "high", "action": "fix now", "why": "a real 500",
+        "file": "src/a.rs", "line": 3, "problem": "a problem", "failure_scenario": "it fails", "check": "a check"});
+    let (used, looked) = (
+        json!({"input": 1200, "cached_input": 800, "output": 90}),
+        json!({"input": 300, "cached_input": 20, "output": 10}),
+    );
+    let stored = |second_look: Value| {
+        json!({
+            "status": "reviewed",
+            "usage": used,
+            "second_look": second_look,
+            "review": {"recommendation": "fix now", "verdict": "hold", "areas": [],
+                "findings": [finding, finding], "where_to_look": []},
+        })
+    };
+    let answers = json!([
+        {"finding": 0, "answer": "skip", "reason": "the caller checks it"},
+        {"finding": 1, "answer": "worth fixing", "reason": "nothing catches ghp_0123456789abcdefghij0123"},
+    ]);
+    let answered = json!({"status": "answered", "answers": answers, "usage": looked});
+    add_run(&s, "r-1", Some(&stored(answered)));
+    let missing = json!({"status": "missing", "reason": "it ran out of time"});
+    add_run(&s, "r-2", Some(&stored(missing)));
+
+    let shown = run_page(&s, "r-1")["delivery_review"].clone();
+
+    assert_eq!(
+        shown["findings"][0]["second_look"],
+        json!({"answer": "skip", "reason": "the caller checks it"}),
+        "{shown}"
+    );
+    assert_eq!(shown["findings"][0]["action"], "fix now", "{shown}");
+    assert_eq!(
+        shown["findings"][1]["second_look"]["reason"], "nothing catches [REDACTED]",
+        "{shown}"
+    );
+    assert_eq!(shown["preselected"], json!([1]), "{shown}");
+    assert_eq!(
+        shown["second_look"]["worth_fixing"], "1 of 2 worth fixing",
+        "{shown}"
+    );
+    assert_eq!(shown["second_look"]["usage"], looked, "{shown}");
+    assert_eq!(shown["usage"], used, "{shown}");
+    let shown = run_page(&s, "r-2")["delivery_review"].clone();
+    assert_eq!(shown["second_look"]["status"], "missing", "{shown}");
+    assert_eq!(
+        shown["second_look"]["reason"], "it ran out of time",
+        "{shown}"
+    );
+    assert_eq!(shown["preselected"], json!([0, 1]), "{shown}");
+}
+
+#[test]
 fn the_run_endpoint_says_why_the_delivery_review_was_not_posted() {
     let s = setup("delivery-review-not-posted");
     add_run(

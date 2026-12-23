@@ -4365,7 +4365,7 @@ fn stages(
             &mut |reason| resolve_conflict(reason),
             &mut || check(),
             &mut || {
-                reviewed = match delivery_review(store, record, options)? {
+                reviewed = match delivery_review(store, record, options, &implementer)? {
                     Some(orq_orchestrator::DeliveryReviewOutcome::Reviewed(review)) => {
                         review.detail()
                     }
@@ -4638,7 +4638,7 @@ fn stages(
     let mut detail = None;
     if ready {
         // The final review of what the review request holds is reported with it and never blocks it.
-        if let Some(outcome) = delivery_review(store, record, options)? {
+        if let Some(outcome) = delivery_review(store, record, options, &implementer)? {
             detail = match outcome {
                 orq_orchestrator::DeliveryReviewOutcome::Unavailable { reason } => {
                     Some(format!("delivery review unavailable: {reason}"))
@@ -4691,11 +4691,12 @@ const DELIVERY_REVIEW_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// The delivery review of the run's final diff by the run's reviewer, stored with the run; `None` when the
 /// project had the stage off when the run started, by the settings the run wrote then, or when those
-/// cannot be read, the ones it was started with.
+/// cannot be read, the ones it was started with. `implementer` is asked for the second look.
 fn delivery_review(
     store: &RunStore,
     record: &RunRecord,
     options: &Options<'_>,
+    implementer: &ResolvedModel,
 ) -> Result<Option<orq_orchestrator::DeliveryReviewOutcome>, StoreError> {
     if !store
         .frozen_settings_or(&record.run_id, || frozen_settings(options))
@@ -4716,41 +4717,54 @@ fn delivery_review(
             .flat_map(|(_, files)| files)
             .collect(),
     };
-    let mut reviewer = delivery_reviewer(record, options);
-    orq_orchestrator::run_delivery_review(store, &record.run_id, &request, reviewer.as_mut())
-        .map(Some)
-}
-
-/// A reviewer that cannot be started, and says why.
-struct Unstartable(String);
-
-impl orq_orchestrator::DeliveryReviewer for Unstartable {
-    fn review(&mut self, _prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
-        Err(self.0.clone())
-    }
-}
-
-/// The run's reviewer, as the delivery reviewer: read-only, in the run's worktree.
-fn delivery_reviewer(
-    record: &RunRecord,
-    options: &Options<'_>,
-) -> Box<dyn orq_orchestrator::DeliveryReviewer> {
-    let reviewer = &options.reviewer;
-    let Some(program) = find_program(&reviewer.harness) else {
-        return Box::new(Unstartable(format!(
-            "the reviewer {} is not on PATH",
-            reviewer.harness
-        )));
+    let mut agents = DeliveryAgents {
+        reviewer: delivery_agent(record, "reviewer", &options.reviewer),
+        second: delivery_agent(record, "second agent", implementer),
     };
-    if let Some(refused) = sandbox_refuses(&program) {
-        return Box::new(Unstartable(refused));
+    orq_orchestrator::run_delivery_review(store, &record.run_id, &request, &mut agents).map(Some)
+}
+
+/// The agents of a delivery review: the run's reviewer, and its implementer for the second look at
+/// what the reviewer says to fix now. One that cannot be started says why.
+struct DeliveryAgents {
+    reviewer: Result<orq_orchestrator::AgentDeliveryReviewer, String>,
+    second: Result<orq_orchestrator::AgentDeliveryReviewer, String>,
+}
+
+impl orq_orchestrator::DeliveryReviewer for DeliveryAgents {
+    fn review(&mut self, prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
+        self.reviewer
+            .as_mut()
+            .map_err(|why| why.clone())?
+            .review(prompt)
     }
-    Box::new(orq_orchestrator::AgentDeliveryReviewer {
+
+    fn second_look(&mut self, prompt: &str) -> Result<orq_orchestrator::ReviewerAnswer, String> {
+        self.second
+            .as_mut()
+            .map_err(|why| why.clone())?
+            .second_look(prompt)
+    }
+}
+
+/// `model` as an agent of the delivery review, called `role` when it cannot be started: read-only,
+/// in the run's worktree.
+fn delivery_agent(
+    record: &RunRecord,
+    role: &str,
+    model: &ResolvedModel,
+) -> Result<orq_orchestrator::AgentDeliveryReviewer, String> {
+    let program = find_program(&model.harness)
+        .ok_or_else(|| format!("the {role} {} is not on PATH", model.harness))?;
+    if let Some(refused) = sandbox_refuses(role, &program) {
+        return Err(refused);
+    }
+    Ok(orq_orchestrator::AgentDeliveryReviewer {
         agent: orq_orchestrator::ReviewerAgent {
             program,
-            harness: reviewer.harness.clone(),
-            model: reviewer.model.clone(),
-            thinking: reviewer.thinking.clone(),
+            harness: model.harness.clone(),
+            model: model.model.clone(),
+            thinking: model.thinking.clone(),
         },
         cwd: record.worktree.clone(),
         timeout: DELIVERY_REVIEW_TIMEOUT,
@@ -4759,7 +4773,7 @@ fn delivery_reviewer(
 
 /// Under `ORQ_TEST_SANDBOX=1` an agent outside the temporary directory (`TMPDIR`, else `/tmp`) is not
 /// started, so a test that gave no fake reviewer never reaches a real model.
-fn sandbox_refuses(program: &Path) -> Option<String> {
+fn sandbox_refuses(role: &str, program: &Path) -> Option<String> {
     let sandbox = orq_core::storage::TEST_SANDBOX;
     if std::env::var(sandbox).as_deref() != Ok("1") {
         return None;
@@ -4771,7 +4785,7 @@ fn sandbox_refuses(program: &Path) -> Option<String> {
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     (!real(program).starts_with(real(&temp))).then(|| {
         format!(
-            "{sandbox}=1 refuses the reviewer {}: it is not inside the temporary directory {}",
+            "{sandbox}=1 refuses the {role} {}: it is not inside the temporary directory {}",
             program.display(),
             temp.display()
         )

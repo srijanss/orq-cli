@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::delivery_review::{stored_delivery_review, DELIVERY_REVIEW_FILE, DIFF_FILE};
+use crate::delivery_review::{
+    stored_delivery_review, DeliveryReview, DELIVERY_REVIEW_FILE, DIFF_FILE,
+};
 use crate::review_draft::{run_captured, DraftSession};
 use crate::review_request::{provider_environment, repository_url};
 use crate::store::{RunRecord, RunStore, StoreError};
@@ -60,6 +62,8 @@ fn post(store: &RunStore, run_id: &str, program: &Path, timeout: Duration) -> Re
     let (Some(stored), Some(request)) = (stored, request) else {
         return Ok(());
     };
+    let delivered = DeliveryReview { stored };
+    let stored = &delivered.stored;
     if stored["status"] != "reviewed" {
         return Ok(());
     }
@@ -89,9 +93,15 @@ fn post(store: &RunStore, run_id: &str, program: &Path, timeout: Duration) -> Re
         host,
         timeout,
     };
-    // The reviewer's words are untrusted: nothing posted may carry a secret.
+    let mut review = stored["review"].clone();
+    review["findings"] = delivered.judged_findings();
+    review["worth_fixing"] = json!(delivered.worth_fixing());
+    if stored["second_look"]["status"] == "missing" {
+        review["second_look_missing"] = stored["second_look"]["reason"].clone();
+    }
+    // Both agents' words are untrusted: nothing posted may carry a secret.
     let review: Value = serde_json::from_slice(&orq_core::redact::redact_bytes(
-        stored["review"].to_string().as_bytes(),
+        review.to_string().as_bytes(),
     ))
     .map_err(|_| "the review could not be redacted".to_string())?;
     let review = &review;
@@ -653,15 +663,26 @@ fn inert(body: &str) -> String {
         .collect()
 }
 
+/// What the second look says of `finding` and why, when it judged it.
+fn second_look(finding: &Value) -> Option<String> {
+    let judged = &finding["second_look"];
+    let answer = judged["answer"].as_str()?;
+    Some(format!(
+        "Second look: {answer}. {}",
+        text(&judged["reason"])
+    ))
+}
+
 /// What `finding` says, wherever it is posted: with what to do about it and why, when the reviewer
-/// said so.
+/// said so, and what the second look says of it.
 fn detail(finding: &Value) -> String {
     let action = match finding["action"].as_str() {
         Some(action) => format!("Action: {action}. {}\n\n", text(&finding["why"])),
         None => String::new(),
     };
+    let judged = second_look(finding).map_or_else(String::new, |said| format!("{said}\n\n"));
     format!(
-        "**{}** {}\n\n{action}Failure: {}\n\nCheck: {}",
+        "**{}** {}\n\n{action}{judged}Failure: {}\n\nCheck: {}",
         text(&finding["severity"]),
         text(&finding["problem"]),
         text(&finding["failure_scenario"]),
@@ -692,11 +713,13 @@ fn findings_by_action(review: &Value, outside: &[&Value]) -> String {
             if outside.iter().any(|o| std::ptr::eq(*o, finding)) {
                 listed.push_str(&format!("\n{at}\n\n{}\n", detail(finding)));
             } else {
+                let judged = second_look(finding).map(|said| format!(" {said}"));
                 listed.push_str(&format!(
-                    "\n- {at} **{}** {} {}\n",
+                    "\n- {at} **{}** {} {}{}\n",
                     text(&finding["severity"]),
                     text(&finding["problem"]),
-                    text(&finding["why"])
+                    text(&finding["why"]),
+                    judged.unwrap_or_default()
                 ));
             }
         }
@@ -708,19 +731,27 @@ fn findings_by_action(review: &Value, outside: &[&Value]) -> String {
 }
 
 /// The summary: the reviewer's summary and recommendation (or, for a review from before them, the
-/// overall verdict), the findings (all of them under their action, or those `outside` the diff), the
+/// overall verdict), with how many findings the second look says are worth fixing or that it is
+/// missing, the findings (all of them under their action, or those `outside` the diff), the
 /// areas without one and where to look. A review that says what it checked in each area has them in
 /// a table, before the rest.
 fn summary(review: &Value, outside: &[&Value]) -> String {
     let recommendation = review["recommendation"].as_str();
-    let opening = match recommendation {
-        Some(recommendation) => format!(
-            "{}\n\n**Recommendation:** {recommendation}. {}",
-            text(&review["summary"]),
-            text(&review["recommendation_reason"])
-        ),
+    let mut opening = match recommendation {
+        Some(recommendation) => {
+            let worth = review["worth_fixing"].as_str();
+            format!(
+                "{}\n\n**Recommendation:** {recommendation}{}. {}",
+                text(&review["summary"]),
+                worth.map_or_else(String::new, |said| format!(": {said}")),
+                text(&review["recommendation_reason"])
+            )
+        }
         None => format!("**Verdict:** {}", text(&review["verdict"])),
     };
+    if let Some(reason) = review["second_look_missing"].as_str() {
+        opening.push_str(&format!("\n\nThe second look is missing: {reason}."));
+    }
     let mut look = "\n### Where to look\n\n".to_string();
     for place in list(&review["where_to_look"]) {
         look.push_str(&format!(
