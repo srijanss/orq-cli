@@ -147,13 +147,17 @@ fn pi_output(out: ChildStdout) -> Printed {
                 events = true;
                 let message = &event["message"];
                 if event["type"] == "message_end" && message["role"] == "assistant" {
-                    // pi's JSON mode can end well although its model failed.
-                    answer = Some(match message["stopReason"].as_str() {
+                    answer = match message["stopReason"].as_str() {
+                        // pi's JSON mode can end well although its model failed.
                         Some("error" | "aborted") => {
-                            Err(message["errorMessage"].as_str().unwrap_or("").to_string())
+                            let why = message["errorMessage"].as_str().unwrap_or("");
+                            Some(Err(why.to_string()))
                         }
-                        _ => Ok(message_text(message)),
-                    });
+                        // Said on the way to a tool call: the answer is still to come, and may be
+                        // on a line that is passed over.
+                        Some("toolUse") => None,
+                        _ => Some(Ok(message_text(message))),
+                    };
                     used.push(TokenUsage::of_pi(&message["usage"]));
                 }
             }

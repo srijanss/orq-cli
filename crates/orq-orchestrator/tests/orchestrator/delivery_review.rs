@@ -727,12 +727,7 @@ fn pi_reviewer(tag: &str, body: &str, timeout: Duration) -> (AgentDeliveryReview
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let program = dir.join("pi");
-    fs::write(&program, format!("#!/bin/sh\n{body}")).unwrap();
-    fs::set_permissions(
-        &program,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    orq_test_support::write_executable(&program, &format!("#!/bin/sh\n{body}"));
     let reviewer = AgentDeliveryReviewer {
         agent: ReviewerAgent {
             program,
@@ -1251,6 +1246,19 @@ fn a_pi_session_far_over_the_answer_limit_still_gives_its_answer() {
     let answer = reviewer.review("the prompt").unwrap();
 
     assert_eq!(answer.text, "the-answer");
+}
+
+#[test]
+fn what_pi_said_before_a_tool_call_is_not_the_answer_when_the_last_message_is_too_long_to_read() {
+    let calling = json!({"type": "message_end", "message": {
+        "role": "assistant", "stopReason": "toolUse", "usage": pi_usage(1, 1, 1, 0.1),
+        "content": [{"type": "text", "text": "Let me read it."}, {"type": "toolCall", "name": "read"}]}});
+    let last = pi_message(&"x".repeat(5_000_000), pi_usage(1, 1, 1, 0.1));
+    let mut reviewer = pi_events("last-too-long", &[vec![calling.to_string(), last]]);
+
+    let answer = reviewer.review("the prompt").unwrap();
+
+    assert_eq!(answer.text.trim(), "the-answer", "asked for as plain text");
 }
 
 #[test]
