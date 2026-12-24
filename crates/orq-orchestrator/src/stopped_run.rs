@@ -5,7 +5,6 @@
 //! A held stop is a note beside the run's advice. It outlives a restart, and is only dropped once the run was
 //! resumed or its owner was told, so that no stop is lost in between.
 
-use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use orq_core::redact::redact;
@@ -55,8 +54,6 @@ const REASON_LIMIT: usize = 2000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldStop {
     pub run_id: String,
-    /// The project's repository, where the run said it.
-    pub repo: Option<PathBuf>,
     /// Whether the owner's notice of the stop was held back: they must be told if the run stays stopped.
     pub withheld: bool,
     /// When it was held, in Unix seconds.
@@ -95,18 +92,12 @@ pub enum StopStep {
 }
 
 /// Holds the stop `run_id` is about to end with. `withheld` when its owner is not told of it now.
-pub fn hold_stop(
-    store: &RunStore,
-    run_id: &str,
-    repo: Option<&Path>,
-    withheld: bool,
-) -> Result<(), StoreError> {
+pub fn hold_stop(store: &RunStore, run_id: &str, withheld: bool) -> Result<(), StoreError> {
     let _requests = lock_requests(store)?;
     // An earlier stop of the run its owner was not told of yet is told with this one.
     let before = held_note(store, run_id)?.unwrap_or(json!({"withheld": false}));
-    let repo = repo.map_or(before["repo"].clone(), |repo| json!(repo));
     let withheld = withheld || before["withheld"] != false;
-    let note = json!({"repo": repo, "withheld": withheld, "held_at": unix_now()});
+    let note = json!({"withheld": withheld, "held_at": unix_now()});
     write(&file(store, HELD, run_id)?, &note)
 }
 
@@ -150,7 +141,6 @@ pub fn held_stop(store: &RunStore, run_id: &str) -> Result<Option<HeldStop>, Sto
     let note = held_note(store, run_id)?;
     Ok(note.map(|note| HeldStop {
         run_id: run_id.to_string(),
-        repo: note["repo"].as_str().map(PathBuf::from),
         withheld: note["withheld"] != false,
         held_at: note["held_at"].as_u64().unwrap_or(0),
         owner_resumed_at: note["owner_resumed_at"].as_u64(),

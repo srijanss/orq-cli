@@ -23,7 +23,7 @@ fn world(tag: &str) -> World {
 
 /// `run` ends blocked for `reason` and its stop is held.
 fn block_run(w: &World, run: &str, reason: &str) {
-    hold_stop(&w.store, run, Some(&w.repo), true).unwrap();
+    hold_stop(&w.store, run, true).unwrap();
     let record = w.store.load(run).unwrap();
     record_run_completed(&w.store, &record, "blocked", Some(reason)).unwrap();
 }
@@ -337,7 +337,7 @@ fn a_stop_is_held_until_its_owner_was_told_also_that_of_a_run_whose_process_died
     assert_eq!(held_stops(&w.store).unwrap(), []);
 
     // A run that is removed takes its held stop with it.
-    hold_stop(&w.store, "run-1", None, true).unwrap();
+    hold_stop(&w.store, "run-1", true).unwrap();
     w.store.remove_run("run-1").unwrap();
     assert_eq!(held_stops(&w.store).unwrap(), []);
 }

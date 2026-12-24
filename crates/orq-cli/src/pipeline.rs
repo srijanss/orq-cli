@@ -4778,7 +4778,7 @@ fn record_end(
     let mut left_to_server = false;
     if advised && matches!(ending, "failed" | "blocked") && resumes_stopped_runs(options.project) {
         let withheld = server_runs();
-        match orq_orchestrator::hold_stop(store, run_id, Some(repo), withheld) {
+        match orq_orchestrator::hold_stop(store, run_id, withheld) {
             Ok(()) => left_to_server = withheld,
             Err(err) => eprintln!("orq: cannot leave the stop of {run_id} to orq serve: {err:?}"),
         }

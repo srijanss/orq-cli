@@ -34,7 +34,7 @@ pub fn reconcile_interrupted(
     }
     let record = store.load(run_id)?;
     // Before the ending, so that whoever sees that finds the stop held. Without it the owner is told at once.
-    let _ = crate::stopped_run::hold_stop(store, run_id, None, false);
+    let _ = crate::stopped_run::hold_stop(store, run_id, false);
     store.append_event(&Event {
         schema_version: 1,
         event_id: next_event_id(run_id),

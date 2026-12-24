@@ -22,7 +22,6 @@ use serde_json::{json, Value};
 
 use super::plan::is_plan;
 use super::{discover, LaunchError, Project, ResumeRequest, RunLauncher, StoreProjects};
-use crate::review_stale_change::has_commit;
 use crate::web_push::{notify_once, PushEvent};
 
 /// The server's looks at the held stops, stopped and joined when dropped.
@@ -227,30 +226,33 @@ impl StoreProjects {
         event_id: &str,
         reason: &str,
     ) -> Result<usize, String> {
-        let reached = match project {
-            Some(project) => {
+        let run = &stop.run_id;
+        let project_id = match project {
+            Some(project) => Ok(project.id.clone()),
+            None => store.load(run).map(|record| record.project_id),
+        };
+        let reached = match &project_id {
+            Ok(project_id) => {
                 let push = PushEvent {
                     kind: "failed",
-                    project_id: &project.id,
-                    run_id: Some(&stop.run_id),
+                    project_id,
+                    run_id: Some(run),
                     event_id: Some(event_id),
                 };
                 notify_once(&self.roots, &push, event_id)
                     .map_err(|error| format!("its owner cannot be told: {error}"))?
             }
-            None => 0,
+            Err(error) => {
+                eprintln!("orq: cannot tell the owner that {run} stays stopped: {error}");
+                0
+            }
         };
-        let left_at = || {
-            stop.repo
-                .as_ref()
-                .filter(|repo| holds_run(store, stop, repo))
-        };
-        let repo = project.map(|project| &project.path).or_else(left_at);
-        match (&self.launcher, repo) {
-            (Some(launcher), Some(repo)) => launcher.tell_owner(repo, &stop.run_id, reason),
+        // Telling the owner runs the command the project's settings name, so only a project this server sees is
+        // asked to: nothing proves that a checkout elsewhere is still the one the run worked on.
+        match (&self.launcher, project) {
+            (Some(launcher), Some(project)) => launcher.tell_owner(&project.path, run, reason),
             (_, None) => eprintln!(
-                "orq: cannot tell the owner that {} stays stopped: its project is gone",
-                stop.run_id
+                "orq: {run} stays stopped and its project is gone: the project's notify command was not run"
             ),
             (None, _) => {}
         }
@@ -302,17 +304,6 @@ impl StoreProjects {
     }
 }
 
-/// Whether the repository at `repo` is still the one the run of `stop` worked on, and not another that took its
-/// place: telling the owner runs the command its settings name. Its id only says where it is.
-fn holds_run(store: &RunStore, stop: &HeldStop, repo: &Path) -> bool {
-    let record = store.load(&stop.run_id);
-    record.is_ok_and(|record| {
-        orq_git::resolve_project(repo)
-            .is_ok_and(|git| orq_git::project_id(&git) == record.project_id)
-            && has_commit(repo, &record.base_sha)
-    })
-}
-
 /// Holds the stop of `run`, whose project resumes stopped runs by itself, when its process recorded that it
 /// stopped but not yet how it ended: it holds the stop itself then, but may die before that. Whether it did.
 fn hold_early(store: &RunStore, run: &str, events: &[Event]) -> Result<bool, StoreError> {
@@ -324,7 +315,7 @@ fn hold_early(store: &RunStore, run: &str, events: &[Event]) -> Result<bool, Sto
     let early = last.is_some_and(|last| last.kind == "run.failed" || last.kind == "run.blocked")
         && !is_plan(events);
     if early {
-        hold_stop(store, run, None, true)?;
+        hold_stop(store, run, true)?;
     }
     Ok(early)
 }

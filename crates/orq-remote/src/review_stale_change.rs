@@ -254,7 +254,7 @@ fn numstat_files(stat: &str) -> impl Iterator<Item = Value> + '_ {
     })
 }
 
-pub(crate) fn has_commit(repo: &Path, sha: &str) -> bool {
+fn has_commit(repo: &Path, sha: &str) -> bool {
     sha.chars().all(|c| c.is_ascii_hexdigit())
         && git(repo, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
 }

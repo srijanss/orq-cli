@@ -160,7 +160,7 @@ impl Stopped {
     /// `run` ends blocked, as `orq run` records it, and asks for advice.
     fn block(&self, run: &str) {
         let store = self.store();
-        hold_stop(&store, run, Some(&self.repo), true).unwrap();
+        hold_stop(&store, run, true).unwrap();
         let ending = json!({"ending": "blocked", "reason": "two names fit"});
         support::event_counted(&store, run, "run.completed", ending, MINUTE);
         assert!(request_advice(&store, run, Some(&self.repo)).unwrap());
@@ -325,29 +325,42 @@ fn a_notice_that_could_not_be_sent_is_sent_by_the_next_server() {
 
 #[test]
 fn a_repository_that_took_the_place_of_the_runs_project_is_not_asked_to_tell_its_owner() {
-    for replaced in [false, true] {
-        let mut p = Stopped::new(&format!("auto-resume-replaced-{replaced}"));
+    let another = |repo: &Path| {
+        std::fs::remove_dir_all(repo).unwrap();
+        support::git_repo(repo.parent().unwrap(), "alpha");
+        let commit = ["commit", "-q", "--allow-empty", "-m", "another project"];
+        support::git(repo, &commit);
+    };
+    // Has the run's base commit, and the project id its record names.
+    let cloned = |repo: &Path| {
+        let clone = repo.with_extension("clone");
+        let paths = [repo, &clone].map(|path| path.to_str().unwrap());
+        support::git(repo.parent().unwrap(), &["clone", "-q", paths[0], paths[1]]);
+        std::fs::remove_dir_all(repo).unwrap();
+        std::fs::rename(&clone, repo).unwrap();
+    };
+    let checkouts: [(&str, &dyn Fn(&Path)); 3] = [
+        ("original", &|_| {}),
+        ("another", &another),
+        ("clone", &cloned),
+    ];
+    for (checkout, take_place) in checkouts {
+        let mut p = Stopped::new(&format!("auto-resume-replaced-{checkout}"));
         p.start("r-1");
         p.block("r-1");
         p.advise(json!({"needs_owner": true, "decision": "Drop the old API."}));
-        // The server no longer sees the project, only the path the run left with its stop.
+        // The server no longer sees the project.
         p.s.scan = p.s.scan.join("elsewhere");
         std::fs::create_dir_all(&p.s.scan).unwrap();
         p.projects = support::provider_with(&p.s, Some(&p.launcher));
-        if replaced {
-            std::fs::remove_dir_all(&p.repo).unwrap();
-            support::git_repo(p.repo.parent().unwrap(), "alpha");
-            support::git(
-                &p.repo,
-                &["commit", "-q", "--allow-empty", "-m", "another project"],
-            );
-        }
+        take_place(&p.repo);
 
-        p.round(0);
+        let reached = (p.round(0), p.round(1));
 
-        let told = if replaced { vec![] } else { vec!["r-1"] };
-        assert_eq!(p.told(), told, "replaced: {replaced}");
-        assert_eq!(events_of(&p.s.roots, "r-1", "run.left_stopped").len(), 1);
+        assert!(p.told().is_empty(), "{checkout}: {:?}", p.told());
+        assert_eq!(reached, (1, 0), "{checkout}");
+        let left = events_of(&p.s.roots, "r-1", "run.left_stopped");
+        assert_eq!(left.len(), 1, "{checkout}");
     }
 }
 
@@ -463,7 +476,7 @@ fn a_queue_waits_for_a_stop_orq_may_resume_and_keeps_the_pause_of_its_owner() {
 
 /// `r-1` died, and the server found it so.
 fn died(p: &Stopped) {
-    hold_stop(&p.store(), "r-1", None, false).unwrap();
+    hold_stop(&p.store(), "r-1", false).unwrap();
     let reason = json!({"reason": "its process is gone"});
     support::event_counted(&p.store(), "r-1", "run.failed", reason, MINUTE);
 }
