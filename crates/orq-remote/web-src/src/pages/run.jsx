@@ -65,6 +65,16 @@ function ResumeAnswer({ run }) {
   );
 }
 
+// The long text written for a coding session, folded under a line that says it is there.
+function Folded({ label, children }) {
+  return (
+    <details data-advice-full>
+      <summary style={{ cursor: "pointer" }}>{label}</summary>
+      {children}
+    </details>
+  );
+}
+
 // The resumes orq did by itself of this run and the runs it continues, the first one first, each with the
 // advice's answer it used (redacted by the server); null when there were none.
 function AutoResumes({ run, listPath }) {
@@ -79,8 +89,10 @@ function AutoResumes({ run, listPath }) {
           {Number.isInteger(resume.at) ? <>{" "}<Moment at={epochTime(resume.at)} /></> : null}
           {isText(resume.answer) ? (
             <>
-              {", with the advice's answer:"}
-              <p className="run-answer-text" data-auto-resume-answer style={{ whiteSpace: "pre-wrap", margin: 0 }}>{resume.answer}</p>
+              {", with the advice's answer"}
+              <Folded label="The answer the session was given">
+                <p className="run-answer-text" data-auto-resume-answer style={{ whiteSpace: "pre-wrap", margin: 0 }}>{resume.answer}</p>
+              </Folded>
             </>
           ) : ", without an answer"}
         </li>
@@ -159,7 +171,9 @@ function MessageAdvice({ answer, projectId, note, onNote, children }) {
       {isText(answer.answer) ? <p style={lines}>{"Suggested answer: " + answer.answer}</p> : null}
       {isText(answer.note) ? (
         <>
-          <blockquote style={lines}>{answer.note}</blockquote>
+          <Folded label="The full note for the coding session">
+            <blockquote style={lines}>{answer.note}</blockquote>
+          </Folded>
           {onNote === null ? null : <button type="button" className="secondary-button" data-use-note disabled={note.includes(answer.note)} onClick={() => onNote(answer.note)}>{note.includes(answer.note) ? "In the Send back note" : "Use as the Send back note"}</button>}
         </>
       ) : null}
@@ -232,7 +246,11 @@ function Advice({ run, control, projectId }) {
           {advice.needs_owner === false ? <p className="muted" data-advice-needs-owner="false">This does not need a decision from you.</p> : (
             <p style={{ whiteSpace: "pre-wrap" }} data-advice-needs-owner="true">{text(advice.decision) ? "Needs your decision: " + advice.decision : "Needs your decision."}</p>
           )}
-          {text(advice.answer) ? <blockquote data-advice-answer style={{ whiteSpace: "pre-wrap" }}>{advice.answer}</blockquote> : null}
+          {text(advice.answer) ? (
+            <Folded label="The full answer for the coding session">
+              <blockquote data-advice-answer style={{ whiteSpace: "pre-wrap" }}>{advice.answer}</blockquote>
+            </Folded>
+          ) : null}
         </>
       ) : null}
       {suggested ? (
