@@ -1300,9 +1300,26 @@ fn before_the_run_is_before_its_first_round_also_when_that_round_is_merged() {
     let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
     let diff = String::from_utf8(diff.unwrap()).unwrap();
     assert!(diff.contains("+mine"), "the merged round's change: {diff}");
+}
+
+#[test]
+fn the_text_of_a_deleted_file_is_in_nothing_the_reviewers_are_given() {
+    let w = world("deleted-secret");
+    git(&w.worktree, &["rm", "-q", "a.txt"]);
+    git(&w.worktree, &["commit", "-q", "-m", "delete a.txt"]);
     let old = git(&w.worktree, &["show", &format!("{}:a.txt", w.base)]);
     let removed = format!("\n-{}", old.lines().next().unwrap());
-    assert!(diff.contains(&removed), "a deleted file's text: {diff}");
+
+    reviewed_detail(&w, &mut fix_now_review(FakeReviewer::answering(vec![])));
+
+    let given = |file: &str| {
+        let diff = w.store.read_run_file("run-1", file, 1 << 20).unwrap();
+        String::from_utf8(diff.unwrap_or_default()).unwrap()
+    };
+    assert!(given("delivery-review.diff").contains("a.txt"));
+    for file in ["delivery-review.diff", "delivery-review-before.diff"] {
+        assert!(!given(file).contains(&removed), "{file}: {}", given(file));
+    }
 }
 
 // ---------------------------------------------------------------- the second look at "fix now"

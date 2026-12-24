@@ -591,21 +591,19 @@ pub(crate) fn final_commits(
 /// The changes from `base_sha` to `head_sha`, with no diff driver or textconv filter of the repository run
 /// on them.
 pub(crate) fn diff_between(dir: &Path, base_sha: &str, head_sha: &str) -> Result<String, String> {
-    // A deleted file shows as its header only: its removed text is not reviewed.
-    diff_with(dir, &["--irreversible-delete"], base_sha, head_sha)
-}
-
-fn diff_with(
-    dir: &Path,
-    options: &[&str],
-    base_sha: &str,
-    head_sha: &str,
-) -> Result<String, String> {
-    let range = format!("{base_sha}..{head_sha}");
-    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
-    args.extend(options);
-    args.push(&range);
-    git_said(dir, &args)
+    git_said(
+        dir,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            // A deleted file shows as its header only: its removed text is not reviewed, and may hold a
+            // secret that was the reason to delete it.
+            "--irreversible-delete",
+            &format!("{base_sha}..{head_sha}"),
+        ],
+    )
 }
 
 /// The run file with the changes since before the run's first round, for the reviewer to see that code.
@@ -624,13 +622,14 @@ fn code_before_the_run(
         .rev()
         .find_map(|(run, events)| merged_from(store, record, diff, run, events));
     let before = merged.as_deref().unwrap_or(&diff.base_sha);
-    let mut said = match diff_with(&record.worktree, &[], before, &diff.head_sha) {
+    let mut said = match diff_between(&record.worktree, before, &diff.head_sha) {
         Ok(changes) => {
             let file = store.write_run_file(&record.run_id, BEFORE_FILE, changes.as_bytes())?;
             format!(
                 "Before the run means before the first round of its work: commit {before}. The diff from \
-                 there to the run's head, with the text of deleted files, is in {}. Its removed lines, \
-                 and the code it does not touch, are the code from before the run.\n",
+                 there to the run's head is in {}. Its removed lines, and the code it does not touch, are \
+                 the code from before the run. It leaves out the text of deleted files: you cannot tell \
+                 whether a problem was already there when only that text would show it.\n",
                 file.display()
             )
         }
