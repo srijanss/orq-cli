@@ -303,6 +303,34 @@ fn the_owner_is_told_of_a_stop_once_it_stays_stopped_and_of_the_decision_it_need
 }
 
 #[test]
+fn a_repository_that_took_the_place_of_the_runs_project_is_not_asked_to_tell_its_owner() {
+    for replaced in [false, true] {
+        let mut p = Stopped::new(&format!("auto-resume-replaced-{replaced}"));
+        p.start("r-1");
+        p.block("r-1");
+        p.advise(json!({"needs_owner": true, "decision": "Drop the old API."}));
+        // The server no longer sees the project, only the path the run left with its stop.
+        p.s.scan = p.s.scan.join("elsewhere");
+        std::fs::create_dir_all(&p.s.scan).unwrap();
+        p.projects = support::provider_with(&p.s, Some(&p.launcher));
+        if replaced {
+            std::fs::remove_dir_all(&p.repo).unwrap();
+            support::git_repo(p.repo.parent().unwrap(), "alpha");
+            support::git(
+                &p.repo,
+                &["commit", "-q", "--allow-empty", "-m", "another project"],
+            );
+        }
+
+        p.round(0);
+
+        let told = if replaced { vec![] } else { vec!["r-1"] };
+        assert_eq!(p.told(), told, "replaced: {replaced}");
+        assert_eq!(events_of(&p.s.roots, "r-1", "run.left_stopped").len(), 1);
+    }
+}
+
+#[test]
 fn one_stop_is_resumed_once_also_when_the_owner_resumes_it_too_or_the_server_restarts() {
     for first in ["owner", "orq"] {
         let mut p = Stopped::new(&format!("auto-resume-once-{first}"));

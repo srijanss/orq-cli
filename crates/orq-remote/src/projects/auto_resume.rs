@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use super::plan::is_plan;
 use super::{discover, LaunchError, Project, ResumeRequest, RunLauncher, StoreProjects};
+use crate::review_stale_change::has_commit;
 use crate::web_push::{notify_later, Push, Sending};
 
 /// The server's looks at the held stops, stopped and joined when dropped.
@@ -242,9 +243,19 @@ impl StoreProjects {
             }
             None => None,
         };
-        let repo = project.map(|project| &project.path).or(stop.repo.as_ref());
-        if let (Some(launcher), Some(repo)) = (&self.launcher, repo) {
-            launcher.tell_owner(repo, &stop.run_id, reason);
+        let left_at = || {
+            stop.repo
+                .as_ref()
+                .filter(|repo| holds_run(store, stop, repo))
+        };
+        let repo = project.map(|project| &project.path).or_else(left_at);
+        match (&self.launcher, repo) {
+            (Some(launcher), Some(repo)) => launcher.tell_owner(repo, &stop.run_id, reason),
+            (_, None) => eprintln!(
+                "orq: cannot tell the owner that {} stays stopped: its project is gone",
+                stop.run_id
+            ),
+            (None, _) => {}
         }
         release_stop(store, stop).map_err(|error| error.to_string())?;
         Ok(sending)
@@ -292,6 +303,17 @@ impl StoreProjects {
         }
         hold_early(&store, run, &events).map_err(failed)
     }
+}
+
+/// Whether the repository at `repo` is still the one the run of `stop` worked on, and not another that took its
+/// place: telling the owner runs the command its settings name. Its id only says where it is.
+fn holds_run(store: &RunStore, stop: &HeldStop, repo: &Path) -> bool {
+    let record = store.load(&stop.run_id);
+    record.is_ok_and(|record| {
+        orq_git::resolve_project(repo)
+            .is_ok_and(|git| orq_git::project_id(&git) == record.project_id)
+            && has_commit(repo, &record.base_sha)
+    })
 }
 
 /// Holds the stop of `run`, whose project resumes stopped runs by itself, when its process recorded that it
