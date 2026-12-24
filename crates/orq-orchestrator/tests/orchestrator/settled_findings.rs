@@ -24,6 +24,17 @@ fn a_reopened_feature_is_settled_only_when_its_finding_is_read_as_no_longer_open
         ("open", findings("open"), false),
         ("malformed", Some("{ not json".to_string()), false),
         ("missing", None, false),
+        // An entry whose decision cannot be read may be the open one.
+        (
+            "no-status",
+            Some(r#"{"review:abc1234": [{"id": "leak"}]}"#.to_string()),
+            false,
+        ),
+        (
+            "no-id",
+            Some(r#"{"review:abc1234": [{"status": "open"}]}"#.to_string()),
+            false,
+        ),
     ];
     for (tag, records, settled) in cases {
         let root = scratch("orq-settled-findings", tag);

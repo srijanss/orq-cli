@@ -233,12 +233,16 @@ pub(crate) fn open_finding_ids(worktree: &Path) -> Result<Option<Vec<String>>, S
         let Some(entries) = entries.as_array() else {
             return Err(format!("a scope of {FINDINGS_FILE} is not a list"));
         };
-        open.extend(
-            entries
-                .iter()
-                .filter(|f| text(f, "status") == Some("open"))
-                .filter_map(|f| text(f, "id").map(str::to_string)),
-        );
+        for finding in entries {
+            let (Some(id), Some(status)) = (text(finding, "id"), text(finding, "status")) else {
+                return Err(format!(
+                    "a finding in {FINDINGS_FILE} has no id or no status"
+                ));
+            };
+            if status == "open" {
+                open.push(id.to_string());
+            }
+        }
     }
     Ok(Some(open))
 }
