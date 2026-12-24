@@ -1308,8 +1308,7 @@ fn before_the_run_is_before_its_first_round_also_when_that_round_is_merged() {
         let given = section(prompt, "The code from before the run");
         assert!(given.contains(&w.base) && given.contains(file), "{given}");
     }
-    let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
-    let diff = String::from_utf8(diff.unwrap()).unwrap();
+    let diff = changes_before(&w, "run-2");
     assert!(diff.contains("+mine"), "the merged round's change: {diff}");
 }
 
@@ -1326,9 +1325,7 @@ fn what_others_merged_after_an_earlier_round_is_not_given_as_that_rounds() {
 
     run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
 
-    let file = "delivery-review-before.diff";
-    let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
-    let diff = String::from_utf8(diff.unwrap()).unwrap();
+    let diff = changes_before(&w, "run-2");
     assert!(diff.contains("+mine"), "the merged round's change: {diff}");
     assert!(!diff.contains("other.txt"), "someone else's change: {diff}");
 }
@@ -1348,10 +1345,35 @@ fn an_earlier_round_that_was_merged_outside_orq_is_not_old() {
 
         run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
 
-        let file = "delivery-review-before.diff";
-        let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
-        let diff = String::from_utf8(diff.unwrap_or_default()).unwrap();
+        let diff = changes_before(&w, "run-2");
         assert!(diff.contains("+mine"), "{tag}: {diff}");
+        // A squash leaves no trace of the round's own commits, so it is not said to be merged for sure.
+        let unsure = diff.contains("may not have been merged");
+        assert_eq!(unsure, tag == "squashed", "{diff}");
+    }
+}
+
+#[test]
+fn an_earlier_round_whose_commits_were_dropped_is_not_said_to_be_merged() {
+    let w = world("dropped");
+    reviewed_detail(&w, &mut fix_now_review(FakeReviewer::answering(vec![])));
+    commit_file(&w.repo, "other.txt", "other\n", "someone else");
+    git(&w.worktree, &["reset", "-q", "--hard", "main"]);
+    carried_on(&w);
+    commit_file(&w.worktree, "again.txt", "again\n", "the second round");
+    let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+    run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
+
+    let diff = changes_before(&w, "run-2");
+    assert!(diff.contains("may not have been merged"), "{diff}");
+    assert!(diff.contains("b/mine.txt"), "{diff}");
+    for prompt in [&agents.reviewer.prompts[0], &agents.second.prompts[0]] {
+        let given = section(prompt, "The code from before the run");
+        assert!(given.contains("delivery-review-before.diff"), "{given}");
+        assert!(given.contains("may not have been merged"), "{given}");
+        // Where the merged rounds start, which the target branch holds: there is none.
+        assert!(!given.contains(&w.base), "{given}");
     }
 }
 

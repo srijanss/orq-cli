@@ -711,11 +711,11 @@ fn code_before_the_run(
     let (rounds, unread) = readable_runs_before(store, &record.run_id);
     let mut unknown = unread.is_some();
     // Each round's own changes, the first round's first: what others merged in between is not among them.
-    let mut merged = String::new();
-    let mut first_base = None;
+    let mut earlier = String::new();
+    let (mut first_merged, mut unsure) = (None, false);
     for (run, events) in rounds.iter().rev() {
-        let (base, head) = match merged_commits(store, record, diff, run, events) {
-            Ok(Some(commits)) => commits,
+        let (base, head, merged) = match commits_not_shown(store, record, diff, run, events) {
+            Ok(Some(round)) => round,
             Ok(None) => continue,
             Err(_) => {
                 unknown = true;
@@ -724,9 +724,15 @@ fn code_before_the_run(
         };
         match changes_still_there(&record.worktree, &base, &head, &diff.head_sha) {
             Ok(changes) => {
-                first_base.get_or_insert_with(|| base.clone());
-                merged.push_str(&format!(
-                    "# An earlier round: {base}..{head}\n\n{changes}\n"
+                let label = if merged {
+                    first_merged.get_or_insert_with(|| base.clone());
+                    ""
+                } else {
+                    unsure = true;
+                    UNSURE
+                };
+                earlier.push_str(&format!(
+                    "# An earlier round{label}: {base}..{head}\n\n{changes}\n"
                 ));
             }
             Err(_) => unknown = true,
@@ -739,16 +745,35 @@ fn code_before_the_run(
          text would show it.\n",
         diff.base_sha
     );
-    if let Some(first_base) = first_base {
-        let merged = orq_core::redact::redact(&merged);
-        let file = store.write_run_file(&record.run_id, BEFORE_FILE, merged.as_bytes())?;
+    if !earlier.is_empty() {
+        let earlier = orq_core::redact::redact(&earlier);
+        let file = store.write_run_file(&record.run_id, BEFORE_FILE, earlier.as_bytes())?;
         said.push_str(&format!(
-            "That commit already holds what earlier rounds of this work changed, the first of them from \
-             commit {first_base}: {} has the changes of each of them. What they brought in is not old: it \
-             counts as caused by the run. What others changed there is not the run's. That file hides the \
-             text of lines that are no longer in the code, and says \"{GONE}\" for each: answer \"cannot \
-             tell\" when only that text would settle where a problem comes from.\n",
+            "{} has the changes of each earlier round of this work that the diff below does not show. It \
+             hides the text of lines that are no longer in the code, and says \"{GONE}\" for each: answer \
+             \"cannot tell\" when only that text would settle where a problem comes from.\n",
             file.display()
+        ));
+    }
+    if let Some(first_base) = first_merged {
+        let but = if unsure {
+            " but for those it labels otherwise"
+        } else {
+            ""
+        };
+        said.push_str(&format!(
+            "The commit the diff starts at already holds these rounds{but}, the first of them from commit \
+             {first_base}. What they brought in is not old: it counts as caused by the run. What others \
+             changed there is not the run's.\n",
+        ));
+    }
+    if unsure {
+        said.push_str(&format!(
+            "A round labelled \"{}\" was reviewed, and nothing shows that it was merged as it was. Check the \
+             code at the commit the diff starts at: what is there of that round counts as caused by the \
+             run, and what is not there did not land and is no reason to blame the run. Say so when you \
+             cannot tell.\n",
+            UNSURE.trim_matches([' ', '(', ')'])
         ));
     }
     if unknown {
@@ -760,21 +785,25 @@ fn code_before_the_run(
     Ok(format!("\n# The code from before the run\n\n{said}"))
 }
 
-/// The commits that the changes of the earlier round `run` are between, unless `diff` shows them: none for a
-/// round that delivered nothing. A squash or rebase merge gives them other commits, so a round whose own are
-/// not among those of `diff` counts as merged.
-fn merged_commits(
+/// What an earlier round is labelled when nothing shows that it was merged: a squash or a rebase may have
+/// given its changes other commits, or they were dropped.
+const UNSURE: &str = " (may not have been merged, or only in part)";
+
+/// The commits that the changes of the earlier round `run` are between, and whether they are merged for sure,
+/// unless `diff` shows them: none for a round that delivered nothing.
+fn commits_not_shown(
     store: &RunStore,
     record: &RunRecord,
     diff: &FinalDiff,
     run: &str,
     events: &[Event],
-) -> Result<Option<(String, String)>, StoreError> {
+) -> Result<Option<(String, String, bool)>, StoreError> {
     let commits = |said: &Value| {
         let sha = |key: &str| said[key].as_str().map(str::to_string);
         sha("base_sha").zip(sha("head_sha"))
     };
-    let delivered = match events.iter().find(|e| e.kind == "merge.completed") {
+    let merge = events.iter().find(|e| e.kind == "merge.completed");
+    let delivered = match merge {
         Some(merge) => commits(&merge.payload),
         None => stored_delivery_review(store, run)?
             .as_ref()
@@ -787,8 +816,11 @@ fn merged_commits(
         )
         .is_ok()
     };
-    let shown = |head: &str| holds(&diff.head_sha, head) && !holds(&diff.base_sha, head);
-    Ok(delivered.filter(|(_, head)| !shown(head)))
+    Ok(delivered.and_then(|(base, head)| {
+        let in_base = holds(&diff.base_sha, &head);
+        let shown = !in_base && holds(&diff.head_sha, &head);
+        (!shown).then_some((base, head, in_base || merge.is_some()))
+    }))
 }
 
 /// The stages of the sessions that change a run's code after its in-run review.
