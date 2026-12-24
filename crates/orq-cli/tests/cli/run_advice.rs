@@ -30,7 +30,8 @@ fn failing_world(tag: &str, kind: &str) -> ProviderWorld {
         &bin.join("claude"),
         &format!(
             "#!/bin/sh\ncase \"$*\" in *Read,Grep,Glob*) pwd -P > '{dir}/advised-in'; \
-             printf '%s' \"$*\" > '{dir}/advice-prompt'; cat '{dir}/advice.json'; exit 0;; esac\nexit 1\n",
+             printf '%s' \"$*\" > '{dir}/advice-prompt'; cat '{dir}/advice.json'; exit 0;; esac\n\
+             printf '%s\\n' \"$*\" >> '{dir}/prompts'\nexit 1\n",
             dir = bin.display()
         ),
     );
@@ -84,6 +85,16 @@ fn a_failed_run_ends_without_its_advice_and_orq_serve_gives_it() {
 fn orq_serve_resumes_a_failed_run_with_its_advice_and_its_owner_hears_only_of_the_stop_that_is_theirs(
 ) {
     let w = failing_world("resumed", "tdd");
+    let bin = w.base.join("bin");
+    let answer = "Round each line to whole cents,\nand keep the \"total\" name.";
+    let advice = json!({
+        "what_happened": "The session could not tell how to round.",
+        "recommendation": "resume with this answer",
+        "answer": answer,
+        "why": "The feature asks for cents.",
+        "needs_owner": false,
+    });
+    std::fs::write(bin.join("advice.json"), advice.to_string()).unwrap();
     let heard = w.base.join("heard.txt");
     w.run_settings(&format!(
         "explain_failures = false\nnotify_cmd = [\"sh\", \"-c\", \"printf '%s\\\\n' \\\"$NOTIFY_MESSAGE\\\" >> '{}'\"]\n",
@@ -109,6 +120,9 @@ fn orq_serve_resumes_a_failed_run_with_its_advice_and_its_owner_hears_only_of_th
     let store = w.store();
     wait_until("the run is resumed", || store.run_ids().unwrap().len() == 2);
     wait_until("the owner is told", || heard.exists());
+    // Only the advice has the answer, so a session was given it by the resume.
+    let prompts = std::fs::read_to_string(bin.join("prompts")).unwrap();
+    assert!(prompts.contains(answer), "{prompts}");
 
     // The resumed run stopped on the same problem, which leaves it to the owner.
     let heard = std::fs::read_to_string(&heard).unwrap();
