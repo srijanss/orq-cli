@@ -178,8 +178,8 @@ function SuggestedDraft({ draft, runId, control, projectId }) {
   );
 }
 
-// "Advice" under the reason a stopped run ended: what one read-only session made of it, or that it is still
-// working or gave none. It only advises: Resume opens with its answer, and its suggested feature is created as a
+// "Advice" under the reason a stopped run ended: what one read-only session made of it and whether following it
+// takes the owner's decision (it does unless the advice plainly says no), or that it is still working or gave none. It only advises: Resume opens with its answer, and its suggested feature is created as a
 // draft only by its button. Nothing for a run without advice, or with advice on its messages, which shows there.
 function Advice({ run, control, projectId }) {
   const advice = run.advice;
@@ -202,6 +202,9 @@ function Advice({ run, control, projectId }) {
           <p style={{ whiteSpace: "pre-wrap" }}>{advice.what_happened}</p>
           <p><strong data-advice-recommendation>{"Recommended: " + advice.recommendation}</strong></p>
           <p style={{ whiteSpace: "pre-wrap" }}>{advice.why}</p>
+          {advice.needs_owner === false ? <p className="muted" data-advice-needs-owner="false">This does not need a decision from you.</p> : (
+            <p style={{ whiteSpace: "pre-wrap" }} data-advice-needs-owner="true">{text(advice.decision) ? "Needs your decision: " + advice.decision : "Needs your decision."}</p>
+          )}
           {text(advice.answer) ? <blockquote data-advice-answer style={{ whiteSpace: "pre-wrap" }}>{advice.answer}</blockquote> : null}
         </>
       ) : null}

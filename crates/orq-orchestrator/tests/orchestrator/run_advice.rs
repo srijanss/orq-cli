@@ -294,6 +294,140 @@ fn a_session_that_gives_no_readable_advice_leaves_a_reason_and_is_not_tried_agai
 }
 
 #[test]
+fn advice_needs_the_owner_unless_it_clearly_says_otherwise() {
+    let decision = "Accept the open security finding.";
+    // The recommendation, what the session says of the owner, and what is read from it.
+    let cases = [
+        (
+            "resume with this answer",
+            json!({"needs_owner": false}),
+            false,
+            None,
+        ),
+        (
+            "resume as it is",
+            json!({"needs_owner": false}),
+            false,
+            None,
+        ),
+        (
+            "resume with this answer",
+            json!({"needs_owner": false, "decision": " "}),
+            false,
+            None,
+        ),
+        (
+            "resume with this answer",
+            json!({"needs_owner": true, "decision": decision}),
+            true,
+            Some(decision),
+        ),
+        (
+            "resume as it is",
+            json!({"needs_owner": true, "decision": decision}),
+            true,
+            Some(decision),
+        ),
+        ("resume as it is", json!({"needs_owner": true}), true, None),
+        ("resume with this answer", json!({}), true, None),
+        (
+            "resume with this answer",
+            json!({"needs_owner": "unsure"}),
+            true,
+            None,
+        ),
+        // It names a decision and says there is none.
+        (
+            "resume with this answer",
+            json!({"needs_owner": false, "decision": decision}),
+            true,
+            Some(decision),
+        ),
+        ("discard", json!({"needs_owner": false}), true, None),
+        (
+            "needs you in the shell",
+            json!({"needs_owner": false}),
+            true,
+            None,
+        ),
+    ];
+    for (n, (recommendation, says, needs_owner, named)) in cases.into_iter().enumerate() {
+        let w = world(&format!("owner-{n}"));
+        end(&w, "blocked", "x");
+        request_advice(&w.store, "run-1", None).unwrap();
+        let mut answer = resume_answer();
+        answer["recommendation"] = json!(recommendation);
+        for (field, value) in says.as_object().unwrap() {
+            answer[field] = value.clone();
+        }
+        let mut adviser = FakeAdviser::answering(answer);
+        work(&w, &mut adviser);
+
+        let advice = shown(&w).unwrap();
+        let case = format!("{recommendation}, {says}: {advice}");
+        assert_eq!(advice["needs_owner"], needs_owner, "{case}");
+        let read = advice.get("decision").and_then(Value::as_str);
+        assert_eq!(read, named, "{case}");
+        assert!(adviser.prompts[0].contains("\"needs_owner\""));
+    }
+
+    // Advice stored before it said so.
+    let w = world("owner-older");
+    end(&w, "blocked", "x");
+    request_advice(&w.store, "run-1", None).unwrap();
+    work(&w, &mut FakeAdviser::answering(resume_answer()));
+    let stored = w
+        .repo
+        .parent()
+        .unwrap()
+        .join("state/run-advice/given/run-1.json");
+    let mut older: Value = serde_json::from_slice(&fs::read(&stored).unwrap()).unwrap();
+    older.as_object_mut().unwrap().remove("needs_owner");
+    fs::write(&stored, older.to_string()).unwrap();
+    assert_eq!(shown(&w).unwrap()["needs_owner"], true);
+}
+
+#[test]
+fn advice_needs_the_owner_when_a_resumed_run_stops_on_the_same_problem() {
+    let earlier = "the gate failed, see run-1/gate.log";
+    let cases = [
+        // The run's own id in the reason does not make it another problem.
+        ("same", "run-1", "the gate failed, see run-2/gate.log", true),
+        ("other", "run-1", "the network was down", false),
+        // What it stopped on before cannot be read.
+        ("unreadable", "run-0", "the network was down", true),
+    ];
+    for (name, from, reason, needs_owner) in cases {
+        let w = world(&format!("resumed-{name}"));
+        end(&w, "failed", earlier);
+        let resumed = json!({"resumed_as": "run-2"});
+        append_event(&w.store, "run-1", "run.resumed", resumed);
+        end(&w, "resumed", "continued as run-2");
+        let next = RunRecord {
+            run_id: "run-2".to_string(),
+            ..w.store.load("run-1").unwrap()
+        };
+        w.store.create(&next).unwrap();
+        let carried = json!({"from": from, "sessions": []});
+        append_event(&w.store, "run-2", "run.sessions_carried", carried);
+        record_run_completed(&w.store, &next, "failed", Some(reason)).unwrap();
+        request_advice(&w.store, "run-2", None).unwrap();
+
+        let mut answer = resume_answer();
+        answer["needs_owner"] = json!(false);
+        let mut adviser = FakeAdviser::answering(answer);
+        assert!(work(&w, &mut adviser));
+
+        let advice = run_advice(&w.store, "run-2").unwrap().unwrap();
+        assert_eq!(advice["needs_owner"], needs_owner, "{name}: {advice}");
+        assert_eq!(advice["decision"].is_string(), needs_owner, "{name}");
+        // The session judges whether another reason is the same problem.
+        let told = adviser.prompts[0].contains(earlier);
+        assert_eq!(told, from == "run-1", "{name}");
+    }
+}
+
+#[test]
 fn a_run_resumed_or_discarded_meanwhile_ends_the_session_and_drops_its_answer() {
     let w = world("resumed-meanwhile");
     end(&w, "blocked", "x");

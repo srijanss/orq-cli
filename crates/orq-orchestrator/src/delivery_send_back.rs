@@ -191,33 +191,44 @@ pub(crate) fn remake_worktree(repo: &Path, record: &RunRecord) -> Result<(), Str
     git(&["worktree", "add", "--", path, &record.branch])
 }
 
-/// How many times the run that `run_id` carries on was sent back: the runs before it, each resumed
-/// as the next, that were sent back. A send back whose resume never started counts for nothing.
-pub fn sent_back_before(store: &RunStore, run_id: &str) -> Result<usize, String> {
+/// The runs that `run_id` carries on, each resumed as the next, with their events: the latest first.
+pub(crate) fn runs_before(
+    store: &RunStore,
+    run_id: &str,
+) -> Result<Vec<(String, Vec<Event>)>, String> {
     let read = |run: &str| {
         store
             .events(run)
             .map_err(|e| format!("cannot read the events of {run}: {e:?}"))
     };
-    let mut seen = vec![run_id.to_string()];
-    let mut count = 0;
-    let mut events = read(run_id)?;
-    while let Some(from) = events
-        .iter()
-        .filter(|e| e.kind == "run.sessions_carried")
-        .find_map(|e| e.payload["from"].as_str().map(str::to_string))
-    {
+    let carried_from = |events: &[Event]| {
+        events
+            .iter()
+            .filter(|e| e.kind == "run.sessions_carried")
+            .find_map(|e| e.payload["from"].as_str().map(str::to_string))
+    };
+    let mut before: Vec<(String, Vec<Event>)> = Vec::new();
+    let mut next = carried_from(&read(run_id)?);
+    while let Some(from) = next {
         // A chain that loops back on itself is read once.
-        if seen.contains(&from) {
+        if from == run_id || before.iter().any(|(run, _)| *run == from) {
             break;
         }
-        events = read(&from)?;
-        if kept_send_back(&events) {
-            count += 1;
-        }
-        seen.push(from);
+        let events = read(&from)?;
+        next = carried_from(&events);
+        before.push((from, events));
     }
-    Ok(count)
+    Ok(before)
+}
+
+/// How many times the run that `run_id` carries on was sent back: the runs before it, each resumed
+/// as the next, that were sent back. A send back whose resume never started counts for nothing.
+pub fn sent_back_before(store: &RunStore, run_id: &str) -> Result<usize, String> {
+    let before = runs_before(store, run_id)?;
+    Ok(before
+        .iter()
+        .filter(|(_, events)| kept_send_back(events))
+        .count())
 }
 
 /// The session's task: the chosen findings, each with where it is, what goes wrong and what to

@@ -8,9 +8,11 @@ use crate::web_deps::{
 
 use serde_json::{json, Value};
 
-const SELECTORS: [&str; 7] = [
+const SELECTORS: [&str; 9] = [
     "[data-ending-reason]",
     "[data-run-advice]",
+    "[data-advice-needs-owner=\"true\"]",
+    "[data-advice-needs-owner=\"false\"]",
     "[data-answer]",
     "[data-answer-suggested]",
     "[data-create-draft]",
@@ -117,6 +119,33 @@ fn resume_opens_with_the_advices_answer_and_sends_it_only_once_confirmed() {
         return;
     };
     assert_eq!(posts(&out), vec![(resume, json!({}))]);
+}
+
+#[test]
+fn the_advice_shows_the_decision_it_needs_from_the_owner() {
+    let decision = "Whether to accept the open security finding.";
+    // Only a plain "no" says that it needs none.
+    let cases = [
+        (json!({"needs_owner": true, "decision": decision}), [1, 0]),
+        (json!({"needs_owner": true}), [1, 0]),
+        (json!({}), [1, 0]),
+        (json!({"needs_owner": false}), [0, 1]),
+    ];
+    for (said, counts) in cases {
+        let mut advice = advised(true);
+        for (field, value) in said.as_object().unwrap() {
+            advice[field.as_str()] = value.clone();
+        }
+        let Some(out) = page("blocked", Some(advice), vec![], vec![]) else {
+            return;
+        };
+        let frame = last(&out);
+        let shown = ["true", "false"]
+            .map(|needs| count(frame, &format!("[data-advice-needs-owner=\"{needs}\"]")));
+        assert_eq!(shown, counts.map(|n| json!(n)), "{said}: {out}");
+        let named = texts(frame).iter().any(|text| text.contains(decision));
+        assert_eq!(named, said.get("decision").is_some(), "{said}: {out}");
+    }
 }
 
 #[test]

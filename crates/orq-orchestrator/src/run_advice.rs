@@ -22,7 +22,8 @@ use crate::delivery_review::{
     ReviewerAnswer, TokenUsage,
 };
 use crate::delivery_send_back::{
-    merged_with_review, ready_for_review, sent_back_before, sent_back_since_ending, SEND_BACK_LIMIT,
+    merged_with_review, ready_for_review, runs_before, sent_back_before, sent_back_since_ending,
+    SEND_BACK_LIMIT,
 };
 use crate::implement::left_for_later;
 use crate::outcome::git_raw;
@@ -63,6 +64,7 @@ const FINDINGS_LIMIT: usize = 16 * 1024;
 const SPECS_LIMIT: usize = 16 * 1024;
 const LEDGER_LIMIT: usize = 12 * 1024;
 const REASON_LIMIT: usize = 4 * 1024;
+const EARLIER_LIMIT: usize = 2 * 1024;
 const MESSAGES_LIMIT: usize = 16 * 1024;
 const NOTES_LIMIT: usize = 8 * 1024;
 /// How many logs the session is given, and how much of the end of each.
@@ -293,6 +295,7 @@ fn stands_at(store: &RunStore, run_id: &str, id: &Value) -> Result<bool, StoreEr
 
 /// What the page of `run_id` says of its advice: `None` when it has none, `{"status": "working"}` while it is
 /// still to come, else what was stored, with whether it is `current`: advice on the ending the run stands at.
+/// Advice on a stopped run says whether it `needs_owner`, and the `decision` if it named one.
 /// That of a run that ended well is `about` its "messages", with an answer for each of them.
 pub fn run_advice(store: &RunStore, run_id: &str) -> Result<Option<Value>, StoreError> {
     if let Some(request) = read(&file(store, WAITING, run_id)?)? {
@@ -308,6 +311,10 @@ pub fn run_advice(store: &RunStore, run_id: &str) -> Result<Option<Value>, Store
         return Ok(None);
     };
     given["current"] = stands_at(store, run_id, &given["ending"])?.into();
+    if given["status"] == "advised" && given["about"] != MESSAGES {
+        // Advice stored before it said so needs the owner.
+        given["needs_owner"] = (given["needs_owner"] != false).into();
+    }
     Ok(Some(given))
 }
 
@@ -456,9 +463,10 @@ fn look_into(
     if messages.is_some() {
         advice["about"] = MESSAGES.into();
     }
+    let earlier = earlier_stops(store, &record.run_id);
     let prompt = match &messages {
         Some(messages) => messages_prompt(store, request, messages, &events, &checkout, &brief),
-        None => prompt(store, record, &summary, &checkout, &brief)?,
+        None => prompt(store, record, &summary, &earlier, &checkout, &brief)?,
     };
     let checked: Cell<Option<Instant>> = Cell::new(None);
     let over = Cell::new(false);
@@ -483,7 +491,10 @@ fn look_into(
     }
     let read = match &messages {
         Some(messages) => read_messages(&answer.text, messages, &brief),
-        None => read_answer(&answer.text, takes_answer(&summary), &brief),
+        None => {
+            let again = resumed_in_vain(&record.run_id, &summary, &earlier);
+            read_answer(&answer.text, takes_answer(&summary), again, &brief)
+        }
     };
     match read {
         Ok(read) => {
@@ -502,10 +513,61 @@ fn takes_answer(summary: &RunSummary) -> bool {
     summary.phase != RunPhase::NeedsReview
 }
 
-/// The fields of the advice in `text`, redacted; or why it is not advice.
+/// Where a run that this one carries on stopped, before it was resumed.
+struct EarlierStop {
+    run_id: String,
+    reason: Option<String>,
+}
+
+/// The stops `run_id` was resumed from, the latest first; or why they cannot be read.
+fn earlier_stops(store: &RunStore, run_id: &str) -> Result<Vec<EarlierStop>, String> {
+    let stopped = |(run_id, events): (String, Vec<Event>)| {
+        let resumed = |event: &Event| event.payload["resumed_as"].is_string();
+        let end = events.iter().position(resumed).unwrap_or(events.len());
+        let summary = summarize_run(&events[..end]);
+        matches!(
+            summary.phase,
+            RunPhase::Blocked | RunPhase::Failed | RunPhase::NeedsReview
+        )
+        .then_some(EarlierStop {
+            run_id,
+            reason: summary.reason,
+        })
+    };
+    let before = runs_before(store, run_id)?;
+    Ok(before.into_iter().filter_map(stopped).collect())
+}
+
+/// The decision to resume the run once more, when it was resumed before and stopped for the same reason
+/// again, or when that cannot be told. Another reason may still be the same problem: the session judges that.
+fn resumed_in_vain(
+    run_id: &str,
+    summary: &RunSummary,
+    earlier: &Result<Vec<EarlierStop>, String>,
+) -> Option<&'static str> {
+    let Ok(earlier) = earlier else {
+        return Some(
+            "Whether to resume the run again: orq cannot read whether it stopped on this problem before.",
+        );
+    };
+    // A reason may name a file of its own run.
+    let plain = |reason: &str, run_id: &str| reason.replace(run_id, "").trim().to_string();
+    let now = plain(summary.reason.as_deref()?, run_id);
+    earlier
+        .iter()
+        .filter_map(|stop| Some(plain(stop.reason.as_deref()?, &stop.run_id)))
+        .any(|before| before == now)
+        .then_some(
+            "Whether to resume the run again: it was resumed before and stopped on the same problem.",
+        )
+}
+
+/// The fields of the advice in `text`, redacted; or why it is not advice. `again` is the owner's decision a
+/// resume takes whatever the session says of it.
 fn read_answer(
     text: &str,
     takes_answer: bool,
+    again: Option<&str>,
     brief: &AdviceBrief,
 ) -> Result<Vec<(&'static str, Value)>, String> {
     let answer = orq_core::review_report::answer_object(text).ok_or("it is not a JSON object")?;
@@ -526,6 +588,15 @@ fn read_answer(
         let given = redact(answer["answer"].as_str().unwrap_or_default());
         let given = checked_answer(&given)?.ok_or("it has no answer to resume with")?;
         fields.push(("answer", given.into()));
+    }
+    let resumes = recommendation == RESUME_WITH_ANSWER || recommendation == RESUME_AS_IS;
+    let again = again.filter(|_| resumes).map(str::to_string);
+    let decision = said(&answer["decision"]).or(again);
+    // Only a plain "no" counts: advice that is unsure, leaves it out or contradicts itself needs the owner.
+    let needs_owner = !resumes || answer["needs_owner"] != false || decision.is_some();
+    fields.push(("needs_owner", needs_owner.into()));
+    if let Some(decision) = decision {
+        fields.push(("decision", decision.into()));
     }
     let suggested = &answer["suggested_feature"];
     if let (Some(name), Some(description)) =
@@ -796,6 +867,7 @@ fn prompt(
     store: &RunStore,
     record: &RunRecord,
     summary: &RunSummary,
+    earlier: &Result<Vec<EarlierStop>, String>,
     checkout: &Path,
     brief: &AdviceBrief,
 ) -> Result<String, StoreError> {
@@ -806,6 +878,16 @@ fn prompt(
     let reason = redact(&hidden(
         summary.reason.as_deref().unwrap_or("None was given."),
     ));
+    let earlier = match earlier {
+        Ok(stops) => stops
+            .iter()
+            .map(|stop| {
+                let reason = stop.reason.as_deref().unwrap_or("None was given.");
+                format!("- {}\n", redact(&hidden(reason)))
+            })
+            .collect(),
+        Err(_) => "They could not be read.\n".to_string(),
+    };
     let logs = hidden(&log_tails(&store.log_dir(&record.run_id)?));
     let resume = if answers {
         format!(
@@ -849,6 +931,21 @@ fn prompt(
          Never suggest accepting a finding about lost or corrupted data, a leaked secret, access for the \
          wrong person or money moved wrongly, unless the code shows that its claim is wrong, or that the \
          change neither causes the problem nor makes it worse.\n\
+         \n# The owner's decision\n\n\
+         Say in \"needs_owner\" whether following your recommendation takes a decision that is the owner's. It is \
+         true when the resume, or the answer it is given, does any of these:\n\
+         - accepts, defers or rejects an open review finding of high severity, or one of any severity about \
+         security, data loss or payments;\n\
+         - changes what a feature does, or leaves out part of what its description asks for;\n\
+         - adds a database migration;\n\
+         - discards work;\n\
+         - chooses between options the feature's description leaves open.\n\n\
+         It is also true when the run was resumed before and stopped again on the same problem: compare the \
+         reason with those of its earlier stops below. Otherwise it is false when the resume only fixes a \
+         failed check, retries after an outside failure or follows what the description already says. \"{DISCARD}\" and \"{NEEDS_SHELL}\" always need the owner. When you \
+         are unsure, it is true.\n\
+         When it is true, \"decision\" names what the owner decides by following you, in one plain sentence. \
+         When it is false, leave \"decision\" out.\n\
          \n# Suggested feature\n\n\
          When part of the problem is real, was there before this run or lies outside its features, and is \
          worth a run of its own, suggest one feature for it beside the recommendation. Do not suggest one for \
@@ -859,9 +956,11 @@ fn prompt(
          {{\"what_happened\": \"<two to four plain sentences>\", \
          \"recommendation\": {options}, \
          \"why\": \"<one or two sentences>\", {answer_field}\
+         \"needs_owner\": true | false, \"decision\": \"<only when needs_owner is true>\", \
          \"suggested_feature\": {{\"name\": \"<short-name-with-dashes>\", \
          \"description\": \"<what is wrong and what should happen>\"}}}}\n\
          \n# Why the run stopped\n\n{reason}\n\
+         \n# Earlier stops it was resumed from, the latest first\n\n{earlier}\
          \n# The end of its logs\n\n{logs}\
          \n# Open review findings\n\n{findings}\n\
          \n# The run's features\n\n{specs}\
@@ -869,6 +968,7 @@ fn prompt(
          \n# Diff\n\nWork that was not committed is not in it.\n\n{diff}",
         state = summary.phase.as_str(),
         reason = shortened(&reason, REASON_LIMIT),
+        earlier = shortened(&earlier, EARLIER_LIMIT),
         findings = open_findings(record, checkout),
         specs = features_shown(&brief.specs, usize::MAX, SPECS_LIMIT),
         ledger = features_shown(&brief.ledger, LEDGER_LINE_LIMIT, LEDGER_LIMIT),
