@@ -200,7 +200,9 @@ fn a_comment_folds_the_detail_and_keeps_text_from_a_finding_escaped() {
         finding["action"] = json!(action);
         finding["severity"] = json!("medium");
         finding["risk"] = json!("none");
-        finding["why"] = json!("people meet it");
+        // Markdown pairs a code span's backticks across lines, so the second line's first one
+        // closes the span and what follows it is not code.
+        finding["why"] = json!("people meet it `a\nb` </details><img src=x> `c");
         finding
     };
     let w = world(

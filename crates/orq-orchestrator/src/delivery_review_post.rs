@@ -664,31 +664,17 @@ fn inert(body: &str) -> String {
 }
 
 /// The reviewer's words with no HTML of their own and no open code fence, so that they neither
-/// end a folded part nor hide what follows it. A `<` inside a code span is left as it is.
+/// end a folded part nor hide what follows it.
 fn safe(value: &Value) -> String {
-    let words = text(value)
+    untagged(text(value))
         .replace("```", "\\`\\`\\`")
-        .replace("~~~", "\\~\\~\\~");
-    words
-        .split('\n')
-        .map(|line| {
-            let parts: Vec<&str> = line.split('`').collect();
-            // Where the code spans are is only clear with single, paired backticks.
-            if parts.len().is_multiple_of(2) ||line.contains("\\`") || line.contains("``") {
-                return line.replace('<', "&lt;");
-            }
-            let escaped: Vec<String> = parts
-                .iter()
-                .enumerate()
-                .map(|(n, part)| match n % 2 {
-                    0 => part.replace('<', "&lt;"),
-                    _ => part.to_string(),
-                })
-                .collect();
-            escaped.join("`")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .replace("~~~", "\\~\\~\\~")
+}
+
+/// `words` with no `<` that starts a tag: a zero-width space follows each. Unlike `&lt;` it shows
+/// the same in code and out of it, so it needs no guess at where Markdown's code spans are.
+fn untagged(words: &str) -> String {
+    words.replace('<', "<\u{200b}")
 }
 
 /// `content` folded away under `title`.
@@ -701,7 +687,7 @@ fn folded(title: &str, content: &str) -> String {
 
 /// The place of `value`'s file and line, in code.
 fn code_place(value: &Value) -> String {
-    let file = text(&value["file"]).replace(['`', '\n'], "'");
+    let file = untagged(text(&value["file"])).replace(['`', '\n'], "'");
     format!("`{file}:{}`", value["line"])
 }
 
@@ -836,6 +822,7 @@ fn summary(review: &Value, outside: &[&Value]) -> String {
         None => format!("**Verdict:** {}", text(&review["verdict"])),
     };
     if let Some(reason) = review["second_look_missing"].as_str() {
+        let reason = untagged(reason);
         opening.push_str(&format!("\n\nThe second look is missing: {reason}."));
     }
     if recommendation.is_some() {
