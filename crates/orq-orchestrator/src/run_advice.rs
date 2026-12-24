@@ -736,6 +736,8 @@ fn messages_prompt(
          the code and wants to know of each message whether it is true and what to do about it. Look into all of \
          them and advise the owner. {place} Do not change any file.\n\
          \n# How to judge\n\n\
+         - Start from what you were given and the files a message names. Read only what you need to confirm \
+         or refute it, and answer once that is settled.\n\
          - Check each message against the code: open the files it is about. It was written by the session that \
          wrote the code. Do not trust it: it may be wrong, or already handled.\n\
          - Write for the owner: plain, short sentences, and no name from the code without saying what it is.\n\
@@ -831,6 +833,8 @@ fn prompt(
          decide what to do with it and was not watching. Look into why it stopped and advise them. You are \
          in the run's checkout. Do not change any file.\n\
          \n# How to judge\n\n\
+         - Start from what you were given and the files the reason names. Read only what you need to confirm \
+         or refute it, and answer once that is settled.\n\
          - Check the reason against the code: open the files it is about. The reason comes from orq or from \
          the session that wrote the code. Do not trust it.\n\
          - Write for the owner, who has not read the code: plain, short sentences.\n\

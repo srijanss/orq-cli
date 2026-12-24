@@ -228,10 +228,12 @@ fn run_agent(
     timeout: Duration,
     read: fn(ChildStdout) -> Printed,
     stop: &dyn Fn() -> bool,
+    env: &[(&str, &str)],
 ) -> Result<Option<ReviewerAnswer>, String> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new(&agent.program)
         .args(argv)
+        .envs(env.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -389,18 +391,23 @@ pub struct AgentDeliveryReviewer {
 
 impl DeliveryReviewer for AgentDeliveryReviewer {
     fn review(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        self.session("delivery reviewer", prompt, &|| false)
+        self.session("delivery reviewer", prompt, &|| false, &[])
     }
 
     fn second_look(&mut self, prompt: &str) -> Result<ReviewerAnswer, String> {
-        self.session("second agent", prompt, &|| false)
+        self.session("second agent", prompt, &|| false, &[])
     }
 }
 
 impl AgentDeliveryReviewer {
     /// The same read-only session, to advise on a stopped run: ended early once `stop` says so.
     pub fn advise(&self, prompt: &str, stop: &dyn Fn() -> bool) -> Result<ReviewerAnswer, String> {
-        self.session("adviser", prompt, stop)
+        // Over in minutes: claude's one-hour prompt cache costs more to write and is never read.
+        let env: &[(&str, &str)] = match self.agent.harness.as_str() {
+            "claude" => &[("FORCE_PROMPT_CACHING_5M", "1")],
+            _ => &[],
+        };
+        self.session("adviser", prompt, stop, env)
     }
 
     /// The answer of a session of the agent given `prompt`; why there is none calls it `role`.
@@ -409,6 +416,7 @@ impl AgentDeliveryReviewer {
         role: &str,
         prompt: &str,
         stop: &dyn Fn() -> bool,
+        env: &[(&str, &str)],
     ) -> Result<ReviewerAnswer, String> {
         let text_argv = agent_argv(&self.agent, prompt.to_string())
             .map_err(|_| format!("the {role} cannot use the {} harness", self.agent.harness))?;
@@ -431,6 +439,7 @@ impl AgentDeliveryReviewer {
                 self.timeout,
                 read,
                 stop,
+                env,
             )?;
             if let Some(answer) = answer {
                 return Ok(answer);

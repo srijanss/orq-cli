@@ -11,7 +11,7 @@ use orq_orchestrator::{
     advise_next, cancel_send_back, discard_run, merge_into_base, reconcile_interrupted,
     record_launch, record_run_completed, remove_merged_run, request_advice, request_pause,
     run_advice, send_back_delivery_review, AdviceBrief, Adviser, AgentDeliveryReviewer,
-    ReviewerAgent, ReviewerAnswer, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
+    DeliveryReviewer, ReviewerAgent, ReviewerAnswer, RunRecord, RunStore, DELIVERY_REVIEW_FILE,
 };
 use serde_json::{json, Value};
 
@@ -430,7 +430,12 @@ fn a_secret_reaches_neither_the_session_nor_the_stored_advice() {
 
 /// The run's implementer as orq starts it, with a program that keeps its arguments and does `body`.
 fn agent(harness: &str, body: &str) -> AgentDeliveryReviewer {
-    let dir = crate::support::scratch("orq-run-adviser", harness);
+    agent_in(harness, harness, body)
+}
+
+/// [`agent`] in a folder of its own, for a test that runs beside another one of the same harness.
+fn agent_in(tag: &str, harness: &str, body: &str) -> AgentDeliveryReviewer {
+    let dir = crate::support::scratch("orq-run-adviser", tag);
     let program = dir.join(harness);
     orq_test_support::write_executable(
         &program,
@@ -466,6 +471,18 @@ fn the_session_gets_no_tool_that_writes_or_runs_commands_and_ends_when_told_to()
     let stopped = agent("claude", "sleep 20").advise("look into it", &|| true);
     assert!(stopped.is_err());
     assert!(asked.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn only_a_claude_advice_session_keeps_its_prompt_cache_for_five_minutes() {
+    let kept = r#"echo "${FORCE_PROMPT_CACHING_5M-unset}""#;
+    for (harness, advising) in [("claude", "1"), ("pi", "unset")] {
+        let mut session = agent_in(&format!("cache-{harness}"), harness, kept);
+        let advice = session.advise("look into it", &|| false).unwrap();
+        assert_eq!(advice.text.trim(), advising, "{harness}");
+        let review = session.review("review it").unwrap();
+        assert_eq!(review.text.trim(), "unset", "{harness}");
+    }
 }
 
 #[test]
