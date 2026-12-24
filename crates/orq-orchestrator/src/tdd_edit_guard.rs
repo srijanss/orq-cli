@@ -61,11 +61,13 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
         .and_then(|p| p.as_str())
         .unwrap_or_default()
         .to_string();
-    let test_file = level
-        .get("testFile")
-        .and_then(|t| t.as_str())
-        .unwrap_or_default()
-        .to_string();
+    let test_file = test_file_of(
+        level
+            .get("testFile")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default(),
+    )
+    .to_string();
     // The level's files are resolved as the edited path is, so a file declared through a link is
     // the file it reaches.
     let is_declared = |declared: &str| {
@@ -103,6 +105,21 @@ pub fn decide_edit(worktree: &Path, input: impl std::io::Read) -> EditDecision {
         phase,
         path: relative,
         reason,
+    }
+}
+
+/// The file of a test target that names a test in one (`path::Class::test`, as Python runs do),
+/// else the target as it is: a `module::test` name and a runner's selector among them.
+fn test_file_of(test: &str) -> &str {
+    let selector = test.starts_with('-') || test.chars().any(char::is_whitespace);
+    match test.split_once("::") {
+        // A module's name has neither a folder nor an extension.
+        Some((file, _))
+            if !selector && (file.contains('/') || Path::new(file).extension().is_some()) =>
+        {
+            file
+        }
+        _ => test,
     }
 }
 

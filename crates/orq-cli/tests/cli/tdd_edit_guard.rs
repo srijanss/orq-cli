@@ -248,6 +248,31 @@ fn red_allows_any_edit_when_the_test_target_is_not_a_file() {
 }
 
 #[test]
+fn a_test_target_of_a_file_and_a_test_name_is_the_file() {
+    let w = world("file-and-name");
+    for (file, name) in [
+        (TEST_FILE, "::test_new_files"),
+        ("manifest_uploader/tests.py", "::TestNewFiles"),
+        ("tests.py", "::TestNewFiles::test_one"),
+    ] {
+        let test = format!("{file}{name}");
+        for phase in ["red", "implement"] {
+            w.level(phase, &test, &[TARGET_FILE]);
+            assert_eq!(
+                refusal(&guard(&w, &edit_input(&w, "Edit", file))),
+                None,
+                "{phase} with test target {test:?} refuses the test file"
+            );
+        }
+        w.level("red", &test, &[TARGET_FILE]);
+        let reason = refusal(&guard(&w, &edit_input(&w, "Edit", UNRELATED_FILE)))
+            .unwrap_or_else(|| panic!("RED with test target {test:?} allows another file"));
+        assert!(reason.contains(file), "{reason}");
+        assert!(!reason.contains(&test), "{reason}");
+    }
+}
+
+#[test]
 fn a_selector_test_target_leaves_implement_and_verify_checked() {
     let w = world("selector-other-phases");
     let selector = "-p orq-cli --test cli tdd_edit_guard";
