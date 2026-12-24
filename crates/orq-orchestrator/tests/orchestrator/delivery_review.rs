@@ -1323,6 +1323,28 @@ fn what_others_merged_after_an_earlier_round_is_not_given_as_that_rounds() {
 }
 
 #[test]
+fn an_earlier_round_that_was_merged_outside_orq_is_not_old() {
+    for (tag, how) in [("merged", "--no-ff"), ("squashed", "--squash")] {
+        let w = world(tag);
+        reviewed_detail(&w, &mut fix_now_review(FakeReviewer::answering(vec![])));
+        let delivered = git(&w.worktree, &["rev-parse", "HEAD"]);
+        git(&w.repo, &["merge", "-q", "--no-commit", how, &delivered]);
+        git(&w.repo, &["commit", "-q", "-m", "merge the first round"]);
+        git(&w.worktree, &["reset", "-q", "--hard", "main"]);
+        carried_on(&w);
+        commit_file(&w.worktree, "again.txt", "again\n", "the second round");
+        let mut agents = fix_now_review(FakeReviewer::answering(vec![]));
+
+        run_delivery_review(&w.store, "run-2", &request(), &mut agents).unwrap();
+
+        let file = "delivery-review-before.diff";
+        let diff = w.store.read_run_file("run-2", file, 1 << 20).unwrap();
+        let diff = String::from_utf8(diff.unwrap_or_default()).unwrap();
+        assert!(diff.contains("+mine"), "{tag}: {diff}");
+    }
+}
+
+#[test]
 fn the_text_of_a_deleted_file_is_in_nothing_the_reviewers_are_given() {
     let w = world("deleted-secret");
     git(&w.worktree, &["rm", "-q", "a.txt"]);

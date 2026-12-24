@@ -623,13 +623,20 @@ fn code_before_the_run(
     let mut merged = String::new();
     let mut first_base = None;
     for (run, events) in rounds.iter().rev() {
-        let Some((base, head)) = merged_commits(store, record, diff, run, events) else {
-            continue;
+        let (base, head) = match merged_commits(store, record, diff, run, events) {
+            Ok(Some(commits)) => commits,
+            Ok(None) => continue,
+            Err(_) => {
+                unknown = true;
+                continue;
+            }
         };
         match diff_between(&record.worktree, &base, &head) {
             Ok(changes) => {
                 first_base.get_or_insert_with(|| base.clone());
-                merged.push_str(&format!("# An earlier round: {base}..{head}\n\n{changes}\n"));
+                merged.push_str(&format!(
+                    "# An earlier round: {base}..{head}\n\n{changes}\n"
+                ));
             }
             Err(_) => unknown = true,
         }
@@ -645,8 +652,8 @@ fn code_before_the_run(
         let file = store.write_run_file(&record.run_id, BEFORE_FILE, merged.as_bytes())?;
         said.push_str(&format!(
             "That commit already holds what earlier rounds of this work changed, the first of them from \
-             commit {first_base}: {} has the changes of each of them. What they brought in is not old: it counts as caused by the run. What others changed \
-             there is not the run's.\n",
+             commit {first_base}: {} has the changes of each of them. What they brought in is not old: it \
+             counts as caused by the run. What others changed there is not the run's.\n",
             file.display()
         ));
     }
@@ -659,26 +666,35 @@ fn code_before_the_run(
     Ok(format!("\n# The code from before the run\n\n{said}"))
 }
 
-/// The commits that the changes of the earlier round `run` are between, when they are already in the
-/// target branch `diff` starts at.
+/// The commits that the changes of the earlier round `run` are between, unless `diff` shows them: none for a
+/// round that delivered nothing. A squash or rebase merge gives them other commits, so a round whose own are
+/// not among those of `diff` counts as merged.
 fn merged_commits(
     store: &RunStore,
     record: &RunRecord,
     diff: &FinalDiff,
     run: &str,
     events: &[Event],
-) -> Option<(String, String)> {
+) -> Result<Option<(String, String)>, StoreError> {
     let commits = |said: &Value| {
         let sha = |key: &str| said[key].as_str().map(str::to_string);
         sha("base_sha").zip(sha("head_sha"))
     };
-    if let Some(merge) = events.iter().find(|e| e.kind == "merge.completed") {
-        return commits(&merge.payload);
-    }
-    let (base, head) = commits(&stored_delivery_review(store, run).ok()??)?;
-    let in_target = ["merge-base", "--is-ancestor", &head, &diff.base_sha];
-    git_said(&record.worktree, &in_target).ok()?;
-    Some((base, head))
+    let delivered = match events.iter().find(|e| e.kind == "merge.completed") {
+        Some(merge) => commits(&merge.payload),
+        None => stored_delivery_review(store, run)?
+            .as_ref()
+            .and_then(commits),
+    };
+    let holds = |tip: &str, head: &str| {
+        git_said(
+            &record.worktree,
+            &["merge-base", "--is-ancestor", head, tip],
+        )
+        .is_ok()
+    };
+    let shown = |head: &str| holds(&diff.head_sha, head) && !holds(&diff.base_sha, head);
+    Ok(delivered.filter(|(_, head)| !shown(head)))
 }
 
 /// The stages of the sessions that change a run's code after its in-run review.
